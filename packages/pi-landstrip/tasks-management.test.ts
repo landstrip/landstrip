@@ -896,6 +896,8 @@ describe('Background Subagent Lifecycle & Context Seeding', () => {
     }
   });
 
+  // On macOS each failed sandboxed command queries the unified log for
+  // Seatbelt denials, which costs most of a second per command.
   test('sandboxed bash preserves trap diagnostics with command output and never double-prompts Keep blocked', async () => {
     const rawRoot = mkdtempSync(join(tmpdir(), 'pi-landstrip-bash-test-'));
     const root = realpathSync(rawRoot);
@@ -1078,7 +1080,7 @@ describe('Background Subagent Lifecycle & Context Seeding', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });
 
 async function createReloadHarness() {
