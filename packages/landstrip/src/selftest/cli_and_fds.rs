@@ -9,6 +9,15 @@ use super::probe::Probe;
 #[cfg(unix)]
 use super::probe::ProbeReply;
 use super::state::SandboxState;
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_os = "macos",
+    target_os = "windows"
+))]
+use crate::outcome::{DoctorReport, SandboxPlatform};
 use hegel::{DefaultGenerator, TestCase, generators as gs};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -78,6 +87,66 @@ impl CliAndFds {
                 "doctor missing tier {expected}"
             );
         }
+    }
+
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos",
+        target_os = "windows"
+    ))]
+    #[rule]
+    #[allow(
+        clippy::unused_self,
+        reason = "Hegel state machine rules take &mut self"
+    )]
+    fn doctor_text_report(&mut self, tc: TestCase) {
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        let platform = SandboxPlatform::Linux;
+        #[cfg(target_os = "macos")]
+        let platform = SandboxPlatform::Macos;
+        #[cfg(target_os = "windows")]
+        let platform = SandboxPlatform::Windows;
+        let error = tc.draw(gs::optional(gs::from_regex(r"[a-z][a-z :]{0,31}")));
+        let text = DoctorReport::new(platform, error.clone()).to_string();
+        assert!(text.ends_with('\n'), "doctor text lacks final newline");
+        let rows: Vec<(&str, &str)> = text
+            .lines()
+            .map(|line| {
+                let (label, value) = line.split_at_checked(12).require("doctor text row");
+                (label.trim_end(), value)
+            })
+            .collect();
+        let field = |name: &str| {
+            rows.iter()
+                .find_map(|&(label, value)| (label == name).then_some(value))
+        };
+        let (status, support) = if error.is_some() {
+            ("failed", "unavailable")
+        } else {
+            ("ok", "available")
+        };
+        assert_eq!(rows.first(), Some(&("status", status)));
+        assert_eq!(field("platform"), Some(platform.to_string().as_str()));
+        assert_eq!(field("error"), error.as_deref());
+        for name in ["network", "unix socket", "process"] {
+            let value = field(name).require(name);
+            assert!(
+                value == support || value == "unsupported",
+                "doctor {name} is {value}, expected {support}"
+            );
+        }
+        assert!(
+            field("filesystem")
+                .require("filesystem")
+                .starts_with(support),
+            "doctor filesystem is not {support}: {text}"
+        );
     }
 
     #[cfg(unix)]

@@ -54,7 +54,7 @@ pub fn execute() {
         Err(error) => exit_with_error(&error, trap_descriptor(&invocation)),
     };
     if let Err(error) = outcome
-        .write_to(&mut io::stdout().lock())
+        .write_to(io::stdout().lock())
         .map_err(anyhow::Error::from)
     {
         exit_with_error(&error, trap_descriptor(&invocation));
@@ -126,7 +126,7 @@ fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             )))]
             let report = platform::doctor()?;
-            Ok(CommandOutcome::json(report.ok, report)?)
+            Ok(CommandOutcome::report(report.ok, report)?)
         }
         #[cfg(all(
             target_os = "linux",

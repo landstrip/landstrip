@@ -3,7 +3,8 @@
 
 use crate::error::{Error, Result};
 use serde::Serialize;
-use std::io::{self, Write};
+use std::fmt;
+use std::io::{self, IsTerminal, Write};
 #[cfg(target_os = "windows")]
 use std::path::PathBuf;
 
@@ -19,6 +20,22 @@ pub(crate) enum SandboxPlatform {
     Macos,
     #[cfg(target_os = "windows")]
     Windows,
+}
+
+impl fmt::Display for SandboxPlatform {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match *self {
+            #[cfg(all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            Self::Linux => "linux",
+            #[cfg(target_os = "macos")]
+            Self::Macos => "macos",
+            #[cfg(target_os = "windows")]
+            Self::Windows => "windows",
+        })
+    }
 }
 
 #[cfg(any(
@@ -163,6 +180,84 @@ impl DoctorReport {
     }
 }
 
+impl fmt::Display for DoctorReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut row = |label: &str, value: &dyn fmt::Display| writeln!(f, "{label:<12}{value}");
+        row("status", &if self.ok { "ok" } else { "failed" })?;
+        row("platform", &self.platform)?;
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        if let Some(backend) = self.backend {
+            row("backend", &backend.as_str())?;
+        }
+        row(
+            "filesystem",
+            &format_args!(
+                "{} ({})",
+                Support::new(
+                    !self.supported.filesystem_tiers.is_empty(),
+                    !self.available.filesystem_tiers.is_empty(),
+                ),
+                self.supported.filesystem_tiers.join(", "),
+            ),
+        )?;
+        row(
+            "network",
+            &Support::new(
+                self.supported.network_mediation,
+                self.available.network_mediation,
+            ),
+        )?;
+        row(
+            "unix socket",
+            &Support::new(
+                self.supported.unix_socket_filtering,
+                self.available.unix_socket_filtering,
+            ),
+        )?;
+        row(
+            "process",
+            &Support::new(
+                self.supported.process_isolation,
+                self.available.process_isolation,
+            ),
+        )?;
+        if let Some(error) = &self.error {
+            row("error", error)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Support {
+    Available,
+    Unavailable,
+    Unsupported,
+}
+
+impl Support {
+    const fn new(supported: bool, available: bool) -> Self {
+        match (supported, available) {
+            (true, true) => Self::Available,
+            (true, false) => Self::Unavailable,
+            (false, _) => Self::Unsupported,
+        }
+    }
+}
+
+impl fmt::Display for Support {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Available => "available",
+            Self::Unavailable => "unavailable",
+            Self::Unsupported => "unsupported",
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[allow(clippy::struct_excessive_bools)]
@@ -234,32 +329,49 @@ impl WindowsStatusReport {
 #[derive(Debug)]
 pub(crate) enum CommandOutcome {
     Exit(i32),
-    Json {
+    Report {
         exit_code: i32,
-        value: serde_json::Value,
+        json: serde_json::Value,
+        text: Option<String>,
     },
 }
 
 impl CommandOutcome {
     pub(crate) fn json(ok: bool, value: impl Serialize) -> serde_json::Result<Self> {
-        Ok(Self::Json {
+        Ok(Self::Report {
             exit_code: i32::from(!ok),
-            value: serde_json::to_value(value)?,
+            json: serde_json::to_value(value)?,
+            text: None,
+        })
+    }
+
+    pub(crate) fn report(
+        ok: bool,
+        report: impl Serialize + fmt::Display,
+    ) -> serde_json::Result<Self> {
+        Ok(Self::Report {
+            exit_code: i32::from(!ok),
+            json: serde_json::to_value(&report)?,
+            text: Some(report.to_string()),
         })
     }
 
     pub(crate) fn exit_code(&self) -> i32 {
         match self {
             Self::Exit(code) => *code,
-            Self::Json { exit_code, .. } => *exit_code,
+            Self::Report { exit_code, .. } => *exit_code,
         }
     }
 
-    pub(crate) fn write_to(&self, mut output: impl Write) -> io::Result<()> {
-        if let Self::Json { value, .. } = self {
-            serde_json::to_writer(&mut output, value)?;
-            writeln!(output)?;
+    pub(crate) fn write_to(&self, mut output: impl Write + IsTerminal) -> io::Result<()> {
+        let Self::Report { json, text, .. } = self else {
+            return Ok(());
+        };
+        if let Some(text) = text.as_deref().filter(|_| output.is_terminal()) {
+            output.write_all(text.as_bytes())
+        } else {
+            serde_json::to_writer(&mut output, json)?;
+            writeln!(output)
         }
-        Ok(())
     }
 }
