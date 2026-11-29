@@ -393,6 +393,13 @@ pub(crate) struct Launch {
     pub(crate) segments: Vec<MappedSegment>,
 }
 
+/// The guest's initial stack pointer and the auxiliary vector placed on it.
+pub(crate) struct InitialStack {
+    pub(crate) pointer: u64,
+    /// `(key, value)` pairs through `AT_NULL` in the `/proc/self/auxv` layout.
+    pub(crate) auxv: Vec<u8>,
+}
+
 impl Launch {
     pub(crate) fn initial_stack(
         &self,
@@ -400,7 +407,7 @@ impl Launch {
         execfn: &OsStr,
         arguments: &[OsString],
         environment: &[OsString],
-    ) -> Result<u64> {
+    ) -> Result<InitialStack> {
         let mut cursor = STACK_TOP;
         let executable = Self::push_bytes(memory, cursor, execfn.as_bytes())?;
         cursor = executable;
@@ -446,9 +453,12 @@ impl Launch {
             (AT_RANDOM, cursor),
             (AT_NULL, 0),
         ];
+        let mut auxv_bytes = Vec::with_capacity(auxv.len() * 16);
         for (key, value) in auxv {
             words.push(key);
             words.push(value);
+            auxv_bytes.extend_from_slice(&key.to_ne_bytes());
+            auxv_bytes.extend_from_slice(&value.to_ne_bytes());
         }
 
         let length = u64::try_from(words.len())?
@@ -465,7 +475,10 @@ impl Launch {
         for (index, word) in words.iter().enumerate() {
             memory.write_u64(cursor + u64::try_from(index)? * 8, *word)?;
         }
-        Ok(cursor)
+        Ok(InitialStack {
+            pointer: cursor,
+            auxv: auxv_bytes,
+        })
     }
 
     fn random_seed() -> Result<[u8; RANDOM_SIZE]> {

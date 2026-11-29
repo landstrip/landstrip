@@ -86,6 +86,7 @@ pub enum SysCheck {
     Trace,
     FileLimit,
     ProcessName,
+    Auxv,
 }
 
 #[allow(clippy::unsafe_derive_deserialize)]
@@ -223,6 +224,7 @@ impl SysCheck {
             Self::Trace => Self::trace(),
             Self::FileLimit => Self::file_limit(),
             Self::ProcessName => Self::process_name(dir),
+            Self::Auxv => Self::auxv(),
         }
     }
 
@@ -422,6 +424,32 @@ impl SysCheck {
             return Err(ProbeError::broken("traced child did not resume"));
         }
         Ok(b"child stopped and resumed".to_vec())
+    }
+
+    /// `/proc/self/auxv` is what the process started with, as `getauxval`
+    /// reports it. The C library substitutes its own hardware capabilities.
+    fn auxv() -> ProbeResult<Vec<u8>> {
+        let bytes = std::fs::read("/proc/self/auxv")?;
+        let mut words = bytes
+            .chunks_exact(size_of::<u64>())
+            .map(|word| u64::from_ne_bytes(word.try_into().unwrap_or_default()));
+        loop {
+            let (Some(key), Some(value)) = (words.next(), words.next()) else {
+                return Err(ProbeError::broken("auxv ends without AT_NULL"));
+            };
+            if key == libc::AT_NULL {
+                return Ok(b"auxv agrees with getauxval".to_vec());
+            }
+            if key == libc::AT_HWCAP || key == libc::AT_HWCAP2 {
+                continue;
+            }
+            let reported = unsafe { libc::getauxval(key) };
+            if value != reported {
+                return Err(ProbeError::broken(&format!(
+                    "auxv entry {key} is {value:#x}, getauxval reports {reported:#x}"
+                )));
+            }
+        }
     }
 
     fn file_limit() -> ProbeResult<Vec<u8>> {
