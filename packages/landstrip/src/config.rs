@@ -74,7 +74,7 @@ impl PolicyFormat {
     }
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Settings {
     pub(crate) filesystem: SandboxFilesystem,
@@ -132,7 +132,7 @@ fn has_root_or_prefix(path: &Path) -> bool {
     path.has_root() || matches!(path.components().next(), Some(Component::Prefix(_)))
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct SandboxFilesystem {
     pub(crate) allow_write: Vec<PathSelector>,
@@ -143,7 +143,7 @@ pub(crate) struct SandboxFilesystem {
     pub(crate) deny_write_always: Vec<PathSelector>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct SandboxNetwork {
     pub(crate) allow_network: bool,
@@ -179,7 +179,7 @@ pub(crate) enum AppContainerMode {
     Standard,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct SandboxWindows {
     pub(crate) app_container_mode: AppContainerMode,
