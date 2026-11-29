@@ -142,7 +142,7 @@ fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
         #[cfg(target_os = "windows")]
         Command::Windows(command) => {
             let report = platform::manage_windows(command)?;
-            Ok(CommandOutcome::json(report.healthy, report)?)
+            Ok(CommandOutcome::report(report.healthy, report)?)
         }
         #[cfg(target_os = "windows")]
         Command::Worker { request } => platform::run_worker(request).map(CommandOutcome::Exit),

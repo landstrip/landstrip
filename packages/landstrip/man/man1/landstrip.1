@@ -373,9 +373,10 @@ and root lookup access to AppContainer package SIDs.
 .Sh OUTPUT
 Policy, doctor, and Windows management commands write one JSON document
 to stdout.
-.Cm check
+.Cm check ,
+.Cm doctor ,
 and
-.Cm doctor
+.Cm windows
 write a human-readable report instead when stdout is a terminal.
 Failures and reported Linux broker denials are blank-line-terminated
 .Li key=value
