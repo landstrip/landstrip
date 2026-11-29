@@ -123,6 +123,18 @@ impl TryFrom<Result<()>> for PolicyValidationReport {
     }
 }
 
+impl fmt::Display for PolicyValidationReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut row = |label: &str, value: &dyn fmt::Display| writeln!(f, "{label:<12}{value}");
+        row("status", &if self.valid { "valid" } else { "invalid" })?;
+        if let Some(error) = &self.error {
+            row("code", &error.code)?;
+            row("error", &error.message)?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub(crate) struct DoctorReport {
     pub(crate) ok: bool,
