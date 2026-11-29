@@ -26,8 +26,6 @@ pub use self::sys::{SysCheck, SysProbe};
 
 use super::WorkerArgs;
 use super::context::RunResult;
-use super::machine::Require;
-use proptest::test_runner::TestCaseError;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 use std::str::FromStr;
@@ -47,8 +45,8 @@ pub enum Probe {
 }
 
 impl Probe {
-    pub fn argv(&self) -> Result<Vec<String>, TestCaseError> {
-        let encoded = serde_json::to_string(self).require("encode probe")?;
+    pub fn argv(&self) -> serde_json::Result<Vec<String>> {
+        let encoded = serde_json::to_string(self)?;
         Ok(vec![WorkerArgs::SUBCOMMAND.to_owned(), encoded])
     }
 
@@ -129,15 +127,13 @@ impl From<bool> for ProbeOutcome {
 }
 
 impl TryFrom<&RunResult> for ProbeOutcome {
-    type Error = TestCaseError;
+    type Error = String;
 
     fn try_from(result: &RunResult) -> Result<Self, Self::Error> {
         match ProbeReply::try_from(result)? {
             ProbeReply::Allowed { .. } => Ok(Self::Allowed),
             ProbeReply::Denied { .. } => Ok(Self::Denied),
-            ProbeReply::Broken { reason } => {
-                Err(TestCaseError::fail(format!("probe broken: {reason}")))
-            }
+            ProbeReply::Broken { reason } => Err(format!("probe broken: {reason}")),
         }
     }
 }
@@ -185,29 +181,29 @@ impl From<ProbeResult<Vec<u8>>> for ProbeReply {
 }
 
 impl TryFrom<&[u8]> for ProbeReply {
-    type Error = TestCaseError;
+    type Error = String;
 
     fn try_from(stdout: &[u8]) -> Result<Self, Self::Error> {
         serde_json::from_slice(stdout).map_err(|error| {
-            TestCaseError::fail(format!(
+            format!(
                 "worker sent no reply ({error}): stdout={}",
                 String::from_utf8_lossy(stdout)
-            ))
+            )
         })
     }
 }
 
 impl TryFrom<&RunResult> for ProbeReply {
-    type Error = TestCaseError;
+    type Error = String;
 
     /// A missing reply means the worker never finished, e.g. it panicked
     /// or was killed, so the exit status and stderr are reported instead.
     fn try_from(result: &RunResult) -> Result<Self, Self::Error> {
         Self::try_from(result.stdout.as_slice()).map_err(|error| {
-            TestCaseError::fail(format!(
+            format!(
                 "{error} code={} signal={:?} stderr={}",
                 result.code, result.signal, result.stderr
-            ))
+            )
         })
     }
 }

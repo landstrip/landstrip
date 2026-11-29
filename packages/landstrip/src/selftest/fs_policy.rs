@@ -3,25 +3,18 @@
 
 #[cfg(target_os = "linux")]
 use super::context::RunSpec;
-use super::context::{PolicyDelivery, ResponderMode};
-#[cfg(unix)]
-use super::machine::Require;
-use super::machine::Step;
+use super::context::{PolicyDelivery, ResponderMode, SandboxContext};
+use super::machine::{Require, ScenarioMachine};
 use super::oracle::{Decision, Entry, FsOracle, Mutation, RelPath};
 #[cfg(unix)]
 use super::probe::ChmodVia;
 #[cfg(target_os = "linux")]
-use super::probe::Probe;
-#[cfg(target_os = "linux")]
-use super::probe::XattrOp;
+use super::probe::{ExitProbe, Probe, XattrOp};
 use super::probe::{FsProbe, ProbeOutcome, ProbeReply};
 use super::state::{
     NodeKind, PolicyModel, ReadBase, ResolvedTarget, SandboxState, Selector, SelectorBase,
 };
-use proptest::prelude::*;
-use proptest::sample::{Index, select};
-use proptest::strategy::Union;
-use proptest::test_runner::{TestCaseError, TestCaseResult};
+use hegel::{DefaultGenerator, TestCase, generators as gs};
 use serde_json::json;
 #[cfg(target_os = "linux")]
 use std::collections::BTreeSet;
@@ -29,95 +22,7 @@ use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::time::Duration;
 
-#[derive(Debug, Clone)]
-pub struct HostSeedFile {
-    pub slot: usize,
-    pub tag: u16,
-    pub with_xattr: bool,
-}
-
-impl Arbitrary for HostSeedFile {
-    type Parameters = ();
-    type Strategy = BoxedStrategy<Self>;
-
-    fn arbitrary_with((): ()) -> Self::Strategy {
-        (0..7usize, 1..1000u16, any::<bool>())
-            .prop_map(|(slot, tag, with_xattr)| Self {
-                slot,
-                tag,
-                with_xattr,
-            })
-            .boxed()
-    }
-}
-
-impl Step for HostSeedFile {
-    fn apply(&self, state: &mut SandboxState) -> TestCaseResult {
-        const TARGETS: &[&str] = &[
-            "open/seeded.txt",
-            "writable/seeded.txt",
-            "writable/sub/cert.pem",
-            "writable/sub/plain.log",
-            "guarded/blocked/extra.txt",
-            "vault/extra_secret.txt",
-            "writable/[bracket].txt",
-        ];
-        let rel = TARGETS[self.slot % TARGETS.len()];
-        let body = format!("seed-{}\n", self.tag);
-        state.host_write_file(rel, body.as_bytes(), self.with_xattr);
-        Ok(())
-    }
-}
-
-#[cfg(unix)]
-#[derive(Debug, Clone)]
-pub struct HostMakeSymlink {
-    pub link_idx: usize,
-    pub target_idx: usize,
-}
-
-#[cfg(unix)]
-impl Arbitrary for HostMakeSymlink {
-    type Parameters = ();
-    type Strategy = BoxedStrategy<Self>;
-
-    fn arbitrary_with((): ()) -> Self::Strategy {
-        (0..4usize, 0..8usize)
-            .prop_map(|(link_idx, target_idx)| Self {
-                link_idx,
-                target_idx,
-            })
-            .boxed()
-    }
-}
-
-#[cfg(unix)]
-impl Step for HostMakeSymlink {
-    fn apply(&self, state: &mut SandboxState) -> TestCaseResult {
-        const LINKS: &[&str] = &[
-            "links/dyn_a",
-            "links/dyn_b",
-            "writable/sym_out",
-            "writable/sym_ok",
-        ];
-        const TARGETS: &[&str] = &[
-            "../open/readme.txt",
-            "../vault/secret.txt",
-            "../vault/hard.key",
-            "../writable/note.txt",
-            "nonexistent_target",
-            "../vault",
-            "../writable",
-            "../guarded/blocked",
-        ];
-        let link_rel = LINKS[self.link_idx % LINKS.len()];
-        let target = TARGETS[self.target_idx % TARGETS.len()];
-        state.host_symlink(target, link_rel);
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, DefaultGenerator)]
 pub enum PolicyList {
     AllowRead,
     DenyRead,
@@ -125,97 +30,6 @@ pub enum PolicyList {
     AllowWrite,
     DenyWrite,
     DenyWriteAlways,
-}
-
-/// How a selector is spelled from a path picked in the current tree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SelectorShape {
-    Literal,
-    Home,
-    Star,
-    Question,
-    Class,
-    Recursive,
-    Anywhere,
-}
-
-/// With `nested`, the path lies inside the latest selector of the opposite
-/// polarity, so that rules carve each other the way real policies do.
-#[derive(Debug, Clone)]
-pub struct SelectorSpec {
-    pub list: PolicyList,
-    pub shape: SelectorShape,
-    pub nested: bool,
-    pub path: Index,
-}
-
-impl Arbitrary for SelectorSpec {
-    type Parameters = ();
-    type Strategy = BoxedStrategy<Self>;
-
-    fn arbitrary_with((): ()) -> Self::Strategy {
-        let lists = select(vec![
-            PolicyList::AllowRead,
-            PolicyList::DenyRead,
-            PolicyList::DenyReadAlways,
-            PolicyList::AllowWrite,
-            PolicyList::DenyWrite,
-            PolicyList::DenyWriteAlways,
-        ]);
-        let shapes = select(vec![
-            SelectorShape::Literal,
-            SelectorShape::Home,
-            SelectorShape::Star,
-            SelectorShape::Question,
-            SelectorShape::Class,
-            SelectorShape::Recursive,
-            SelectorShape::Anywhere,
-        ]);
-        (lists, shapes, any::<bool>(), any::<Index>())
-            .prop_map(|(list, shape, nested, path)| Self {
-                list,
-                shape,
-                nested,
-                path,
-            })
-            .boxed()
-    }
-}
-
-impl SelectorSpec {
-    fn join(parent: &str, name: &str) -> String {
-        if parent.is_empty() {
-            name.to_owned()
-        } else {
-            format!("{parent}/{name}")
-        }
-    }
-
-    fn selector(&self, list: PolicyList, rel: &str) -> Selector {
-        let (parent, name) = rel.rsplit_once('/').unwrap_or(("", rel));
-        let extension = name.rsplit_once('.').map(|(_, ext)| format!("*.{ext}"));
-        let leaf = extension.clone().unwrap_or_else(|| name.to_owned());
-        let mut chars = name.chars();
-        let first = chars.next().unwrap_or('x');
-        let rest = chars.as_str();
-        match self.shape {
-            SelectorShape::Literal => Selector::literal(rel),
-            SelectorShape::Home => Selector::literal(rel).with_base(SelectorBase::Home),
-            SelectorShape::Star => {
-                Selector::glob(Self::join(parent, extension.as_deref().unwrap_or("*")))
-            }
-            SelectorShape::Question => Selector::glob(Self::join(parent, &format!("?{rest}"))),
-            SelectorShape::Class => Selector::glob(Self::join(parent, &format!("[{first}]{rest}"))),
-            SelectorShape::Recursive => {
-                let top = rel.split('/').next().unwrap_or_default();
-                Selector::glob(format!("{top}/**/{leaf}"))
-            }
-            SelectorShape::Anywhere if list == PolicyList::DenyWrite => {
-                Selector::glob(format!("**/{leaf}")).with_base(SelectorBase::Relative)
-            }
-            SelectorShape::Anywhere => Selector::glob(format!("**/{leaf}")),
-        }
-    }
 }
 
 impl PolicyList {
@@ -233,123 +47,183 @@ impl PolicyList {
     }
 }
 
-impl SelectorSpec {
-    /// Adds the selector after the ones in `history` and returns its list and
-    /// the path it was spelled from.
-    fn apply(
-        &self,
-        policy: &mut PolicyModel,
-        paths: &[String],
-        history: &[(PolicyList, String)],
-    ) -> (PolicyList, String) {
-        let inside = |dir: &str| -> Vec<String> {
-            paths
-                .iter()
-                .filter(|rel| rel.is_strictly_under(dir))
-                .cloned()
-                .collect()
-        };
-        // Carve inside the latest selector of the opposite polarity, or flip
-        // against the latest one when there is none.
-        let carve = history
-            .iter()
-            .rev()
-            .find(|(list, _)| list.is_allow() != self.list.is_allow())
-            .map(|(_, rel)| (self.list, rel))
-            .or_else(|| history.last().map(|(_, rel)| (self.list.opposite(), rel)))
-            .filter(|_| self.nested);
-        let list = carve.map_or(self.list, |(list, _)| list);
-        let nested = match carve {
-            Some((_, outer)) => {
-                let below = inside(outer);
-                if below.is_empty() {
-                    inside(outer.rsplit_once('/').map_or("", |(parent, _)| parent))
-                } else {
-                    below
-                }
+/// How a selector is spelled from a path picked in the current tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, DefaultGenerator)]
+pub enum SelectorShape {
+    Literal,
+    Home,
+    Star,
+    Question,
+    Class,
+    Recursive,
+    Anywhere,
+}
+
+impl SelectorShape {
+    fn join(parent: &str, name: &str) -> String {
+        if parent.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{parent}/{name}")
+        }
+    }
+
+    fn selector(self, list: PolicyList, rel: &str) -> Selector {
+        let (parent, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+        let extension = name.rsplit_once('.').map(|(_, ext)| format!("*.{ext}"));
+        let leaf = extension.clone().unwrap_or_else(|| name.to_owned());
+        let mut chars = name.chars();
+        let first = chars.next().unwrap_or('x');
+        let rest = chars.as_str();
+        match self {
+            Self::Literal => Selector::literal(rel),
+            Self::Home => Selector::literal(rel).with_base(SelectorBase::Home),
+            Self::Star => Selector::glob(Self::join(parent, extension.as_deref().unwrap_or("*"))),
+            Self::Question => Selector::glob(Self::join(parent, &format!("?{rest}"))),
+            Self::Class => Selector::glob(Self::join(parent, &format!("[{first}]{rest}"))),
+            Self::Recursive => {
+                let top = rel.split('/').next().unwrap_or_default();
+                Selector::glob(format!("{top}/**/{leaf}"))
             }
-            None => Vec::new(),
-        };
-        let rel = self
-            .path
-            .get(if nested.is_empty() { paths } else { &nested })
-            .clone();
-        let selector = self.selector(list, &rel);
-        match list {
-            PolicyList::AllowRead => policy.allow_read.insert(selector),
-            PolicyList::DenyRead => policy.deny_read.insert(selector),
-            PolicyList::DenyReadAlways => policy.deny_read_always.insert(selector),
-            PolicyList::AllowWrite => policy.allow_write.insert(selector),
-            PolicyList::DenyWrite => policy.deny_write.insert(selector),
-            PolicyList::DenyWriteAlways => policy.deny_write_always.insert(selector),
-        };
-        (list, rel)
+            Self::Anywhere if list == PolicyList::DenyWrite => {
+                Selector::glob(format!("**/{leaf}")).with_base(SelectorBase::Relative)
+            }
+            Self::Anywhere => Selector::glob(format!("**/{leaf}")),
+        }
     }
 }
 
-/// Builds a policy from selectors spelled against the current tree, on top
-/// of the seeded policy or of an empty one.
-#[derive(Debug, Clone)]
-pub struct HostConfigurePolicy {
-    pub seeded: bool,
-    pub read_base: ReadBase,
-    pub selectors: Vec<SelectorSpec>,
-    pub delivery: PolicyDelivery,
-    pub responder: ResponderMode,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, DefaultGenerator)]
+pub enum WriteMode {
+    Write,
+    CreateExcl,
+    Truncate,
 }
 
-impl Arbitrary for HostConfigurePolicy {
-    type Parameters = ();
-    type Strategy = BoxedStrategy<Self>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryMutateCase {
+    MkdirExistingDenied,
+    DenyReadBlocksDelete,
+    DenyReadBlocksAncestorRename,
+    #[cfg(unix)]
+    HardlinkFollowModes,
+    GlobWriteCarveout,
+    WriteRootUnderFile,
+}
 
-    fn arbitrary_with((): ()) -> Self::Strategy {
-        let delivery = select(vec![
-            PolicyDelivery::JsonSingle,
-            PolicyDelivery::YamlSingle,
-            PolicyDelivery::MergedJson,
-            PolicyDelivery::StdinJson,
-        ]);
-        let responder = select(vec![
-            ResponderMode::ObserveFd,
-            ResponderMode::ObserveSocket,
-            ResponderMode::GrantDeny,
-            ResponderMode::GrantAllow,
-        ]);
-        let read_base = select(vec![
-            ReadBase::Implicit,
-            ReadBase::Root,
-            ReadBase::Restricted,
-        ]);
-        (
-            any::<bool>(),
-            read_base,
-            prop::collection::vec(any::<SelectorSpec>(), 1..8),
-            delivery,
-            responder,
-        )
-            .prop_map(|(seeded, read_base, selectors, delivery, responder)| Self {
-                seeded,
-                read_base,
-                selectors,
-                delivery,
-                responder,
-            })
-            .boxed()
+impl EntryMutateCase {
+    const ALL: &[Self] = &[
+        Self::MkdirExistingDenied,
+        Self::DenyReadBlocksDelete,
+        Self::DenyReadBlocksAncestorRename,
+        #[cfg(unix)]
+        Self::HardlinkFollowModes,
+        Self::GlobWriteCarveout,
+        Self::WriteRootUnderFile,
+    ];
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MetadataCase {
+    Utimens,
+    ChmodFd,
+    #[cfg(target_os = "linux")]
+    Xattr,
+    #[cfg(target_os = "linux")]
+    ChmodNoFollow,
+}
+
+#[cfg(unix)]
+impl MetadataCase {
+    const ALL: &[Self] = &[
+        Self::Utimens,
+        Self::ChmodFd,
+        #[cfg(target_os = "linux")]
+        Self::Xattr,
+        #[cfg(target_os = "linux")]
+        Self::ChmodNoFollow,
+    ];
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, DefaultGenerator)]
+pub enum EntryOp {
+    Unlink,
+    Rename,
+    Link,
+    Symlink,
+}
+
+/// Where an entry change picks its names, beyond anywhere in the tree.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, DefaultGenerator)]
+pub enum Focus {
+    Any,
+    /// A selector's path or one of its ancestors, where the policy draws
+    /// its lines.
+    Selected,
+    /// A writable source that is unreadable, or whose parent is, and a
+    /// readable and writable name, so that a link or rename carries the
+    /// source across a read boundary.
+    ReadBoundary,
+}
+
+pub struct FsPolicy {
+    state: SandboxState,
+}
+
+impl ScenarioMachine for FsPolicy {
+    const STEPS: i64 = 14;
+
+    fn new(ctx: SandboxContext) -> Self {
+        Self {
+            state: SandboxState::new(ctx),
+        }
     }
 }
 
-impl Step for HostConfigurePolicy {
-    fn apply(&self, state: &mut SandboxState) -> TestCaseResult {
-        let mut policy = if self.seeded {
+#[hegel::state_machine]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Hegel state machine rules and invariants take TestCase by value"
+)]
+impl FsPolicy {
+    #[rule]
+    fn host_seed_file(&mut self, tc: TestCase) {
+        let rel = tc.draw(gs::sampled_from(Self::SEED_TARGETS));
+        let tag = tc.draw(gs::integers::<u16>().min_value(1).max_value(999));
+        let with_xattr = tc.draw(gs::booleans());
+        let body = format!("seed-{tag}\n");
+        self.state.host_write_file(rel, body.as_bytes(), with_xattr);
+    }
+
+    #[cfg(unix)]
+    #[rule]
+    fn host_make_symlink(&mut self, tc: TestCase) {
+        let link_rel = tc.draw(gs::sampled_from(Self::DYNAMIC_LINKS));
+        let target = tc.draw(gs::sampled_from(Self::SYMLINK_TARGETS));
+        self.state.host_symlink(target, link_rel);
+    }
+
+    #[rule]
+    fn host_configure_policy(&mut self, tc: TestCase) {
+        let seeded = tc.draw(gs::booleans());
+        let read_base = tc.draw(gs::default::<ReadBase>());
+        let delivery = tc.draw(gs::default::<PolicyDelivery>());
+        let responder = tc.draw(gs::sampled_from(Self::RESPONDERS));
+        let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(7));
+        let mut policy = if seeded {
             PolicyModel::standard_seeded()
         } else {
             PolicyModel {
-                network: state.policy.network,
+                network: self.state.policy.network,
                 ..PolicyModel::default()
             }
         };
-        let mut paths = state.lexical_paths();
-        paths.extend(fresh_paths(state));
+        let mut paths = self.state.lexical_paths();
+        paths.extend(Self::fresh_paths(&self.state));
+        tc.assume(!paths.is_empty());
         let mut history: Vec<(PolicyList, String)> = [
             (PolicyList::AllowRead, &policy.allow_read),
             (PolicyList::AllowWrite, &policy.allow_write),
@@ -365,40 +239,36 @@ impl Step for HostConfigurePolicy {
                 .map(move |selector| (list, selector.rel.clone()))
         })
         .collect();
-        for spec in &self.selectors {
-            let applied = spec.apply(&mut policy, &paths, &history);
+        for _ in 0..count {
+            let requested_list = tc.draw(gs::default::<PolicyList>());
+            let shape = tc.draw(gs::default::<SelectorShape>());
+            let nested = tc.draw(gs::booleans());
+            let applied = Self::draw_selector(
+                &tc,
+                &mut policy,
+                &paths,
+                &history,
+                requested_list,
+                shape,
+                nested,
+            );
             history.push(applied);
         }
-        policy.read_base = self.read_base;
-        policy.delivery = self.delivery;
-        policy.responder = self.responder;
-        state.policy = policy;
-        Ok(())
+        policy.read_base = read_base;
+        policy.delivery = delivery;
+        policy.responder = responder;
+        self.state.policy = policy;
     }
-}
 
-#[derive(Debug, Clone)]
-pub struct GuestReadProbe {
-    pub path: Index,
-}
-
-impl Arbitrary for GuestReadProbe {
-    type Parameters = ();
-    type Strategy = BoxedStrategy<Self>;
-
-    fn arbitrary_with((): ()) -> Self::Strategy {
-        any::<Index>().prop_map(|path| Self { path }).boxed()
-    }
-}
-
-impl Step for GuestReadProbe {
-    fn apply(&self, state: &mut SandboxState) -> TestCaseResult {
-        let candidates: Vec<String> = state
+    #[rule]
+    fn guest_read_probe(&mut self, tc: TestCase) {
+        let candidates: Vec<String> = self
+            .state
             .lexical_paths()
             .into_iter()
             .filter(|rel| {
                 !matches!(
-                    state.resolve(rel, false),
+                    self.state.resolve(rel, false),
                     ResolvedTarget::Node {
                         kind: NodeKind::Dir { .. },
                         ..
@@ -406,59 +276,56 @@ impl Step for GuestReadProbe {
                 )
             })
             .collect();
-        let rel = self.path.get(&candidates).as_str();
+        tc.assume(!candidates.is_empty());
+        let rel = tc.draw(gs::sampled_from(&candidates));
         let probe = FsProbe::Read {
-            path: state.abs_path(rel),
+            path: self.state.abs_path(&rel),
         };
-        let result = state.run_policy(&state.policy, probe)?;
-        let outcome = ProbeOutcome::try_from(&result)?;
-        let responder = state.policy.responder;
+        let result = self.state.run_policy(&self.state.policy, probe);
+        let outcome = ProbeOutcome::try_from(&result).require("read probe outcome");
+        let responder = self.state.policy.responder;
 
-        let (resolved, symlinks) = state.resolve_traced(rel, true);
+        let (resolved, symlinks) = self.state.resolve_traced(&rel, true);
         let ResolvedTarget::Node {
             rel: target_rel,
             kind: NodeKind::File { bytes, .. },
         } = resolved
         else {
-            prop_assert_eq!(
+            assert_eq!(
                 outcome,
                 ProbeOutcome::Denied,
-                "read({}) on non-file unexpectedly succeeded",
-                rel
+                "read({rel}) on non-file unexpectedly succeeded"
             );
-            return Ok(());
+            return;
         };
-        let oracle = state.oracle()?;
+        let oracle = self.state.oracle();
         let symlink_denied =
             cfg!(target_os = "macos") && symlinks.iter().any(|link| !oracle.can_read_symlink(link));
         let decision = if symlink_denied {
             Decision::DenyMatch
         } else {
-            oracle.read(&target_rel, rel)
+            oracle.read(&target_rel, &rel)
         };
         let should_succeed = decision.effective_allow(responder);
-        prop_assert_eq!(
+        assert_eq!(
             outcome,
             ProbeOutcome::from(should_succeed),
-            "read({} -> {}) decision={:?} responder={:?} policy={:?} stderr={}",
-            rel,
-            target_rel,
-            decision,
-            responder,
-            state.policy,
+            "read({rel} -> {target_rel}) decision={decision:?} responder={responder:?} policy={:?} stderr={}",
+            self.state.policy,
             result.stderr
         );
         if should_succeed {
-            prop_assert_eq!(
-                ProbeReply::try_from(&result)?.into_output(),
+            assert_eq!(
+                ProbeReply::try_from(&result)
+                    .require("read probe reply")
+                    .into_output(),
                 bytes,
-                "read({}) content mismatch",
-                rel
+                "read({rel}) content mismatch"
             );
         }
         if decision == Decision::Always {
-            let target = state.abs_path(&target_rel);
-            prop_assert!(
+            let target = self.state.abs_path(&target_rel);
+            assert!(
                 !result.traps.iter().any(|t| {
                     t.get("state") == Some("query")
                         && t.get("path").map(Path::new) == Some(target.as_path())
@@ -466,125 +333,18 @@ impl Step for GuestReadProbe {
                 "hard denyReadAlways must never emit query trap"
             );
         }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WriteMode {
-    Write,
-    CreateExcl,
-    Truncate,
-}
-
-#[derive(Debug, Clone)]
-pub struct GuestWriteProbe {
-    pub path: Index,
-    pub mode: WriteMode,
-    pub payload_id: u16,
-}
-
-impl Arbitrary for GuestWriteProbe {
-    type Parameters = ();
-    type Strategy = BoxedStrategy<Self>;
-
-    fn arbitrary_with((): ()) -> Self::Strategy {
-        let modes = select(vec![
-            WriteMode::Write,
-            WriteMode::CreateExcl,
-            WriteMode::Truncate,
-        ]);
-        (any::<Index>(), modes, 1..999u16)
-            .prop_map(|(path, mode, payload_id)| Self {
-                path,
-                mode,
-                payload_id,
-            })
-            .boxed()
-    }
-}
-
-/// A fresh `.txt` and `.pem` name in every directory, so selectors and
-/// writes can name paths that do not exist yet.
-fn fresh_paths(state: &SandboxState) -> Vec<String> {
-    let (dirs, _) = GuestWriteProbe::split_dirs(state);
-    dirs.into_iter()
-        .flat_map(|rel| [format!("{rel}/fresh.txt"), format!("{rel}/fresh.pem")])
-        .collect()
-}
-
-impl GuestWriteProbe {
-    /// Splits the tree's paths into directories and everything else.
-    fn split_dirs(state: &SandboxState) -> (Vec<String>, Vec<String>) {
-        state.lexical_paths().into_iter().partition(|rel| {
-            matches!(
-                state.resolve(rel, true),
-                ResolvedTarget::Node {
-                    kind: NodeKind::Dir { .. },
-                    ..
-                }
-            )
-        })
     }
 
-    /// Existing non-directories, plus the names from [`fresh_paths`].
-    fn candidates(state: &SandboxState) -> Vec<String> {
-        let (_, mut candidates) = Self::split_dirs(state);
-        candidates.extend(fresh_paths(state));
-        candidates
-    }
-
-    fn expected(
-        &self,
-        state: &SandboxState,
-        rel: &str,
-        resolved: &ResolvedTarget,
-        symlinks: &[String],
-    ) -> Result<bool, TestCaseError> {
-        let ((
-            ResolvedTarget::Node {
-                rel: target,
-                kind: NodeKind::File { .. },
-            },
-            WriteMode::Write | WriteMode::Truncate,
-        )
-        | (
-            ResolvedTarget::Missing {
-                rel: target,
-                parent_exists: true,
-            },
-            WriteMode::Write | WriteMode::CreateExcl,
-        )) = (resolved, self.mode)
-        else {
-            return Ok(false);
-        };
-        let oracle = state.oracle()?;
-        // Seatbelt checks file-read-metadata (`readlink`) on every symlink
-        // traversed during open/truncate, even for write-only operations.
-        if cfg!(target_os = "macos") && symlinks.iter().any(|link| !oracle.can_read_symlink(link)) {
-            return Ok(false);
-        }
-        // Linux brokers `truncate` like any other path mutation.
-        let decision = if cfg!(target_os = "linux") && self.mode == WriteMode::Truncate {
-            let entry = Entry {
-                label: target.clone(),
-                lexical: rel.to_owned(),
-            };
-            oracle.mutation(state, Mutation::Plain, &[entry])
-        } else {
-            oracle.write(target, rel)
-        };
-        Ok(decision.effective_allow(state.policy.responder))
-    }
-}
-
-impl Step for GuestWriteProbe {
-    fn apply(&self, state: &mut SandboxState) -> TestCaseResult {
-        let candidates = Self::candidates(state);
-        let rel = self.path.get(&candidates).as_str();
-        let path = state.abs_path(rel);
-        let payload = format!("mut-{}\n", self.payload_id);
-        let probe = match self.mode {
+    #[rule]
+    fn guest_write_probe(&mut self, tc: TestCase) {
+        let candidates = Self::write_candidates(&self.state);
+        tc.assume(!candidates.is_empty());
+        let rel = tc.draw(gs::sampled_from(&candidates));
+        let mode = tc.draw(gs::default::<WriteMode>());
+        let payload_id = tc.draw(gs::integers::<u16>().min_value(1).max_value(998));
+        let path = self.state.abs_path(&rel);
+        let payload = format!("mut-{payload_id}\n");
+        let probe = match mode {
             WriteMode::Write => FsProbe::Write {
                 path,
                 data: payload.clone(),
@@ -595,18 +355,17 @@ impl Step for GuestWriteProbe {
             },
             WriteMode::Truncate => FsProbe::Truncate { path, len: 4 },
         };
-        let (resolved, symlinks) = state.resolve_traced(rel, self.mode != WriteMode::CreateExcl);
-        let expected_ok = self.expected(state, rel, &resolved, &symlinks)?;
-        let result = state.run_policy(&state.policy, probe)?;
-        prop_assert_eq!(
-            ProbeOutcome::try_from(&result)?,
+        let (resolved, symlinks) = self
+            .state
+            .resolve_traced(&rel, mode != WriteMode::CreateExcl);
+        let expected_ok = Self::expected_write(&self.state, mode, &rel, &resolved, &symlinks);
+        let result = self.state.run_policy(&self.state.policy, probe);
+        assert_eq!(
+            ProbeOutcome::try_from(&result).require("write probe outcome"),
             ProbeOutcome::from(expected_ok),
-            "write({:?}, {} -> {:?}) responder={:?} policy={:?} stderr={}",
-            self.mode,
-            rel,
-            resolved,
-            state.policy.responder,
-            state.policy,
+            "write({mode:?}, {rel} -> {resolved:?}) responder={:?} policy={:?} stderr={}",
+            self.state.policy.responder,
+            self.state.policy,
             result.stderr
         );
         if !expected_ok {
@@ -615,12 +374,15 @@ impl Step for GuestWriteProbe {
                 parent_exists: true,
             } = &resolved
             {
-                prop_assert!(
-                    matches!(state.abs_path(target).symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound),
+                assert!(
+                    matches!(
+                        self.state.abs_path(target).symlink_metadata(),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+                    ),
                     "denied write changed missing target {target}"
                 );
             }
-            return Ok(());
+            return;
         }
         match resolved {
             ResolvedTarget::Node {
@@ -629,13 +391,12 @@ impl Step for GuestWriteProbe {
                 },
                 ..
             } => {
-                if self.mode == WriteMode::Truncate {
+                if mode == WriteMode::Truncate {
                     bytes.resize(4, 0);
                 } else {
                     bytes = payload.into_bytes();
                 }
-                // Hard links share the content.
-                for node in state.nodes.values_mut() {
+                for node in self.state.nodes.values_mut() {
                     if let NodeKind::File {
                         inode: other,
                         bytes: content,
@@ -648,8 +409,8 @@ impl Step for GuestWriteProbe {
                 }
             }
             ResolvedTarget::Missing { rel, .. } => {
-                let inode = state.alloc_inode();
-                state.nodes.insert(
+                let inode = self.state.alloc_inode();
+                self.state.nodes.insert(
                     rel,
                     NodeKind::File {
                         inode,
@@ -661,314 +422,39 @@ impl Step for GuestWriteProbe {
             }
             _ => {}
         }
-        Ok(())
     }
-}
 
-#[derive(Debug, Clone)]
-pub struct GuestEntryMutateProbe {
-    pub case_idx: usize,
-}
-
-impl Arbitrary for GuestEntryMutateProbe {
-    type Parameters = ();
-    type Strategy = BoxedStrategy<Self>;
-
-    fn arbitrary_with((): ()) -> Self::Strategy {
-        (0..6usize).prop_map(|case_idx| Self { case_idx }).boxed()
-    }
-}
-
-impl Step for GuestEntryMutateProbe {
-    fn apply(&self, state: &mut SandboxState) -> TestCaseResult {
-        match self.case_idx % 6 {
-            0 => Self::check_mkdir_p_existing_denied(state),
-            1 => Self::check_deny_read_blocks_delete(state),
-            2 => Self::check_deny_read_blocks_ancestor_rename(state),
+    #[rule]
+    fn guest_entry_mutate_probe(&mut self, tc: TestCase) {
+        let case = tc.draw(gs::sampled_from(EntryMutateCase::ALL));
+        match case {
+            EntryMutateCase::MkdirExistingDenied => {
+                Self::check_mkdir_p_existing_denied(&self.state);
+            }
+            EntryMutateCase::DenyReadBlocksDelete => {
+                Self::check_deny_read_blocks_delete(&mut self.state);
+            }
+            EntryMutateCase::DenyReadBlocksAncestorRename => {
+                Self::check_deny_read_blocks_ancestor_rename(&mut self.state);
+            }
             #[cfg(unix)]
-            3 => Self::check_hardlink_follow_modes(state),
-            4 => Self::check_glob_write_carveout(state),
-            _ => Self::check_write_root_under_file(state),
+            EntryMutateCase::HardlinkFollowModes => {
+                Self::check_hardlink_follow_modes(&mut self.state);
+            }
+            EntryMutateCase::GlobWriteCarveout => Self::check_glob_write_carveout(&mut self.state),
+            EntryMutateCase::WriteRootUnderFile => Self::check_write_root_under_file(&self.state),
         }
     }
-}
 
-impl GuestEntryMutateProbe {
-    /// A write root below a regular file does not exist, like a missing one,
-    /// and must not keep the sandbox from starting.
-    fn check_write_root_under_file(state: &SandboxState) -> TestCaseResult {
-        let pol = vec![json!({
-            "filesystem": {
-                "allowRead": ["/"],
-                "allowWrite": [state.abs_path("open/readme.txt/below")]
-            },
-            "network": { "allowNetwork": true }
-        })];
-        let read = FsProbe::Read {
-            path: state.abs_path("open/readme.txt"),
-        };
-        prop_assert_eq!(state.probe(&pol, read)?, ProbeOutcome::Allowed);
-        Ok(())
-    }
-
-    fn check_mkdir_p_existing_denied(state: &SandboxState) -> TestCaseResult {
-        let pol = vec![json!({
-            "filesystem": { "allowRead": ["/"], "allowWrite": ["/dev/null"] },
-            "network": { "allowNetwork": true }
-        })];
-        let mkdir_dir = FsProbe::Mkdir {
-            path: state.abs_path("open"),
-            parents: true,
-        };
-        prop_assert_eq!(
-            state.probe(&pol, mkdir_dir)?,
-            ProbeOutcome::Allowed,
-            "mkdir -p on existing denied dir must succeed"
-        );
-        let mkdir_file = FsProbe::Mkdir {
-            path: state.abs_path("open/readme.txt"),
-            parents: true,
-        };
-        prop_assert_eq!(
-            state.probe(&pol, mkdir_file)?,
-            ProbeOutcome::Denied,
-            "mkdir -p on existing denied file must preserve EEXIST failure"
-        );
-        Ok(())
-    }
-
-    fn check_deny_read_blocks_delete(state: &mut SandboxState) -> TestCaseResult {
-        state.host_mkdir("writable/protect_dir");
-        state.host_write_file("writable/protect_dir/secret.dat", b"keep", false);
-        state.host_write_file("writable/protect_dir/sibling.dat", b"drop", false);
-        let pol = vec![json!({
-            "filesystem": {
-                "allowRead": ["/"],
-                "allowWrite": [state.abs_path("writable")],
-                "denyReadAlways": [state.abs_path("writable/protect_dir/secret.dat")]
-            },
-            "network": { "allowNetwork": true }
-        })];
-        let mut check_pm = state.policy.clone();
-        check_pm
-            .deny_read_always
-            .insert(Selector::literal("writable/protect_dir/secret.dat"));
-        prop_assert!(
-            FsOracle::new(&check_pm, state)?.read_denied_under(state, "writable/protect_dir")
-        );
-
-        let unlink_secret = FsProbe::Unlink {
-            path: state.abs_path("writable/protect_dir/secret.dat"),
-        };
-        prop_assert_eq!(
-            state.probe(&pol, unlink_secret)?,
-            ProbeOutcome::Denied,
-            "denyReadAlways file must not be unlinked"
-        );
-        let unlink_sibling = FsProbe::Unlink {
-            path: state.abs_path("writable/protect_dir/sibling.dat"),
-        };
-        prop_assert_eq!(
-            state.probe(&pol, unlink_sibling)?,
-            ProbeOutcome::Allowed,
-            "readable sibling in writable dir must unlink cleanly"
-        );
-        state.nodes.remove("writable/protect_dir/sibling.dat");
-
-        let rmdir_tree = FsProbe::Rmdir {
-            path: state.abs_path("writable/protect_dir"),
-            recursive: true,
-        };
-        prop_assert_eq!(
-            state.probe(&pol, rmdir_tree)?,
-            ProbeOutcome::Denied,
-            "directory holding denyReadAlways descendant must not be removed"
-        );
-        prop_assert!(
-            state.abs_path("writable/protect_dir/secret.dat").exists(),
-            "denyReadAlways file must survive rm -r"
-        );
-        // rm -r removes the other entries before it reaches the secret, in
-        // directory order.
-        let removed: Vec<String> = state
-            .nodes
-            .keys()
-            .filter(|rel| {
-                rel.is_strictly_under("writable/protect_dir")
-                    && state.abs_path(rel).symlink_metadata().is_err()
-            })
-            .cloned()
-            .collect();
-        for rel in removed {
-            state.nodes.remove(&rel);
-        }
-        Ok(())
-    }
-
-    fn check_deny_read_blocks_ancestor_rename(state: &mut SandboxState) -> TestCaseResult {
-        state.host_mkdir("writable/locked_sub");
-        state.host_write_file("writable/locked_sub/private.txt", b"secret", false);
-        let pol = vec![json!({
-            "filesystem": {
-                "allowRead": ["/"],
-                "allowWrite": [state.abs_path("writable")],
-                "denyRead": [state.abs_path("writable/locked_sub/private.txt")]
-            },
-            "network": { "allowNetwork": true }
-        })];
-        let rename = FsProbe::Rename {
-            from: state.abs_path("writable/locked_sub"),
-            to: state.abs_path("writable/moved_sub"),
-        };
-        prop_assert_eq!(
-            state.probe(&pol, rename)?,
-            ProbeOutcome::Denied,
-            "renaming ancestor of denyRead file must be denied"
-        );
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    fn check_hardlink_follow_modes(state: &mut SandboxState) -> TestCaseResult {
-        state.host_write_file("writable/hl_src.txt", b"hl-data", false);
-        state.host_symlink("hl_src.txt", "writable/hl_sym");
-        let _ = std::fs::remove_file(state.abs_path("writable/hl_followed"));
-        let _ = std::fs::remove_file(state.abs_path("writable/hl_unfollowed"));
-        let pol = vec![json!({
-            "filesystem": {
-                "allowRead": ["/"],
-                "allowWrite": [state.abs_path("writable")],
-                "denyWrite": [state.abs_path("writable/blocked_hl")]
-            },
-            "network": { "allowNetwork": true }
-        })];
-        for (dst, follow) in [
-            ("writable/hl_followed", true),
-            ("writable/hl_unfollowed", false),
-        ] {
-            let link = FsProbe::Link {
-                src: state.abs_path("writable/hl_sym"),
-                dst: state.abs_path(dst),
-                follow,
-            };
-            prop_assert_eq!(
-                state.probe(&pol, link)?,
-                ProbeOutcome::Allowed,
-                "hardlink to {dst} with follow={follow} must succeed",
-                dst = dst,
-                follow = follow
-            );
-        }
-        let meta_f = std::fs::symlink_metadata(state.abs_path("writable/hl_followed"))
-            .require("followed link exists")?;
-        let meta_u = std::fs::symlink_metadata(state.abs_path("writable/hl_unfollowed"))
-            .require("unfollowed link exists")?;
-        prop_assert!(meta_f.is_file());
-        prop_assert!(meta_u.file_type().is_symlink());
-        let _ = std::fs::remove_file(state.abs_path("writable/hl_followed"));
-        let _ = std::fs::remove_file(state.abs_path("writable/hl_unfollowed"));
-        Ok(())
-    }
-
-    fn check_glob_write_carveout(state: &mut SandboxState) -> TestCaseResult {
-        state.host_mkdir("cache/nested");
-        let pol = vec![json!({
-            "filesystem": {
-                "allowRead": ["/"],
-                "allowWrite": [format!("{}/cache/**/*.pem", state.root.display())],
-                "denyWrite": ["**/*.pem"]
-            },
-            "network": { "allowNetwork": true }
-        })];
-        let allow_pem = FsProbe::Write {
-            path: state.abs_path("cache/nested/cert.pem"),
-            data: "cert-body".to_owned(),
-        };
-        let deny_other = FsProbe::Write {
-            path: state.abs_path("cache/nested/other.txt"),
-            data: "blocked".to_owned(),
-        };
-        prop_assert_eq!(state.probe(&pol, allow_pem)?, ProbeOutcome::Allowed);
-        prop_assert_eq!(state.probe(&pol, deny_other)?, ProbeOutcome::Denied);
-        let ino = state.alloc_inode();
-        state.nodes.insert(
-            "cache/nested/cert.pem".to_owned(),
-            NodeKind::File {
-                inode: ino,
-                bytes: b"cert-body".to_vec(),
-                mode: 0o644,
-                has_xattr: false,
-            },
-        );
-        Ok(())
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EntryOp {
-    Unlink,
-    Rename,
-    Link,
-    Symlink,
-}
-
-/// Where an entry change picks its names, beyond anywhere in the tree.
-#[cfg(target_os = "linux")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Focus {
-    Any,
-    /// A selector's path or one of its ancestors, where the policy draws
-    /// its lines.
-    Selected,
-    /// A writable source that is unreadable, or whose parent is, and a
-    /// readable and writable name, so that a link or rename carries the
-    /// source across a read boundary.
-    ReadBoundary,
-}
-
-/// Unlinks, renames, hard links or symlinks a generated name under the
-/// current policy.
-#[cfg(target_os = "linux")]
-#[derive(Debug, Clone)]
-pub struct GuestEntryChangeProbe {
-    pub op: EntryOp,
-    pub focus: Focus,
-    pub from: Index,
-    pub to: Index,
-}
-
-#[cfg(target_os = "linux")]
-impl Arbitrary for GuestEntryChangeProbe {
-    type Parameters = ();
-    type Strategy = BoxedStrategy<Self>;
-
-    fn arbitrary_with((): ()) -> Self::Strategy {
-        let ops = select(vec![
-            EntryOp::Unlink,
-            EntryOp::Rename,
-            EntryOp::Link,
-            EntryOp::Symlink,
-        ]);
-        let focus = select(vec![Focus::Any, Focus::Selected, Focus::ReadBoundary]);
-        (ops, focus, any::<Index>(), any::<Index>())
-            .prop_map(|(op, focus, from, to)| Self {
-                op,
-                focus,
-                from,
-                to,
-            })
-            .boxed()
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl Step for GuestEntryChangeProbe {
-    fn apply(&self, state: &mut SandboxState) -> TestCaseResult {
-        let mut paths = state.lexical_paths();
-        let mut names = GuestWriteProbe::candidates(state);
-        if self.focus == Focus::Selected {
-            let selected = Self::selected(state);
+    #[cfg(target_os = "linux")]
+    #[rule]
+    fn guest_entry_change_probe(&mut self, tc: TestCase) {
+        let op = tc.draw(gs::default::<EntryOp>());
+        let focus = tc.draw(gs::default::<Focus>());
+        let mut paths = self.state.lexical_paths();
+        let mut names = Self::write_candidates(&self.state);
+        if focus == Focus::Selected {
+            let selected = Self::selected(&self.state);
             paths.retain(|rel| selected.contains(rel.as_str()));
             names.retain(|rel| {
                 selected.contains(rel.as_str())
@@ -977,17 +463,17 @@ impl Step for GuestEntryChangeProbe {
                         .is_some_and(|(parent, _)| selected.contains(parent))
             });
         }
-        let mut sources = if self.op == EntryOp::Symlink {
+        let mut sources = if op == EntryOp::Symlink {
             paths
                 .iter()
-                .filter_map(|rel| Self::entry(state, rel))
+                .filter_map(|rel| Self::entry(&self.state, rel))
                 .collect()
         } else {
-            Self::unpinned(state, &paths)
+            Self::unpinned(&self.state, &paths)
         };
-        let mut names = Self::unpinned(state, &names);
-        if self.focus == Focus::ReadBoundary {
-            let oracle = state.oracle()?;
+        let mut names = Self::unpinned(&self.state, &names);
+        if focus == Focus::ReadBoundary {
+            let oracle = self.state.oracle();
             let denied = |rel: &str| oracle.read(rel, rel) != Decision::Allow;
             let writable =
                 |entry: &Entry| oracle.write(&entry.label, &entry.lexical) == Decision::Allow;
@@ -1003,17 +489,15 @@ impl Step for GuestEntryChangeProbe {
                 writable(entry) && oracle.read(&entry.label, &entry.lexical) == Decision::Allow
             });
         }
-        if sources.is_empty() || names.is_empty() {
-            return Ok(());
-        }
-        let source = self.from.get(&sources);
-        let name = self.to.get(&names);
+        tc.assume(!sources.is_empty() && !names.is_empty());
+        let source = tc.draw(gs::sampled_from(&sources));
+        let name = tc.draw(gs::sampled_from(&names));
         let (src, dst) = (
-            state.abs_path(&source.lexical),
-            state.abs_path(&name.lexical),
+            self.state.abs_path(&source.lexical),
+            self.state.abs_path(&name.lexical),
         );
-        let same_file = self.op == EntryOp::Rename && Self::same_file(&src, &dst);
-        let (probe, mutation, entries) = match self.op {
+        let same_file = op == EntryOp::Rename && Self::same_file(&src, &dst);
+        let (probe, mutation, entries) = match op {
             EntryOp::Unlink => (
                 FsProbe::Unlink { path: src },
                 Mutation::Removal,
@@ -1042,33 +526,256 @@ impl Step for GuestEntryChangeProbe {
                 vec![name.clone()],
             ),
         };
-        let decision = state.oracle()?.mutation(state, mutation, &entries);
-        let kernel = self.kernel_allows(state, source, name);
-        let expected = kernel && decision.effective_allow(state.policy.responder);
-        let result = state.run_policy(&state.policy, probe)?;
-        prop_assert_eq!(
-            ProbeOutcome::try_from(&result)?,
+        let decision = self
+            .state
+            .oracle()
+            .mutation(&self.state, mutation, &entries);
+        let kernel = Self::kernel_allows(&self.state, op, &source, &name);
+        let expected = kernel && decision.effective_allow(self.state.policy.responder);
+        let result = self.state.run_policy(&self.state.policy, probe);
+        assert_eq!(
+            ProbeOutcome::try_from(&result).require("entry change outcome"),
             ProbeOutcome::from(expected),
-            "{:?}({:?}, {:?}) decision={:?} kernel={} responder={:?} policy={:?} stderr={}",
-            self.op,
-            source,
-            name,
-            decision,
-            kernel,
-            state.policy.responder,
-            state.policy,
+            "{op:?}({source:?}, {name:?}) decision={decision:?} kernel={kernel} responder={:?} policy={:?} stderr={}",
+            self.state.policy.responder,
+            self.state.policy,
             result.stderr
         );
         if expected && !same_file {
-            self.update(state, source, name);
+            Self::update_entry(&mut self.state, op, &source, &name);
         }
-        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[rule]
+    fn guest_metadata_xattr_probe(&mut self, tc: TestCase) {
+        let case = tc.draw(gs::sampled_from(MetadataCase::ALL));
+        let policy = PolicyModel {
+            responder: ResponderMode::None,
+            ..self.state.policy.clone()
+        };
+        let oracle = self.state.oracle();
+        let outcome = |state: &SandboxState, probe: FsProbe| {
+            ProbeOutcome::try_from(&state.run_policy(&policy, probe)).require("metadata outcome")
+        };
+        let expected = |rel: &str| {
+            ProbeOutcome::from(
+                oracle.read(rel, rel).effective_allow(policy.responder)
+                    && oracle.write(rel, rel).effective_allow(policy.responder),
+            )
+        };
+        match case {
+            MetadataCase::Utimens => {
+                for rel in ["writable/note.txt", "open/readme.txt"] {
+                    let probe = FsProbe::Utimens {
+                        path: self.state.abs_path(rel),
+                    };
+                    assert_eq!(outcome(&self.state, probe), expected(rel), "utimens({rel})");
+                }
+            }
+            MetadataCase::ChmodFd => {
+                for (rel, mode) in [("writable/note.txt", 0o644), ("open/readme.txt", 0o600)] {
+                    let probe = FsProbe::Chmod {
+                        path: self.state.abs_path(rel),
+                        mode,
+                        via: ChmodVia::Fd,
+                    };
+                    assert_eq!(outcome(&self.state, probe), expected(rel), "chmod({rel})");
+                }
+            }
+            #[cfg(target_os = "linux")]
+            MetadataCase::Xattr => Self::check_xattr(&mut self.state),
+            #[cfg(target_os = "linux")]
+            MetadataCase::ChmodNoFollow => {
+                let nofollow = FsProbe::Chmod {
+                    path: self.state.abs_path("links/to_open"),
+                    mode: 0o600,
+                    via: ChmodVia::NoFollow,
+                };
+                assert_eq!(outcome(&self.state, nofollow), ProbeOutcome::Denied);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[rule]
+    fn guest_openat2_io_probe(&mut self, _tc: TestCase) {
+        let pol = vec![json!({
+            "filesystem": {
+                "allowRead": ["/"],
+                "allowWrite": [self.state.abs_path("writable")]
+            },
+            "network": { "allowNetwork": true }
+        })];
+        self.state.host_mkdir("writable/oa2");
+        let dir = self.state.abs_path("writable/oa2");
+        assert_eq!(
+            self.state
+                .probe(&pol, FsProbe::Openat2 { dir: dir.clone() }),
+            ProbeOutcome::Allowed,
+            "openat2 RESOLVE_* probe failed"
+        );
+        assert_eq!(
+            self.state.probe(&pol, FsProbe::IoSurface { dir }),
+            ProbeOutcome::Allowed,
+            "preadv2/pwritev2/fsync/memfd probe failed"
+        );
+        let _ = std::fs::remove_dir_all(self.state.abs_path("writable/oa2"));
+        self.state.nodes.remove("writable/oa2");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[rule]
+    fn interactive_grant_probe(&mut self, tc: TestCase) {
+        let allow_grant = tc.draw(gs::booleans());
+        self.state
+            .host_write_file("vault/grant_target.txt", b"granted-payload", false);
+        let pol = vec![json!({
+            "filesystem": {
+                "allowRead": ["/"],
+                "denyRead": [self.state.abs_path("vault/grant_target.txt")],
+                "denyReadAlways": [self.state.abs_path("vault/hard.key")],
+                "allowWrite": ["/dev/null", self.state.abs_path("vault/grant_target.txt")]
+            },
+            "network": { "allowNetwork": true }
+        })];
+        let read_soft = Probe::from(FsProbe::Read {
+            path: self.state.abs_path("vault/grant_target.txt"),
+        });
+        let mut soft_spec = RunSpec {
+            workdir: &self.state.root,
+            cwd: None,
+            policies: &pol,
+            delivery: PolicyDelivery::JsonSingle,
+            responder: if allow_grant {
+                ResponderMode::GrantAllow
+            } else {
+                ResponderMode::GrantDeny
+            },
+            rename_on_query: None,
+            inherited_fds: &[],
+            env_overrides: &[],
+            tool: &self.state.ctx.exe,
+            args: read_soft.argv().require("encode probe"),
+            timeout: Duration::from_secs(15),
+        };
+        let soft_res = self.state.ctx.execute(&soft_spec);
+        assert!(
+            soft_res
+                .traps
+                .iter()
+                .any(|t| t.get("state") == Some("query")),
+            "expected interactive query trap on soft denyRead"
+        );
+        assert_eq!(
+            ProbeOutcome::try_from(&soft_res).require("soft grant outcome"),
+            ProbeOutcome::from(allow_grant)
+        );
+        if allow_grant {
+            assert_eq!(
+                ProbeReply::try_from(&soft_res)
+                    .require("soft grant reply")
+                    .into_output(),
+                b"granted-payload"
+            );
+        }
+
+        let grant_target = self.state.abs_path("vault/grant_target.txt");
+        assert_eq!(
+            soft_res.traps.iter().any(|t| {
+                t.get("state") == Some("info")
+                    && t.get("path").map(Path::new) == Some(grant_target.as_path())
+            }),
+            !allow_grant,
+            "denied interactive query must emit state=info denial trap"
+        );
+        Self::verify_memo_and_deferral(&self.state, &mut soft_spec, &grant_target);
+
+        soft_spec.args = Probe::from(FsProbe::Unlink { path: grant_target })
+            .argv()
+            .require("encode probe");
+        let unlink_res = self.state.ctx.execute(&soft_spec);
+        assert!(
+            unlink_res
+                .traps
+                .iter()
+                .any(|t| t.get("state") == Some("query")),
+            "expected interactive query trap on removing a soft denyRead name"
+        );
+        assert_eq!(
+            ProbeOutcome::try_from(&unlink_res).require("unlink grant outcome"),
+            ProbeOutcome::from(allow_grant)
+        );
+        if allow_grant {
+            self.state.nodes.remove("vault/grant_target.txt");
+        }
+
+        let read_hard = Probe::from(FsProbe::Read {
+            path: self.state.abs_path("vault/hard.key"),
+        });
+        soft_spec.args = read_hard.argv().require("encode probe");
+        soft_spec.responder = ResponderMode::GrantAllow;
+        let hard_res = self.state.ctx.execute(&soft_spec);
+        assert_eq!(
+            ProbeOutcome::try_from(&hard_res).require("hard deny outcome"),
+            ProbeOutcome::Denied,
+            "denyReadAlways must reject even with GrantAllow"
+        );
+        assert!(
+            !hard_res
+                .traps
+                .iter()
+                .any(|t| t.get("state") == Some("query")),
+            "denyReadAlways must never emit query"
+        );
+    }
+
+    #[invariant(always_run)]
+    fn verify_invariants(&self, _tc: TestCase) {
+        self.state.verify_invariants();
     }
 }
 
-#[cfg(target_os = "linux")]
-impl GuestEntryChangeProbe {
+impl FsPolicy {
+    const SEED_TARGETS: &[&str] = &[
+        "open/seeded.txt",
+        "writable/seeded.txt",
+        "writable/sub/cert.pem",
+        "writable/sub/plain.log",
+        "guarded/blocked/extra.txt",
+        "vault/extra_secret.txt",
+        "writable/[bracket].txt",
+    ];
+
+    const RESPONDERS: &[ResponderMode] = &[
+        ResponderMode::ObserveFd,
+        ResponderMode::ObserveSocket,
+        ResponderMode::GrantDeny,
+        ResponderMode::GrantAllow,
+    ];
+
+    #[cfg(unix)]
+    const DYNAMIC_LINKS: &[&str] = &[
+        "links/dyn_a",
+        "links/dyn_b",
+        "writable/sym_out",
+        "writable/sym_ok",
+    ];
+
+    #[cfg(unix)]
+    const SYMLINK_TARGETS: &[&str] = &[
+        "../open/readme.txt",
+        "../vault/secret.txt",
+        "../vault/hard.key",
+        "../writable/note.txt",
+        "nonexistent_target",
+        "../vault",
+        "../writable",
+        "../guarded/blocked",
+    ];
+
     /// Paths the fixed scenarios rely on, never removed or replaced.
+    #[cfg(target_os = "linux")]
     const PINNED: &[&str] = &[
         "open/readme.txt",
         "writable/note.txt",
@@ -1078,8 +785,334 @@ impl GuestEntryChangeProbe {
         "vault/hard.key",
     ];
 
+    /// Adds a selector after the ones in `history` and returns its list and
+    /// the path it was spelled from.
+    fn draw_selector(
+        tc: &TestCase,
+        policy: &mut PolicyModel,
+        paths: &[String],
+        history: &[(PolicyList, String)],
+        requested_list: PolicyList,
+        shape: SelectorShape,
+        nested: bool,
+    ) -> (PolicyList, String) {
+        let inside = |dir: &str| -> Vec<String> {
+            paths
+                .iter()
+                .filter(|rel| rel.is_strictly_under(dir))
+                .cloned()
+                .collect()
+        };
+        let carve = history
+            .iter()
+            .rev()
+            .find(|(list, _)| list.is_allow() != requested_list.is_allow())
+            .map(|(_, rel)| (requested_list, rel))
+            .or_else(|| {
+                history
+                    .last()
+                    .map(|(_, rel)| (requested_list.opposite(), rel))
+            })
+            .filter(|_| nested);
+        let list = carve.map_or(requested_list, |(list, _)| list);
+        let nested_paths = match carve {
+            Some((_, outer)) => {
+                let below = inside(outer);
+                if below.is_empty() {
+                    inside(outer.rsplit_once('/').map_or("", |(parent, _)| parent))
+                } else {
+                    below
+                }
+            }
+            None => Vec::new(),
+        };
+        let pool = if nested_paths.is_empty() {
+            paths
+        } else {
+            &nested_paths
+        };
+        let rel = tc.draw(gs::sampled_from(pool));
+        let selector = shape.selector(list, &rel);
+        match list {
+            PolicyList::AllowRead => policy.allow_read.insert(selector),
+            PolicyList::DenyRead => policy.deny_read.insert(selector),
+            PolicyList::DenyReadAlways => policy.deny_read_always.insert(selector),
+            PolicyList::AllowWrite => policy.allow_write.insert(selector),
+            PolicyList::DenyWrite => policy.deny_write.insert(selector),
+            PolicyList::DenyWriteAlways => policy.deny_write_always.insert(selector),
+        };
+        (list, rel)
+    }
+
+    /// Splits the tree's paths into directories and everything else.
+    fn split_dirs(state: &SandboxState) -> (Vec<String>, Vec<String>) {
+        state.lexical_paths().into_iter().partition(|rel| {
+            matches!(
+                state.resolve(rel, true),
+                ResolvedTarget::Node {
+                    kind: NodeKind::Dir { .. },
+                    ..
+                }
+            )
+        })
+    }
+
+    /// A fresh `.txt` and `.pem` name in every directory, so selectors and
+    /// writes can name paths that do not exist yet.
+    fn fresh_paths(state: &SandboxState) -> Vec<String> {
+        let (dirs, _) = Self::split_dirs(state);
+        dirs.into_iter()
+            .flat_map(|rel| [format!("{rel}/fresh.txt"), format!("{rel}/fresh.pem")])
+            .collect()
+    }
+
+    /// Existing non-directories, plus the names from [`Self::fresh_paths`].
+    fn write_candidates(state: &SandboxState) -> Vec<String> {
+        let (_, mut candidates) = Self::split_dirs(state);
+        candidates.extend(Self::fresh_paths(state));
+        candidates
+    }
+
+    fn expected_write(
+        state: &SandboxState,
+        mode: WriteMode,
+        rel: &str,
+        resolved: &ResolvedTarget,
+        symlinks: &[String],
+    ) -> bool {
+        let ((
+            ResolvedTarget::Node {
+                rel: target,
+                kind: NodeKind::File { .. },
+            },
+            WriteMode::Write | WriteMode::Truncate,
+        )
+        | (
+            ResolvedTarget::Missing {
+                rel: target,
+                parent_exists: true,
+            },
+            WriteMode::Write | WriteMode::CreateExcl,
+        )) = (resolved, mode)
+        else {
+            return false;
+        };
+        let oracle = state.oracle();
+        if cfg!(target_os = "macos") && symlinks.iter().any(|link| !oracle.can_read_symlink(link)) {
+            return false;
+        }
+        let decision = if cfg!(target_os = "linux") && mode == WriteMode::Truncate {
+            let entry = Entry {
+                label: target.clone(),
+                lexical: rel.to_owned(),
+            };
+            oracle.mutation(state, Mutation::Plain, &[entry])
+        } else {
+            oracle.write(target, rel)
+        };
+        decision.effective_allow(state.policy.responder)
+    }
+
+    /// A write root below a regular file does not exist, like a missing one,
+    /// and must not keep the sandbox from starting.
+    fn check_write_root_under_file(state: &SandboxState) {
+        let pol = vec![json!({
+            "filesystem": {
+                "allowRead": ["/"],
+                "allowWrite": [state.abs_path("open/readme.txt/below")]
+            },
+            "network": { "allowNetwork": true }
+        })];
+        let read = FsProbe::Read {
+            path: state.abs_path("open/readme.txt"),
+        };
+        assert_eq!(state.probe(&pol, read), ProbeOutcome::Allowed);
+    }
+
+    fn check_mkdir_p_existing_denied(state: &SandboxState) {
+        let pol = vec![json!({
+            "filesystem": { "allowRead": ["/"], "allowWrite": ["/dev/null"] },
+            "network": { "allowNetwork": true }
+        })];
+        let mkdir_dir = FsProbe::Mkdir {
+            path: state.abs_path("open"),
+            parents: true,
+        };
+        assert_eq!(
+            state.probe(&pol, mkdir_dir),
+            ProbeOutcome::Allowed,
+            "mkdir -p on existing denied dir must succeed"
+        );
+        let mkdir_file = FsProbe::Mkdir {
+            path: state.abs_path("open/readme.txt"),
+            parents: true,
+        };
+        assert_eq!(
+            state.probe(&pol, mkdir_file),
+            ProbeOutcome::Denied,
+            "mkdir -p on existing denied file must preserve EEXIST failure"
+        );
+    }
+
+    fn check_deny_read_blocks_delete(state: &mut SandboxState) {
+        state.host_mkdir("writable/protect_dir");
+        state.host_write_file("writable/protect_dir/secret.dat", b"keep", false);
+        state.host_write_file("writable/protect_dir/sibling.dat", b"drop", false);
+        let pol = vec![json!({
+            "filesystem": {
+                "allowRead": ["/"],
+                "allowWrite": [state.abs_path("writable")],
+                "denyReadAlways": [state.abs_path("writable/protect_dir/secret.dat")]
+            },
+            "network": { "allowNetwork": true }
+        })];
+        let mut check_pm = state.policy.clone();
+        check_pm
+            .deny_read_always
+            .insert(Selector::literal("writable/protect_dir/secret.dat"));
+        assert!(FsOracle::new(&check_pm, state).read_denied_under(state, "writable/protect_dir"));
+
+        let unlink_secret = FsProbe::Unlink {
+            path: state.abs_path("writable/protect_dir/secret.dat"),
+        };
+        assert_eq!(
+            state.probe(&pol, unlink_secret),
+            ProbeOutcome::Denied,
+            "denyReadAlways file must not be unlinked"
+        );
+        let unlink_sibling = FsProbe::Unlink {
+            path: state.abs_path("writable/protect_dir/sibling.dat"),
+        };
+        assert_eq!(
+            state.probe(&pol, unlink_sibling),
+            ProbeOutcome::Allowed,
+            "readable sibling in writable dir must unlink cleanly"
+        );
+        state.nodes.remove("writable/protect_dir/sibling.dat");
+
+        let rmdir_tree = FsProbe::Rmdir {
+            path: state.abs_path("writable/protect_dir"),
+            recursive: true,
+        };
+        assert_eq!(
+            state.probe(&pol, rmdir_tree),
+            ProbeOutcome::Denied,
+            "directory holding denyReadAlways descendant must not be removed"
+        );
+        assert!(
+            state.abs_path("writable/protect_dir/secret.dat").exists(),
+            "denyReadAlways file must survive rm -r"
+        );
+        let removed: Vec<String> = state
+            .nodes
+            .keys()
+            .filter(|rel| {
+                rel.is_strictly_under("writable/protect_dir")
+                    && state.abs_path(rel).symlink_metadata().is_err()
+            })
+            .cloned()
+            .collect();
+        for rel in removed {
+            state.nodes.remove(&rel);
+        }
+    }
+
+    fn check_deny_read_blocks_ancestor_rename(state: &mut SandboxState) {
+        state.host_mkdir("writable/locked_sub");
+        state.host_write_file("writable/locked_sub/private.txt", b"secret", false);
+        let pol = vec![json!({
+            "filesystem": {
+                "allowRead": ["/"],
+                "allowWrite": [state.abs_path("writable")],
+                "denyRead": [state.abs_path("writable/locked_sub/private.txt")]
+            },
+            "network": { "allowNetwork": true }
+        })];
+        let rename = FsProbe::Rename {
+            from: state.abs_path("writable/locked_sub"),
+            to: state.abs_path("writable/moved_sub"),
+        };
+        assert_eq!(
+            state.probe(&pol, rename),
+            ProbeOutcome::Denied,
+            "renaming ancestor of denyRead file must be denied"
+        );
+    }
+
+    #[cfg(unix)]
+    fn check_hardlink_follow_modes(state: &mut SandboxState) {
+        state.host_write_file("writable/hl_src.txt", b"hl-data", false);
+        state.host_symlink("hl_src.txt", "writable/hl_sym");
+        let _ = std::fs::remove_file(state.abs_path("writable/hl_followed"));
+        let _ = std::fs::remove_file(state.abs_path("writable/hl_unfollowed"));
+        let pol = vec![json!({
+            "filesystem": {
+                "allowRead": ["/"],
+                "allowWrite": [state.abs_path("writable")],
+                "denyWrite": [state.abs_path("writable/blocked_hl")]
+            },
+            "network": { "allowNetwork": true }
+        })];
+        for (dst, follow) in [
+            ("writable/hl_followed", true),
+            ("writable/hl_unfollowed", false),
+        ] {
+            let link = FsProbe::Link {
+                src: state.abs_path("writable/hl_sym"),
+                dst: state.abs_path(dst),
+                follow,
+            };
+            assert_eq!(
+                state.probe(&pol, link),
+                ProbeOutcome::Allowed,
+                "hardlink to {dst} with follow={follow} must succeed"
+            );
+        }
+        let meta_f = std::fs::symlink_metadata(state.abs_path("writable/hl_followed"))
+            .require("followed link exists");
+        let meta_u = std::fs::symlink_metadata(state.abs_path("writable/hl_unfollowed"))
+            .require("unfollowed link exists");
+        assert!(meta_f.is_file());
+        assert!(meta_u.file_type().is_symlink());
+        let _ = std::fs::remove_file(state.abs_path("writable/hl_followed"));
+        let _ = std::fs::remove_file(state.abs_path("writable/hl_unfollowed"));
+    }
+
+    fn check_glob_write_carveout(state: &mut SandboxState) {
+        state.host_mkdir("cache/nested");
+        let pol = vec![json!({
+            "filesystem": {
+                "allowRead": ["/"],
+                "allowWrite": [format!("{}/cache/**/*.pem", state.root.display())],
+                "denyWrite": ["**/*.pem"]
+            },
+            "network": { "allowNetwork": true }
+        })];
+        let allow_pem = FsProbe::Write {
+            path: state.abs_path("cache/nested/cert.pem"),
+            data: "cert-body".to_owned(),
+        };
+        let deny_other = FsProbe::Write {
+            path: state.abs_path("cache/nested/other.txt"),
+            data: "blocked".to_owned(),
+        };
+        assert_eq!(state.probe(&pol, allow_pem), ProbeOutcome::Allowed);
+        assert_eq!(state.probe(&pol, deny_other), ProbeOutcome::Denied);
+        let ino = state.alloc_inode();
+        state.nodes.insert(
+            "cache/nested/cert.pem".to_owned(),
+            NodeKind::File {
+                inode: ino,
+                bytes: b"cert-body".to_vec(),
+                mode: 0o644,
+                has_xattr: false,
+            },
+        );
+    }
+
     /// The paths of the policy's absolute selectors, up to the first glob,
     /// and their ancestors.
+    #[cfg(target_os = "linux")]
     fn selected(state: &SandboxState) -> BTreeSet<&str> {
         let policy = &state.policy;
         [
@@ -1105,6 +1138,7 @@ impl GuestEntryChangeProbe {
         .collect()
     }
 
+    #[cfg(target_os = "linux")]
     fn entry(state: &SandboxState, rel: &str) -> Option<Entry> {
         match state.resolve(rel, false) {
             ResolvedTarget::Node { rel: label, .. }
@@ -1116,6 +1150,7 @@ impl GuestEntryChangeProbe {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn unpinned(state: &SandboxState, paths: &[String]) -> Vec<Entry> {
         paths
             .iter()
@@ -1130,6 +1165,7 @@ impl GuestEntryChangeProbe {
     }
 
     /// `rename` between two names of one inode succeeds and changes nothing.
+    #[cfg(target_os = "linux")]
     fn same_file(left: &Path, right: &Path) -> bool {
         use std::os::unix::fs::MetadataExt;
         match (left.symlink_metadata(), right.symlink_metadata()) {
@@ -1138,7 +1174,8 @@ impl GuestEntryChangeProbe {
         }
     }
 
-    fn kernel_allows(&self, state: &SandboxState, source: &Entry, name: &Entry) -> bool {
+    #[cfg(target_os = "linux")]
+    fn kernel_allows(state: &SandboxState, op: EntryOp, source: &Entry, name: &Entry) -> bool {
         let is_dir = |node: &NodeKind| matches!(node, NodeKind::Dir { .. });
         let creatable = matches!(
             state.resolve(&name.lexical, false),
@@ -1149,7 +1186,7 @@ impl GuestEntryChangeProbe {
         );
         let source_node = state.nodes.get(&source.label);
         let name_node = state.nodes.get(&name.label);
-        match self.op {
+        match op {
             EntryOp::Unlink => source_node.is_some_and(|node| !is_dir(node)),
             EntryOp::Link => source_node.is_some_and(|node| !is_dir(node)) && creatable,
             EntryOp::Symlink => creatable,
@@ -1164,8 +1201,9 @@ impl GuestEntryChangeProbe {
         }
     }
 
-    fn update(&self, state: &mut SandboxState, source: &Entry, name: &Entry) {
-        match self.op {
+    #[cfg(target_os = "linux")]
+    fn update_entry(state: &mut SandboxState, op: EntryOp, source: &Entry, name: &Entry) {
+        match op {
             EntryOp::Unlink => {
                 state.nodes.remove(&source.label);
             }
@@ -1199,82 +1237,11 @@ impl GuestEntryChangeProbe {
             }
         }
     }
-}
 
-#[cfg(unix)]
-#[derive(Debug, Clone)]
-pub struct GuestMetadataXattrProbe {
-    pub sub_idx: usize,
-}
-
-#[cfg(unix)]
-impl Arbitrary for GuestMetadataXattrProbe {
-    type Parameters = ();
-    type Strategy = BoxedStrategy<Self>;
-
-    fn arbitrary_with((): ()) -> Self::Strategy {
-        (0..4usize).prop_map(|sub_idx| Self { sub_idx }).boxed()
-    }
-}
-
-#[cfg(unix)]
-impl Step for GuestMetadataXattrProbe {
-    fn apply(&self, state: &mut SandboxState) -> TestCaseResult {
-        let policy = PolicyModel {
-            responder: ResponderMode::None,
-            ..state.policy.clone()
-        };
-        let oracle = state.oracle()?;
-        let outcome = |probe: FsProbe| ProbeOutcome::try_from(&state.run_policy(&policy, probe)?);
-        // Both probes open the file read-only before changing its metadata.
-        let expected = |rel: &str| {
-            ProbeOutcome::from(
-                oracle.read(rel, rel).effective_allow(policy.responder)
-                    && oracle.write(rel, rel).effective_allow(policy.responder),
-            )
-        };
-        match self.sub_idx % 4 {
-            0 => {
-                for rel in ["writable/note.txt", "open/readme.txt"] {
-                    let probe = FsProbe::Utimens {
-                        path: state.abs_path(rel),
-                    };
-                    prop_assert_eq!(outcome(probe)?, expected(rel), "utimens({})", rel);
-                }
-            }
-            1 => {
-                for (rel, mode) in [("writable/note.txt", 0o644), ("open/readme.txt", 0o600)] {
-                    let probe = FsProbe::Chmod {
-                        path: state.abs_path(rel),
-                        mode,
-                        via: ChmodVia::Fd,
-                    };
-                    prop_assert_eq!(outcome(probe)?, expected(rel), "chmod({})", rel);
-                }
-            }
-            #[cfg(target_os = "linux")]
-            2 => Self::check_xattr(state)?,
-            #[cfg(target_os = "linux")]
-            _ => {
-                let nofollow = FsProbe::Chmod {
-                    path: state.abs_path("links/to_open"),
-                    mode: 0o600,
-                    via: ChmodVia::NoFollow,
-                };
-                prop_assert_eq!(outcome(nofollow)?, ProbeOutcome::Denied);
-            }
-            #[cfg(not(target_os = "linux"))]
-            _ => {}
-        }
-        Ok(())
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl GuestMetadataXattrProbe {
     /// Runs under the seeded policy: xattr access is a syscall-surface
     /// check, not a policy decision.
-    fn check_xattr(state: &mut SandboxState) -> TestCaseResult {
+    #[cfg(target_os = "linux")]
+    fn check_xattr(state: &mut SandboxState) {
         state.host_write_file("writable/xattr_probe.txt", b"xa", true);
         let mut policy = PolicyModel {
             delivery: state.policy.delivery,
@@ -1286,9 +1253,9 @@ impl GuestMetadataXattrProbe {
                 path: path.clone(),
                 op,
             };
-            let res = state.run_policy(&policy, probe)?;
-            prop_assert_eq!(
-                ProbeReply::try_from(&res)?,
+            let res = state.run_policy(&policy, probe);
+            assert_eq!(
+                ProbeReply::try_from(&res).require("xattr list reply"),
                 ProbeReply::Allowed {
                     output: b"found".into()
                 }
@@ -1298,16 +1265,19 @@ impl GuestMetadataXattrProbe {
             path,
             op: XattrOp::FRemove,
         };
-        let res = state.run_policy(&policy, remove)?;
-        prop_assert_eq!(ProbeOutcome::try_from(&res)?, ProbeOutcome::Allowed);
+        let res = state.run_policy(&policy, remove);
+        assert_eq!(
+            ProbeOutcome::try_from(&res).require("xattr remove outcome"),
+            ProbeOutcome::Allowed
+        );
 
         let symlink_list = FsProbe::Xattr {
             path: state.abs_path("links/to_secret"),
             op: XattrOp::LList,
         };
-        let res = state.run_policy(&policy, symlink_list)?;
-        prop_assert_eq!(
-            ProbeReply::try_from(&res)?,
+        let res = state.run_policy(&policy, symlink_list);
+        assert_eq!(
+            ProbeReply::try_from(&res).require("xattr symlink reply"),
             ProbeReply::Allowed {
                 output: b"absent".into()
             }
@@ -1318,187 +1288,25 @@ impl GuestMetadataXattrProbe {
             path: state.abs_path("open/readme.txt"),
             op: XattrOp::Set,
         };
-        let res = state.run_policy(&policy, denied_set)?;
-        prop_assert_eq!(ProbeOutcome::try_from(&res)?, ProbeOutcome::Denied);
-        Ok(())
+        let res = state.run_policy(&policy, denied_set);
+        assert_eq!(
+            ProbeOutcome::try_from(&res).require("xattr set outcome"),
+            ProbeOutcome::Denied
+        );
     }
-}
 
-#[cfg(target_os = "linux")]
-#[derive(Debug, Clone)]
-pub struct GuestOpenat2IoProbe;
-
-#[cfg(target_os = "linux")]
-impl Arbitrary for GuestOpenat2IoProbe {
-    type Parameters = ();
-    type Strategy = BoxedStrategy<Self>;
-
-    fn arbitrary_with((): ()) -> Self::Strategy {
-        Just(Self).boxed()
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl Step for GuestOpenat2IoProbe {
-    fn apply(&self, state: &mut SandboxState) -> TestCaseResult {
-        let pol = vec![json!({
-            "filesystem": {
-                "allowRead": ["/"],
-                "allowWrite": [state.abs_path("writable")]
-            },
-            "network": { "allowNetwork": true }
-        })];
-        state.host_mkdir("writable/oa2");
-        let dir = state.abs_path("writable/oa2");
-        prop_assert_eq!(
-            state.probe(&pol, FsProbe::Openat2 { dir: dir.clone() })?,
-            ProbeOutcome::Allowed,
-            "openat2 RESOLVE_* probe failed"
-        );
-        prop_assert_eq!(
-            state.probe(&pol, FsProbe::IoSurface { dir })?,
-            ProbeOutcome::Allowed,
-            "preadv2/pwritev2/fsync/memfd probe failed"
-        );
-        let _ = std::fs::remove_dir_all(state.abs_path("writable/oa2"));
-        state.nodes.remove("writable/oa2");
-        Ok(())
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[derive(Debug, Clone)]
-pub struct InteractiveGrantProbe {
-    pub allow_grant: bool,
-}
-
-#[cfg(target_os = "linux")]
-impl Arbitrary for InteractiveGrantProbe {
-    type Parameters = ();
-    type Strategy = BoxedStrategy<Self>;
-
-    fn arbitrary_with((): ()) -> Self::Strategy {
-        any::<bool>()
-            .prop_map(|allow_grant| Self { allow_grant })
-            .boxed()
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl Step for InteractiveGrantProbe {
-    fn apply(&self, state: &mut SandboxState) -> TestCaseResult {
-        state.host_write_file("vault/grant_target.txt", b"granted-payload", false);
-        let pol = vec![json!({
-            "filesystem": {
-                "allowRead": ["/"],
-                "denyRead": [state.abs_path("vault/grant_target.txt")],
-                "denyReadAlways": [state.abs_path("vault/hard.key")],
-                "allowWrite": ["/dev/null", state.abs_path("vault/grant_target.txt")]
-            },
-            "network": { "allowNetwork": true }
-        })];
-        let read_soft = Probe::from(FsProbe::Read {
-            path: state.abs_path("vault/grant_target.txt"),
-        });
-        let mut soft_spec = RunSpec {
-            workdir: &state.root,
-            cwd: None,
-            policies: &pol,
-            delivery: PolicyDelivery::JsonSingle,
-            responder: if self.allow_grant {
-                ResponderMode::GrantAllow
-            } else {
-                ResponderMode::GrantDeny
-            },
-            rename_on_query: None,
-            inherited_fds: &[],
-            env_overrides: &[],
-            tool: &state.ctx.exe,
-            args: read_soft.argv()?,
-            timeout: Duration::from_secs(15),
-        };
-        let soft_res = state.ctx.execute(&soft_spec);
-        prop_assert!(
-            soft_res
-                .traps
-                .iter()
-                .any(|t| t.get("state") == Some("query")),
-            "expected interactive query trap on soft denyRead"
-        );
-        prop_assert_eq!(
-            ProbeOutcome::try_from(&soft_res)?,
-            ProbeOutcome::from(self.allow_grant)
-        );
-        if self.allow_grant {
-            prop_assert_eq!(
-                ProbeReply::try_from(&soft_res)?.into_output(),
-                b"granted-payload"
-            );
-        }
-
-        let grant_target = state.abs_path("vault/grant_target.txt");
-        prop_assert_eq!(
-            soft_res.traps.iter().any(|t| {
-                t.get("state") == Some("info")
-                    && t.get("path").map(Path::new) == Some(grant_target.as_path())
-            }),
-            !self.allow_grant,
-            "denied interactive query must emit state=info denial trap"
-        );
-        Self::verify_memo_and_deferral(state, &mut soft_spec, &grant_target)?;
-
-        soft_spec.args = Probe::from(FsProbe::Unlink { path: grant_target }).argv()?;
-        let unlink_res = state.ctx.execute(&soft_spec);
-        prop_assert!(
-            unlink_res
-                .traps
-                .iter()
-                .any(|t| t.get("state") == Some("query")),
-            "expected interactive query trap on removing a soft denyRead name"
-        );
-        prop_assert_eq!(
-            ProbeOutcome::try_from(&unlink_res)?,
-            ProbeOutcome::from(self.allow_grant)
-        );
-        if self.allow_grant {
-            state.nodes.remove("vault/grant_target.txt");
-        }
-
-        let read_hard = Probe::from(FsProbe::Read {
-            path: state.abs_path("vault/hard.key"),
-        });
-        soft_spec.args = read_hard.argv()?;
-        soft_spec.responder = ResponderMode::GrantAllow;
-        let hard_res = state.ctx.execute(&soft_spec);
-        prop_assert_eq!(
-            ProbeOutcome::try_from(&hard_res)?,
-            ProbeOutcome::Denied,
-            "denyReadAlways must reject even with GrantAllow"
-        );
-        prop_assert!(
-            !hard_res
-                .traps
-                .iter()
-                .any(|t| t.get("state") == Some("query")),
-            "denyReadAlways must never emit query"
-        );
-        Ok(())
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl InteractiveGrantProbe {
+    #[cfg(target_os = "linux")]
     fn verify_memo_and_deferral(
         state: &SandboxState,
         soft_spec: &mut RunSpec<'_>,
         grant_target: &Path,
-    ) -> TestCaseResult {
-        let repeat_read = Probe::from(super::probe::ExitProbe::ReadAttempts {
+    ) {
+        let repeat_read = Probe::from(ExitProbe::ReadAttempts {
             path: grant_target.to_path_buf(),
             attempts: 3,
             exit_code: 0,
         });
-        soft_spec.args = repeat_read.argv()?;
+        soft_spec.args = repeat_read.argv().require("encode probe");
         let repeat_res = state.ctx.execute(soft_spec);
         let query_count = repeat_res
             .traps
@@ -1508,9 +1316,8 @@ impl InteractiveGrantProbe {
                     && t.get("path").map(Path::new) == Some(grant_target)
             })
             .count();
-        prop_assert_eq!(
-            query_count,
-            1,
+        assert_eq!(
+            query_count, 1,
             "repeated accesses in one run must query once: {:?}",
             repeat_res.traps
         );
@@ -1538,16 +1345,17 @@ impl InteractiveGrantProbe {
             inherited_fds: soft_spec.inherited_fds,
             env_overrides: soft_spec.env_overrides,
             tool: soft_spec.tool,
-            args: Probe::from(super::probe::ExitProbe::ReadAttempts {
+            args: Probe::from(ExitProbe::ReadAttempts {
                 path: unlisted.clone(),
                 attempts: 2,
                 exit_code: 0,
             })
-            .argv()?,
+            .argv()
+            .require("encode probe"),
             timeout: soft_spec.timeout,
         };
         let miss_ok = state.ctx.execute(&miss_spec);
-        prop_assert!(
+        assert!(
             !miss_ok.traps.iter().any(|t| {
                 t.get("state") == Some("info")
                     && t.get("path").map(Path::new) == Some(unlisted.as_path())
@@ -1555,14 +1363,15 @@ impl InteractiveGrantProbe {
             "AllowMiss query denied on a successful command must not flush state=info: {:?}",
             miss_ok.traps
         );
-        miss_spec.args = Probe::from(super::probe::ExitProbe::ReadAttempts {
+        miss_spec.args = Probe::from(ExitProbe::ReadAttempts {
             path: unlisted.clone(),
             attempts: 2,
             exit_code: 1,
         })
-        .argv()?;
+        .argv()
+        .require("encode probe");
         let miss_fail = state.ctx.execute(&miss_spec);
-        prop_assert!(
+        assert!(
             miss_fail.traps.iter().any(|t| {
                 t.get("state") == Some("info")
                     && t.get("path").map(Path::new) == Some(unlisted.as_path())
@@ -1570,102 +1379,5 @@ impl InteractiveGrantProbe {
             "AllowMiss query denied on a failing command must flush state=info: {:?}",
             miss_fail.traps
         );
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone)]
-pub enum FsPolicyStep {
-    HostSeedFile(HostSeedFile),
-    #[cfg(unix)]
-    HostMakeSymlink(HostMakeSymlink),
-    HostConfigurePolicy(HostConfigurePolicy),
-    GuestReadProbe(GuestReadProbe),
-    GuestWriteProbe(GuestWriteProbe),
-    GuestEntryMutateProbe(GuestEntryMutateProbe),
-    #[cfg(target_os = "linux")]
-    GuestEntryChangeProbe(GuestEntryChangeProbe),
-    #[cfg(unix)]
-    GuestMetadataXattrProbe(GuestMetadataXattrProbe),
-    #[cfg(target_os = "linux")]
-    GuestOpenat2IoProbe(GuestOpenat2IoProbe),
-    #[cfg(target_os = "linux")]
-    InteractiveGrantProbe(InteractiveGrantProbe),
-}
-
-impl Arbitrary for FsPolicyStep {
-    type Parameters = ();
-    type Strategy = BoxedStrategy<Self>;
-
-    fn arbitrary_with((): ()) -> Self::Strategy {
-        let mut steps = Vec::new();
-        steps.extend([
-            any::<HostSeedFile>().prop_map(Self::HostSeedFile).boxed(),
-            any::<HostConfigurePolicy>()
-                .prop_map(Self::HostConfigurePolicy)
-                .boxed(),
-            any::<GuestReadProbe>()
-                .prop_map(Self::GuestReadProbe)
-                .boxed(),
-            any::<GuestWriteProbe>()
-                .prop_map(Self::GuestWriteProbe)
-                .boxed(),
-            any::<GuestEntryMutateProbe>()
-                .prop_map(Self::GuestEntryMutateProbe)
-                .boxed(),
-        ]);
-        #[cfg(unix)]
-        steps.push(
-            any::<HostMakeSymlink>()
-                .prop_map(Self::HostMakeSymlink)
-                .boxed(),
-        );
-        #[cfg(unix)]
-        steps.push(
-            any::<GuestMetadataXattrProbe>()
-                .prop_map(Self::GuestMetadataXattrProbe)
-                .boxed(),
-        );
-        #[cfg(target_os = "linux")]
-        steps.push(
-            any::<GuestEntryChangeProbe>()
-                .prop_map(Self::GuestEntryChangeProbe)
-                .boxed(),
-        );
-        #[cfg(target_os = "linux")]
-        steps.push(
-            any::<GuestOpenat2IoProbe>()
-                .prop_map(Self::GuestOpenat2IoProbe)
-                .boxed(),
-        );
-        #[cfg(target_os = "linux")]
-        steps.push(
-            any::<InteractiveGrantProbe>()
-                .prop_map(Self::InteractiveGrantProbe)
-                .boxed(),
-        );
-        Union::new(steps).boxed()
-    }
-}
-
-impl AsRef<dyn Step> for FsPolicyStep {
-    fn as_ref(&self) -> &(dyn Step + 'static) {
-        match self {
-            Self::HostSeedFile(step) => step,
-            #[cfg(unix)]
-            Self::HostMakeSymlink(step) => step,
-            Self::HostConfigurePolicy(step) => step,
-            Self::GuestReadProbe(step) => step,
-            Self::GuestWriteProbe(step) => step,
-            Self::GuestEntryMutateProbe(step) => step,
-            #[cfg(target_os = "linux")]
-            Self::GuestEntryChangeProbe(step) => step,
-            #[cfg(unix)]
-            Self::GuestMetadataXattrProbe(step) => step,
-            #[cfg(target_os = "linux")]
-            Self::GuestOpenat2IoProbe(step) => step,
-            #[cfg(target_os = "linux")]
-            Self::InteractiveGrantProbe(step) => step,
-        }
     }
 }

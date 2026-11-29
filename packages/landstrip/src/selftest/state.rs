@@ -4,8 +4,7 @@
 use super::context::{PolicyDelivery, ResponderMode, RunResult, RunSpec, SandboxContext};
 use super::machine::Require;
 use super::probe::{Probe, ProbeOutcome};
-use proptest::prelude::*;
-use proptest::test_runner::{TestCaseError, TestCaseResult};
+use hegel::DefaultGenerator;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -123,7 +122,7 @@ pub enum NetworkMode {
 }
 
 /// What `allowRead` starts from before the selectors are added.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, DefaultGenerator)]
 pub enum ReadBase {
     /// `/` when `allowRead` is otherwise empty.
     #[default]
@@ -333,29 +332,21 @@ impl SandboxState {
         ino
     }
 
-    pub fn probe(
-        &self,
-        policies: &[Value],
-        probe: impl Into<Probe>,
-    ) -> Result<ProbeOutcome, TestCaseError> {
-        let spec = RunSpec::worker(&self.root, policies, &probe.into(), &self.ctx)?;
-        ProbeOutcome::try_from(&self.ctx.execute(&spec))
+    pub fn probe(&self, policies: &[Value], probe: impl Into<Probe>) -> ProbeOutcome {
+        let spec = RunSpec::worker(&self.root, policies, &probe.into(), &self.ctx);
+        ProbeOutcome::try_from(&self.ctx.execute(&spec)).require("probe outcome")
     }
 
     /// Runs `probe` under `policy`; `~/` selectors resolve to the tree root.
-    pub fn run_policy(
-        &self,
-        policy: &PolicyModel,
-        probe: impl Into<Probe>,
-    ) -> Result<RunResult, TestCaseError> {
+    pub fn run_policy(&self, policy: &PolicyModel, probe: impl Into<Probe>) -> RunResult {
         let policies = policy.to_policy_values(&self.root);
         let home = self.root.to_string_lossy();
         let env = [("HOME", home.as_ref())];
-        let mut spec = RunSpec::worker(&self.root, &policies, &probe.into(), &self.ctx)?;
+        let mut spec = RunSpec::worker(&self.root, &policies, &probe.into(), &self.ctx);
         spec.delivery = policy.delivery;
         spec.responder = policy.responder;
         spec.env_overrides = &env;
-        Ok(self.ctx.execute(&spec))
+        self.ctx.execute(&spec)
     }
 
     pub fn abs_path(&self, rel: &str) -> PathBuf {
@@ -568,46 +559,41 @@ impl SandboxState {
         }
     }
 
-    pub fn verify_invariants(&self) -> TestCaseResult {
+    pub fn verify_invariants(&self) {
         for (rel, node) in &self.nodes {
             let abs = self.abs_path(rel);
             let meta = std::fs::symlink_metadata(&abs).require(&format!(
                 "model node `{rel}` missing from disk at {}",
                 abs.display()
-            ))?;
+            ));
             match node {
                 NodeKind::Dir { .. } => {
-                    prop_assert!(meta.is_dir(), "expected `{rel}` to be a directory on disk");
+                    assert!(meta.is_dir(), "expected `{rel}` to be a directory on disk");
                 }
                 NodeKind::File { bytes, .. } => {
-                    prop_assert!(meta.is_file(), "expected `{rel}` to be a regular file");
+                    assert!(meta.is_file(), "expected `{rel}` to be a regular file");
                     let disk_bytes = std::fs::read(&abs).unwrap_or_default();
-                    prop_assert_eq!(
-                        &disk_bytes,
-                        bytes,
-                        "file `{rel}` disk content diverged from model",
-                        rel = rel
+                    assert_eq!(
+                        &disk_bytes, bytes,
+                        "file `{rel}` disk content diverged from model"
                     );
                 }
                 #[cfg(unix)]
                 NodeKind::Symlink { target } => {
-                    prop_assert!(
+                    assert!(
                         meta.file_type().is_symlink(),
                         "expected `{rel}` to be a symlink"
                     );
                     let disk_target = std::fs::read_link(&abs)
                         .map(|p| p.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    prop_assert_eq!(
-                        &disk_target,
-                        target,
-                        "symlink `{rel}` target diverged from model",
-                        rel = rel
+                    assert_eq!(
+                        &disk_target, target,
+                        "symlink `{rel}` target diverged from model"
                     );
                 }
             }
         }
-        Ok(())
     }
 }
 

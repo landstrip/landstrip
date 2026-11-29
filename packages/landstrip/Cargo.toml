@@ -10,7 +10,6 @@ name = "landstrip"
 readme = "README.md"
 rust-version = "1.95"
 version = "0.22.5"
-autotests = false
 
 [dependencies]
 anyhow = "1.0"
@@ -19,12 +18,11 @@ dirs = "7.0.0"
 env_logger = "0.11.10"
 getrandom = "0.4"
 globset = "0.4.21"
+hegeltest = "0.54"
 hex = "0.4"
 libc = "0.2"
 log = "0.4.30"
 path-clean = "1.0"
-proptest = { version = "1.12", default-features = false, features = ["handle-panics", "std"] }
-proptest-state-machine = { version = "0.9", default-features = false, features = ["std"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_yml = "0.0.13"

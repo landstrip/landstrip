@@ -2,118 +2,104 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 #[cfg(target_os = "linux")]
-use super::context::{PolicyDelivery, SandboxContext};
-use super::context::{ResponderMode, RunSpec};
-use super::machine::{Require, Step};
+use super::context::PolicyDelivery;
+use super::context::{ResponderMode, RunSpec, SandboxContext};
+use super::machine::{Require, ScenarioMachine};
 use super::probe::{NetProbe, Probe, ProbeOutcome};
 use super::state::{NetworkMode, SandboxState};
-use proptest::prelude::*;
-use proptest::strategy::Union;
-use proptest::test_runner::TestCaseResult;
+use hegel::{TestCase, generators as gs};
 use serde_json::json;
 use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
 #[cfg(target_os = "linux")]
 use std::time::Duration;
 
-#[derive(Debug, Clone)]
-pub struct ConfigureNetworkModeCmd {
-    pub mode_idx: usize,
+pub struct Network {
+    state: SandboxState,
 }
 
-impl Arbitrary for ConfigureNetworkModeCmd {
-    type Parameters = ();
-    type Strategy = BoxedStrategy<Self>;
+impl ScenarioMachine for Network {
+    const STEPS: i64 = 6;
 
-    fn arbitrary_with((): ()) -> Self::Strategy {
-        (0..4usize).prop_map(|mode_idx| Self { mode_idx }).boxed()
+    fn new(ctx: SandboxContext) -> Self {
+        Self {
+            state: SandboxState::new(ctx),
+        }
     }
 }
 
-impl Step for ConfigureNetworkModeCmd {
-    fn apply(&self, state: &mut SandboxState) -> TestCaseResult {
-        state.policy.network = match self.mode_idx % 4 {
-            0 => NetworkMode::DenyAll,
-            1 => NetworkMode::LocalBindingOnly,
-            2 => NetworkMode::ProxyPort(8080),
-            _ => NetworkMode::AllowAll,
-        };
-        Ok(())
+#[hegel::state_machine]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Hegel state machine rules and invariants take TestCase by value"
+)]
+impl Network {
+    #[rule]
+    fn configure_network_mode(&mut self, tc: TestCase) {
+        self.state.policy.network = tc.draw(gs::sampled_from(Self::NETWORK_MODES));
     }
-}
 
-#[derive(Debug, Clone)]
-pub struct TcpMediationCmd;
-
-impl Arbitrary for TcpMediationCmd {
-    type Parameters = ();
-    type Strategy = BoxedStrategy<Self>;
-
-    fn arbitrary_with((): ()) -> Self::Strategy {
-        Just(Self).boxed()
-    }
-}
-
-impl Step for TcpMediationCmd {
+    #[rule]
     #[allow(clippy::too_many_lines)]
-    fn apply(&self, state: &mut SandboxState) -> TestCaseResult {
-        let proxy_listener = TcpListener::bind("127.0.0.1:0").require("bind proxy listener")?;
-        let other_listener = TcpListener::bind("127.0.0.1:0").require("bind other listener")?;
-        let proxy_addr = proxy_listener.local_addr().require("proxy addr")?;
-        let other_addr = other_listener.local_addr().require("other addr")?;
+    fn tcp_mediation(&mut self, _tc: TestCase) {
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").require("bind proxy listener");
+        let other_listener = TcpListener::bind("127.0.0.1:0").require("bind other listener");
+        let proxy_addr = proxy_listener.local_addr().require("proxy addr");
+        let other_addr = other_listener.local_addr().require("other addr");
 
         let deny_pol = vec![json!({
             "filesystem": { "allowRead": ["/"] },
             "network": {}
         })];
-        prop_assert_eq!(
-            state.probe(&deny_pol, NetProbe::TcpBind)?,
+        assert_eq!(
+            self.state.probe(&deny_pol, NetProbe::TcpBind),
             ProbeOutcome::Denied,
             "TCP bind should fail under default network policy"
         );
 
         let conn_other = Probe::from(NetProbe::TcpConnect { addr: other_addr });
-        let mut deny_conn_spec = RunSpec::worker(&state.root, &deny_pol, &conn_other, &state.ctx)?;
+        let mut deny_conn_spec =
+            RunSpec::worker(&self.state.root, &deny_pol, &conn_other, &self.state.ctx);
         deny_conn_spec.responder = ResponderMode::ObserveFd;
-        let deny_conn_res = state.ctx.execute(&deny_conn_spec);
-        prop_assert_eq!(
-            ProbeOutcome::try_from(&deny_conn_res)?,
+        let deny_conn_res = self.state.ctx.execute(&deny_conn_spec);
+        assert_eq!(
+            ProbeOutcome::try_from(&deny_conn_res).require("deny tcp connect"),
             ProbeOutcome::Denied,
             "TCP connect must fail under DenyAll"
         );
         if cfg!(target_os = "linux") {
-            prop_assert!(
+            assert!(
                 deny_conn_res.traps.iter().any(|t| {
                     t.get("kind") == Some("network") && t.get("code") == Some("NETWORK_DENIED")
                 }),
                 "expected NETWORK_DENIED trap on Linux TCP denial: traps={:?}",
                 deny_conn_res.traps
             );
-            prop_assert_eq!(&deny_conn_res.stderr, "");
+            assert_eq!(&deny_conn_res.stderr, "");
         }
         #[cfg(target_os = "linux")]
         {
             let fastopen = Probe::from(NetProbe::TcpFastOpen { addr: other_addr });
-            let mut spec = RunSpec::worker(&state.root, &deny_pol, &fastopen, &state.ctx)?;
+            let mut spec = RunSpec::worker(&self.state.root, &deny_pol, &fastopen, &self.state.ctx);
             spec.responder = ResponderMode::ObserveFd;
-            let res = state.ctx.execute(&spec);
-            prop_assert_eq!(
-                ProbeOutcome::try_from(&res)?,
+            let res = self.state.ctx.execute(&spec);
+            assert_eq!(
+                ProbeOutcome::try_from(&res).require("tcp fastopen"),
                 ProbeOutcome::Denied,
                 "TCP Fast Open send must fail under DenyAll"
             );
-            prop_assert!(
+            assert!(
                 res.traps
                     .iter()
                     .any(|t| t.get("code") == Some("NETWORK_DENIED")),
                 "expected NETWORK_DENIED trap on TCP Fast Open denial: traps={:?}",
                 res.traps
             );
-            prop_assert_eq!(&res.stderr, "");
+            assert_eq!(&res.stderr, "");
             other_listener
                 .set_nonblocking(true)
-                .require("nonblocking listener")?;
-            prop_assert!(
+                .require("nonblocking listener");
+            assert!(
                 other_listener.accept().is_err(),
                 "refused TCP Fast Open must not reach the host listener"
             );
@@ -130,15 +116,16 @@ impl Step for TcpMediationCmd {
             }
             buf
         });
-        prop_assert_eq!(
-            state.probe(&proxy_pol, NetProbe::TcpConnect { addr: proxy_addr })?,
+        assert_eq!(
+            self.state
+                .probe(&proxy_pol, NetProbe::TcpConnect { addr: proxy_addr }),
             ProbeOutcome::Allowed,
             "httpProxyPort must allow connecting to configured loopback port"
         );
-        prop_assert_eq!(&accept_thread.join().unwrap_or([0; 4]), b"ping");
+        assert_eq!(&accept_thread.join().unwrap_or([0; 4]), b"ping");
 
-        prop_assert_eq!(
-            state.probe(&proxy_pol, conn_other)?,
+        assert_eq!(
+            self.state.probe(&proxy_pol, conn_other),
             ProbeOutcome::Denied,
             "httpProxyPort must reject unconfigured loopback port"
         );
@@ -147,36 +134,22 @@ impl Step for TcpMediationCmd {
             "filesystem": { "allowRead": ["/"] },
             "network": { "allowLocalBinding": true }
         })];
-        prop_assert_eq!(
-            state.probe(&local_pol, NetProbe::TcpBind)?,
+        assert_eq!(
+            self.state.probe(&local_pol, NetProbe::TcpBind),
             ProbeOutcome::Allowed,
             "allowLocalBinding must permit loopback TCP bind"
         );
         drop(other_listener);
-        Ok(())
     }
-}
 
-#[derive(Debug, Clone)]
-pub struct UdpAndMsghdrCmd;
-
-impl Arbitrary for UdpAndMsghdrCmd {
-    type Parameters = ();
-    type Strategy = BoxedStrategy<Self>;
-
-    fn arbitrary_with((): ()) -> Self::Strategy {
-        Just(Self).boxed()
-    }
-}
-
-impl Step for UdpAndMsghdrCmd {
-    fn apply(&self, state: &mut SandboxState) -> TestCaseResult {
+    #[rule]
+    fn udp_and_msghdr(&mut self, _tc: TestCase) {
         let deny_pol = vec![json!({
             "filesystem": { "allowRead": ["/"] },
             "network": {}
         })];
-        prop_assert_eq!(
-            state.probe(&deny_pol, NetProbe::UdpBind)?,
+        assert_eq!(
+            self.state.probe(&deny_pol, NetProbe::UdpBind),
             ProbeOutcome::Denied,
             "UDP bind should be denied with EACCES/EPERM/EAFNOSUPPORT under default policy"
         );
@@ -191,8 +164,8 @@ impl Step for UdpAndMsghdrCmd {
                 (&deny_pol, ProbeOutcome::Denied),
                 (&allow_pol, ProbeOutcome::Allowed),
             ] {
-                prop_assert_eq!(
-                    state.probe(policy, NetProbe::Netlink)?,
+                assert_eq!(
+                    self.state.probe(policy, NetProbe::Netlink),
                     expected,
                     "netlink socket creation"
                 );
@@ -203,65 +176,52 @@ impl Step for UdpAndMsghdrCmd {
             "filesystem": { "allowRead": ["/"] },
             "network": { "allowLocalBinding": true }
         })];
-        prop_assert_eq!(
-            state.probe(&local_pol, NetProbe::UdpLoopbackEcho)?,
+        assert_eq!(
+            self.state.probe(&local_pol, NetProbe::UdpLoopbackEcho),
             ProbeOutcome::Allowed,
             "loopback UDP must succeed under allowLocalBinding"
         );
-        prop_assert_eq!(
-            state.probe(&local_pol, NetProbe::UdpMsghdr)?,
+        assert_eq!(
+            self.state.probe(&local_pol, NetProbe::UdpMsghdr),
             ProbeOutcome::Allowed,
             "vectored sendmsg/recvmsg header semantics failed"
         );
         let remote = NetProbe::UdpSend {
             addr: SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 1), 9),
         };
-        prop_assert_eq!(
-            state.probe(&local_pol, remote)?,
+        assert_eq!(
+            self.state.probe(&local_pol, remote),
             ProbeOutcome::Denied,
             "remote UDP send must fail under allowLocalBinding"
         );
-        Ok(())
     }
-}
 
-#[derive(Debug, Clone)]
-pub struct UnixAndAbstractSocketCmd;
-
-impl Arbitrary for UnixAndAbstractSocketCmd {
-    type Parameters = ();
-    type Strategy = BoxedStrategy<Self>;
-
-    fn arbitrary_with((): ()) -> Self::Strategy {
-        Just(Self).boxed()
-    }
-}
-
-impl Step for UnixAndAbstractSocketCmd {
+    #[rule]
     #[allow(clippy::too_many_lines)]
-    fn apply(&self, state: &mut SandboxState) -> TestCaseResult {
+    fn unix_and_abstract_socket(&mut self, _tc: TestCase) {
         use std::os::unix::net::{UnixDatagram, UnixListener};
 
-        let sock_dir = state.root.join("writable/s");
+        let sock_dir = self.state.root.join("writable/s");
         let _ = std::fs::create_dir_all(&sock_dir);
         let sock_path = sock_dir.join("a.sock");
         let _ = std::fs::remove_file(&sock_path);
-        let listener = UnixListener::bind(&sock_path).require("bind unix sock")?;
+        let listener = UnixListener::bind(&sock_path).require("bind unix sock");
 
         let deny_pol = vec![json!({
             "filesystem": {
                 "allowRead": ["/"],
-                "allowWrite": [state.abs_path("writable")]
+                "allowWrite": [self.state.abs_path("writable")]
             },
             "network": {}
         })];
         let connect = Probe::from(NetProbe::UnixConnect {
             path: sock_path.clone(),
         });
-        let mut deny_spec = RunSpec::worker(&state.root, &deny_pol, &connect, &state.ctx)?;
+        let mut deny_spec = RunSpec::worker(&self.state.root, &deny_pol, &connect, &self.state.ctx);
         deny_spec.responder = ResponderMode::ObserveFd;
-        prop_assert_eq!(
-            ProbeOutcome::try_from(&state.ctx.execute(&deny_spec))?,
+        assert_eq!(
+            ProbeOutcome::try_from(&self.state.ctx.execute(&deny_spec))
+                .require("deny unix connect"),
             ProbeOutcome::Denied,
             "Unix connect must fail without allowUnixSockets"
         );
@@ -269,7 +229,7 @@ impl Step for UnixAndAbstractSocketCmd {
         let allow_pol = vec![json!({
             "filesystem": {
                 "allowRead": ["/"],
-                "allowWrite": [state.abs_path("writable")]
+                "allowWrite": [self.state.abs_path("writable")]
             },
             "network": {
                 "allowUnixSockets": [sock_path]
@@ -282,12 +242,12 @@ impl Step for UnixAndAbstractSocketCmd {
             }
             buf
         });
-        prop_assert_eq!(
-            state.probe(&allow_pol, connect)?,
+        assert_eq!(
+            self.state.probe(&allow_pol, connect),
             ProbeOutcome::Allowed,
             "Unix connect must succeed when listed in allowUnixSockets"
         );
-        prop_assert_eq!(&srv_handle.join().unwrap_or([0; 7]), b"unix-hi");
+        assert_eq!(&srv_handle.join().unwrap_or([0; 7]), b"unix-hi");
 
         let bind_sock = sock_dir.join("b.sock");
         let bind_allow = if cfg!(target_os = "macos") {
@@ -298,53 +258,55 @@ impl Step for UnixAndAbstractSocketCmd {
         let bind_pol = vec![json!({
             "filesystem": {
                 "allowRead": ["/"],
-                "allowWrite": [state.abs_path("writable")]
+                "allowWrite": [self.state.abs_path("writable")]
             },
             "network": {
                 "allowUnixSockets": [bind_allow]
             }
         })];
-        prop_assert_eq!(
-            state.probe(&bind_pol, NetProbe::UnixBind { path: bind_sock })?,
+        assert_eq!(
+            self.state
+                .probe(&bind_pol, NetProbe::UnixBind { path: bind_sock }),
             ProbeOutcome::Allowed,
             "Unix bind must succeed inside an allowed Unix socket path"
         );
 
         let dgram_path = sock_dir.join("d.sock");
         let _ = std::fs::remove_file(&dgram_path);
-        let dgram = UnixDatagram::bind(&dgram_path).require("bind dgram")?;
-        dgram.set_nonblocking(true).require("nonblocking dgram")?;
+        let dgram = UnixDatagram::bind(&dgram_path).require("bind dgram");
+        dgram.set_nonblocking(true).require("nonblocking dgram");
         let sendto = Probe::from(NetProbe::UnixSendTo {
             path: dgram_path.clone(),
         });
-        let mut dgram_deny = RunSpec::worker(&state.root, &deny_pol, &sendto, &state.ctx)?;
+        let mut dgram_deny = RunSpec::worker(&self.state.root, &deny_pol, &sendto, &self.state.ctx);
         dgram_deny.responder = ResponderMode::ObserveFd;
-        prop_assert_eq!(
-            ProbeOutcome::try_from(&state.ctx.execute(&dgram_deny))?,
+        assert_eq!(
+            ProbeOutcome::try_from(&self.state.ctx.execute(&dgram_deny))
+                .require("deny unix sendto"),
             ProbeOutcome::Denied,
             "Unix datagram sendto must fail without allowUnixSockets"
         );
         let mut buf = [0_u8; 7];
-        prop_assert!(
+        assert!(
             dgram.recv(&mut buf).is_err(),
             "refused Unix datagram must not reach the host socket"
         );
         let dgram_pol = vec![json!({
             "filesystem": {
                 "allowRead": ["/"],
-                "allowWrite": [state.abs_path("writable")]
+                "allowWrite": [self.state.abs_path("writable")]
             },
             "network": {
                 "allowUnixSockets": [dgram_path]
             }
         })];
-        prop_assert_eq!(
-            state.probe(&dgram_pol, sendto)?,
+        assert_eq!(
+            self.state.probe(&dgram_pol, sendto),
             ProbeOutcome::Allowed,
             "Unix datagram sendto must succeed when listed in allowUnixSockets"
         );
-        prop_assert_eq!(dgram.recv(&mut buf).ok(), Some(7));
-        prop_assert_eq!(&buf, b"unix-dg");
+        assert_eq!(dgram.recv(&mut buf).ok(), Some(7));
+        assert_eq!(&buf, b"unix-dg");
 
         #[cfg(target_os = "linux")]
         {
@@ -356,46 +318,29 @@ impl Step for UnixAndAbstractSocketCmd {
                 std::process::id(),
                 SandboxContext::next_id()
             );
-            let addr =
-                SocketAddr::from_abstract_name(abs_name.as_bytes()).require("abstract addr")?;
-            let _abs_listener = UnixListener::bind_addr(&addr).require("bind abstract")?;
+            let addr = SocketAddr::from_abstract_name(abs_name.as_bytes()).require("abstract addr");
+            let _abs_listener = UnixListener::bind_addr(&addr).require("bind abstract");
             let unrestricted_unix = vec![json!({
                 "filesystem": { "allowRead": ["/"] },
                 "network": { "allowAllUnixSockets": true }
             })];
-            prop_assert_eq!(
-                state.probe(
+            assert_eq!(
+                self.state.probe(
                     &unrestricted_unix,
                     NetProbe::AbstractConnect { name: abs_name }
-                )?,
+                ),
                 ProbeOutcome::Denied,
                 "host abstract Unix socket must stay unreachable inside sandbox"
             );
         }
-        Ok(())
     }
-}
 
-#[cfg(target_os = "linux")]
-#[derive(Debug, Clone)]
-pub struct SupervisorAndDbusCmd;
-
-#[cfg(target_os = "linux")]
-impl Arbitrary for SupervisorAndDbusCmd {
-    type Parameters = ();
-    type Strategy = BoxedStrategy<Self>;
-
-    fn arbitrary_with((): ()) -> Self::Strategy {
-        Just(Self).boxed()
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl Step for SupervisorAndDbusCmd {
-    fn apply(&self, state: &mut SandboxState) -> TestCaseResult {
+    #[cfg(target_os = "linux")]
+    #[rule]
+    fn supervisor_and_dbus(&mut self, _tc: TestCase) {
         use std::os::unix::net::UnixListener;
 
-        let rt_dir = state.root.join("rt");
+        let rt_dir = self.state.root.join("rt");
         let systemd_dir = rt_dir.join("systemd");
         let app_dir = rt_dir.join("app");
         let _ = std::fs::create_dir_all(&systemd_dir);
@@ -405,7 +350,7 @@ impl Step for SupervisorAndDbusCmd {
         let sneaky_link = app_dir.join("sneaky_private");
         let _ = std::fs::remove_file(&priv_sock);
         let _ = std::fs::remove_file(&sneaky_link);
-        let _srv = UnixListener::bind(&priv_sock).require("bind systemd private")?;
+        let _srv = UnixListener::bind(&priv_sock).require("bind systemd private");
         let _ = std::fs::hard_link(&priv_sock, &sneaky_link);
 
         let rt_s = rt_dir.to_string_lossy().into_owned();
@@ -419,7 +364,7 @@ impl Step for SupervisorAndDbusCmd {
             });
             let env_vars = [("XDG_RUNTIME_DIR", rt_s.as_str())];
             let spec = RunSpec {
-                workdir: &state.root,
+                workdir: &self.state.root,
                 cwd: None,
                 policies: &pol,
                 delivery: PolicyDelivery::JsonSingle,
@@ -427,42 +372,49 @@ impl Step for SupervisorAndDbusCmd {
                 rename_on_query: None,
                 inherited_fds: &[],
                 env_overrides: &env_vars,
-                tool: &state.ctx.exe,
-                args: connect.argv()?,
+                tool: &self.state.ctx.exe,
+                args: connect.argv().require("encode probe"),
                 timeout: Duration::from_secs(10),
             };
-            let res = state.ctx.execute(&spec);
-            prop_assert_eq!(
-                ProbeOutcome::try_from(&res)?,
+            let res = self.state.ctx.execute(&spec);
+            assert_eq!(
+                ProbeOutcome::try_from(&res).require("systemd private connect"),
                 ProbeOutcome::Denied,
                 "systemd private socket must remain terminal even via hardlink"
             );
-            prop_assert!(
+            assert!(
                 !res.traps.iter().any(|t| t.get("state") == Some("query")),
                 "systemd private socket must never emit interactive query"
             );
         }
-        Self::verify_dbus_proxy_if_available(state, &rt_dir)?;
-        Ok(())
+        Self::verify_dbus_proxy_if_available(&self.state, &rt_dir);
+    }
+
+    #[invariant(always_run)]
+    fn verify_invariants(&self, _tc: TestCase) {
+        self.state.verify_invariants();
     }
 }
 
-#[cfg(target_os = "linux")]
-impl SupervisorAndDbusCmd {
+impl Network {
+    const NETWORK_MODES: &[NetworkMode] = &[
+        NetworkMode::DenyAll,
+        NetworkMode::LocalBindingOnly,
+        NetworkMode::ProxyPort(8080),
+        NetworkMode::AllowAll,
+    ];
+
     #[cfg(target_os = "linux")]
     #[allow(clippy::too_many_lines)]
-    fn verify_dbus_proxy_if_available(
-        state: &SandboxState,
-        rt_dir: &std::path::Path,
-    ) -> TestCaseResult {
+    fn verify_dbus_proxy_if_available(state: &SandboxState, rt_dir: &std::path::Path) {
         let Some(dbus_daemon) = which::which("dbus-daemon").ok() else {
-            return Ok(());
+            return;
         };
         let Some(gdbus) = which::which("gdbus").ok() else {
-            return Ok(());
+            return;
         };
         if which::which("xdg-dbus-proxy").is_err() {
-            return Ok(());
+            return;
         }
         let services = rt_dir.join("services");
         let _ = std::fs::create_dir_all(&services);
@@ -493,7 +445,7 @@ impl SupervisorAndDbusCmd {
             .stderr(std::process::Stdio::null())
             .spawn()
         else {
-            return Ok(());
+            return;
         };
         for _ in 0..50 {
             if bus_path.exists() {
@@ -541,77 +493,23 @@ impl SupervisorAndDbusCmd {
                 timeout: Duration::from_secs(10),
             };
             let res = state.ctx.execute(&spec);
-            prop_assert!(
+            assert!(
                 res.success(),
                 "proxied D-Bus ListActivatableNames failed: {}",
                 res.stderr
             );
             let out = res.stdout_str();
-            prop_assert!(
+            assert!(
                 out.contains("org.freedesktop.secrets"),
                 "secrets missing: {out}"
             );
-            prop_assert!(
+            assert!(
                 !out.contains("org.freedesktop.systemd1"),
                 "systemd1 leaked through D-Bus proxy: {out}"
             );
-            prop_assert!(!marker.exists());
+            assert!(!marker.exists());
         }
         let _ = daemon.kill();
         let _ = daemon.wait();
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone)]
-pub enum NetworkStep {
-    ConfigureNetworkMode(ConfigureNetworkModeCmd),
-    TcpMediation(TcpMediationCmd),
-    UdpAndMsghdr(UdpAndMsghdrCmd),
-    UnixAndAbstractSocket(UnixAndAbstractSocketCmd),
-    #[cfg(target_os = "linux")]
-    SupervisorAndDbus(SupervisorAndDbusCmd),
-}
-
-impl Arbitrary for NetworkStep {
-    type Parameters = ();
-    type Strategy = BoxedStrategy<Self>;
-
-    fn arbitrary_with((): ()) -> Self::Strategy {
-        let mut steps = Vec::new();
-        steps.extend([
-            any::<ConfigureNetworkModeCmd>()
-                .prop_map(Self::ConfigureNetworkMode)
-                .boxed(),
-            any::<TcpMediationCmd>()
-                .prop_map(Self::TcpMediation)
-                .boxed(),
-            any::<UdpAndMsghdrCmd>()
-                .prop_map(Self::UdpAndMsghdr)
-                .boxed(),
-            any::<UnixAndAbstractSocketCmd>()
-                .prop_map(Self::UnixAndAbstractSocket)
-                .boxed(),
-        ]);
-        #[cfg(target_os = "linux")]
-        steps.push(
-            any::<SupervisorAndDbusCmd>()
-                .prop_map(Self::SupervisorAndDbus)
-                .boxed(),
-        );
-        Union::new(steps).boxed()
-    }
-}
-
-impl AsRef<dyn Step> for NetworkStep {
-    fn as_ref(&self) -> &(dyn Step + 'static) {
-        match self {
-            Self::ConfigureNetworkMode(step) => step,
-            Self::TcpMediation(step) => step,
-            Self::UdpAndMsghdr(step) => step,
-            Self::UnixAndAbstractSocket(step) => step,
-            #[cfg(target_os = "linux")]
-            Self::SupervisorAndDbus(step) => step,
-        }
     }
 }

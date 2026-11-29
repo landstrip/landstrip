@@ -43,7 +43,7 @@ Print the normalized merged policy as JSON.
 .It Cm doctor
 Report sandbox health, the resolved Linux backend, and supported/available
 capabilities as JSON.
-.It Cm selftest Oo Fl -seed Ar seed Oc Oo Fl -cases Ar n Oc Op Ar scenario ...
+.It Cm selftest Oo Fl -seed Ar seed Oc Oo Fl -cases Ar n Oc Oo Fl -reproduce Ar blob Oc Op Ar scenario ...
 Run the randomized model-based self-test against this executable.
 Scenarios are
 .Cm cli-and-fds ,
@@ -57,7 +57,9 @@ The
 .Cm compat
 scenario runs system calls the policy does not concern inside and outside the
 sandbox and reports every one that behaves differently.
-The report prints the seed first and a replay command for each failure.
+The report prints the seed first and replay commands (including a shrunk
+.Fl -reproduce
+blob when available) for each failure.
 Exits 0 when every scenario passes and 1 otherwise.
 .It Cm windows install
 Install restricted-user isolation; requires elevation.
