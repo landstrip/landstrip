@@ -289,6 +289,16 @@ pub(crate) enum WindowsBackend {
 }
 
 #[cfg(target_os = "windows")]
+impl fmt::Display for WindowsBackend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::AppContainer => "app-container",
+            Self::RestrictedUser => "restricted-user",
+        })
+    }
+}
+
+#[cfg(target_os = "windows")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WindowsStatusReport {
@@ -335,6 +345,52 @@ impl WindowsStatusReport {
             accounts_healthy: None,
             error,
         }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl fmt::Display for WindowsStatusReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let yes_no = |flag: bool| if flag { "yes" } else { "no" };
+        let health = |healthy: Option<bool>| match healthy {
+            Some(true) => ", healthy",
+            Some(false) => ", unhealthy",
+            None => "",
+        };
+        let mut row = |label: &str, value: &dyn fmt::Display| writeln!(f, "{label:<12}{value}");
+        row("backend", &self.active)?;
+        row("installed", &yes_no(self.installed))?;
+        row("healthy", &yes_no(self.healthy))?;
+        if let Some(version) = self.version {
+            row("version", &version)?;
+        }
+        if let Some(complete) = self.complete {
+            row("complete", &yes_no(complete))?;
+        }
+        if let (Some(restricted), Some(unrestricted)) =
+            (self.restricted_accounts, self.unrestricted_accounts)
+        {
+            row(
+                "accounts",
+                &format_args!(
+                    "{restricted} restricted, {unrestricted} unrestricted{}",
+                    health(self.accounts_healthy)
+                ),
+            )?;
+        }
+        if let (Some(low), Some(high)) = (self.proxy_port_low, self.proxy_port_high) {
+            row("proxy", &format_args!("{low}-{high}"))?;
+        }
+        if let Some(runner) = &self.runner {
+            row(
+                "runner",
+                &format_args!("{}{}", runner.display(), health(self.runner_healthy)),
+            )?;
+        }
+        if let Some(error) = &self.error {
+            row("error", error)?;
+        }
+        Ok(())
     }
 }
 

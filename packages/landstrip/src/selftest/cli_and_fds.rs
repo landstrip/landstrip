@@ -20,9 +20,13 @@ use crate::outcome::PolicyValidationReport;
     target_os = "windows"
 ))]
 use crate::outcome::{DoctorReport, SandboxPlatform};
+#[cfg(target_os = "windows")]
+use crate::outcome::{WindowsBackend, WindowsStatusReport};
 use hegel::{DefaultGenerator, TestCase, generators as gs};
 use serde_json::{Value, json};
 use std::path::Path;
+#[cfg(target_os = "windows")]
+use std::path::PathBuf;
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, DefaultGenerator)]
@@ -170,6 +174,53 @@ impl CliAndFds {
             None => "status      valid\n".to_owned(),
         };
         assert_eq!(text, expected);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[rule]
+    #[allow(
+        clippy::unused_self,
+        reason = "Hegel state machine rules take &mut self"
+    )]
+    fn windows_status_text(&mut self, tc: TestCase) {
+        let error = tc
+            .draw(gs::optional(gs::sampled_from(&["access denied"])))
+            .map(str::to_owned);
+        let healthy = error.is_none();
+        let report = if tc.draw(gs::booleans()) {
+            WindowsStatusReport {
+                active: WindowsBackend::RestrictedUser,
+                installed: true,
+                healthy,
+                version: Some(3),
+                complete: Some(true),
+                restricted_accounts: Some(4),
+                unrestricted_accounts: Some(1),
+                proxy_port_low: Some(40000),
+                proxy_port_high: Some(40015),
+                runner: Some(PathBuf::from(r"C:\landstrip\runner.exe")),
+                runner_healthy: Some(true),
+                accounts_healthy: Some(healthy),
+                error: error.clone(),
+            }
+        } else {
+            WindowsStatusReport::app_container(error.clone())
+        };
+        let state = if healthy { "yes" } else { "no" };
+        let rows = match report.active {
+            WindowsBackend::RestrictedUser => format!(
+                "backend     restricted-user\ninstalled   yes\nhealthy     {state}\n\
+                 version     3\ncomplete    yes\n\
+                 accounts    4 restricted, 1 unrestricted, {}healthy\n\
+                 proxy       40000-40015\nrunner      C:\\landstrip\\runner.exe, healthy\n",
+                if healthy { "" } else { "un" }
+            ),
+            WindowsBackend::AppContainer => {
+                format!("backend     app-container\ninstalled   no\nhealthy     {state}\n")
+            }
+        };
+        let error_row = error.map_or_else(String::new, |error| format!("error       {error}\n"));
+        assert_eq!(report.to_string(), rows + &error_row);
     }
 
     #[cfg(unix)]
