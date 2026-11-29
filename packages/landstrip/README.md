@@ -8,7 +8,7 @@ Windows. Run `landstrip --help` for the command list.
 ## Build
 
 ```sh
-make test
+make all
 ```
 
 ## License

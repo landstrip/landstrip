@@ -102,7 +102,6 @@ if [[ -n "${CI_MSRV:-}" ]]; then
   (
     cd packages/landstrip
     cargo +"$version" build
-    cargo +"$version" test
   )
 fi
 

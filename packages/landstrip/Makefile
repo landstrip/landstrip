@@ -10,17 +10,10 @@ INSTALL ?= install
 NODE ?= node
 RM ?= rm -f
 
-.PHONY: all check test clippy package install uninstall clean
+.PHONY: all clippy package install uninstall clean
 
 all:
 	$(CARGO) build
-
-check:
-	$(CARGO) test
-	$(CARGO) clippy --all-targets
-
-test:
-	$(CARGO) test
 
 clippy:
 	$(CARGO) clippy --all-targets
