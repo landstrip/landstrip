@@ -10,6 +10,8 @@ use super::probe::Probe;
 use super::probe::ProbeReply;
 use super::state::SandboxState;
 use crate::error::PolicyViolation;
+#[cfg(unix)]
+use crate::outcome::CommandOutcome;
 use crate::outcome::PolicyValidationReport;
 #[cfg(any(
     all(
@@ -476,6 +478,18 @@ impl CliAndFds {
         );
         assert!(resolve_res.success());
         let resolved: Value = serde_json::from_slice(&resolve_res.stdout).require("resolve JSON");
+        let (json, text) = match CommandOutcome::pretty(&resolved).require("resolve outcome") {
+            CommandOutcome::Report { json, text, .. } => Some((json, text)),
+            CommandOutcome::Exit(_) => None,
+        }
+        .require("resolve report");
+        assert_eq!(json, resolved);
+        let pretty: Value = serde_json::from_str(&text).require("resolve terminal JSON");
+        assert_eq!(pretty, resolved);
+        assert!(
+            text.lines().count() > 1,
+            "resolve terminal JSON is not indented"
+        );
         assert_eq!(
             resolved.pointer("/macos/allowPty").and_then(Value::as_bool),
             Some(true)

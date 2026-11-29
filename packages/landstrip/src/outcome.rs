@@ -400,16 +400,17 @@ pub(crate) enum CommandOutcome {
     Report {
         exit_code: i32,
         json: serde_json::Value,
-        text: Option<String>,
+        text: String,
     },
 }
 
 impl CommandOutcome {
-    pub(crate) fn json(ok: bool, value: impl Serialize) -> serde_json::Result<Self> {
+    pub(crate) fn pretty(value: impl Serialize) -> serde_json::Result<Self> {
+        let json = serde_json::to_value(value)?;
         Ok(Self::Report {
-            exit_code: i32::from(!ok),
-            json: serde_json::to_value(value)?,
-            text: None,
+            exit_code: 0,
+            text: serde_json::to_string_pretty(&json)? + "\n",
+            json,
         })
     }
 
@@ -420,7 +421,7 @@ impl CommandOutcome {
         Ok(Self::Report {
             exit_code: i32::from(!ok),
             json: serde_json::to_value(&report)?,
-            text: Some(report.to_string()),
+            text: report.to_string(),
         })
     }
 
@@ -435,7 +436,7 @@ impl CommandOutcome {
         let Self::Report { json, text, .. } = self else {
             return Ok(());
         };
-        if let Some(text) = text.as_deref().filter(|_| output.is_terminal()) {
+        if output.is_terminal() {
             output.write_all(text.as_bytes())
         } else {
             serde_json::to_writer(&mut output, json)?;

@@ -234,7 +234,7 @@ fn resolve_policy(request: &PolicyRequest) -> Result<CommandOutcome> {
     let policy = request
         .policy
         .resolve(&request.cwd, request.tool.as_deref())?;
-    Ok(CommandOutcome::json(true, policy)?)
+    Ok(CommandOutcome::pretty(policy)?)
 }
 
 fn exit_with_error(
