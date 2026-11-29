@@ -72,11 +72,11 @@ pub(super) enum NotificationResult {
     Query(Box<QueryDecision>),
 }
 
-pub(super) struct QueryDecision {
-    pub(super) query_id: u64,
-    pub(super) subject: QuerySubject,
-    pub(super) denial: Denial,
-    pub(super) followup: Option<(Denial, bool)>,
+pub(crate) struct QueryDecision {
+    pub(crate) query_id: u64,
+    pub(crate) subject: QuerySubject,
+    pub(crate) denial: Denial,
+    pub(crate) followup: Option<(Denial, bool)>,
     pub(super) trap: Trap,
     pub(super) grant: Option<Grant>,
 }

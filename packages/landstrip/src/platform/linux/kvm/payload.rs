@@ -34,18 +34,18 @@ use std::path::{Path, PathBuf};
 
 /// `e_machine` of payloads the guest, which shares the host ABI, can run.
 #[cfg(target_arch = "x86_64")]
-const MACHINE: (u16, &str) = (EM_X86_64, "x86-64");
+pub(crate) const MACHINE: (u16, &str) = (EM_X86_64, "x86-64");
 #[cfg(target_arch = "aarch64")]
-const MACHINE: (u16, &str) = (EM_AARCH64, "AArch64");
+pub(crate) const MACHINE: (u16, &str) = (EM_AARCH64, "AArch64");
 const RANDOM_SIZE: usize = 16;
-const SHEBANG_LIMIT: usize = 256;
+pub(crate) const SHEBANG_LIMIT: usize = 256;
 const MAX_SHEBANG_DEPTH: usize = 4;
 
 /// Guest address a position independent payload is loaded at.
-const PAYLOAD_BASE: u64 = 0x0400_0000;
+pub(crate) const PAYLOAD_BASE: u64 = 0x0400_0000;
 /// Lowest guest address a dynamic loader is loaded at, shifted upward when a
 /// large `ET_EXEC` image extends past it.
-const INTERPRETER_FLOOR: u64 = 0x0600_0000;
+pub(crate) const INTERPRETER_FLOOR: u64 = 0x0600_0000;
 const INTERPRETER_GAP: u64 = 0x0010_0000;
 
 const AT_PHDR: u64 = 3;
@@ -68,9 +68,9 @@ const AT_NULL: u64 = 0;
 
 const CLOCK_TICKS: u64 = 100;
 
-struct Segment {
+pub(crate) struct Segment {
     offset: u64,
-    address: u64,
+    pub(crate) address: u64,
     file_size: u64,
     memory_size: u64,
     prot: u32,
@@ -121,15 +121,15 @@ impl Segment {
     }
 }
 
-struct Image {
+pub(crate) struct Image {
     bytes: Vec<u8>,
-    entry: u64,
-    load_bias: u64,
-    segments: Vec<Segment>,
+    pub(crate) entry: u64,
+    pub(crate) load_bias: u64,
+    pub(crate) segments: Vec<Segment>,
     program_headers: u64,
     program_header_size: u64,
     program_header_count: u64,
-    interpreter: Option<PathBuf>,
+    pub(crate) interpreter: Option<PathBuf>,
 }
 
 impl Image {
@@ -137,7 +137,7 @@ impl Image {
     ///
     /// `ET_EXEC` images keep their linked addresses: their absolute references
     /// are not relocatable.
-    fn parse(bytes: Vec<u8>, base: u64) -> Result<Self> {
+    pub(crate) fn parse(bytes: Vec<u8>, base: u64) -> Result<Self> {
         let header = Elf::parse_header(&bytes).context("payload is not an ELF image")?;
         let container = header.container().context("invalid ELF class")?;
         let endianness = header.endianness().context("invalid ELF endianness")?;
@@ -314,7 +314,7 @@ impl Image {
             .unwrap_or(0)
     }
 
-    fn program_header_address(&self) -> u64 {
+    pub(crate) fn program_header_address(&self) -> u64 {
         let Some(phdr_bytes) = self
             .program_header_count
             .checked_mul(self.program_header_size)
@@ -341,13 +341,13 @@ impl Image {
     }
 }
 
-struct Shebang<'a> {
-    interpreter: &'a [u8],
-    argument: Option<&'a [u8]>,
+pub(crate) struct Shebang<'a> {
+    pub(crate) interpreter: &'a [u8],
+    pub(crate) argument: Option<&'a [u8]>,
 }
 
 impl<'a> Shebang<'a> {
-    fn parse(bytes: &'a [u8]) -> Option<Self> {
+    pub(crate) fn parse(bytes: &'a [u8]) -> Option<Self> {
         let line = bytes.strip_prefix(b"#!")?;
         let line = line.get(..line.len().min(SHEBANG_LIMIT))?;
         let line = match line.iter().position(|byte| *byte == b'\n' || *byte == 0) {

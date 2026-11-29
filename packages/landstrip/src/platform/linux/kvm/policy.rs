@@ -122,7 +122,7 @@ impl ResolveFlags {
         self.intersects(Self::BENEATH.union(Self::IN_ROOT))
     }
 
-    const fn is_valid(self) -> bool {
+    pub(crate) const fn is_valid(self) -> bool {
         Self::from_bits(self.bits()).is_some() && !self.contains(Self::BENEATH.union(Self::IN_ROOT))
     }
 
@@ -169,7 +169,7 @@ impl ResolveFlags {
     }
 }
 
-struct ProbeOpen;
+pub(crate) struct ProbeOpen;
 
 impl ProbeOpen {
     fn open(
@@ -220,7 +220,7 @@ impl ProbeOpen {
         }
     }
 
-    fn creation_target(
+    pub(crate) fn creation_target(
         dirfd: RawFd,
         path: &Path,
         resolve: ResolveFlags,

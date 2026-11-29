@@ -10,7 +10,7 @@
 mod args;
 mod fs;
 mod ipc;
-mod mm;
+pub(crate) mod mm;
 mod restart;
 mod signal;
 mod trap;

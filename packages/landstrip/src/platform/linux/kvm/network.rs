@@ -61,7 +61,7 @@ pub(crate) struct Info {
 
 /// Sockets the policy has something to say about.
 #[derive(Clone, Copy)]
-enum Kind {
+pub(crate) enum Kind {
     Tcp,
     Udp,
     Unix,
@@ -87,7 +87,7 @@ impl Info {
             Kind::Tcp | Kind::Udp | Kind::Unix => Ok(()),
         }
     }
-    fn from_fd(descriptor: RawFd) -> Option<Self> {
+    pub(crate) fn from_fd(descriptor: RawFd) -> Option<Self> {
         let borrowed = unsafe { BorrowedFd::borrow_raw(descriptor) };
         let socket = SockRef::from(&borrowed);
         Some(Self {
@@ -97,7 +97,7 @@ impl Info {
         })
     }
 
-    fn kind(self) -> Kind {
+    pub(crate) fn kind(self) -> Kind {
         let ip = matches!(self.domain, libc::AF_INET | libc::AF_INET6);
         let tcp = self.proto == libc::IPPROTO_TCP || self.proto == 0;
         let udp = self.proto == libc::IPPROTO_UDP || self.proto == 0;
@@ -114,7 +114,7 @@ impl Info {
 }
 
 impl Kind {
-    fn endpoint(self, address: &[u8]) -> std::result::Result<Option<SocketAddr>, i32> {
+    pub(crate) fn endpoint(self, address: &[u8]) -> std::result::Result<Option<SocketAddr>, i32> {
         let family = Family::try_from(address)?;
         if matches!(self, Self::Udp) && i32::from(family.0) == libc::AF_UNSPEC {
             return Ok(None);
@@ -506,7 +506,7 @@ impl TryFrom<&[u8]> for Family {
     }
 }
 
-enum UnixTarget<'a> {
+pub(crate) enum UnixTarget<'a> {
     Path(PathBuf),
     Abstract(&'a [u8]),
     Unnamed,

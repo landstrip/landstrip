@@ -31,7 +31,7 @@ const POLL_MS: u16 = 100;
 const CONTROL_BUFFER_MAX: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(super) enum QuerySubject {
+pub(crate) enum QuerySubject {
     FilesystemRead(PathBuf),
     FilesystemWrite(PathBuf),
     NetworkConnect(String),
@@ -39,13 +39,13 @@ pub(super) enum QuerySubject {
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(super) enum Denial {
+pub(crate) enum Denial {
     Filesystem(FilesystemDenial),
     Network(NetworkOperation, String, ProcessContext),
 }
 
 impl Denial {
-    fn subject(&self) -> QuerySubject {
+    pub(crate) fn subject(&self) -> QuerySubject {
         match self {
             Self::Filesystem(denial) => match denial.operation {
                 TrapOperation::Read => QuerySubject::FilesystemRead(denial.path.clone()),
@@ -98,7 +98,7 @@ impl From<Denial> for Trap {
     }
 }
 
-pub(super) struct Denials<'a> {
+pub(crate) struct Denials<'a> {
     trap_fd: Option<&'a TrapFd>,
     query_enabled: bool,
     next_query_id: u64,
@@ -108,7 +108,7 @@ pub(super) struct Denials<'a> {
 }
 
 impl<'a> Denials<'a> {
-    pub(super) fn new(trap_fd: Option<&'a TrapFd>) -> Self {
+    pub(crate) fn new(trap_fd: Option<&'a TrapFd>) -> Self {
         Self {
             trap_fd,
             query_enabled: trap_fd.is_some_and(TrapFd::is_stream_socket),
@@ -119,19 +119,19 @@ impl<'a> Denials<'a> {
         }
     }
 
-    pub(super) fn can_query(&self, allow_query: bool) -> bool {
+    pub(crate) fn can_query(&self, allow_query: bool) -> bool {
         self.query_enabled && allow_query
     }
 
-    pub(super) fn control_fd(&self) -> Option<BorrowedFd<'a>> {
+    pub(crate) fn control_fd(&self) -> Option<BorrowedFd<'a>> {
         self.trap_fd.filter(|_| self.query_enabled).map(AsFd::as_fd)
     }
 
-    pub(super) fn disable_queries(&mut self) {
+    pub(crate) fn disable_queries(&mut self) {
         self.query_enabled = false;
     }
 
-    pub(super) fn cache_decision(&mut self, subject: QuerySubject, action: ReplyAction) {
+    pub(crate) fn cache_decision(&mut self, subject: QuerySubject, action: ReplyAction) {
         self.decisions.insert(subject, action);
     }
 
@@ -139,7 +139,7 @@ impl<'a> Denials<'a> {
         self.trap_fd.map_or(Ok(()), |trap_fd| trap_fd.write(trap))
     }
 
-    pub(super) fn record(&mut self, denial: Denial) {
+    pub(crate) fn record(&mut self, denial: Denial) {
         if self.seen.insert(denial.clone()) {
             self.pending.push(denial);
         }
@@ -194,7 +194,17 @@ impl<'a> Denials<'a> {
         })
     }
 
-    pub(super) fn emit(self, status: WaitStatus) -> i32 {
+    pub(crate) fn evaluate_chain(
+        &mut self,
+        items: Vec<(Denial, bool)>,
+    ) -> SysResult<Option<Box<QueryDecision>>> {
+        match self.deny_chain(items, None)? {
+            NotificationResult::Continue | NotificationResult::Grant(_) => Ok(None),
+            NotificationResult::Query(q) => Ok(Some(q)),
+        }
+    }
+
+    pub(crate) fn emit(self, status: WaitStatus) -> i32 {
         let code = match status {
             WaitStatus::Exited(_, code) => code,
             WaitStatus::Signaled(_, signal, _) => 128 + signal as i32,
@@ -248,7 +258,7 @@ impl NamespaceId {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum SyscallClass {
+pub(crate) enum SyscallClass {
     Bind,
     Connect,
     Listen,
@@ -280,7 +290,7 @@ impl SyscallClass {
     pub(super) const DATAGRAM_SEND: &[i64] =
         &[libc::SYS_sendto, libc::SYS_sendmsg, libc::SYS_sendmmsg];
 
-    pub(super) fn notified(
+    pub(crate) fn notified(
         policy: &AccessPolicy,
         needs_filesystem: bool,
     ) -> impl Iterator<Item = i64> {
@@ -308,7 +318,7 @@ impl SyscallClass {
             )
     }
 
-    pub(super) fn classify(syscall: i64) -> Option<Self> {
+    pub(crate) fn classify(syscall: i64) -> Option<Self> {
         match syscall {
             libc::SYS_bind => Some(Self::Bind),
             libc::SYS_connect => Some(Self::Connect),
