@@ -227,7 +227,7 @@ fn check_policy(
         .resolve(&request.cwd, request.tool.as_deref())
         .and_then(|policy| platform::check(&policy));
     let report = PolicyValidationReport::try_from(result)?;
-    Ok(CommandOutcome::json(report.valid, report)?)
+    Ok(CommandOutcome::report(report.valid, report)?)
 }
 
 fn resolve_policy(request: &PolicyRequest) -> Result<CommandOutcome> {

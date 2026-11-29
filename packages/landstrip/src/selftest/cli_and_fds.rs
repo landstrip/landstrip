@@ -9,6 +9,8 @@ use super::probe::Probe;
 #[cfg(unix)]
 use super::probe::ProbeReply;
 use super::state::SandboxState;
+use crate::error::PolicyViolation;
+use crate::outcome::PolicyValidationReport;
 #[cfg(any(
     all(
         target_os = "linux",
@@ -147,6 +149,27 @@ impl CliAndFds {
                 .starts_with(support),
             "doctor filesystem is not {support}: {text}"
         );
+    }
+
+    #[rule]
+    #[allow(
+        clippy::unused_self,
+        reason = "Hegel state machine rules take &mut self"
+    )]
+    fn check_text_report(&mut self, tc: TestCase) {
+        let violation = tc.draw(gs::optional(gs::sampled_from(Self::VIOLATIONS)));
+        let report = PolicyValidationReport::try_from(violation.map_or(Ok(()), |v| Err(v.into())))
+            .require("policy validation report");
+        let text = report.to_string();
+        let expected = match violation {
+            Some(v) => format!(
+                "status      invalid\ncode        {}\nerror       {}\n",
+                v.code(),
+                v.message()
+            ),
+            None => "status      valid\n".to_owned(),
+        };
+        assert_eq!(text, expected);
     }
 
     #[cfg(unix)]
@@ -418,6 +441,13 @@ impl CliAndFds {
 
 impl CliAndFds {
     const BAD_LOG_TAGS: &[&str] = &["", "bad\"quote", "bad\\slash", "bad\nline", "bad\u{7f}"];
+
+    const VIOLATIONS: &[PolicyViolation] = &[
+        PolicyViolation::InvalidPort,
+        PolicyViolation::EmptyPath,
+        PolicyViolation::InvalidLogTag,
+        PolicyViolation::GlobTooLong,
+    ];
 
     #[cfg(unix)]
     const BAD_CLI_CASES: &[&[&str]] = &[
