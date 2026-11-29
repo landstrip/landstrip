@@ -332,15 +332,25 @@ impl From<PathInput> for Vec<PathSelector> {
 
 fn merge_json(base: &mut Value, overlay: Value) {
     match (base, overlay) {
-        (Value::Object(base), Value::Object(overlay)) => {
-            for (key, value) in overlay {
-                merge_json(base.entry(key).or_insert(Value::Null), value);
+        (base, Value::Object(overlay)) => {
+            if !base.is_object() {
+                *base = Value::Object(Map::new());
+            }
+            if let Value::Object(base) = base {
+                for (key, value) in overlay {
+                    merge_json(base.entry(key).or_insert(Value::Null), value);
+                }
             }
         }
-        (Value::Array(base), Value::Array(overlay)) => {
-            for value in overlay {
-                if !base.contains(&value) {
-                    base.push(value);
+        (base, Value::Array(overlay)) => {
+            if !base.is_array() {
+                *base = Value::Array(Vec::with_capacity(overlay.len()));
+            }
+            if let Value::Array(base) = base {
+                for value in overlay {
+                    if !base.contains(&value) {
+                        base.push(value);
+                    }
                 }
             }
         }
