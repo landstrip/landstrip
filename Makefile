@@ -8,7 +8,7 @@ NODE ?= node
 NPM ?= npm
 VERSION ?=
 
-.PHONY: default help all check ci test clippy package publish install uninstall clean
+.PHONY: default help all ci clippy package publish install uninstall clean
 
 help: ## Show this help
 	@awk -F ':[^#]*## ?' '/^[a-z_-]+:[^#]*##/{printf "  make %-20s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -16,14 +16,6 @@ help: ## Show this help
 default: help
 
 all: ## Build landstrip
-	$(MAKE) -C packages/landstrip $@ CARGO="$(CARGO)" \
-		CARGO_ZIGBUILD="$(CARGO_ZIGBUILD)" NODE="$(NODE)"
-
-check: ## Run tests and lint with clippy
-	$(MAKE) -C packages/landstrip $@ CARGO="$(CARGO)" \
-		CARGO_ZIGBUILD="$(CARGO_ZIGBUILD)" NODE="$(NODE)"
-
-test: ## Run tests
 	$(MAKE) -C packages/landstrip $@ CARGO="$(CARGO)" \
 		CARGO_ZIGBUILD="$(CARGO_ZIGBUILD)" NODE="$(NODE)"
 
