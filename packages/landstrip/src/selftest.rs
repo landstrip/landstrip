@@ -14,6 +14,7 @@ mod machine;
 #[cfg(unix)]
 mod network;
 mod oracle;
+mod policy;
 mod probe;
 #[cfg(target_os = "linux")]
 mod process;
@@ -27,6 +28,7 @@ use self::fs_policy::FsPolicy;
 use self::machine::{Failure, Machine, Progress, RunConfig};
 #[cfg(unix)]
 use self::network::Network;
+use self::policy::Policy;
 use self::probe::Probe;
 #[cfg(target_os = "linux")]
 use self::process::Process;
@@ -46,6 +48,7 @@ use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Scenario {
+    Policy,
     CliAndFds,
     FsPolicy,
     #[cfg(unix)]
@@ -59,6 +62,7 @@ pub(crate) enum Scenario {
 impl Scenario {
     fn default_cases(self) -> u32 {
         match self {
+            Self::Policy => 48,
             Self::CliAndFds => 24,
             Self::FsPolicy => 80,
             #[cfg(unix)]
@@ -77,12 +81,13 @@ impl Scenario {
         progress: &dyn Fn(Progress),
     ) -> Result<(), Failure> {
         match self {
-            Self::CliAndFds => {
+            Self::Policy => {
                 if config.reproduce.is_none() {
                     machine::verify_reproduce(ctx)?;
                 }
-                Machine::<CliAndFds>::run(config, ctx, progress)
+                Machine::<Policy>::run(config, ctx, progress)
             }
+            Self::CliAndFds => Machine::<CliAndFds>::run(config, ctx, progress),
             Self::FsPolicy => Machine::<FsPolicy>::run(config, ctx, progress),
             #[cfg(unix)]
             Self::Network => Machine::<Network>::run(config, ctx, progress),

@@ -197,7 +197,7 @@ pub(crate) struct DeniedLink {
 }
 
 impl DeniedLink {
-    fn new(path: PathBuf, tier: DenialTier) -> Self {
+    pub(crate) fn new(path: PathBuf, tier: DenialTier) -> Self {
         Self { path, tier }
     }
 }
@@ -209,7 +209,7 @@ impl DeniedLink {
 pub(crate) struct DeniedLinks(Vec<DeniedLink>);
 
 impl DeniedLinks {
-    fn new(mut links: Vec<DeniedLink>) -> Self {
+    pub(crate) fn new(mut links: Vec<DeniedLink>) -> Self {
         links.sort_by(|left, right| {
             let strength = |link: &DeniedLink| u8::from(link.tier == DenialTier::Always);
             left.path
@@ -240,7 +240,7 @@ impl DeniedLinks {
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
-    fn contains(&self, path: &Path) -> bool {
+    pub(crate) fn contains(&self, path: &Path) -> bool {
         self.find(path).is_some()
     }
 
@@ -248,7 +248,7 @@ impl DeniedLinks {
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
-    fn contains_always(&self, path: &Path) -> bool {
+    pub(crate) fn contains_always(&self, path: &Path) -> bool {
         self.find(path)
             .is_some_and(|link| link.tier == DenialTier::Always)
     }
@@ -475,9 +475,9 @@ pub(crate) enum UnixPathAccess<'a> {
 
 #[cfg(target_os = "linux")]
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-struct SessionBus {
-    path: PathBuf,
-    allowed: bool,
+pub(crate) struct SessionBus {
+    pub(crate) path: PathBuf,
+    pub(crate) allowed: bool,
 }
 
 /// Sockets a sandboxed child could use to ask an unsandboxed service manager to
@@ -489,9 +489,9 @@ struct SessionBus {
 #[cfg(target_os = "linux")]
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct SupervisorSocketSet {
-    all: Vec<PathBuf>,
-    system: Vec<PathBuf>,
-    session_buses: Vec<SessionBus>,
+    pub(crate) all: Vec<PathBuf>,
+    pub(crate) system: Vec<PathBuf>,
+    pub(crate) session_buses: Vec<SessionBus>,
 }
 
 #[cfg(target_os = "linux")]
@@ -634,7 +634,7 @@ impl SupervisorSocketSet {
     }
 
     /// All valid pathname sockets in a `;`-separated D-Bus server address list.
-    fn bus_paths(addresses: &OsStr) -> Vec<PathBuf> {
+    pub(crate) fn bus_paths(addresses: &OsStr) -> Vec<PathBuf> {
         addresses
             .as_bytes()
             .split(|byte| *byte == b';')
