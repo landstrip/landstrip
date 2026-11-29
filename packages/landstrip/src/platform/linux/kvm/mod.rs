@@ -284,11 +284,15 @@ impl Sandbox {
             &loaded.arguments,
             &payload::Launch::inherited_environment(),
         )?;
-        machine.set_regs(vcpu.get_mut(), &machine::Regs::start(launch.start, stack))?;
+        machine.set_regs(
+            vcpu.get_mut(),
+            &machine::Regs::start(launch.start, stack.pointer),
+        )?;
         nix::sys::prctl::set_name(&loaded.comm).context("set payload exec name")?;
         let broker = service::Broker::new(
             (machine, vcpu),
             &launch,
+            stack.auxv,
             policy,
             service::BrokerFiles {
                 trap: broker_trap,

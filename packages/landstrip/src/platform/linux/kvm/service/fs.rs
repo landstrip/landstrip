@@ -15,7 +15,7 @@ use linux_raw_sys::general::{
     FUTEX_CMD_MASK, FUTEX_LOCK_PI, FUTEX_LOCK_PI2, FUTEX_WAIT, FUTEX_WAIT_BITSET,
     FUTEX_WAIT_REQUEUE_PI, open_how,
 };
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use syscalls::{Errno, Sysno};
@@ -361,6 +361,9 @@ impl Call<'_> {
         if let Some(fd) = self.open_proc_maps(dir, &path, flags, follow) {
             return fd;
         }
+        if let Some(fd) = self.open_proc_auxv(dir, &path, flags, follow) {
+            return fd;
+        }
         if let Some(fd) = self.open_proc_exe(dir, &path, flags, follow, ResolveFlags::empty()) {
             return fd;
         }
@@ -476,6 +479,9 @@ impl Call<'_> {
                 if let Some(fd) = self.open_proc_maps(dir, &path, flags, follow) {
                     return fd;
                 }
+                if let Some(fd) = self.open_proc_auxv(dir, &path, flags, follow) {
+                    return fd;
+                }
                 if let Some(fd) = self.open_proc_exe(dir, &path, flags, follow, resolve) {
                     return fd;
                 }
@@ -504,25 +510,58 @@ impl Call<'_> {
         flags: i32,
         follow: bool,
     ) -> Option<u64> {
+        self.open_proc_synthetic(dir, path, flags, follow, c"maps", || {
+            let exe = self.policy.exe();
+            self.process
+                .space_snapshot()
+                .format_proc_maps(&exe)
+                .into_bytes()
+        })
+    }
+
+    /// Synthesizes `/proc/self/auxv` from the guest's initial stack so that
+    /// consumers such as vDSO lookups never see the broker's host pointers.
+    fn open_proc_auxv(
+        self,
+        dir: DirBase<'_>,
+        path: &HostCString,
+        flags: i32,
+        follow: bool,
+    ) -> Option<u64> {
+        self.open_proc_synthetic(dir, path, flags, follow, c"auxv", || {
+            self.process.auxv_snapshot()
+        })
+    }
+
+    /// Serves a read-only open of the guest's own `/proc` entry `name` from a
+    /// memfd holding `content`.
+    fn open_proc_synthetic(
+        self,
+        dir: DirBase<'_>,
+        path: &HostCString,
+        flags: i32,
+        follow: bool,
+        name: &CStr,
+        content: impl FnOnce() -> Vec<u8>,
+    ) -> Option<u64> {
         if flags & (libc::O_WRONLY | libc::O_RDWR | libc::O_CREAT | libc::O_PATH) != 0 {
             return None;
         }
         let raw = path.as_bytes()?;
-        if !self.policy.is_proc_self_maps_at(dir, raw, follow) {
+        let entry = name.to_str().ok()?;
+        if !self.policy.is_proc_self_entry_at(dir, raw, follow, entry) {
             return None;
         }
 
-        let space = self.process.space_snapshot();
-        let exe = self.policy.exe();
-        let content = space.format_proc_maps(&exe);
+        let bytes = content();
         let mfd_flags = if flags & libc::O_CLOEXEC != 0 {
             libc::MFD_CLOEXEC
         } else {
             0
         };
-        // SAFETY: `"maps\0"` is a static NUL-terminated name and `mfd_flags`
-        // contains only `MFD_CLOEXEC` or zero.
-        let fd = unsafe { libc::memfd_create(c"maps".as_ptr(), mfd_flags) };
+        // SAFETY: `name` is NUL-terminated and `mfd_flags` contains only
+        // `MFD_CLOEXEC` or zero.
+        let fd = unsafe { libc::memfd_create(name.as_ptr(), mfd_flags) };
         if fd < 0 {
             return Some(Errno::last_os(Errno::EMFILE).negated());
         }
@@ -534,7 +573,6 @@ impl Call<'_> {
         let Ok(fd) = i32::try_from(signed) else {
             return Some(Errno::EMFILE.negated());
         };
-        let bytes = content.as_bytes();
         let mut offset = 0usize;
         while offset < bytes.len() {
             // SAFETY: `fd` is a newly created writable memfd and `bytes[offset..]` is valid.

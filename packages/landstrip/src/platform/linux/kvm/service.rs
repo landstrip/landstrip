@@ -242,6 +242,8 @@ struct Process {
     /// Raw kernel timer IDs, shared by guest threads but not inherited by fork.
     timers: Mutex<HashSet<i32>>,
     space: Mutex<AddressSpace>,
+    /// Auxiliary vector of the current guest image, served as `/proc/self/auxv`.
+    auxv: Mutex<Vec<u8>>,
     threads: (Mutex<Threads>, Condvar),
     error_pipe: Option<Mutex<BrokerHandle<UnixStream>>>,
     cancellation: Arc<Client>,
@@ -456,6 +458,7 @@ impl Broker {
     pub(super) fn new(
         machine: (Machine, BrokerHandle<VcpuFd>),
         launch: &payload::Launch,
+        auxv: Vec<u8>,
         policy: Policy,
         files: BrokerFiles,
     ) -> Result<Self> {
@@ -484,6 +487,7 @@ impl Broker {
             signals: GuestSignals::new(),
             timers: Mutex::new(HashSet::new()),
             space: Mutex::new(space),
+            auxv: Mutex::new(auxv),
             threads: (Mutex::new(Threads::new()), Condvar::new()),
             cancellation: Arc::new(cancellation),
             lifecycle: Arc::new(Mutex::new(())),
@@ -1183,6 +1187,14 @@ impl Process {
         GuestSignals::set_thread_mask(pending.signal_mask);
         Ok(())
     }
+
+    pub(super) fn auxv_snapshot(&self) -> Vec<u8> {
+        self.auxv
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     pub(super) fn space_snapshot(&self) -> AddressSpace {
         self.space
             .lock()
@@ -1624,12 +1636,16 @@ impl Process {
             .space
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = new_space;
+        *self
+            .auxv
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = stack.auxv;
         thread.clear_child_tid = 0;
         thread.tlb_epoch = 0;
         thread.altstack = AltStack::disabled();
         thread.temp_signal_mask = None;
         thread.signal_frames.clear();
-        *registers = Regs::start(launch.start, stack);
+        *registers = Regs::start(launch.start, stack.pointer);
         self.machine.set_regs(vcpu, registers)?;
         nix::sys::prctl::set_name(&loaded.comm).context("set payload exec name")?;
         Ok(Replacement::Done)
@@ -2364,6 +2380,7 @@ impl ForkSnapshot {
             signals: self.signals,
             timers: Mutex::new(HashSet::new()),
             space: Mutex::new(self.space),
+            auxv: Mutex::new(process.auxv_snapshot()),
             threads: (Mutex::new(Threads::new()), Condvar::new()),
             cancellation: Arc::new(process.cancellation.child_clone()?),
             lifecycle: Arc::new(Mutex::new(())),

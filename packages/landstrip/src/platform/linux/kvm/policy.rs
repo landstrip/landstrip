@@ -1028,11 +1028,14 @@ impl Policy {
         false
     }
 
-    pub(crate) fn is_proc_self_maps_at(
+    /// Whether `raw_path` names `entry` of the guest's own `/proc` directory,
+    /// directly or through `task/<tid>`.
+    pub(crate) fn is_proc_self_entry_at(
         &self,
         dir: DirBase<'_>,
         raw_path: &[u8],
         follow: bool,
+        entry: &str,
     ) -> bool {
         let Ok(cpath) = CString::new(raw_path) else {
             return false;
@@ -1077,9 +1080,9 @@ impl Policy {
         let Ok(relative) = canonical.strip_prefix(&self.self_root) else {
             return false;
         };
-        relative == Path::new("maps")
+        relative == Path::new(entry)
             || (relative.starts_with("task")
-                && relative.file_name() == Some(OsStr::new("maps"))
+                && relative.file_name() == Some(OsStr::new(entry))
                 && relative.components().count() == 3)
     }
 
