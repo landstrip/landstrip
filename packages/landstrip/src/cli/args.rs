@@ -365,7 +365,10 @@ impl TryFrom<CliCommand> for Command {
             CliCommand::Check(args) => Self::Check(args.request),
             CliCommand::Resolve(request) => Self::Resolve(request),
             CliCommand::Doctor(_) => Self::Doctor,
-            CliCommand::Selftest(args) => Self::Selftest(args),
+            CliCommand::Selftest(args) => {
+                args.validate()?;
+                Self::Selftest(args)
+            }
             CliCommand::SelftestWorker(args) => Self::SelftestWorker(args),
             #[cfg(target_os = "windows")]
             CliCommand::Windows(args) => Self::Windows(args.into()),

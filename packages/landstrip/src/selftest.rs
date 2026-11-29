@@ -19,17 +19,18 @@ mod probe;
 mod process;
 mod state;
 
-use self::cli_and_fds::CliAndFdsStep;
+use self::cli_and_fds::CliAndFds;
 #[cfg(target_os = "linux")]
-use self::compat::CompatStep;
+use self::compat::Compat;
 use self::context::SandboxContext;
-use self::fs_policy::FsPolicyStep;
-use self::machine::{Failure, Machine, Progress};
+use self::fs_policy::FsPolicy;
+use self::machine::{Failure, Machine, Progress, RunConfig};
 #[cfg(unix)]
-use self::network::NetworkStep;
+use self::network::Network;
 use self::probe::Probe;
 #[cfg(target_os = "linux")]
-use self::process::ProcessStep;
+use self::process::Process;
+use crate::error::Error;
 use crate::outcome::CommandOutcome;
 #[cfg(all(
     target_os = "linux",
@@ -38,7 +39,6 @@ use crate::outcome::CommandOutcome;
 use crate::platform::LinuxBackend;
 use clap::ValueEnum;
 use clap::builder::PossibleValue;
-use proptest::test_runner::{Config, RngSeed};
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, IsTerminal, Write};
@@ -72,19 +72,24 @@ impl Scenario {
 
     fn run(
         self,
-        config: &Config,
+        config: &RunConfig<'_>,
         ctx: &SandboxContext,
         progress: &dyn Fn(Progress),
     ) -> Result<(), Failure> {
         match self {
-            Self::CliAndFds => Machine::<CliAndFdsStep>::run(config, 6..10, ctx, progress),
-            Self::FsPolicy => Machine::<FsPolicyStep>::run(config, 10..18, ctx, progress),
+            Self::CliAndFds => {
+                if config.reproduce.is_none() {
+                    machine::verify_reproduce(ctx)?;
+                }
+                Machine::<CliAndFds>::run(config, ctx, progress)
+            }
+            Self::FsPolicy => Machine::<FsPolicy>::run(config, ctx, progress),
             #[cfg(unix)]
-            Self::Network => Machine::<NetworkStep>::run(config, 4..8, ctx, progress),
+            Self::Network => Machine::<Network>::run(config, ctx, progress),
             #[cfg(target_os = "linux")]
-            Self::Process => Machine::<ProcessStep>::run(config, 5..9, ctx, progress),
+            Self::Process => Machine::<Process>::run(config, ctx, progress),
             #[cfg(target_os = "linux")]
-            Self::Compat => Machine::<CompatStep>::run(config, 1..2, ctx, progress),
+            Self::Compat => Machine::<Compat>::run(config, ctx, progress),
         }
     }
 }
@@ -114,12 +119,30 @@ pub(crate) struct SelftestArgs {
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     cases: Option<u32>,
 
+    /// Replay a Hegel counterexample blob for a single scenario.
+    #[arg(long, value_name = "BLOB", conflicts_with_all = ["cases", "seed"])]
+    reproduce: Option<String>,
+
     /// Scenarios to run; all when omitted.
     #[arg(value_enum, value_name = "SCENARIO")]
     scenarios: Vec<Scenario>,
 }
 
 impl SelftestArgs {
+    pub(crate) fn validate(&self) -> Result<(), Error> {
+        if self.reproduce.as_deref().is_some_and(str::is_empty) {
+            return Err(Error::Usage {
+                message: "--reproduce blob cannot be empty".to_owned(),
+            });
+        }
+        if self.reproduce.is_some() && self.scenarios.len() != 1 {
+            return Err(Error::Usage {
+                message: "--reproduce requires exactly one scenario".to_owned(),
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn run(
         &self,
         #[cfg(all(
@@ -147,17 +170,21 @@ impl SelftestArgs {
             &self.scenarios
         };
         let mut out = io::stdout();
-        writeln!(out, "seed {seed}")?;
+        if self.reproduce.is_none() {
+            writeln!(out, "seed {seed}")?;
+        }
         let interactive = io::stderr().is_terminal();
         let mut passed = true;
         for &scenario in scenarios {
-            let cases = self.cases.unwrap_or_else(|| scenario.default_cases());
-            let config = Config {
+            let cases = if self.reproduce.is_some() {
+                1
+            } else {
+                self.cases.unwrap_or_else(|| scenario.default_cases())
+            };
+            let config = RunConfig {
+                seed,
                 cases,
-                failure_persistence: None,
-                max_shrink_iters: 32,
-                rng_seed: RngSeed::Fixed(seed),
-                ..Config::default()
+                reproduce: self.reproduce.as_deref(),
             };
             let started = Instant::now();
             let progress = |progress| {
@@ -198,10 +225,18 @@ impl SelftestArgs {
                     any(target_arch = "x86_64", target_arch = "aarch64")
                 )))]
                 let backend_arg = "";
-                writeln!(
-                    out,
-                    "  replay: landstrip selftest {backend_arg}--seed {seed} {scenario}"
-                )?;
+                if self.reproduce.is_none() {
+                    writeln!(
+                        out,
+                        "  replay: landstrip selftest {backend_arg}--seed {seed} {scenario}"
+                    )?;
+                }
+                if let Some(blob) = failure.reproduce_blob() {
+                    writeln!(
+                        out,
+                        "  reproduce: landstrip selftest {backend_arg}--reproduce {blob} {scenario}"
+                    )?;
+                }
             }
         }
         let _ = state::robust_remove(&SandboxContext::scratch_root());

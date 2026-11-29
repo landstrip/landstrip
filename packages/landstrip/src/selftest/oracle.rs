@@ -7,11 +7,11 @@
 //! allow overrides a deny only when it is more specific.
 
 use super::context::ResponderMode;
+use super::machine::Require;
 use super::state::{
     NodeKind, PolicyModel, ReadBase, ResolvedTarget, SandboxState, Selector, SelectorBase,
 };
 use globset::{GlobBuilder, GlobMatcher};
-use proptest::test_runner::TestCaseError;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,19 +71,19 @@ enum Rule {
 }
 
 impl Rule {
-    fn pattern(pattern: String) -> Result<Self, TestCaseError> {
+    fn pattern(pattern: String) -> Self {
         let matcher = GlobBuilder::new(&pattern)
             .literal_separator(true)
             .backslash_escape(false)
             .allow_unclosed_class(true)
             .build()
-            .map_err(|error| TestCaseError::fail(format!("model glob `{pattern}`: {error}")))?
+            .require(&format!("model glob `{pattern}`"))
             .compile_matcher();
-        Ok(Self::Pattern {
+        Self::Pattern {
             base: Self::literal_base(&pattern),
             pattern,
             matcher,
-        })
+        }
     }
 
     /// The components of `pattern` before its first glob.
@@ -224,8 +224,8 @@ impl Lowering<'_> {
         }
     }
 
-    fn glob(&self, rel: &str) -> Result<Lowered, TestCaseError> {
-        let lexical = Rule::pattern(rel.to_owned())?;
+    fn glob(&self, rel: &str) -> Lowered {
+        let lexical = Rule::pattern(rel.to_owned());
         let matches = match &lexical {
             Rule::Pattern { base, matcher, .. } => self
                 .tree
@@ -247,64 +247,57 @@ impl Lowering<'_> {
             .canonical(lexical.base())
             .filter(|canonical| canonical != lexical.base())
         {
-            patterns.push(Rule::pattern(Self::join(&canonical, lexical.suffix()))?);
+            patterns.push(Rule::pattern(Self::join(&canonical, lexical.suffix())));
         }
         patterns.insert(0, lexical);
-        Ok(Lowered {
+        Lowered {
             roots: Vec::new(),
             patterns,
             matches,
             fallback,
-        })
+        }
     }
 
-    fn at(&self, selector: &Selector, rel: &str) -> Result<Lowered, TestCaseError> {
+    fn at(&self, selector: &Selector, rel: &str) -> Lowered {
         if selector.is_glob() {
             self.glob(rel)
         } else {
-            Ok(Lowered {
+            Lowered {
                 roots: self.roots(rel),
                 ..Lowered::default()
-            })
+            }
         }
     }
 
     /// Relative selectors resolve against the policy file's directory,
     /// which is outside the modelled tree.
-    fn lower(&self, selector: &Selector) -> Result<Lowered, TestCaseError> {
+    fn lower(&self, selector: &Selector) -> Lowered {
         match selector.base {
             SelectorBase::Root | SelectorBase::Home => self.at(selector, &selector.rel),
-            SelectorBase::Relative => Ok(Lowered::default()),
+            SelectorBase::Relative => Lowered::default(),
         }
     }
 
-    fn deny(&self, selectors: &BTreeSet<Selector>, expand: bool) -> Result<RuleSet, TestCaseError> {
+    fn deny(&self, selectors: &BTreeSet<Selector>, expand: bool) -> RuleSet {
         let mut set = RuleSet::default();
         for selector in selectors {
-            let lowered = self.lower(selector)?;
+            let lowered = self.lower(selector);
             set.roots.extend(lowered.roots);
             if expand {
                 set.roots.extend(lowered.matches);
             }
             set.patterns.extend(lowered.patterns);
         }
-        Ok(set)
+        set
     }
 
     /// `whole_tree` is set when `/` is granted alongside `selectors`; it
     /// covers every recursive glob, so those are not expanded.
-    fn allow(
-        &self,
-        selectors: &BTreeSet<Selector>,
-        whole_tree: bool,
-    ) -> Result<RuleSet, TestCaseError> {
-        let lowered = selectors
-            .iter()
-            .map(|selector| self.lower(selector))
-            .collect::<Result<Vec<_>, _>>()?;
+    fn allow(&self, selectors: &BTreeSet<Selector>, whole_tree: bool) -> RuleSet {
         let mut set = RuleSet::default();
         let mut globs = Vec::new();
-        for lowered in lowered {
+        for selector in selectors {
+            let lowered = self.lower(selector);
             set.roots.extend(lowered.roots);
             if !lowered.patterns.is_empty() {
                 globs.push((lowered.patterns, lowered.matches, lowered.fallback));
@@ -325,9 +318,8 @@ impl Lowering<'_> {
             }
             set.patterns.extend(patterns);
         }
-        Ok(set)
+        set
     }
-
     /// The paths a selector names in the tree, with relative selectors
     /// joined to every write root that is a directory.
     fn spellings(&self, selector: &Selector, anchors: &[String]) -> Vec<String> {
@@ -348,14 +340,14 @@ impl Lowering<'_> {
         selectors: &BTreeSet<Selector>,
         anchors: &[String],
         expand: bool,
-    ) -> Result<RuleSet, TestCaseError> {
-        let mut set = self.deny(selectors, expand)?;
+    ) -> RuleSet {
+        let mut set = self.deny(selectors, expand);
         for selector in selectors {
             if selector.base != SelectorBase::Relative {
                 continue;
             }
             for rel in self.spellings(selector, anchors) {
-                let lowered = self.at(selector, &rel)?;
+                let lowered = self.at(selector, &rel);
                 set.roots.extend(lowered.roots);
                 if expand {
                     set.roots.extend(lowered.matches);
@@ -363,7 +355,7 @@ impl Lowering<'_> {
                 set.patterns.extend(lowered.patterns);
             }
         }
-        Ok(set)
+        set
     }
 
     /// Mirrors `SymlinkAncestorCollector`: every symlink on the way to a
@@ -525,29 +517,29 @@ pub struct FsOracle {
 }
 
 impl FsOracle {
-    pub fn new(policy: &PolicyModel, tree: &SandboxState) -> Result<Self, TestCaseError> {
+    pub fn new(policy: &PolicyModel, tree: &SandboxState) -> Self {
         let lowering = Lowering { tree };
-        let (read, read_scope, read_denied_roots) = Self::read_rules(&lowering, policy)?;
-        let (write, denied_links) = Self::write_rules(&lowering, policy)?;
-        Ok(Self {
+        let (read, read_scope, read_denied_roots) = Self::read_rules(&lowering, policy);
+        let (write, denied_links) = Self::write_rules(&lowering, policy);
+        Self {
             read,
             read_scope,
             read_denied_roots,
             write,
             denied_links,
-        })
+        }
     }
 
     fn read_rules(
         lowering: &Lowering<'_>,
         policy: &PolicyModel,
-    ) -> Result<(AccessRules, ReadScope, Vec<Rule>), TestCaseError> {
+    ) -> (AccessRules, ReadScope, Vec<Rule>) {
         let allow = lowering.allow(
             &policy.allow_read,
             policy.read_base.allows_root(&policy.allow_read),
-        )?;
-        let mut deny = lowering.deny(&policy.deny_read, true)?;
-        let always = lowering.deny(&policy.deny_read_always, true)?;
+        );
+        let mut deny = lowering.deny(&policy.deny_read, true);
+        let always = lowering.deny(&policy.deny_read_always, true);
         let carveouts = if policy.read_base == ReadBase::Restricted {
             allow.patterns
         } else {
@@ -593,16 +585,16 @@ impl FsOracle {
             grants,
             carveouts,
         };
-        Ok((rules, scope, denied_roots))
+        (rules, scope, denied_roots)
     }
 
     fn write_rules(
         lowering: &Lowering<'_>,
         policy: &PolicyModel,
-    ) -> Result<(AccessRules, BTreeMap<String, Decision>), TestCaseError> {
-        let allow = lowering.allow(&policy.allow_write, false)?;
+    ) -> (AccessRules, BTreeMap<String, Decision>) {
+        let allow = lowering.allow(&policy.allow_write, false);
         let mut anchors: Vec<String> = allow.rules().map(|rule| rule.base().to_owned()).collect();
-        let always = lowering.anchored(&policy.deny_write_always, &anchors, true)?;
+        let always = lowering.anchored(&policy.deny_write_always, &anchors, true);
         let mut links = BTreeMap::new();
         lowering.denied_links(
             &policy.deny_write_always,
@@ -622,7 +614,7 @@ impl FsOracle {
             .into_iter()
             .filter(|grant| !always.covers(grant.base()))
             .collect();
-        let mut deny = lowering.anchored(&policy.deny_write, &anchors, false)?;
+        let mut deny = lowering.anchored(&policy.deny_write, &anchors, false);
         let carved: Vec<String> = grants
             .iter()
             .filter(|grant| deny.covers(grant.base()))
@@ -636,7 +628,7 @@ impl FsOracle {
             deny,
             grants,
         };
-        Ok((rules, links))
+        (rules, links)
     }
 
     /// `lexical` is the path as requested, before symlinks are resolved.
@@ -794,7 +786,7 @@ impl FsOracle {
 }
 
 impl SandboxState {
-    pub fn oracle(&self) -> Result<FsOracle, TestCaseError> {
+    pub fn oracle(&self) -> FsOracle {
         FsOracle::new(&self.policy, self)
     }
 }

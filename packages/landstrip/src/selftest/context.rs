@@ -6,13 +6,14 @@
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 use super::WorkerArgs;
+use super::machine::Require;
 use super::probe::Probe;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 use crate::platform::LinuxBackend;
-use proptest::test_runner::TestCaseError;
+use hegel::DefaultGenerator;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -23,7 +24,7 @@ use std::time::{Duration, Instant};
 
 static INVOCATION_SEQ: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, DefaultGenerator)]
 pub enum PolicyDelivery {
     #[default]
     JsonSingle,
@@ -203,8 +204,8 @@ impl<'a> RunSpec<'a> {
         policies: &'a [Value],
         probe: &Probe,
         ctx: &'a SandboxContext,
-    ) -> Result<Self, TestCaseError> {
-        Ok(Self {
+    ) -> Self {
+        Self {
             workdir,
             cwd: None,
             policies,
@@ -214,9 +215,9 @@ impl<'a> RunSpec<'a> {
             inherited_fds: &[],
             env_overrides: &[],
             tool: &ctx.exe,
-            args: probe.argv()?,
+            args: probe.argv().require("encode probe"),
             timeout: Duration::from_secs(15),
-        })
+        }
     }
 }
 

@@ -5,39 +5,46 @@
 //! behaves in the sandbox as it does outside it. The reference is the same
 //! probe run unsandboxed, so nothing here states what the kernel should do.
 
-use super::context::{RunResult, RunSpec};
-use super::machine::{Require, Step};
+use super::context::{RunResult, RunSpec, SandboxContext};
+use super::machine::{Require, ScenarioMachine};
 use super::probe::{Probe, ProbeReply, SysCheck, SysProbe};
 use super::state::SandboxState;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use crate::platform::ResolvedLinuxBackend;
-use proptest::prelude::*;
-use proptest::test_runner::{TestCaseError, TestCaseResult};
+use hegel::TestCase;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::Duration;
 use strum::VariantArray;
 
-#[derive(Debug, Clone)]
-pub struct HostParityCmd;
+pub struct Compat {
+    state: SandboxState,
+}
 
-impl Arbitrary for HostParityCmd {
-    type Parameters = ();
-    type Strategy = BoxedStrategy<Self>;
+impl ScenarioMachine for Compat {
+    const STEPS: i64 = 1;
 
-    fn arbitrary_with((): ()) -> Self::Strategy {
-        Just(Self).boxed()
+    fn new(ctx: SandboxContext) -> Self {
+        Self {
+            state: SandboxState::new(ctx),
+        }
     }
 }
 
-impl Step for HostParityCmd {
-    fn apply(&self, state: &mut SandboxState) -> TestCaseResult {
+#[hegel::state_machine]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "Hegel state machine rules and invariants take TestCase by value"
+)]
+impl Compat {
+    #[rule]
+    fn host_parity(&mut self, _tc: TestCase) {
         const WORK: &str = "writable/compat";
-        state.host_mkdir(WORK);
+        self.state.host_mkdir(WORK);
         let policy = vec![json!({
             "filesystem": {
                 "allowRead": ["/"],
-                "allowWrite": [state.abs_path("writable")]
+                "allowWrite": [self.state.abs_path("writable")]
             },
             "network": { "allowNetwork": true }
         })];
@@ -45,10 +52,10 @@ impl Step for HostParityCmd {
         for &check in SysCheck::VARIANTS {
             let probe = Probe::from(SysProbe::Check {
                 check,
-                dir: state.abs_path(WORK),
+                dir: self.state.abs_path(WORK),
             });
-            let host = Self::observe(&Self::on_host(state, &probe)?);
-            let sandbox = Self::observe(&Self::in_sandbox(state, &policy, &probe)?);
+            let host = Self::observe(&Self::on_host(&self.state, &probe));
+            let sandbox = Self::observe(&Self::in_sandbox(&self.state, &policy, &probe));
             if sandbox != host {
                 differences.push(format!(
                     "{check}: {sandbox} in the sandbox, {host} on the host"
@@ -56,15 +63,15 @@ impl Step for HostParityCmd {
             }
         }
         let sweep = Probe::from(SysProbe::Sweep);
-        let host = Self::sweep(&Self::on_host(state, &sweep)?)?;
-        let sandbox = Self::sweep(&Self::in_sandbox(state, &policy, &sweep)?)?;
+        let host = Self::sweep(&Self::on_host(&self.state, &sweep));
+        let sandbox = Self::sweep(&Self::in_sandbox(&self.state, &policy, &sweep));
         for (name, host) in &host {
             let sandbox = sandbox.get(name).map_or("is not reported", String::as_str);
             let agrees = match Self::ANSWERS.iter().find(|(answered, _)| answered == name) {
                 Some((_, answer)) => sandbox == *answer,
                 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
                 None if name == "rseq"
-                    && state.ctx.backend.resolve() == ResolvedLinuxBackend::Machine =>
+                    && self.state.ctx.backend.resolve() == ResolvedLinuxBackend::Machine =>
                 {
                     sandbox == "ENOSYS"
                 }
@@ -76,19 +83,23 @@ impl Step for HostParityCmd {
                 ));
             }
         }
-        let _ = std::fs::remove_dir_all(state.abs_path(WORK));
-        state.nodes.remove(WORK);
-        prop_assert!(
+        let _ = std::fs::remove_dir_all(self.state.abs_path(WORK));
+        self.state.nodes.remove(WORK);
+        assert!(
             differences.is_empty(),
             "{} differences from the host:\n    {}",
             differences.len(),
             differences.join("\n    ")
         );
-        Ok(())
+    }
+
+    #[invariant(always_run)]
+    fn verify_invariants(&self, _tc: TestCase) {
+        self.state.verify_invariants();
     }
 }
 
-impl HostParityCmd {
+impl Compat {
     /// What the sandbox answers whatever the host does. The `EPERM` ones
     /// reach files, the network, kernel subsystems, or host process state
     /// without a brokered path or address, or leave the namespaces and
@@ -161,20 +172,16 @@ impl HostParityCmd {
     ];
     const SWEEP_LIMIT: Duration = Duration::from_mins(2);
 
-    fn on_host(state: &SandboxState, probe: &Probe) -> Result<RunResult, TestCaseError> {
-        let args = probe.argv()?;
+    fn on_host(state: &SandboxState, probe: &Probe) -> RunResult {
+        let args = probe.argv().require("encode probe");
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        Ok(state.ctx.run_subcommand(&args, None, &[]))
+        state.ctx.run_subcommand(&args, None, &[])
     }
 
-    fn in_sandbox(
-        state: &SandboxState,
-        policy: &[Value],
-        probe: &Probe,
-    ) -> Result<RunResult, TestCaseError> {
-        let mut spec = RunSpec::worker(&state.root, policy, probe, &state.ctx)?;
+    fn in_sandbox(state: &SandboxState, policy: &[Value], probe: &Probe) -> RunResult {
+        let mut spec = RunSpec::worker(&state.root, policy, probe, &state.ctx);
         spec.timeout = Self::SWEEP_LIMIT;
-        Ok(state.ctx.execute(&spec))
+        state.ctx.execute(&spec)
     }
 
     /// What a probe saw, in words that read after its name.
@@ -205,32 +212,12 @@ impl HostParityCmd {
         }
     }
 
-    fn sweep(result: &RunResult) -> Result<BTreeMap<String, String>, TestCaseError> {
-        let outcomes = ProbeReply::try_from(result)?.into_output();
+    fn sweep(result: &RunResult) -> BTreeMap<String, String> {
+        let outcomes = ProbeReply::try_from(result)
+            .require("system call sweep reply")
+            .into_output();
         serde_json::from_slice::<Vec<(String, String)>>(&outcomes)
             .map(BTreeMap::from_iter)
             .require("decode the system call sweep")
-    }
-}
-
-#[derive(Debug, Clone)]
-pub enum CompatStep {
-    HostParity(HostParityCmd),
-}
-
-impl Arbitrary for CompatStep {
-    type Parameters = ();
-    type Strategy = BoxedStrategy<Self>;
-
-    fn arbitrary_with((): ()) -> Self::Strategy {
-        any::<HostParityCmd>().prop_map(Self::HostParity).boxed()
-    }
-}
-
-impl AsRef<dyn Step> for CompatStep {
-    fn as_ref(&self) -> &(dyn Step + 'static) {
-        match self {
-            Self::HostParity(step) => step,
-        }
     }
 }
