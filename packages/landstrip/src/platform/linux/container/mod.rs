@@ -2,17 +2,17 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 mod dbus;
-mod error;
+pub(crate) mod error;
 mod filter;
 mod fs;
 mod grant;
 mod landlock;
-mod network;
-mod notify;
-mod process;
-mod procfs;
+pub(crate) mod network;
+pub(crate) mod notify;
+pub(crate) mod process;
+pub(crate) mod procfs;
 mod subreaper;
-mod supervise;
+pub(crate) mod supervise;
 
 use super::namespace::{ForkResult, Launch};
 use super::signals::ForwardSignals;

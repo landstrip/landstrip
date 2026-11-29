@@ -19,20 +19,20 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 const USER_MSGHDR_BYTES: usize = 56;
-const USER_MMSGHDR_BYTES: usize = 64;
+pub(crate) const USER_MMSGHDR_BYTES: usize = 64;
 
 #[derive(Debug)]
-pub(super) struct TargetSocket {
-    pub(super) sock: OwnedFd,
-    pub(super) addr: Vec<u8>,
-    pub(super) info: SocketInfo,
+pub(crate) struct TargetSocket {
+    pub(crate) sock: OwnedFd,
+    pub(crate) addr: Vec<u8>,
+    pub(crate) info: SocketInfo,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct SocketInfo {
-    pub(super) domain: i32,
-    pub(super) ty: i32,
-    pub(super) proto: i32,
+pub(crate) struct SocketInfo {
+    pub(crate) domain: i32,
+    pub(crate) ty: i32,
+    pub(crate) proto: i32,
 }
 
 impl TryFrom<BorrowedFd<'_>> for SocketInfo {
@@ -49,7 +49,7 @@ impl TryFrom<BorrowedFd<'_>> for SocketInfo {
 }
 
 impl SocketInfo {
-    pub(super) fn kind(&self) -> SocketKind {
+    pub(crate) fn kind(&self) -> SocketKind {
         if matches!(self.domain, libc::AF_INET | libc::AF_INET6)
             && self.ty == libc::SOCK_STREAM
             && (self.proto == libc::IPPROTO_TCP || self.proto == 0)
@@ -73,7 +73,7 @@ impl SocketInfo {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SocketKind {
+pub(crate) enum SocketKind {
     Tcp,
     Udp,
     Unix,
@@ -82,7 +82,7 @@ pub(super) enum SocketKind {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct SockAddrFamily(libc::sa_family_t);
+pub(crate) struct SockAddrFamily(libc::sa_family_t);
 
 impl TryFrom<&[u8]> for SockAddrFamily {
     type Error = BrokerError;
@@ -103,7 +103,7 @@ impl From<SockAddrFamily> for i32 {
 }
 
 impl SockAddrFamily {
-    fn parse_ip(addr: &[u8], domain: i32) -> SysResult<SocketAddr> {
+    pub(crate) fn parse_ip(addr: &[u8], domain: i32) -> SysResult<SocketAddr> {
         match (domain, i32::from(Self::try_from(addr)?)) {
             (libc::AF_INET, libc::AF_INET) => {
                 if addr.len() < mem::size_of::<libc::sockaddr_in>() {
@@ -129,7 +129,7 @@ impl SockAddrFamily {
         }
     }
 
-    fn parse_unix_path(addr: &[u8]) -> Option<PathBuf> {
+    pub(crate) fn parse_unix_path(addr: &[u8]) -> Option<PathBuf> {
         let sun_path = mem::size_of::<libc::sa_family_t>();
         if addr.len() <= sun_path || addr[sun_path] == 0 {
             return None;
@@ -147,7 +147,7 @@ impl SockAddrFamily {
         Some(PathBuf::from(OsStr::from_bytes(&path[..end])))
     }
 
-    fn parse_abstract_name(addr: &[u8]) -> Option<Vec<u8>> {
+    pub(crate) fn parse_abstract_name(addr: &[u8]) -> Option<Vec<u8>> {
         let sun_path = mem::size_of::<libc::sa_family_t>();
         if addr.len() <= sun_path + 1 || addr[sun_path] != 0 {
             return None;
@@ -165,15 +165,15 @@ impl TargetSocket {
         Ok(i32::from(SockAddrFamily::try_from(self.addr.as_slice())?))
     }
 
-    fn unix_path(&self) -> Option<PathBuf> {
+    pub(crate) fn unix_path(&self) -> Option<PathBuf> {
         SockAddrFamily::parse_unix_path(&self.addr)
     }
 
-    fn abstract_name(&self) -> Option<Vec<u8>> {
+    pub(crate) fn abstract_name(&self) -> Option<Vec<u8>> {
         SockAddrFamily::parse_abstract_name(&self.addr)
     }
 
-    fn rewrite_unix_path(&mut self, target: &Path) -> SysResult<()> {
+    pub(crate) fn rewrite_unix_path(&mut self, target: &Path) -> SysResult<()> {
         let sun_path = mem::size_of::<libc::sa_family_t>();
         let path = target.as_os_str().as_bytes();
         let max_path = mem::size_of::<libc::sockaddr_un>() - sun_path;
@@ -446,7 +446,7 @@ impl UnixSocketOp<'_> {
     }
 }
 
-pub(super) struct NetBroker;
+pub(crate) struct NetBroker;
 
 impl NetBroker {
     pub(super) fn handle_bind(
@@ -822,7 +822,7 @@ impl NetBroker {
         Ok(NotificationResult::Continue)
     }
 
-    fn msghdr_name(raw: &[u8]) -> (usize, usize) {
+    pub(crate) fn msghdr_name(raw: &[u8]) -> (usize, usize) {
         let msg_name = raw
             .first_chunk::<8>()
             .and_then(|bytes| usize::try_from(u64::from_ne_bytes(*bytes)).ok())

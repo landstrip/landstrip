@@ -2,10 +2,11 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use nix::errno::Errno;
+use std::fmt;
 use std::io;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum BrokerError {
+pub(crate) enum BrokerError {
     AddressFamilyNotSupported,
     BadAddress,
     BadFileDescriptor,
@@ -16,7 +17,7 @@ pub(super) enum BrokerError {
 }
 
 impl BrokerError {
-    pub(super) const fn syscall(errno: i32) -> Self {
+    pub(crate) const fn syscall(errno: i32) -> Self {
         Self::SystemCall { errno }
     }
 
@@ -30,6 +31,12 @@ impl BrokerError {
             Self::NameTooLong => libc::ENAMETOOLONG,
             Self::SystemCall { errno } => errno,
         }
+    }
+}
+
+impl fmt::Display for BrokerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
     }
 }
 
@@ -67,4 +74,4 @@ impl From<std::num::TryFromIntError> for BrokerError {
     }
 }
 
-pub(super) type SysResult<T> = std::result::Result<T, BrokerError>;
+pub(crate) type SysResult<T> = std::result::Result<T, BrokerError>;

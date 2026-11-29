@@ -5,6 +5,11 @@
 //! across filesystem policy, CLI and descriptor contracts, network mediation,
 //! and process isolation, and compares ordinary system calls with the host.
 
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod broker;
 mod cli_and_fds;
 #[cfg(target_os = "linux")]
 mod compat;
@@ -49,6 +54,11 @@ use std::time::Instant;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Scenario {
     Policy,
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    Broker,
     CliAndFds,
     FsPolicy,
     #[cfg(unix)]
@@ -63,6 +73,11 @@ impl Scenario {
     fn default_cases(self) -> u32 {
         match self {
             Self::Policy => 48,
+            #[cfg(all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            Self::Broker => 40,
             Self::CliAndFds => 24,
             Self::FsPolicy => 80,
             #[cfg(unix)]
@@ -87,6 +102,11 @@ impl Scenario {
                 }
                 Machine::<Policy>::run(config, ctx, progress)
             }
+            #[cfg(all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            Self::Broker => broker::run(config, ctx, progress),
             Self::CliAndFds => Machine::<CliAndFds>::run(config, ctx, progress),
             Self::FsPolicy => Machine::<FsPolicy>::run(config, ctx, progress),
             #[cfg(unix)]

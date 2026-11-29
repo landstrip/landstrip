@@ -18,12 +18,12 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-pub(super) struct TargetProcess {
+pub(crate) struct TargetProcess {
     pub(super) pid: Pid,
 }
 
 impl TargetProcess {
-    pub(super) fn new(pid: Pid) -> Self {
+    pub(crate) fn new(pid: Pid) -> Self {
         Self { pid }
     }
 
@@ -70,7 +70,7 @@ impl TargetProcess {
         Ok(buf)
     }
 
-    pub(super) fn read_string(&self, addr: usize, max_len: usize) -> SysResult<Vec<u8>> {
+    pub(crate) fn read_string(&self, addr: usize, max_len: usize) -> SysResult<Vec<u8>> {
         if addr == 0 {
             return Err(BrokerError::BadAddress);
         }
@@ -121,7 +121,7 @@ impl TargetProcess {
         Ok(PathBuf::from(OsStr::from_bytes(&buf)))
     }
 
-    pub(super) fn read_nonempty_path(&self, path_ptr: usize) -> SysResult<PathBuf> {
+    pub(crate) fn read_nonempty_path(&self, path_ptr: usize) -> SysResult<PathBuf> {
         let path = self.read_path(path_ptr)?;
         if path.as_os_str().is_empty() {
             return Err(BrokerError::SystemCall {
@@ -131,7 +131,7 @@ impl TargetProcess {
         Ok(path)
     }
 
-    pub(super) fn read_bytes(&self, ptr: u64, size: u64) -> SysResult<Vec<u8>> {
+    pub(crate) fn read_bytes(&self, ptr: u64, size: u64) -> SysResult<Vec<u8>> {
         const XATTR_MAX: usize = 65536;
 
         let len =
@@ -162,7 +162,7 @@ impl TargetProcess {
         Ok(Some(times))
     }
 
-    pub(super) fn read_xattr_name(&self, ptr: u64) -> SysResult<CString> {
+    pub(crate) fn read_xattr_name(&self, ptr: u64) -> SysResult<CString> {
         const XATTR_NAME_MAX: usize = 255;
 
         let addr = usize::try_from(ptr).map_err(|_| BrokerError::BadAddress)?;
@@ -269,18 +269,18 @@ impl TargetProcess {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum MissingTarget {
+pub(crate) enum MissingTarget {
     Disallow,
     File,
     Directory,
 }
 
-pub(super) struct ResolvedPath {
+pub(crate) struct ResolvedPath {
     pub(super) lexical: PathBuf,
-    pub(super) label: PathBuf,
-    pub(super) trailing_slash: bool,
+    pub(crate) label: PathBuf,
+    pub(crate) trailing_slash: bool,
     pub(super) anonymous: bool,
-    pub(super) anchor: Option<Anchor>,
+    pub(crate) anchor: Option<Anchor>,
     pub(super) root_label: PathBuf,
 }
 
@@ -380,10 +380,20 @@ impl DirStack {
     }
 }
 
-pub(super) struct TargetFilesystem<'a> {
+pub(crate) struct TargetFilesystem<'a> {
     process: &'a TargetProcess,
     pub(super) root: OwnedFd,
     pub(super) root_label: PathBuf,
+}
+
+impl<'a> TargetFilesystem<'a> {
+    pub(crate) fn for_root(process: &'a TargetProcess, root: OwnedFd, root_label: PathBuf) -> Self {
+        Self {
+            process,
+            root,
+            root_label,
+        }
+    }
 }
 
 impl TargetFilesystem<'_> {
@@ -535,7 +545,7 @@ impl TargetFilesystem<'_> {
         clippy::too_many_lines,
         reason = "path resolution keeps one component walk with TOCTOU-safe state"
     )]
-    pub(super) fn resolve(
+    pub(crate) fn resolve(
         &self,
         dirfd: RawFd,
         path: &Path,

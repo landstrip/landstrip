@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-mod container;
+pub(crate) mod container;
 pub(crate) mod kvm;
 mod namespace;
 mod signals;

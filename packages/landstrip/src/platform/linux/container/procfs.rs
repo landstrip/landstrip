@@ -15,13 +15,13 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 
 #[derive(Clone, Copy)]
-pub(super) struct ProcPath {
+pub(crate) struct ProcPath {
     buf: [u8; 64],
     len: usize,
 }
 
 impl ProcPath {
-    pub(super) fn self_fd(fd: RawFd) -> Self {
+    pub(crate) fn self_fd(fd: RawFd) -> Self {
         let mut buf = [0_u8; 64];
         let mut cursor = &mut buf[..63];
         let _ = write!(cursor, "/proc/self/fd/{fd}");
@@ -29,7 +29,7 @@ impl ProcPath {
         Self { buf, len }
     }
 
-    pub(super) fn pid_entry(pid: Pid, entry: &str) -> Self {
+    pub(crate) fn pid_entry(pid: Pid, entry: &str) -> Self {
         let mut buf = [0_u8; 64];
         let mut cursor = &mut buf[..63];
         let _ = write!(cursor, "/proc/{pid}/{entry}");
@@ -41,7 +41,7 @@ impl ProcPath {
         &self.buf[..self.len]
     }
 
-    pub(super) fn as_path(&self) -> &Path {
+    pub(crate) fn as_path(&self) -> &Path {
         Path::new(OsStr::from_bytes(self.as_bytes()))
     }
 
@@ -49,7 +49,7 @@ impl ProcPath {
         self.buf.as_ptr().cast()
     }
 
-    pub(super) fn c_str(&self) -> SysResult<&CStr> {
+    pub(crate) fn c_str(&self) -> SysResult<&CStr> {
         CStr::from_bytes_with_nul(&self.buf[..=self.len]).map_err(|_| BrokerError::InvalidAddress)
     }
 }
@@ -67,10 +67,10 @@ impl AsRef<OsStr> for ProcPath {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct ProcFd<'a>(BorrowedFd<'a>);
+pub(crate) struct ProcFd<'a>(BorrowedFd<'a>);
 
 impl<'a> ProcFd<'a> {
-    pub(super) fn new(fd: BorrowedFd<'a>) -> Self {
+    pub(crate) fn new(fd: BorrowedFd<'a>) -> Self {
         Self(fd)
     }
 
@@ -81,7 +81,7 @@ impl<'a> ProcFd<'a> {
         Ok(unsafe { OwnedFd::from_raw_fd(fd) })
     }
 
-    pub(super) fn open_path(path: &Path, flags: i32) -> SysResult<OwnedFd> {
+    pub(crate) fn open_path(path: &Path, flags: i32) -> SysResult<OwnedFd> {
         let cpath = CString::new(path.as_os_str().as_bytes())?;
         Self::open_c_path(&cpath, flags)
     }
@@ -133,7 +133,7 @@ impl<'a> ProcFd<'a> {
         Ok(())
     }
 
-    pub(super) fn label_under_root_opt(self, root: &Path) -> SysResult<Option<PathBuf>> {
+    pub(crate) fn label_under_root_opt(self, root: &Path) -> SysResult<Option<PathBuf>> {
         let Some(label) = FdLabel::try_from(self)?.into_path()? else {
             return Ok(None);
         };
@@ -222,14 +222,14 @@ impl TryFrom<ProcFd<'_>> for FdLabel {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-pub(super) struct OpenHow {
-    pub(super) flags: u64,
-    pub(super) mode: u64,
-    pub(super) resolve: u64,
+pub(crate) struct OpenHow {
+    pub(crate) flags: u64,
+    pub(crate) mode: u64,
+    pub(crate) resolve: u64,
 }
 
 impl OpenHow {
-    pub(super) const SIZE: usize = 24;
+    pub(crate) const SIZE: usize = 24;
 
     pub(super) fn openat2(&self, dirfd: RawFd, path: &CStr) -> SysResult<OwnedFd> {
         let rc = unsafe {
@@ -282,7 +282,7 @@ impl TryFrom<&[u8]> for OpenHow {
     }
 }
 
-pub(super) struct Anchor {
+pub(crate) struct Anchor {
     pub(super) dir: OwnedFd,
     pub(super) name: CString,
     pub(super) target: Option<OwnedFd>,

@@ -16,15 +16,15 @@ use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use syscalls::Errno;
 
-const DEFAULT_RESERVE_FLOOR: RawFd = 4096;
+pub(crate) const DEFAULT_RESERVE_FLOOR: RawFd = 4096;
 const HOST_NOFILE_CAP: u64 = 1_048_576;
 const GUEST_AS_CEILING: u64 = USER_ADDRESS_BYTES - RESERVED_END;
 const BROKER_HEADROOM: RawFd = 512;
 const MARGIN: RawFd = 64;
 const LOW_WORDS: usize = 128;
-const LOW_LIMIT: RawFd = 8192;
+pub(crate) const LOW_LIMIT: RawFd = 8192;
 const HIGH_WORDS: usize = 16;
-const HIGH_SPAN: RawFd = 1024;
+pub(crate) const HIGH_SPAN: RawFd = 1024;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub(crate) struct SavedFdLimits {
@@ -53,7 +53,7 @@ static FD_TABLE_LOCK: RwLock<()> = RwLock::new(());
 static SELECT_CAP: AtomicI32 = AtomicI32::new(1024);
 static OCCUPY_ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
-struct BrokerBitmap {
+pub(crate) struct BrokerBitmap {
     low: [AtomicU64; LOW_WORDS],
     high_base: AtomicI32,
     high: [AtomicU64; HIGH_WORDS],
@@ -62,7 +62,7 @@ struct BrokerBitmap {
 }
 
 impl BrokerBitmap {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             low: [const { AtomicU64::new(0) }; LOW_WORDS],
             high_base: AtomicI32::new(DEFAULT_RESERVE_FLOOR),
@@ -72,7 +72,7 @@ impl BrokerBitmap {
         }
     }
 
-    fn set_high_base(&self, base: RawFd) {
+    pub(crate) fn set_high_base(&self, base: RawFd) {
         let mut guard = self
             .overflow
             .lock()
@@ -106,7 +106,7 @@ impl BrokerBitmap {
         }
     }
 
-    fn insert(&self, fd: RawFd) {
+    pub(crate) fn insert(&self, fd: RawFd) {
         let Ok(fd_usize) = usize::try_from(fd) else {
             return;
         };
@@ -133,7 +133,7 @@ impl BrokerBitmap {
         }
     }
 
-    fn remove(&self, fd: RawFd) {
+    pub(crate) fn remove(&self, fd: RawFd) {
         let Ok(fd_usize) = usize::try_from(fd) else {
             return;
         };
@@ -160,7 +160,7 @@ impl BrokerBitmap {
         }
     }
 
-    fn contains(&self, fd: RawFd) -> bool {
+    pub(crate) fn contains(&self, fd: RawFd) -> bool {
         let Ok(fd_usize) = usize::try_from(fd) else {
             return false;
         };
@@ -185,7 +185,7 @@ impl BrokerBitmap {
             .contains(&fd)
     }
 
-    fn in_range(&self, first: u32, last: u32) -> Vec<u32> {
+    pub(crate) fn in_range(&self, first: u32, last: u32) -> Vec<u32> {
         let mut out = Vec::new();
         for (idx, slot) in self.low.iter().enumerate() {
             let mut bits = slot.load(Ordering::Acquire);

@@ -34,14 +34,14 @@ const PROT_MASK: u32 = VALID_MPROTECT_FLAGS as u32;
 
 static NEXT_SHM_ID: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ImageSource {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ImageSource {
     Executable,
     Interpreter,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MappingKind {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MappingKind {
     Anonymous,
     Image {
         source: ImageSource,
@@ -55,14 +55,14 @@ enum MappingKind {
     },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct MappingMeta {
-    kind: MappingKind,
-    prot: u32,
-    shared: bool,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MappingMeta {
+    pub(crate) kind: MappingKind,
+    pub(crate) prot: u32,
+    pub(crate) shared: bool,
     /// Host VMA attributes must be reset when this range is reused.
-    advised: bool,
-    dont_fork: bool,
+    pub(crate) advised: bool,
+    pub(crate) dont_fork: bool,
 }
 
 impl MappingMeta {
@@ -76,14 +76,14 @@ impl MappingMeta {
         }
     }
 
-    const fn needs_host_restore(self) -> bool {
+    pub(crate) const fn needs_host_restore(self) -> bool {
         matches!(
             self.kind,
             MappingKind::HostBacked | MappingKind::SysvShm { .. }
         ) || self.advised
     }
 
-    const fn relocated(mut self, old_addr: u64, new_addr: u64) -> Self {
+    pub(crate) const fn relocated(mut self, old_addr: u64, new_addr: u64) -> Self {
         match self.kind {
             MappingKind::SysvShm { base, id } => {
                 self.kind = if let Some(offset) = old_addr.checked_sub(base)
@@ -137,22 +137,22 @@ impl MappingMeta {
 }
 
 #[derive(Clone)]
-pub(super) struct AddressSpace {
+pub(crate) struct AddressSpace {
     heap_floor: u64,
     break_point: u64,
     interpreter: Option<PathBuf>,
-    regions: BTreeMap<u64, (u64, MappingMeta)>,
+    pub(crate) regions: BTreeMap<u64, (u64, MappingMeta)>,
 }
 
 impl AddressSpace {
-    pub(super) const fn page_align_len(size: u64) -> Option<u64> {
+    pub(crate) const fn page_align_len(size: u64) -> Option<u64> {
         match size.checked_add(PAGE_BYTES - 1) {
             Some(aligned) => Some(aligned & !(PAGE_BYTES - 1)),
             None => None,
         }
     }
 
-    pub(super) fn new(
+    pub(crate) fn new(
         payload_end: u64,
         segments: &[MappedSegment],
         interpreter: Option<PathBuf>,
@@ -243,14 +243,14 @@ impl AddressSpace {
         self.break_point
     }
 
-    pub(super) fn dont_fork_ranges(&self) -> Vec<(u64, u64)> {
+    pub(crate) fn dont_fork_ranges(&self) -> Vec<(u64, u64)> {
         self.regions
             .iter()
             .filter_map(|(&start, &(end, meta))| meta.dont_fork.then_some((start, end)))
             .collect()
     }
 
-    pub(super) fn writable_private_ranges(&self) -> Vec<(u64, u64)> {
+    pub(crate) fn writable_private_ranges(&self) -> Vec<(u64, u64)> {
         self.regions
             .iter()
             .filter_map(|(&start, &(end, meta))| {
@@ -260,13 +260,13 @@ impl AddressSpace {
             .collect()
     }
 
-    pub(super) fn mapped_bytes(&self) -> u64 {
+    pub(crate) fn mapped_bytes(&self) -> u64 {
         self.regions.iter().fold(0_u64, |acc, (&start, &(end, _))| {
             acc.saturating_add(end.saturating_sub(start))
         })
     }
 
-    fn overlapping_bytes(&self, start: u64, end: u64) -> u64 {
+    pub(crate) fn overlapping_bytes(&self, start: u64, end: u64) -> u64 {
         if start >= end {
             return 0;
         }
@@ -312,7 +312,7 @@ impl AddressSpace {
         }
     }
 
-    pub(super) fn format_proc_maps(&self, exe: &Path) -> String {
+    pub(crate) fn format_proc_maps(&self, exe: &Path) -> String {
         use std::fmt::Write;
         let mut out = String::new();
         let heap_end = self.heap_end();
@@ -368,11 +368,11 @@ impl AddressSpace {
                 .is_some_and(|(_, &(entry_end, _))| entry_end > start)
     }
 
-    pub(super) fn overlaps(&self, start: u64, end: u64) -> bool {
+    pub(crate) fn overlaps(&self, start: u64, end: u64) -> bool {
         self.regions_overlap(start, end)
     }
 
-    fn is_fully_mapped(&self, start: u64, end: u64) -> bool {
+    pub(crate) fn is_fully_mapped(&self, start: u64, end: u64) -> bool {
         let mut cursor = start;
         while cursor < end {
             if let Some((_, &(entry_end, _))) = self.regions.range(..=cursor).next_back()
@@ -386,7 +386,7 @@ impl AddressSpace {
         true
     }
 
-    fn covering_meta(&self, start: u64, end: u64) -> Option<MappingMeta> {
+    pub(crate) fn covering_meta(&self, start: u64, end: u64) -> Option<MappingMeta> {
         let (_, &(mut cursor, mut meta)) = self.regions.range(..=start).next_back()?;
         while cursor < end {
             let &(next_end, next) = self.regions.get(&cursor)?;
@@ -431,7 +431,7 @@ impl AddressSpace {
         removed
     }
 
-    pub(super) fn remove_range(&mut self, start: u64, end: u64) -> bool {
+    pub(crate) fn remove_range(&mut self, start: u64, end: u64) -> bool {
         self.take_overlapping(start, end)
             .into_iter()
             .any(|(_, _, meta)| meta.needs_host_restore())
@@ -464,7 +464,7 @@ impl AddressSpace {
         segments
     }
 
-    fn insert_range(&mut self, start: u64, end: u64, meta: MappingMeta) -> bool {
+    pub(crate) fn insert_range(&mut self, start: u64, end: u64, meta: MappingMeta) -> bool {
         let had_host = self.remove_range(start, end);
         if start >= end {
             return had_host;
@@ -495,7 +495,7 @@ impl AddressSpace {
         had_host
     }
 
-    fn set_prot(&mut self, start: u64, end: u64, prot: u32) {
+    pub(crate) fn set_prot(&mut self, start: u64, end: u64, prot: u32) {
         let slices = self.take_overlapping(start, end);
         for (seg_start, seg_end, mut meta) in slices {
             meta.prot = prot;
@@ -503,7 +503,7 @@ impl AddressSpace {
         }
     }
 
-    fn find_free_top_down(&self, length: u64, floor: u64, ceiling: u64) -> Option<u64> {
+    pub(crate) fn find_free_top_down(&self, length: u64, floor: u64, ceiling: u64) -> Option<u64> {
         let low = floor.max(RESERVED_END);
         if length == 0 || ceiling <= low || ceiling - low < length {
             return None;
