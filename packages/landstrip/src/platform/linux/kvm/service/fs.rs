@@ -298,6 +298,17 @@ impl Call<'_> {
         self.check(request, &specs)
     }
 
+    fn is_tmpfile_parent_allowed(self, denial: &policy::Denial) -> bool {
+        let Some(parent) = denial.path.parent() else {
+            return false;
+        };
+        self.sink.is_cached_allow(denial.access, parent)
+            && self
+                .policy
+                .denial_at(DirBase::Cwd, parent, denial.access, true, Missing::Rules)
+                .is_some_and(|parent_denial| parent_denial.reason == denial.reason)
+    }
+
     fn verify_opened_fd(self, result: u64, flags: i32) -> u64 {
         let guarded = GuestFd::guard_created(result);
         let signed = GuestReg(guarded).as_c_long();
@@ -307,13 +318,20 @@ impl Call<'_> {
         let Ok(raw_fd) = i32::try_from(signed) else {
             return Errno::EMFILE.negated();
         };
+        let is_tmpfile = flags & libc::O_TMPFILE == libc::O_TMPFILE;
         for denial in self
             .policy
             .descriptor_open_denials(i64::from(raw_fd), flags)
         {
-            if !denial.queryable || !self.sink.is_cached_allow(denial.access, &denial.path) {
+            let allowed = denial.queryable
+                && (self.sink.is_cached_allow(denial.access, &denial.path)
+                    || (is_tmpfile && self.is_tmpfile_parent_allowed(&denial)));
+            if !allowed {
                 unsafe { libc::close(raw_fd) };
                 return Errno::EACCES.negated();
+            }
+            if is_tmpfile {
+                self.sink.cache_allow(denial.access, &denial.path);
             }
         }
         guarded
