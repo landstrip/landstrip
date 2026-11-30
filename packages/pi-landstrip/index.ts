@@ -3075,17 +3075,12 @@ function createLandstripIntegrationWithPrompts(
     const baseRenderCall = localBash.renderCall;
     const baseRenderResult = localBash.renderResult;
 
-    const initialGuidelines = !getNoSandboxFlag()
-      ? formatSandboxPromptGuidelines(loadConfig(cwd))
-      : [];
-
     return {
       ...localBash,
       label: 'bash (landstrip)',
       description: 'Execute commands with the active Landstrip shell provider.',
       promptGuidelines: [
         ...(localBash.promptGuidelines ?? []),
-        ...initialGuidelines,
         'After launching a bash command with background: true, continue only independent work that does not wait on the command; otherwise end the current turn and wait for the automatic completion follow-up turn. Do not sleep or poll tasks to wait.',
       ],
       parameters: LandstripBashSchema,
