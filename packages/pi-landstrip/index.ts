@@ -188,39 +188,60 @@ export function formatSandboxPromptGuidelines(
     allowWrite?: readonly string[];
     allowRead?: readonly string[];
     domains?: readonly string[];
+    interactive?: boolean;
   },
 ): string[] {
   if (!config.enabled) return [];
+  const interactive = session?.interactive ?? true;
   const writeRoots = mergeArray(
     config.filesystem.allowWrite,
     session?.allowWrite ? [...session.allowWrite] : undefined,
   );
-  const denyWrites = mergeArray(config.filesystem.denyWrite, config.filesystem.denyWriteAlways);
-  const writeLine = `Sandbox filesystem writes: allowed only in ${writeRoots.length > 0 ? writeRoots.join(', ') : '(none)'}${denyWrites.length > 0 ? `; denied for ${denyWrites.join(', ')}` : ''}.`;
+  const softDenyWrites = config.filesystem.denyWrite;
+  const hardDenyWrites = config.filesystem.denyWriteAlways;
+  const denyWrites = mergeArray(softDenyWrites, hardDenyWrites);
+  const writePromptTargets =
+    softDenyWrites.length > 0 ? `other paths and ${softDenyWrites.join(', ')}` : 'other paths';
+  const writeLine = interactive
+    ? `Sandbox filesystem writes: pre-approved in ${writeRoots.length > 0 ? writeRoots.join(', ') : '(none)'}; ${writePromptTargets} prompt the user for approval when accessed (attempt user-requested edits or commands directly instead of asking the user to apply changes manually)${hardDenyWrites.length > 0 ? `; always denied for ${hardDenyWrites.join(', ')}` : ''}.`
+    : `Sandbox filesystem writes: allowed only in ${writeRoots.length > 0 ? writeRoots.join(', ') : '(none)'}${denyWrites.length > 0 ? `; denied for ${denyWrites.join(', ')}` : ''}.`;
 
   const enforceReads = enforcesShellReadPolicy(config.shell.readAccess);
   const allowReads = mergeArray(
     config.filesystem.allowRead,
     session?.allowRead ? [...session.allowRead] : undefined,
   );
-  const denyReads = enforceReads
-    ? mergeArray(config.filesystem.denyRead, config.filesystem.denyReadAlways)
-    : config.filesystem.denyReadAlways;
-  const readLine = enforceReads
-    ? `Sandbox filesystem reads: allowed in ${allowReads.length > 0 ? allowReads.join(', ') : '(none)'}${denyReads.length > 0 ? `; denied for ${denyReads.join(', ')}` : ''}.`
-    : `Sandbox filesystem reads: host-readable${denyReads.length > 0 ? ` except ${denyReads.join(', ')}` : ''}.`;
+  const softDenyReads = config.filesystem.denyRead;
+  const hardDenyReads = config.filesystem.denyReadAlways;
+  const denyReads = enforceReads ? mergeArray(softDenyReads, hardDenyReads) : hardDenyReads;
+  let readLine: string;
+  if (!enforceReads) {
+    readLine = `Sandbox filesystem reads: host-readable${hardDenyReads.length > 0 ? ` except ${hardDenyReads.join(', ')}` : ''}.`;
+  } else if (interactive) {
+    const readPromptTargets =
+      softDenyReads.length > 0 ? `other paths and ${softDenyReads.join(', ')}` : 'other paths';
+    readLine = `Sandbox filesystem reads: pre-approved in ${allowReads.length > 0 ? allowReads.join(', ') : '(none)'}; ${readPromptTargets} prompt the user for approval when accessed${hardDenyReads.length > 0 ? `; always denied for ${hardDenyReads.join(', ')}` : ''}.`;
+  } else {
+    readLine = `Sandbox filesystem reads: allowed only in ${allowReads.length > 0 ? allowReads.join(', ') : '(none)'}${denyReads.length > 0 ? `; denied for ${denyReads.join(', ')}` : ''}.`;
+  }
 
+  const deniedDomains = config.network.deniedDomains;
   const domains = mergeArray(
     config.network.allowedDomains,
     session?.domains ? [...session.domains] : undefined,
-  ).filter((domain) => !domainMatchesAny(domain, config.network.deniedDomains));
+  ).filter((domain) => !domainMatchesAny(domain, deniedDomains));
   let networkLine: string;
   if (config.network.allowNetwork) {
     networkLine = 'Sandbox network: unrestricted.';
   } else if (allowsAllDomains(domains)) {
-    networkLine = 'Sandbox network: proxied (all non-denied domains allowed).';
+    networkLine = `Sandbox network: proxied (all non-denied domains allowed${deniedDomains.length > 0 ? `; denied: ${deniedDomains.join(', ')}` : ''}).`;
+  } else if (interactive) {
+    networkLine =
+      domains.length > 0
+        ? `Sandbox network: proxied; pre-approved domains: ${domains.join(', ')}; other domains prompt the user for approval${deniedDomains.length > 0 ? `; denied: ${deniedDomains.join(', ')}` : ''}.`
+        : `Sandbox network: proxied; outbound domains prompt the user for approval${deniedDomains.length > 0 ? `; denied: ${deniedDomains.join(', ')}` : ''}.`;
   } else if (domains.length > 0) {
-    networkLine = `Sandbox network: default-deny via proxy; allowed domains: ${domains.join(', ')}.`;
+    networkLine = `Sandbox network: default-deny via proxy; allowed domains: ${domains.join(', ')}${deniedDomains.length > 0 ? `; denied: ${deniedDomains.join(', ')}` : ''}.`;
   } else {
     networkLine = 'Sandbox network: blocked by default (no allowed domains configured).';
   }
@@ -3175,6 +3196,7 @@ function createLandstripIntegrationWithPrompts(
         allowWrite: session.sessionWritePaths,
         allowRead: session.sessionReadPaths,
         domains: session.sessionDomains,
+        interactive: ctx.hasUI,
       });
       if (lines.length === 0) return;
       return {
