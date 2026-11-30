@@ -115,8 +115,9 @@ describe('sandbox config in pi-landstrip', () => {
       domains: ['registry.npmjs.org'],
     });
     expect(lines).toHaveLength(3);
-    expect(lines[0]).toContain('allowed only in ., /dev/null, /tmp/stage');
-    expect(lines[0]).toContain('denied for **/.env, **/*.pem');
+    expect(lines[0]).toContain('pre-approved in ., /dev/null, /tmp/stage');
+    expect(lines[0]).toContain('**/.env');
+    expect(lines[0]).toContain('always denied for **/*.pem');
     expect(lines[1]).toContain('except ~/.ssh/id_ed25519');
     expect(lines[2]).toContain('api.github.com, registry.npmjs.org');
 
