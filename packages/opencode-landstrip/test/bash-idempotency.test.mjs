@@ -267,6 +267,41 @@ test('structured traps are trusted only from the trap channel when --trap is act
   );
 });
 
+test(
+  'denyQueries uses the in-process broker and denies permission asks',
+  { skip: process.platform !== 'linux' },
+  async () => {
+    await withPlugin(
+      {
+        enabled: true,
+        denyQueries: true,
+        filesystem: { allowRead: ['.'], allowWrite: ['.'], denyRead: [], denyWrite: [] },
+        network: { allowNetwork: true },
+      },
+      async ({ handlers, tempDir }) => {
+        const event = {
+          id: 'deny-queries-call',
+          sessionID: 'test-session',
+          tool: 'shell',
+          input: { command: 'echo ok' },
+        };
+        await handlers.tool['execute.before'](event);
+        assert.ok(!event.input.command.includes('kind=opencode-landstrip-session'));
+        assert.ok(event.input.command.includes('--trap'));
+
+        const evaluation = {
+          action: 'read',
+          resources: [join(tempDir, '..', 'outside.txt')],
+          effect: 'allow',
+        };
+        await handlers.permission.evaluate(evaluation);
+        assert.equal(evaluation.effect, 'deny');
+        assert.match(evaluation.message, /queries are disabled/);
+      },
+    );
+  },
+);
+
 test('permission evaluation preserves host denials and never preapproves a domain', async () => {
   await withPlugin(
     {

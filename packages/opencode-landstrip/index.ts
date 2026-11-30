@@ -643,7 +643,7 @@ const plugin: Plugin.Plugin = {
       // broker when no TUI endpoint or session identity is available.
       const interactiveSessionID = normalizedSessionID ?? '';
       const tuiTrapPort =
-        process.platform === 'linux' && interactiveSessionID
+        process.platform === 'linux' && interactiveSessionID && !config.denyQueries
           ? await discovery.connectablePort()
           : null;
       const trapServer =
@@ -724,6 +724,16 @@ const plugin: Plugin.Plugin = {
 
       const approvals = decisions.filter((item) => item.status === 'ask');
       if (approvals.length === 0) return;
+
+      if (config.denyQueries) {
+        evaluation.effect = 'deny';
+        evaluation.message = [
+          ...approvals.map((item) => item.message),
+          '',
+          'Sandbox queries are disabled, so access is denied.',
+        ].join('\n');
+        return;
+      }
 
       evaluation.effect = 'ask';
       evaluation.message = approvals.map((item) => item.message).join('\n');

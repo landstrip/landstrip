@@ -42,6 +42,11 @@ Linux, `linux.backend` selects `"auto"` (default; uses `"machine"` when
 `/dev/kvm` is accessible, otherwise `"container"`), `"container"`, or
 `"machine"`.
 
+Set `denyQueries: true` for non-interactive, fail-closed operation. Shell
+queries are answered in-process instead of being routed to the TUI, and tool
+permission requests that would otherwise ask are denied. This is intended for
+headless clients such as OpenChamber where no TUI prompt can be answered.
+
 See [landstrip(1)](../landstrip/man/man1/landstrip.1) for policy rules, native
 traps, and platform limits.
 

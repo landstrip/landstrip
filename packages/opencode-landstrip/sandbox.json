@@ -1,5 +1,6 @@
 {
   "enabled": true,
+  "denyQueries": false,
   "network": {
     "allowNetwork": false,
     "allowLocalBinding": false,

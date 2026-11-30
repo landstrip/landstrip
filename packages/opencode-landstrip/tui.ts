@@ -847,6 +847,7 @@ const tui: TuiPlugin.Definition = {
                 ],
               }),
               row('Network', config.network.allowNetwork ? 'Unrestricted' : 'Proxied'),
+              row('Queries', config.denyQueries ? 'Deny' : 'Ask'),
               row('Allowed Domains', values(config.network.allowedDomains)),
               row('Denied Domains', values(config.network.deniedDomains)),
               row('Allowed Reads', values(config.filesystem.allowRead)),

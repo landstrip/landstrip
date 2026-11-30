@@ -23,6 +23,7 @@ test('mergeArray merges and deduplicates string arrays', () => {
 test('parseSandboxConfig parses valid config and partial config', () => {
   const full = {
     enabled: true,
+    denyQueries: true,
     shell: { readAccess: 'policy' },
     network: {
       allowNetwork: false,
@@ -60,6 +61,7 @@ test('parseSandboxConfig parses valid config and partial config', () => {
 
   const partial = {
     enabled: false,
+    denyQueries: false,
     network: { allowNetwork: true },
   };
   assert.deepEqual(parseSandboxConfig(partial), partial);
@@ -105,6 +107,10 @@ test('parseSandboxConfig rejects unknown fields', () => {
 test('parseSandboxConfig rejects invalid types and enums', () => {
   assert.throws(() => parseSandboxConfig({ enabled: 'true' }), /enabled must be a boolean/);
   assert.throws(
+    () => parseSandboxConfig({ denyQueries: 'yes' }),
+    /denyQueries must be a boolean/,
+  );
+  assert.throws(
     () => parseSandboxConfig({ network: { allowNetwork: 'yes' } }),
     /network\.allowNetwork must be a boolean/,
   );
@@ -133,6 +139,7 @@ test('parseSandboxConfig rejects invalid types and enums', () => {
 test('deepMergeSandboxConfig deep merges partial config into base config', () => {
   const base = {
     enabled: true,
+    denyQueries: false,
     shell: { readAccess: 'host' },
     network: {
       allowNetwork: false,
@@ -167,6 +174,7 @@ test('deepMergeSandboxConfig deep merges partial config into base config', () =>
 
   const overrides = {
     enabled: false,
+    denyQueries: true,
     shell: { readAccess: 'policy' },
     network: {
       allowNetwork: true,
@@ -191,6 +199,7 @@ test('deepMergeSandboxConfig deep merges partial config into base config', () =>
   const merged = deepMergeSandboxConfig(base, overrides);
 
   assert.equal(merged.enabled, false);
+  assert.equal(merged.denyQueries, true);
   assert.equal(merged.shell?.readAccess, 'policy');
   assert.equal(merged.network.allowNetwork, true);
   assert.equal(merged.network.allowLocalBinding, true); // preserved

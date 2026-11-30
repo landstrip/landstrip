@@ -51,9 +51,9 @@ execFileSync(
   `rmSync(dir, { recursive: true, force: true })` after use; failed cleanup
   reports both errors and `dir` in an `AggregateError`.
 - `parseSandboxConfig` and `deepMergeSandboxConfig` validate and merge
-  `SandboxConfigFile` layers, including `macos.logTag` (forwarded by
-  `buildLandstripPolicy`) and `linux.backend`
-  (`'auto' | 'container' | 'machine'`, passed as `--backend` to
+  `SandboxConfigFile` layers, including `denyQueries` (fail closed instead of
+  prompting), `macos.logTag` (forwarded by `buildLandstripPolicy`) and
+  `linux.backend` (`'auto' | 'container' | 'machine'`, passed as `--backend` to
   `landstrip run`).
 - `decodeLandstripTrap`, `parseTrapStanza`, `serializeTrapStanza`,
   `isQueryTrap`, and `controlResponseStanza(queryId, action)` handle `--trap`

@@ -904,6 +904,7 @@ function parseSandboxConfig(value) {
   requireSandboxObject(value, 'sandbox config');
   rejectUnknownSandboxFields(value, [
     'enabled',
+    'denyQueries',
     'shell',
     'network',
     'filesystem',
@@ -911,11 +912,14 @@ function parseSandboxConfig(value) {
     'macos',
     'windows',
   ]);
-  validateBooleanFields(value, ['enabled']);
+  validateBooleanFields(value, ['enabled', 'denyQueries']);
 
   const config = {};
   if (value.enabled !== undefined) {
     config.enabled = value.enabled;
+  }
+  if (value.denyQueries !== undefined) {
+    config.denyQueries = value.denyQueries;
   }
 
   if (value.shell !== undefined) {
@@ -1099,6 +1103,7 @@ function deepMergeSandboxConfig(base, overrides) {
 
   const result = {
     enabled: overrides.enabled ?? base.enabled,
+    denyQueries: overrides.denyQueries ?? base.denyQueries ?? false,
     network: {
       allowNetwork: network?.allowNetwork ?? base.network?.allowNetwork ?? false,
       allowLocalBinding: network?.allowLocalBinding ?? base.network?.allowLocalBinding ?? false,

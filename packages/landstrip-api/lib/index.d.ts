@@ -272,6 +272,12 @@ export interface SandboxWindowsConfig {
 
 export interface SandboxConfig {
   enabled: boolean;
+  /**
+   * Deny access instead of asking when policy would otherwise prompt. The
+   * OpenCode plugin also answers shell queries in-process rather than routing
+   * them to the TUI.
+   */
+  denyQueries?: boolean;
   shell?: SandboxShellConfig;
   network: SandboxNetworkConfig;
   filesystem: SandboxFilesystemConfig;
@@ -289,6 +295,7 @@ export type SandboxWindowsConfigFile = Partial<SandboxWindowsConfig>;
 
 export interface SandboxConfigFile {
   enabled?: boolean;
+  denyQueries?: boolean;
   shell?: SandboxShellConfigFile;
   network?: SandboxNetworkConfigFile;
   filesystem?: SandboxFilesystemConfigFile;
