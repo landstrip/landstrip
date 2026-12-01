@@ -397,8 +397,10 @@ impl OpenGrant {
             },
         };
 
-        if notify.add_fd(&addfd).is_err() {
-            let _ = notify.respond(NotificationResponse::error(id, libc::EACCES));
+        if let Err(error) = notify.add_fd(&addfd)
+            && error != Errno::ENOENT
+        {
+            let _ = notify.respond(NotificationResponse::error(id, error as i32));
         }
     }
 }
