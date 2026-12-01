@@ -417,6 +417,15 @@ impl LoweredReadAccess {
         read_deny: &[PathBuf],
         _read_denied_roots: &[PathBuf],
     ) -> Result<Self> {
+        let fs_root = Path::new("/").normalize();
+        if !read_deny.contains(&fs_root) {
+            // Seatbelt evaluates the deny filters on each access. Do not turn
+            // an open-ended read policy into a snapshot of existing paths.
+            return Ok(Self {
+                access: ReadAccess::AllowRoots(vec![fs_root]),
+                symlinks: Vec::new(),
+            });
+        }
         let mut denied = read_deny.to_vec();
         denied.normalize_roots();
         let scan = RootScan::scan(Path::new("/"), &denied)?;
