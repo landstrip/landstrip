@@ -327,6 +327,9 @@ In the container backend, brokered blocking opens of a FIFO for reading
 or writing alone fail with
 .Er EOPNOTSUPP ;
 nonblocking and read-write FIFO opens are unaffected.
+A brokered nonexclusive create can return
+.Er EAGAIN
+if another task creates the entry during resolution; the caller can retry.
 In the machine backend, process-style
 .Fn clone
 supports only
