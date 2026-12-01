@@ -323,6 +323,11 @@ Both backends mediate filesystem and network system calls, report denials and
 interactive
 .Fl -trap
 queries, and block service-manager sockets and io_uring.
+In the machine backend, process-style
+.Fn clone
+supports only
+.Dv SIGCHLD
+as the exit signal.
 .It macOS
 Seatbelt fixes the profile at startup.
 .Va macos.allowTrustd ,
