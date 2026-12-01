@@ -11,11 +11,12 @@ use super::lease::Lease;
 use super::state::{INSTALLATION_VERSION, Installation, NetworkMode, StateStore};
 use super::wfp;
 use crate::outcome::{WindowsBackend, WindowsStatusReport};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use std::env;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use windows_sys::Win32::Security::TOKEN_QUERY;
 
 const FILTERS_PER_RESTRICTED_ACCOUNT: usize = 6;
 const INSTALL_DIRECTORY: &str = "Landstrip";
@@ -26,11 +27,24 @@ pub(in crate::platform::windows) fn install(
     unrestricted_accounts: u16,
     proxy_port_low: u16,
     proxy_port_high: u16,
+    requesting_sid: Option<&str>,
 ) -> Result<()> {
     if !ProcessToken::is_current_elevated()? {
+        if requesting_sid.is_some() {
+            bail!("restricted-user installation did not reach an elevated process");
+        }
+        let sid = current_user_sid()?;
         return SpawnedProcess::elevate(&format!(
-            "windows install --restricted-accounts {restricted_accounts} --unrestricted-accounts {unrestricted_accounts} --proxy-port-range {proxy_port_low}-{proxy_port_high}"
+            "windows install --restricted-accounts {restricted_accounts} --unrestricted-accounts {unrestricted_accounts} --proxy-port-range {proxy_port_low}-{proxy_port_high} --requesting-sid {sid}"
         ));
+    }
+    if let Some(requesting_sid) = requesting_sid
+        && !requesting_sid.eq_ignore_ascii_case(&current_user_sid()?)
+    {
+        bail!(
+            "restricted-user installation requires elevation as the requesting Windows user; \
+             other administrator credentials cannot be used"
+        );
     }
     let _management_lock =
         NamedMutex::lock(MANAGEMENT_MUTEX).context("acquire restricted-user management mutex")?;
@@ -40,6 +54,13 @@ pub(in crate::platform::windows) fn install(
         proxy_port_low,
         proxy_port_high,
     )
+}
+
+fn current_user_sid() -> Result<String> {
+    ProcessToken::current(TOKEN_QUERY)
+        .context("open current process token")?
+        .user_sid_string()
+        .context("query requesting or elevated Windows user SID")
 }
 
 pub(in crate::platform::windows) fn uninstall() -> Result<()> {
