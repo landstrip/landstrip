@@ -4,7 +4,7 @@
 use super::dbus::{DbusProxies, InodeKey};
 use super::error::{BrokerError, SysResult};
 use super::notify::{NotificationChannel, NotificationResponse};
-use super::process::ResolvedPath;
+use super::process::{ResolvedPath, TargetProcess};
 use super::procfs::{Anchor, OpenHow, ProcFd};
 use crate::policy::AccessPolicy;
 use nix::errno::Errno;
@@ -24,6 +24,30 @@ pub(super) const SYS_FCHMODAT2: i64 = 452;
 pub(super) type SocketAddrCall =
     unsafe extern "C" fn(libc::c_int, *const libc::sockaddr, libc::socklen_t) -> libc::c_int;
 
+struct CreationUmask(libc::mode_t);
+
+impl CreationUmask {
+    fn for_request(
+        notify: NotificationChannel<'_>,
+        request: &libc::seccomp_notif,
+    ) -> SysResult<Self> {
+        let mask = TargetProcess::from_raw(request.pid).umask();
+        if !notify.is_id_valid(request.id)? {
+            return Err(Errno::ENOENT.into());
+        }
+        // Only used on the single-threaded supervisor, around the creation
+        // syscall. Let the kernel apply the umask or inherited default ACL.
+        let mask = mask?;
+        Ok(Self(unsafe { libc::umask(mask) }))
+    }
+}
+
+impl Drop for CreationUmask {
+    fn drop(&mut self) {
+        unsafe { libc::umask(self.0) };
+    }
+}
+
 pub(super) enum Grant {
     Open(OpenGrant),
     Mutation(SysResult<MutationGrant>),
@@ -38,11 +62,12 @@ impl Grant {
         dbus_proxies: &mut DbusProxies,
         abstract_sockets: &mut HashSet<Vec<u8>>,
         notify: NotificationChannel<'_>,
-        id: u64,
+        request: &libc::seccomp_notif,
     ) {
+        let id = request.id;
         match self {
-            Self::Open(grant) => grant.apply(policy, notify, id),
-            Self::Mutation(Ok(grant)) => grant.apply(notify, id),
+            Self::Open(grant) => grant.apply(policy, notify, request),
+            Self::Mutation(Ok(grant)) => grant.apply(notify, request),
             Self::Mutation(Err(error)) => {
                 let _ = notify.respond(NotificationResponse::error(id, error.errno()));
             }
@@ -282,7 +307,11 @@ impl OpenGrant {
         })
     }
 
-    pub(super) fn open(&self) -> SysResult<OwnedFd> {
+    fn open(
+        &self,
+        notify: NotificationChannel<'_>,
+        request: &libc::seccomp_notif,
+    ) -> SysResult<OwnedFd> {
         match &self.kind {
             OpenKind::Reopen(handle) => {
                 if self.flags & libc::O_PATH != 0 {
@@ -299,6 +328,7 @@ impl OpenGrant {
                 resolve,
             } => {
                 let flags = (self.flags & !libc::O_TRUNC) | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+                let _umask = CreationUmask::for_request(notify, request)?;
                 if *resolve != 0 {
                     let how = OpenHow {
                         flags: u64::try_from(flags)?,
@@ -346,7 +376,13 @@ impl OpenGrant {
         Ok(())
     }
 
-    pub(super) fn apply(&self, policy: &AccessPolicy, notify: NotificationChannel<'_>, id: u64) {
+    fn apply(
+        &self,
+        policy: &AccessPolicy,
+        notify: NotificationChannel<'_>,
+        request: &libc::seccomp_notif,
+    ) {
+        let id = request.id;
         let opened: SysResult<OwnedFd> = (|| {
             match &self.kind {
                 OpenKind::Reopen(handle) => self.check_policy(policy, handle.as_fd())?,
@@ -357,7 +393,7 @@ impl OpenGrant {
                     self.check_label(policy, &label)?;
                 }
             }
-            let fd = self.open()?;
+            let fd = self.open(notify, request)?;
             self.check_policy(policy, fd.as_fd())?;
             if self.flags & libc::O_TRUNC != 0 {
                 let stat = fstat(&fd)?;
@@ -453,14 +489,16 @@ pub(super) enum MutationGrant {
 }
 
 impl MutationGrant {
-    pub(super) fn run(&self) -> SysResult<()> {
+    fn run(&self, notify: NotificationChannel<'_>, request: &libc::seccomp_notif) -> SysResult<()> {
         match self {
             Self::Mkdir { at, mode } => {
+                let _umask = CreationUmask::for_request(notify, request)?;
                 Errno::result(unsafe {
                     libc::mkdirat(at.dir.as_raw_fd(), at.name.as_ptr(), *mode)
                 })?;
             }
             Self::Mknod { at, mode, dev } => {
+                let _umask = CreationUmask::for_request(notify, request)?;
                 Errno::result(unsafe {
                     libc::mknodat(at.dir.as_raw_fd(), at.name.as_ptr(), *mode, *dev)
                 })?;
@@ -523,8 +561,9 @@ impl MutationGrant {
         Ok(())
     }
 
-    pub(super) fn apply(&self, notify: NotificationChannel<'_>, id: u64) {
-        let rc = match self.run() {
+    fn apply(&self, notify: NotificationChannel<'_>, request: &libc::seccomp_notif) {
+        let id = request.id;
+        let rc = match self.run(notify, request) {
             Ok(()) => NotificationResponse::success(id, 0),
             Err(err) => NotificationResponse::error(id, err.errno()),
         };
