@@ -675,7 +675,9 @@ impl Broker {
         vcpu: &mut BrokerHandle<VcpuFd>,
         thread: &mut ThreadState,
     ) -> Result<ExitKind> {
+        let mut completed_syscall = None;
         loop {
+            let origin = completed_syscall.take();
             if process.denials.is_cancelled() {
                 if let Some(image) = &process.restart_image {
                     if let Some(prepared) = process.finish_native_exec(thread)? {
@@ -695,16 +697,19 @@ impl Broker {
                 process.finish_exec(vcpu.get_mut(), thread)?;
                 continue;
             }
-            if SIGNAL_QUEUE.has_any()
+            // Until the next KVM_RUN completes the trap I/O, RIP can still
+            // point to the syscall stub even though the broker has a result.
+            if (SIGNAL_QUEUE.has_any() || thread.temp_signal_mask.is_some())
                 && let Some(exit) = process.signals.deliver_pending(
                     &process.machine,
                     vcpu.get_mut(),
                     thread,
-                    None,
+                    origin.as_ref(),
                 )?
             {
                 return Ok(exit);
             }
+            thread.temp_signal_mask = None;
             process
                 .machine
                 .sync_tlb(vcpu.get_mut(), &mut thread.tlb_epoch)?;
@@ -721,17 +726,7 @@ impl Broker {
                     process
                         .machine
                         .update_regs(vcpu.get_mut(), &origin, &registers)?;
-                    if (SIGNAL_QUEUE.has_any() || thread.temp_signal_mask.is_some())
-                        && let Some(exit) = process.signals.deliver_pending(
-                            &process.machine,
-                            vcpu.get_mut(),
-                            thread,
-                            Some(&origin),
-                        )?
-                    {
-                        return Ok(exit);
-                    }
-                    thread.temp_signal_mask = None;
+                    completed_syscall = Some(origin);
                 }
                 ExitReason::Interrupted => {
                     if let Some(exit) = process.signals.deliver_pending(
