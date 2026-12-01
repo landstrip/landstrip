@@ -60,6 +60,7 @@ pub(crate) enum WindowsCommand {
         unrestricted_accounts: u16,
         proxy_port_low: u16,
         proxy_port_high: u16,
+        requesting_sid: Option<String>,
     },
     PrepareAppContainer,
     Status,

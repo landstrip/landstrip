@@ -64,7 +64,8 @@ The report prints the seed first and replay commands (including a shrunk
 blob when available) for each failure.
 Exits 0 when every scenario passes and 1 otherwise.
 .It Cm windows install
-Install restricted-user isolation; requires elevation.
+Install restricted-user isolation; elevation must use the requesting Windows
+account, not another administrator's credentials.
 .It Cm windows prepare-appcontainer
 Prepare null-device and root directory lookup access for standard AppContainer
 and LPAC; requires elevation and verifies both modes.

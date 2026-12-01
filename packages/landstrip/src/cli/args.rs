@@ -274,6 +274,9 @@ struct WindowsInstallArgs {
     /// Permitted loopback proxy port range.
     #[arg(long, default_value = "60080-60111", value_name = "LOW-HIGH")]
     proxy_port_range: ProxyPortRange,
+
+    #[arg(long, hide = true)]
+    requesting_sid: Option<String>,
 }
 
 #[cfg(target_os = "windows")]
@@ -428,6 +431,7 @@ impl From<WindowsArgs> for WindowsCommand {
                 unrestricted_accounts: args.unrestricted_accounts,
                 proxy_port_low: args.proxy_port_range.low,
                 proxy_port_high: args.proxy_port_range.high,
+                requesting_sid: args.requesting_sid,
             },
             WindowsAction::PrepareAppContainer => Self::PrepareAppContainer,
             WindowsAction::Status => Self::Status,

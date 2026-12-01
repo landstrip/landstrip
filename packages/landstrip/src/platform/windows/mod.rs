@@ -42,12 +42,14 @@ pub(crate) fn manage(command: &WindowsCommand) -> Result<WindowsStatusReport> {
             unrestricted_accounts,
             proxy_port_low,
             proxy_port_high,
+            requesting_sid,
         } => {
             restricted_user::install(
                 *restricted_accounts,
                 *unrestricted_accounts,
                 *proxy_port_low,
                 *proxy_port_high,
+                requesting_sid.as_deref(),
             )?;
             status()
         }
