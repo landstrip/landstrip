@@ -260,7 +260,7 @@ function applyTokenReplacements(value, replacements) {
   let updated = value;
   for (const [placeholder, secret] of replacements) {
     if (updated.includes(placeholder)) {
-      updated = updated.replaceAll(placeholder, secret);
+      updated = updated.replaceAll(placeholder, () => secret);
     }
   }
   return updated;
