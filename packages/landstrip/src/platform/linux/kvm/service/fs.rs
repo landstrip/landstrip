@@ -571,26 +571,22 @@ impl Call<'_> {
             return None;
         }
 
+        if flags & libc::O_DIRECTORY != 0 {
+            return Some(Errno::ENOTDIR.negated());
+        }
+        let backing = {
+            let _fd_lock = GuestFd::write_fd_table();
+            let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+            if fd < 0 {
+                return Some(Errno::last_os(Errno::EMFILE).negated());
+            }
+            match GuestFd::relocate_above(unsafe { OwnedFd::from_raw_fd(fd) }) {
+                Ok(backing) => backing,
+                Err(error) => return Some(Errno::from_io(&error, Errno::EMFILE).negated()),
+            }
+        };
+        let fd = backing.as_raw_fd();
         let bytes = content();
-        let mfd_flags = if flags & libc::O_CLOEXEC != 0 {
-            libc::MFD_CLOEXEC
-        } else {
-            0
-        };
-        // SAFETY: `name` is NUL-terminated and `mfd_flags` contains only
-        // `MFD_CLOEXEC` or zero.
-        let fd = unsafe { libc::memfd_create(name.as_ptr(), mfd_flags) };
-        if fd < 0 {
-            return Some(Errno::last_os(Errno::EMFILE).negated());
-        }
-        let guarded = GuestFd::guard_created(u64::from(fd.cast_unsigned()));
-        let signed = i64::from_ne_bytes(guarded.to_ne_bytes());
-        if signed < 0 {
-            return Some(guarded);
-        }
-        let Ok(fd) = i32::try_from(signed) else {
-            return Some(Errno::EMFILE.negated());
-        };
         let mut offset = 0usize;
         while offset < bytes.len() {
             // SAFETY: `fd` is a newly created writable memfd and `bytes[offset..]` is valid.
@@ -600,24 +596,23 @@ impl Call<'_> {
                 if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
                     continue;
                 }
-                unsafe { libc::close(fd) };
                 return Some(Errno::EIO.negated());
             }
             let Ok(step) = usize::try_from(written) else {
-                unsafe { libc::close(fd) };
                 return Some(Errno::EIO.negated());
             };
             if step == 0 {
-                unsafe { libc::close(fd) };
                 return Some(Errno::EIO.negated());
             }
             offset += step;
         }
-        if unsafe { libc::lseek(fd, 0, libc::SEEK_SET) } < 0 {
-            unsafe { libc::close(fd) };
-            return Some(Errno::EIO.negated());
+        let path = CString::new(format!("/proc/self/fd/{fd}")).ok()?;
+        let _fd_lock = GuestFd::write_fd_table();
+        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | (flags & libc::O_CLOEXEC)) };
+        if fd < 0 {
+            return Some(Errno::last_os(Errno::EIO).negated());
         }
-        Some(u64::try_from(fd).unwrap_or_else(|_| Errno::EMFILE.negated()))
+        Some(GuestFd::guard_created(u64::from(fd.cast_unsigned())))
     }
 
     fn open_proc_exe(
