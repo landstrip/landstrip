@@ -52,6 +52,7 @@ for package_dir in "${extension_dirs[@]}"; do
   release_files+=("$package_dir/package.json" "$package_dir/package-lock.json")
 done
 committed=0
+rollback_release_files=0
 signing_check_tag=""
 
 cleanup() {
@@ -61,7 +62,7 @@ cleanup() {
     && git rev-parse --verify --quiet "refs/tags/$signing_check_tag" >/dev/null; then
     git tag -d "$signing_check_tag" >/dev/null 2>&1 || true
   fi
-  if (( status != 0 && !committed )); then
+  if (( status != 0 && rollback_release_files && !committed )); then
     git restore --staged -- "${release_files[@]}" 2>/dev/null || true
     git restore -- "${release_files[@]}" 2>/dev/null || true
   fi
@@ -79,14 +80,17 @@ next_c="$VERSION_C"
 
 branch="$(git symbolic-ref --quiet --short HEAD 2>/dev/null)" \
   || die "HEAD is detached; check out a branch before releasing"
-[[ -z "$(git status --porcelain)" ]] \
+worktree_status="$(git status --porcelain)" \
+  || die "cannot check working directory status"
+[[ -z "$worktree_status" ]] \
   || die "working directory is not clean"
 [[ -z "$(git tag -l "$next_ver")" ]] \
   || die "tag $next_ver already exists"
 
-signing_check_tag="landstrip-signing-check-$next_ver-$$"
-[[ -z "$(git tag -l "$signing_check_tag")" ]] \
-  || die "temporary signing-check tag already exists: $signing_check_tag"
+check_tag="landstrip-signing-check-$next_ver-$$"
+[[ -z "$(git tag -l "$check_tag")" ]] \
+  || die "temporary signing-check tag already exists: $check_tag"
+signing_check_tag="$check_tag"
 git tag -s "$signing_check_tag" -m "landstrip release signing check" \
   || die "cannot sign release tags; renew or configure the Git signing key"
 git tag -d "$signing_check_tag" >/dev/null
@@ -113,6 +117,7 @@ done
 core_log="$(git log --first-parent --format='- %s (%an)' --no-merges "$core_ver"..HEAD -- "${core_log_args[@]}")"
 [[ -n "$core_log" ]] || core_log='- No source changes.'
 
+rollback_release_files=1
 node - "$next_ver" "${extension_dirs[@]}" <<'NODE'
 const fs = require('node:fs');
 
