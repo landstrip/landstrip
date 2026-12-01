@@ -938,18 +938,27 @@ impl Denials {
             .unwrap_or(false)
     }
 
-    pub(super) fn cache_allow(&self, access: Access, path: &std::path::Path) {
-        let operation = match access {
-            Access::Read => TrapOperation::Read,
-            Access::Write => TrapOperation::Write,
+    /// An unnamed temporary file inherits its directory's approval only
+    /// while the operation targets the live, still-unlinked descriptor.
+    pub(super) fn inherits_tmpfile_allow(
+        &self,
+        policy: &Policy,
+        denial: &policy::Denial,
+        fd: BorrowedFd<'_>,
+    ) -> bool {
+        let Some(parent) = denial.path.parent() else {
+            return false;
         };
-        let subject = QuerySubject::filesystem(operation, path);
-        self.query
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .decisions
-            .0
-            .insert(subject, true);
+        if !denial.queryable || !self.is_cached_allow(denial.access, parent) {
+            return false;
+        }
+        let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
+        flags >= 0
+            && flags & libc::O_TMPFILE == libc::O_TMPFILE
+            && nix::sys::stat::fstat(fd).is_ok_and(|stat| stat.st_nlink == 0)
+            && policy
+                .denial_at(DirBase::Cwd, parent, denial.access, true, Missing::Rules)
+                .is_some_and(|parent_denial| parent_denial.reason == denial.reason)
     }
 
     /// Refuses the access `request` names, unless the policy grants it.
@@ -960,6 +969,16 @@ impl Denials {
         request: Request<'_>,
     ) -> Option<Errno> {
         let argument = SyscallArgs::raw(registers);
+        let descriptor = match &request.target {
+            Target::Descriptor(fd) => Some(*fd),
+            Target::Path {
+                dir: DirBase::Pinned(fd),
+                path,
+                empty,
+                ..
+            } if empty.names_descriptor(&argument, path) => Some(*fd),
+            Target::Path { .. } => None,
+        };
         let denials = match request.target {
             Target::Path {
                 dir,
@@ -1002,6 +1021,9 @@ impl Denials {
         let mut flags = request.flags;
         let len = denials.len();
         for (idx, denial) in denials.into_iter().enumerate() {
+            if descriptor.is_some_and(|fd| self.inherits_tmpfile_allow(policy, &denial, fd)) {
+                continue;
+            }
             let item_flags = if idx + 1 == len {
                 std::mem::take(&mut flags)
             } else {
