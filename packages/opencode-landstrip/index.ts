@@ -170,10 +170,10 @@ function evaluateDomainPermission(
   }
 
   return {
-    status: 'ask',
+    status: 'deny',
     kind: 'domain',
     resource: domain,
-    message: `Sandbox: network access requires approval for "${domain}" (not in network.allowedDomains).`,
+    message: `Sandbox: network access denied for "${domain}". Add it to network.allowedDomains in the sandbox configuration to permit access.`,
   };
 }
 
@@ -718,7 +718,10 @@ const plugin: Plugin.Plugin = {
       const denied = decisions.find((item) => item.status === 'deny');
       if (denied) {
         evaluation.effect = 'deny';
-        evaluation.message = denied.message;
+        evaluation.message =
+          denied.kind === 'domain'
+            ? configStore.errorWithPaths(denied.message).message
+            : denied.message;
         return;
       }
 

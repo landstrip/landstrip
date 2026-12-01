@@ -26,6 +26,9 @@ Only AI `bash` is OS-isolated; the OpenCode plugin API cannot replace user shell
 commands. Tool approval never overrides hard sandbox denials, and interactive
 requests without a live presenter remain denied.
 
+Unlisted network domains are denied without prompting. To permit one, add it to
+`network.allowedDomains` in the sandbox configuration.
+
 Configuration loads in order, appending to list fields and overriding scalar
 fields:
 

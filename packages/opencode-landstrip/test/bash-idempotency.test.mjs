@@ -267,7 +267,7 @@ test('structured traps are trusted only from the trap channel when --trap is act
   );
 });
 
-test('permission evaluation preserves host denials and never preapproves a domain', async () => {
+test('permission evaluation preserves host denials and denies unlisted domains', async () => {
   await withPlugin(
     {
       enabled: true,
@@ -285,7 +285,8 @@ test('permission evaluation preserves host denials and never preapproves a domai
 
       const shell = { action: 'shell', resources: ['curl https://example.com'], effect: 'allow' };
       await handlers.permission.evaluate(shell);
-      assert.equal(shell.effect, 'ask');
+      assert.equal(shell.effect, 'deny');
+      assert.match(shell.message, /network\.allowedDomains/);
       const hostDeniedShell = { ...shell, effect: 'deny' };
       await handlers.permission.evaluate(hostDeniedShell);
       assert.equal(hostDeniedShell.effect, 'deny');
