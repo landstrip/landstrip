@@ -4,7 +4,7 @@
 //! Persistent installation state and DPAPI-protected account credentials.
 
 use super::super::win32::{
-    AtomicFile, OsStatus, OwnedLocal, OwnedSecurityDescriptor, ProcessToken, ToWideNul,
+    AtomicFile, NamedMutex, OsStatus, OwnedLocal, OwnedSecurityDescriptor, ProcessToken, ToWideNul,
 };
 use super::account;
 use crate::error::{Error as LandstripError, Mechanism, PolicyViolation};
@@ -227,6 +227,7 @@ impl StateStore {
     }
 
     pub(super) fn protect_path(&self, path: &Path) -> Result<()> {
+        let _lock = NamedMutex::lock_filesystem_acl().context("acquire filesystem ACL mutex")?;
         let dacl = self
             .owner_security_descriptor()?
             .dacl()

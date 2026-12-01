@@ -20,13 +20,14 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     ACL, GetSecurityDescriptorDacl, GetTokenInformation, PSECURITY_DESCRIPTOR, PSID,
-    TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
+    SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateMutexW, GetCurrentProcess, INFINITE, OpenProcessToken, ReleaseMutex, WaitForSingleObject,
+    CreateMutexExW, CreateMutexW, GetCurrentProcess, INFINITE, MUTEX_MODIFY_STATE,
+    OpenProcessToken, ReleaseMutex, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
 };
 
 const APP_CONTAINER_GROUP_SIDS: [&str; 2] = ["S-1-15-2-1", "S-1-15-2-2"];
@@ -291,6 +292,30 @@ pub(super) struct NamedMutex {
 }
 
 impl NamedMutex {
+    pub(super) fn lock_filesystem_acl() -> io::Result<Self> {
+        const RIGHTS: u32 = SYNCHRONIZATION_SYNCHRONIZE | MUTEX_MODIFY_STATE;
+        const TIMEOUT_MS: u32 = 60_000;
+        // Different Windows users can update the same tree. Grant wait and
+        // release rights, and keep the label at medium even if created elevated.
+        let descriptor = OwnedSecurityDescriptor::from_sddl(format!(
+            "D:P(A;;{RIGHTS:#x};;;AU)(A;;GA;;;SY)S:(ML;;NW;;;ME)"
+        ))?;
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: u32::try_from(mem::size_of::<SECURITY_ATTRIBUTES>())
+                .map_err(io::Error::other)?,
+            lpSecurityDescriptor: descriptor.as_ptr(),
+            bInheritHandle: 0,
+        };
+        let name = "Global\\LandstripFilesystemAcl".to_wide_nul();
+        let handle = unsafe { CreateMutexExW(&raw const attributes, name.as_ptr(), 0, RIGHTS) };
+        Self::wait(handle, TIMEOUT_MS)?.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "filesystem ACL mutex wait timed out",
+            )
+        })
+    }
+
     pub(super) fn lock(name: impl AsRef<OsStr>) -> io::Result<Self> {
         Self::acquire(name, INFINITE)?.ok_or_else(|| io::Error::other("named mutex wait timed out"))
     }
@@ -298,6 +323,10 @@ impl NamedMutex {
     pub(super) fn acquire(name: impl AsRef<OsStr>, timeout_ms: u32) -> io::Result<Option<Self>> {
         let name = name.as_ref().to_wide_nul();
         let handle = unsafe { CreateMutexW(ptr::null(), 0, name.as_ptr()) };
+        Self::wait(handle, timeout_ms)
+    }
+
+    fn wait(handle: HANDLE, timeout_ms: u32) -> io::Result<Option<Self>> {
         if handle.is_null() {
             return Err(io::Error::last_os_error());
         }

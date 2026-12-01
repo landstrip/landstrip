@@ -3,7 +3,7 @@
 
 //! Temporary filesystem grants for a leased sandbox account.
 
-use super::super::acl::PathAccessEntry;
+use super::super::acl::{FILESYSTEM_ACL_LOCK, PathAccessEntry};
 use super::super::win32::{LocalSid, OsStatus};
 use crate::error::{Error as LandstripError, Mechanism};
 use crate::policy::AccessPolicy;
@@ -72,7 +72,8 @@ fn apply_restricted_entry(entry: &PathAccessEntry, sid: PSID) -> Result<bool> {
         // the target inaccessible. Propagating failures may be partial, so they
         // remain hard errors and the full journal is retained for recovery.
         Err((api, error))
-            if (api == "GetNamedSecurityInfoW" || !entry.propagate)
+            if api != FILESYSTEM_ACL_LOCK
+                && (api == "GetNamedSecurityInfoW" || !entry.propagate)
                 && entry.access_mode == GRANT_ACCESS
                 && OsStatus::is_locked(&error) =>
         {
@@ -92,7 +93,13 @@ fn apply_restricted_entry(entry: &PathAccessEntry, sid: PSID) -> Result<bool> {
 fn revoke_restricted_entry(entry: &PathAccessEntry, sid: PSID) -> Result<()> {
     match entry.revoke(sid) {
         Ok(()) => Ok(()),
-        Err((api, error)) if api != "SetEntriesInAclW" && OsStatus::is_missing(&error) => Ok(()),
+        Err((api, error))
+            if api != FILESYSTEM_ACL_LOCK
+                && api != "SetEntriesInAclW"
+                && OsStatus::is_missing(&error) =>
+        {
+            Ok(())
+        }
         Err((api, error)) => Err(PathAccessEntry::format_error(
             Mechanism::Windowsuser,
             &entry.path,

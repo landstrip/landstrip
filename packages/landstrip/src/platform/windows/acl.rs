@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::win32::{OsStatus, OwnedLocal, OwnedSecurityDescriptor, ToWideNul};
+use super::win32::{NamedMutex, OsStatus, OwnedLocal, OwnedSecurityDescriptor, ToWideNul};
 use crate::error::{Error, Mechanism, PolicyViolation};
 use crate::paths::PathExt;
 use crate::policy::{AccessPolicy, ReadAccess};
@@ -25,6 +25,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 pub(super) type Win32CallResult<T> = std::result::Result<T, (&'static str, io::Error)>;
+pub(super) const FILESYSTEM_ACL_LOCK: &str = "acquire filesystem ACL mutex";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -228,6 +229,10 @@ impl PathDacl {
         inherit: bool,
         propagate: bool,
     ) -> Win32CallResult<()> {
+        // A propagating write can affect descendants opened by other runs
+        // under different paths, so the lock must cover the whole tree update.
+        let _lock =
+            NamedMutex::lock_filesystem_acl().map_err(|error| (FILESYSTEM_ACL_LOCK, error))?;
         let path_wide = path.to_wide_nul();
         let mut old_dacl: *mut ACL = ptr::null_mut();
         let mut security_descriptor = ptr::null_mut();
