@@ -22,6 +22,7 @@ async function withPlugin(options, run) {
   const originalHome = process.env.HOME;
   const originalUserProfile = process.env.USERPROFILE;
   const originalConfigHome = process.env.XDG_CONFIG_HOME;
+  const originalRuntimeDir = process.env.XDG_RUNTIME_DIR;
 
   try {
     await mkdir(home, { recursive: true });
@@ -50,6 +51,7 @@ async function withPlugin(options, run) {
     process.env.HOME = home;
     process.env.USERPROFILE = home;
     process.env.XDG_CONFIG_HOME = join(tempDir, 'config');
+    process.env.XDG_RUNTIME_DIR = join(tempDir, 'runtime');
 
     const { default: plugin } = await import(pathToFileURL(modulePath).href);
     const messages = [];
@@ -87,8 +89,65 @@ async function withPlugin(options, run) {
     else process.env.USERPROFILE = originalUserProfile;
     if (originalConfigHome === undefined) delete process.env.XDG_CONFIG_HOME;
     else process.env.XDG_CONFIG_HOME = originalConfigHome;
+    if (originalRuntimeDir === undefined) delete process.env.XDG_RUNTIME_DIR;
+    else process.env.XDG_RUNTIME_DIR = originalRuntimeDir;
     await rm(tempDir, { force: true, recursive: true });
   }
+}
+
+// A presenter that accepts connections but never answers, published through
+// the plugin's own discovery implementation.
+async function publishTuiPort(directory) {
+  const { TrapPortDiscovery } = await import(pathToFileURL(join(directory, 'shared.js')).href);
+  const discovery = new TrapPortDiscovery(directory);
+  const server = createServer();
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const port = server.address().port;
+  try {
+    discovery.publish(port);
+    return { server, port, discovery };
+  } catch (error) {
+    await new Promise((resolve) => server.close(resolve));
+    throw error;
+  }
+}
+
+async function closeTuiPort(tui) {
+  await new Promise((resolve) => tui.server.close(resolve));
+  tui.discovery.remove();
+}
+
+// Send one query stanza to a trap port and resolve with the reply. The bound
+// keeps a broker that never answers from hanging a test.
+function brokerQuery(port, stanza) {
+  return new Promise((resolve, reject) => {
+    let received = '';
+    const client = connect(port, '127.0.0.1', () => {
+      client.write(stanza);
+    });
+    const timer = setTimeout(() => {
+      client.destroy();
+      reject(new Error('timed out waiting for the broker reply'));
+    }, 2_000);
+    client.setEncoding('utf8');
+    client.on('data', (chunk) => {
+      received += chunk;
+      if (received.includes('\n\n')) {
+        client.end();
+      }
+    });
+    client.once('close', () => {
+      clearTimeout(timer);
+      resolve(received);
+    });
+    client.once('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
 }
 
 const shellResultCases = [
@@ -165,7 +224,7 @@ for (const [name, makeResult, hasDiagnostic] of shellResultCases) {
           warnings,
           hasDiagnostic
             ? [
-                `opencode-landstrip: Sandbox blocked read to "${blockedPath}". No live TUI presenter was available, so access remains denied.`,
+                `opencode-landstrip: Sandbox blocked read to "${blockedPath}". No sandbox approval was available, so access remains denied.`,
               ]
             : [],
         );
@@ -258,11 +317,103 @@ test('structured traps are trusted only from the trap channel when --trap is act
       }
 
       assert.deepEqual(warnings, [
-        `opencode-landstrip: Sandbox blocked read to "${blockedPath}". No live TUI presenter was available, so access remains denied.`,
+        `opencode-landstrip: Sandbox blocked read to "${blockedPath}". No sandbox approval was available, so access remains denied.`,
       ]);
       assert.deepEqual(errors, [
         `opencode-landstrip: landstrip: filesystem read denied (${blockedPath}) [kvm]`,
       ]);
+    },
+  );
+});
+
+test(
+  'autoDenySandboxPrompts skips a live TUI endpoint',
+  { skip: process.platform !== 'linux' },
+  async () => {
+    for (const autoDenySandboxPrompts of [false, true]) {
+      await withPlugin(
+        {
+          enabled: true,
+          autoDenySandboxPrompts,
+          filesystem: { allowRead: ['.'], allowWrite: ['.'], denyRead: [], denyWrite: [] },
+          network: { allowNetwork: true },
+        },
+        async ({ handlers, tempDir }) => {
+          const tui = await publishTuiPort(tempDir);
+          try {
+            const event = {
+              id: `tui-routing-${autoDenySandboxPrompts}`,
+              sessionID: 'test-session',
+              tool: 'shell',
+              input: { command: 'echo ok' },
+            };
+            await handlers.tool['execute.before'](event);
+            const match = /\/dev\/tcp\/127\.0\.0\.1\/(\d+)/.exec(event.input.command);
+            assert.ok(match);
+            if (autoDenySandboxPrompts) {
+              assert.notEqual(Number(match[1]), tui.port);
+              assert.ok(!event.input.command.includes('kind=opencode-landstrip-session'));
+            } else {
+              assert.equal(Number(match[1]), tui.port);
+              assert.ok(event.input.command.includes('kind=opencode-landstrip-session'));
+            }
+          } finally {
+            await closeTuiPort(tui);
+          }
+        },
+      );
+    }
+  },
+);
+
+test('autoDenySandboxPrompts denies sandbox asks and leaves host asks', async () => {
+  await withPlugin(
+    {
+      enabled: true,
+      autoDenySandboxPrompts: true,
+      filesystem: { allowRead: ['.'], allowWrite: ['.'], denyRead: [], denyWrite: [] },
+      network: { allowNetwork: true },
+    },
+    async ({ handlers, tempDir }) => {
+      const outside = join(tempDir, '..', 'outside.txt');
+      for (const evaluation of [
+        { action: 'read', resources: [outside], effect: 'ask' },
+        { action: 'edit', resources: [outside], effect: 'allow' },
+      ]) {
+        await handlers.permission.evaluate(evaluation);
+        assert.equal(evaluation.effect, 'deny');
+        assert.match(evaluation.message, /prompts are disabled/);
+      }
+
+      const hostAsk = {
+        action: 'webfetch',
+        resources: ['https://example.com'],
+        effect: 'ask',
+      };
+      await handlers.permission.evaluate(hostAsk);
+      assert.equal(hostAsk.effect, 'ask');
+
+      const allowed = {
+        action: 'read',
+        resources: [join(tempDir, 'inside.txt')],
+        effect: 'allow',
+      };
+      await handlers.permission.evaluate(allowed);
+      assert.equal(allowed.effect, 'allow');
+
+      const denied = { action: 'read', resources: [outside], effect: 'deny' };
+      await handlers.permission.evaluate(denied);
+      assert.equal(denied.effect, 'deny');
+
+      await assert.rejects(
+        handlers.tool['execute.before']({
+          id: 'deny-tool-ask',
+          sessionID: 'test-session',
+          tool: 'read',
+          input: { path: outside },
+        }),
+        /requires approval[\s\S]*prompts are disabled/,
+      );
     },
   );
 });
@@ -601,6 +752,74 @@ test('headless sandbox denies protected file access without hanging', linuxOnly,
   );
 });
 
+test(
+  'autoDenySandboxPrompts keeps listed reads working and denies protected access without hanging',
+  linuxOnly,
+  async () => {
+    await withPlugin(
+      {
+        enabled: true,
+        autoDenySandboxPrompts: true,
+        filesystem: {
+          allowRead: ['.'],
+          allowWrite: ['.'],
+          denyRead: ['protected'],
+          denyWrite: ['protected'],
+        },
+        network: { allowNetwork: true, allowedDomains: ['*'], deniedDomains: [] },
+      },
+      async ({ handlers, tempDir }) => {
+        await mkdir(join(tempDir, 'protected'));
+        const secret = join(tempDir, 'protected', 'secret.txt');
+        await writeFile(secret, 'secret stays private\n');
+        await writeFile(join(tempDir, 'listed.txt'), 'visible\n');
+        // A reachable presenter that never answers: auto-deny must route the
+        // wrapped command to the in-process broker instead of hanging on it.
+        const tui = await publishTuiPort(tempDir);
+        const event = {
+          id: 'auto-deny-native',
+          sessionID: 'test-session',
+          tool: 'shell',
+          input: {
+            command: 'cat listed.txt; cat protected/secret.txt; printf changed > protected/secret.txt',
+          },
+        };
+        const result = { output: '' };
+
+        try {
+          await handlers.tool['execute.before'](event);
+          assert.deepEqual(parseShell(event.input.command).slice(5, 8), ['run', '--trap', '3']);
+          const match = /\/dev\/tcp\/127\.0\.0\.1\/(\d+)/.exec(event.input.command);
+          assert.ok(match);
+          assert.notEqual(Number(match[1]), tui.port);
+          await assert.rejects(
+            execFileAsync('/bin/bash', ['-c', event.input.command], {
+              cwd: tempDir,
+              timeout: 10_000,
+            }),
+            (error) => {
+              assert.equal(error.killed, false);
+              assert.equal(typeof error.code, 'number');
+              assert.ok(error.code > 0);
+              assert.match(error.stderr, /Permission denied/);
+              assert.equal(error.stdout, 'visible\n');
+              result.output = error.stderr;
+              return true;
+            },
+          );
+          assert.equal(await readFile(secret, 'utf8'), 'secret stays private\n');
+        } finally {
+          try {
+            await handlers.tool['execute.after']({ ...event, status: 'completed', result });
+          } finally {
+            await closeTuiPort(tui);
+          }
+        }
+      },
+    );
+  },
+);
+
 const patchPermissionCases = [
   [
     'allows add, update, delete, and move',
@@ -843,7 +1062,7 @@ test('headless trap server answers queries without treating deferred query stanz
         result: { output: '' },
       });
       assert.deepEqual(warnings, [
-        `opencode-landstrip: Sandbox blocked read to "${blockedPath}". No live TUI presenter was available, so access remains denied.`,
+        `opencode-landstrip: Sandbox blocked read to "${blockedPath}". No sandbox approval was available, so access remains denied.`,
       ]);
       assert.deepEqual(errors, [
         `opencode-landstrip: landstrip: filesystem read denied (${blockedPath}) [kvm]`,
@@ -851,6 +1070,69 @@ test('headless trap server answers queries without treating deferred query stanz
     },
   );
 });
+
+test(
+  'autoDenySandboxPrompts answers broker queries by policy',
+  { skip: process.platform === 'win32' },
+  async () => {
+    await withPlugin(
+      {
+        enabled: true,
+        autoDenySandboxPrompts: true,
+        filesystem: { allowRead: ['.'], denyRead: ['secret.txt'] },
+        network: { allowNetwork: true },
+      },
+      async ({ handlers, tempDir }) => {
+        const event = {
+          id: 'auto-deny-query',
+          sessionID: 'test-session',
+          tool: 'shell',
+          input: { command: 'true' },
+        };
+        await handlers.tool['execute.before'](event);
+        const match = /\/dev\/tcp\/127\.0\.0\.1\/(\d+)/.exec(event.input.command);
+        assert.ok(match);
+        const port = Number(match[1]);
+        const filesystemQuery = (queryId, path) =>
+          serializeTrapStanza({
+            kind: 'filesystem',
+            code: 'FILESYSTEM_DENIED',
+            state: 'query',
+            query_id: queryId,
+            operation: 'read',
+            path,
+            syscall: 'openat',
+            errno: 'EACCES',
+            reason: 'allow_miss',
+            mechanism: 'kvm',
+            pid: 1,
+          });
+        const networkQuery = serializeTrapStanza({
+          kind: 'network',
+          code: 'NETWORK_DENIED',
+          state: 'query',
+          query_id: '43',
+          operation: 'connect',
+          target: '127.0.0.1:9',
+          syscall: 'connect',
+          errno: 'EACCES',
+          mechanism: 'seccomp',
+          pid: 1,
+        });
+        const directory = await realpath(tempDir);
+        assert.equal(
+          await brokerQuery(port, filesystemQuery('41', join(directory, 'listed.txt'))),
+          'query_id=41\naction=allow\n\n',
+        );
+        assert.equal(
+          await brokerQuery(port, filesystemQuery('42', join(directory, 'secret.txt'))),
+          'query_id=42\naction=deny\n\n',
+        );
+        assert.equal(await brokerQuery(port, networkQuery), 'query_id=43\naction=deny\n\n');
+      },
+    );
+  },
+);
 
 test(
   'linux.backend container passes --backend container and handles seccomp traps',

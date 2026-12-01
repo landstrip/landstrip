@@ -211,3 +211,17 @@ test('deepMergeSandboxConfig deep merges partial config into base config', () =>
   assert.equal(merged.windows?.appContainerMode, 'standard'); // preserved
   assert.equal(merged.windows?.allowLoopback, true); // overridden
 });
+
+test('autoDenySandboxPrompts validates booleans and respects config precedence', () => {
+  const base = parseSandboxConfig({ enabled: true });
+  assert.equal(deepMergeSandboxConfig(base, {}).autoDenySandboxPrompts, false);
+  const enabled = deepMergeSandboxConfig(base, parseSandboxConfig({ autoDenySandboxPrompts: true }));
+  assert.equal(enabled.autoDenySandboxPrompts, true);
+  assert.equal(deepMergeSandboxConfig(enabled, {}).autoDenySandboxPrompts, true);
+  const disabled = parseSandboxConfig({ autoDenySandboxPrompts: false });
+  assert.equal(deepMergeSandboxConfig(enabled, disabled).autoDenySandboxPrompts, false);
+  assert.throws(
+    () => parseSandboxConfig({ autoDenySandboxPrompts: 'yes' }),
+    /autoDenySandboxPrompts must be a boolean/,
+  );
+});

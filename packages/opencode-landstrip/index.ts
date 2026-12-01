@@ -725,10 +725,11 @@ const plugin: Plugin.Plugin = {
         const originalCommand = args.command as string;
 
         // The TUI owns interactive query handling. Fall back to an in-process
-        // broker when no TUI endpoint or session identity is available.
+        // broker when no TUI endpoint or session identity is available, or when
+        // sandbox prompts are configured to be denied automatically.
         const interactiveSessionID = normalizedSessionID ?? '';
         const tuiTrapPort =
-          process.platform === 'linux' && interactiveSessionID
+          process.platform === 'linux' && interactiveSessionID && !config.autoDenySandboxPrompts
             ? await discovery.connectablePort()
             : null;
         if (process.platform !== 'win32' && tuiTrapPort === null) {
@@ -830,8 +831,17 @@ const plugin: Plugin.Plugin = {
       const approvals = decisions.filter((item) => item.status === 'ask');
       if (approvals.length === 0) return;
 
+      const detail = approvals.map((item) => item.message).join('\n');
+      if (config.autoDenySandboxPrompts) {
+        evaluation.effect = 'deny';
+        evaluation.message = configStore.errorWithPaths(
+          `${detail}\n\nSandbox prompts are disabled, so access is denied.`,
+        ).message;
+        return;
+      }
+
       evaluation.effect = 'ask';
-      evaluation.message = approvals.map((item) => item.message).join('\n');
+      evaluation.message = detail;
     });
 
     context.tool.hook('execute.before', async (event) => {
@@ -857,9 +867,16 @@ const plugin: Plugin.Plugin = {
       );
       for (const decision of decisions) {
         if (decision.status === 'allow') continue;
-        if (decision.status === 'ask' && ['read', 'write', 'edit', 'patch'].includes(event.tool)) {
-          // These host tools assert their own permission during execution.
-          continue;
+        if (decision.status === 'ask') {
+          if (config.autoDenySandboxPrompts) {
+            throw configStore.errorWithPaths(
+              `${decision.message}\n\nSandbox prompts are disabled, so access is denied.`,
+            );
+          }
+          if (['read', 'write', 'edit', 'patch'].includes(event.tool)) {
+            // These host tools assert their own permission during execution.
+            continue;
+          }
         }
         throw configStore.errorWithPaths(decision.message);
       }
@@ -1011,7 +1028,7 @@ const plugin: Plugin.Plugin = {
           const blockedOperation = blockedTrap?.operation ?? seatbeltFs?.operation ?? 'read';
           await notifyOnce(
             `blocked:${blockedPath}`,
-            `Sandbox blocked ${blockedOperation} to "${blockedPath}". No live TUI presenter was available, so access remains denied.`,
+            `Sandbox blocked ${blockedOperation} to "${blockedPath}". No sandbox approval was available, so access remains denied.`,
             'warning',
           );
         }

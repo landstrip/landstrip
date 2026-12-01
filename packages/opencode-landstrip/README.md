@@ -48,6 +48,19 @@ Linux, `linux.backend` selects `"auto"` (default; uses `"machine"` when
 `/dev/kvm` is accessible, otherwise `"container"`), `"container"`, or
 `"machine"`.
 
+To deny requests that need Landstrip approval, set this in your project or
+global `sandbox.json`, or in the OpenCode plugin options (default: `false`):
+
+```json
+{ "autoDenySandboxPrompts": true }
+```
+
+On Linux, new shell commands use the in-process broker instead of the TUI.
+It allows policy-approved filesystem queries and denies all other queries.
+On all platforms, Landstrip denies tool requests that would need its approval.
+OpenCode's own permission prompts can still wait for an answer. If a shell
+is already waiting when you enable the setting, cancel it and run it again.
+
 See [landstrip(1)](../landstrip/man/man1/landstrip.1) for policy rules, native
 traps, and platform limits.
 
