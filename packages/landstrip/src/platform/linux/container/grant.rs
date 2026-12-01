@@ -12,7 +12,7 @@ use nix::sys::stat::fstat;
 use socket2::{SockAddr, SockRef};
 use std::collections::HashSet;
 use std::ffi::{CStr, CString, OsStr};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -327,27 +327,36 @@ impl OpenGrant {
                 mode,
                 resolve,
             } => {
-                let flags = (self.flags & !libc::O_TRUNC) | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-                let _umask = CreationUmask::for_request(notify, request)?;
-                if *resolve != 0 {
-                    let how = OpenHow {
-                        flags: u64::try_from(flags)?,
-                        mode: u64::from(*mode),
-                        resolve: *resolve,
-                    };
-                    return how.openat2(anchor.dir.as_raw_fd(), &anchor.name);
-                }
-                let fd = unsafe {
-                    libc::openat(
-                        anchor.dir.as_raw_fd(),
-                        anchor.name.as_ptr(),
-                        flags,
-                        *mode as libc::c_uint,
-                    )
+                // Do not open a replacement (possibly a FIFO) that appeared
+                // after resolving a missing target. Have the caller retry.
+                let flags = (self.flags & !libc::O_TRUNC)
+                    | libc::O_EXCL
+                    | libc::O_NOFOLLOW
+                    | libc::O_CLOEXEC;
+                let result = {
+                    let _umask = CreationUmask::for_request(notify, request)?;
+                    if *resolve != 0 {
+                        let how = OpenHow {
+                            flags: u64::try_from(flags)?,
+                            mode: u64::from(*mode),
+                            resolve: *resolve,
+                        };
+                        how.openat2(anchor.dir.as_raw_fd(), &anchor.name)
+                    } else {
+                        let fd = unsafe {
+                            libc::openat(anchor.dir.as_raw_fd(), anchor.name.as_ptr(), flags, *mode)
+                        };
+                        Errno::result(fd)
+                            .map(|fd| unsafe { OwnedFd::from_raw_fd(fd) })
+                            .map_err(BrokerError::from)
+                    }
                 };
-                let fd = Errno::result(fd)?;
-                let fd = RawFd::try_from(fd).map_err(|_| BrokerError::syscall(libc::EMFILE))?;
-                Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+                match result {
+                    Err(err) if err.errno() == libc::EEXIST && self.flags & libc::O_EXCL == 0 => {
+                        Err(BrokerError::syscall(libc::EAGAIN))
+                    }
+                    result => result,
+                }
             }
         }
     }
