@@ -92,6 +92,7 @@ pub(super) fn execute(
             Err(error)
         }
     };
+    drop(permits);
     let revoke_result = applied_grants.revoke(&lease.account().sid);
     let clear_result = if revoke_result.is_ok() {
         lease
@@ -104,7 +105,6 @@ pub(super) fn execute(
     let exit_code = launch_result?;
     revoke_result?;
     clear_result?;
-    drop(permits);
     Ok(exit_code.cast_signed())
 }
 
