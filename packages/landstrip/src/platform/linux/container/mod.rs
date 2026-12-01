@@ -295,7 +295,9 @@ impl Sandbox {
                     }
                 }
 
-                unsafe { libc::_exit(127) }
+                // Successful exec never returns here; keep the program's own
+                // status distinct from a launcher failure.
+                unsafe { libc::_exit(1) }
             }
             ForkResult::Parent { child } => {
                 subreaper.track_descendants();
