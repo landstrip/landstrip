@@ -1260,18 +1260,14 @@ impl Process {
 
     fn terminate_with_error(&self, error: &anyhow::Error) -> ! {
         self.complete_vfork();
-        if let Some(pipe) = &self.error_pipe
-            && let Ok(stream) = pipe.lock()
-        {
-            let formatted = format!("{error:#}");
-            unsafe {
-                let _ = libc::send(
-                    stream.as_raw_fd(),
-                    formatted.as_ptr().cast(),
-                    formatted.len(),
-                    libc::MSG_NOSIGNAL,
-                );
-            }
+        let reported = self.error_pipe.as_ref().is_some_and(|pipe| {
+            let stream = pipe
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            super::send_error(stream.get(), error).is_ok()
+        });
+        if !reported {
+            crate::trap::Trap::from(error).emit_with_fd(None);
         }
         unsafe { libc::_exit(127) }
     }
