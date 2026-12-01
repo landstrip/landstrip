@@ -492,6 +492,19 @@ pub fn check_guest_memory_isolation(tc: &TestCase) {
     assert_eq!(mem.read_comm(8).err(), Some(Errno::EFAULT));
     assert!(HostCString::read(&mem, 0).require("null ptr").is_null());
 
+    let end = mem.size();
+    assert_eq!(mem.translated_address(0, 1), 0);
+    assert_eq!(mem.translated_address(RESERVED_END - 1, 1), 1);
+    assert_eq!(mem.translated_address(RESERVED_END, u64::MAX), 1);
+    assert_eq!(mem.translated_address(end, 1), 1);
+    assert_eq!(mem.translated_address(end + 1, 0), 1);
+    assert_eq!(
+        mem.translated_address(RESERVED_END, 1),
+        mem.base() + RESERVED_END
+    );
+    assert_eq!(mem.translated_address(end - 1, 1), mem.base() + end - 1);
+    assert_eq!(mem.translated_address(end, 0), mem.base() + end);
+
     let guard_base = RESERVED_END + 2 * PAGE_BYTES;
     let len = tc.draw(gs::integers::<usize>().min_value(0).max_value(4200));
     let mut payload = vec![b'k'; len];
