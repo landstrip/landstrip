@@ -227,7 +227,7 @@ fn remove_installation(store: &StateStore) -> Result<()> {
         .save(store)
         .context("mark restricted-user installation unavailable")?;
 
-    Lease::recover_all(store, &installation)
+    let _leases = Lease::recover_all(store, &installation)
         .context("recover restricted-user filesystem grants before uninstall")?;
     wfp::uninstall(&installation).context("remove restricted-user WFP policy")?;
     for provisioned in &installation.accounts {

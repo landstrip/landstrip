@@ -125,7 +125,10 @@ impl<'a> Lease<'a> {
         self.clear_journal()
     }
 
-    pub(super) fn recover_all(store: &'a StateStore, installation: &'a Installation) -> Result<()> {
+    pub(super) fn recover_all(
+        store: &'a StateStore,
+        installation: &'a Installation,
+    ) -> Result<Vec<Self>> {
         let mut leases = Vec::with_capacity(installation.accounts.len());
         for account in &installation.accounts {
             let lease = Self::try_account(store, installation, account)?.ok_or_else(|| {
@@ -140,6 +143,6 @@ impl<'a> Lease<'a> {
             lease.recover_stale()?;
             leases.push(lease);
         }
-        Ok(())
+        Ok(leases)
     }
 }
