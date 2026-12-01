@@ -153,9 +153,15 @@ impl<'a> NotificationChannel<'a> {
         }
     }
 
-    pub(super) fn add_fd(self, addfd: &libc::seccomp_notif_addfd) -> Result<()> {
-        unsafe { seccomp_notif_addfd(self.0.as_raw_fd(), addfd) }
-            .map(|_| ())
-            .map_err(|error| LandstripError::supervise_errno(error).into())
+    pub(super) fn add_fd(
+        self,
+        addfd: &libc::seccomp_notif_addfd,
+    ) -> std::result::Result<(), Errno> {
+        loop {
+            match unsafe { seccomp_notif_addfd(self.0.as_raw_fd(), addfd) } {
+                Err(Errno::EINTR) => {}
+                result => return result.map(drop),
+            }
+        }
     }
 }
