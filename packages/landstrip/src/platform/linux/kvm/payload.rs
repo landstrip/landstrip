@@ -26,10 +26,11 @@ use goblin::elf::program_header::program_header64::SIZEOF_PHDR;
 use goblin::elf::program_header::{PT_INTERP, PT_LOAD, ProgramHeader};
 use serde::{Deserialize, Serialize};
 use std::ffi::{CString, OsStr, OsString};
-use std::io;
+use std::io::{self, Read};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 /// `e_machine` of payloads the guest, which shares the host ABI, can run.
@@ -881,8 +882,68 @@ impl Executable {
             target
         };
         let comm = Self::name(Path::new(OsStr::from_bytes(name)))?;
-        let bytes = std::fs::read(&proc_fd)?;
+        let file = std::fs::File::open(&proc_fd)?;
+        let bytes = Self::read_image(file, stat.st_size.cast_unsigned())?;
         Ok((bytes, canonical, comm))
+    }
+
+    fn read_image(file: std::fs::File, length: u64) -> io::Result<Vec<u8>> {
+        let mut prefix = [0; SHEBANG_LIMIT + b"#!".len()];
+        let prefix_len = usize::try_from(length)
+            .unwrap_or(usize::MAX)
+            .min(prefix.len());
+        let prefix = &mut prefix[..prefix_len];
+        file.read_exact_at(prefix, 0)?;
+        if prefix.starts_with(b"#!") {
+            return Ok(prefix.to_vec());
+        }
+
+        // Keep only bytes that the kernel-style ELF loader can use. In
+        // particular, debug sections should not be read and copied at every
+        // exec or serialized into the sealed broker handoff.
+        let limit = Self::elf_load_end(&file, prefix, length)?.unwrap_or(length);
+        let mut bytes = Vec::new();
+        file.take(limit).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn elf_load_end(file: &std::fs::File, prefix: &[u8], length: u64) -> io::Result<Option<u64>> {
+        let Ok(header) = Elf::parse_header(prefix) else {
+            return Ok(None);
+        };
+        if header.container().ok() != Some(Container::Big)
+            || header.endianness().ok() != Some(Endian::Little)
+            || usize::from(header.e_phentsize) != SIZEOF_PHDR
+        {
+            return Ok(None);
+        }
+        let count = usize::from(header.e_phnum);
+        let table_len = count * SIZEOF_PHDR;
+        let Some(mut end) = header.e_phoff.checked_add(table_len as u64) else {
+            return Ok(None);
+        };
+        if end > length {
+            return Ok(None);
+        }
+        let mut table = vec![0; table_len];
+        file.read_exact_at(&mut table, header.e_phoff)?;
+        let Ok(headers) =
+            ProgramHeader::parse(&table, 0, count, Ctx::new(Container::Big, Endian::Little))
+        else {
+            return Ok(None);
+        };
+        for header in headers {
+            if matches!(header.p_type, PT_LOAD | PT_INTERP) {
+                let Some(segment_end) = header.p_offset.checked_add(header.p_filesz) else {
+                    return Ok(None);
+                };
+                if segment_end > length {
+                    return Ok(None);
+                }
+                end = end.max(segment_end);
+            }
+        }
+        Ok(Some(end.max(prefix.len() as u64)))
     }
 
     fn name(path: &Path) -> io::Result<CString> {
