@@ -406,6 +406,12 @@ pub fn check_remote_memory_reads(tc: &TestCase) {
     assert_eq!(me.read_string(addr, 2 * PAGE), Err(BrokerError::BadAddress));
     assert_eq!(me.read_string(0, 64), Err(BrokerError::BadAddress));
 
+    let path_addr = arena.write_at(PAGE - 4, b"dir/\xff\0");
+    let path = me
+        .read_nonempty_path(path_addr)
+        .require("read non-UTF-8 path");
+    assert_eq!(path.as_os_str().as_encoded_bytes(), b"dir/\xff");
+
     let empty_addr = arena.write_at(0, &[0]);
     assert_eq!(
         me.read_nonempty_path(empty_addr),
