@@ -10,12 +10,12 @@ use nix::sys::stat::fstat;
 use nix::sys::uio::{RemoteIoVec, process_vm_readv};
 use nix::unistd::Pid;
 use std::collections::VecDeque;
-use std::ffi::{CString, OsStr};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs;
 use std::io::IoSliceMut;
 use std::mem;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 pub(crate) struct TargetProcess {
@@ -129,7 +129,7 @@ impl TargetProcess {
             return Err(BrokerError::BadAddress);
         }
         let buf = self.read_string(path_ptr, libc::PATH_MAX as usize)?;
-        Ok(PathBuf::from(OsStr::from_bytes(&buf)))
+        Ok(PathBuf::from(OsString::from_vec(buf)))
     }
 
     pub(crate) fn read_nonempty_path(&self, path_ptr: usize) -> SysResult<PathBuf> {
