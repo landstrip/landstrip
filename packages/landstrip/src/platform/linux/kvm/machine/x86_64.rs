@@ -498,7 +498,7 @@ impl Machine {
                 nxe,
                 fsgsbase,
                 sync_regs,
-                pool: VcpuPool::new(),
+                pool: VcpuPool::new(&kvm, TSS_SLOTS),
             },
             vcpu,
         ))
@@ -506,9 +506,10 @@ impl Machine {
 
     /// Allocates a fresh vCPU above the payload descriptor ceiling.
     pub(crate) fn allocate_vcpu(&self) -> Result<super::BrokerHandle<VcpuFd>> {
-        let id = self.pool.next_id();
+        let id;
         let mut vcpu = {
             let _range = super::super::fds::Range::occupy_unused()?;
+            id = self.pool.next_id()?;
             super::BrokerHandle::register(
                 self.vm
                     .get()

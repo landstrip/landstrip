@@ -880,7 +880,32 @@ impl Broker {
         let child_regs = registers.child(registers.arguments()[1]);
         let mut child_vcpu = match process.machine.pop_idle_vcpu() {
             Some(recycled) => recycled,
-            None => process.machine.allocate_vcpu()?,
+            None => match process.machine.allocate_vcpu() {
+                Ok(vcpu) => vcpu,
+                Err(error) => {
+                    let errno = error
+                        .downcast_ref::<io::Error>()
+                        .and_then(io::Error::raw_os_error)
+                        .or_else(|| {
+                            error
+                                .downcast_ref::<kvm_ioctls::Error>()
+                                .map(|err| err.errno())
+                        });
+                    if matches!(
+                        errno,
+                        Some(
+                            libc::EAGAIN
+                                | libc::ENOSPC
+                                | libc::ENOMEM
+                                | libc::EMFILE
+                                | libc::ENFILE
+                        )
+                    ) {
+                        return Ok(Errno::EAGAIN.negated());
+                    }
+                    return Err(error);
+                }
+            },
         };
         process
             .machine
@@ -893,9 +918,13 @@ impl Broker {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         threads.live += 1;
 
+        let (vcpu_tx, vcpu_rx) = std::sync::mpsc::sync_channel(1);
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<u64>(1);
         let worker_process = Arc::clone(process);
         let spawned = std::thread::Builder::new().spawn(move || {
+            let Ok(child_vcpu) = vcpu_rx.recv() else {
+                return Vec::new();
+            };
             let tid = unsafe { libc::gettid() };
             let tid_word = tid.cast_unsigned();
             if flags & u64::from(CLONE_PARENT_SETTID) != 0 {
@@ -920,6 +949,9 @@ impl Broker {
         });
 
         if let Ok(handle) = spawned {
+            vcpu_tx
+                .send(child_vcpu)
+                .map_err(|_| anyhow::anyhow!("guest worker did not accept its vCPU"))?;
             let tid = ready_rx.recv().context("guest worker did not start")?;
             threads.workers.insert(tid);
             threads.handles.retain(|handle| !handle.is_finished());
@@ -927,6 +959,7 @@ impl Broker {
             Ok(tid)
         } else {
             threads.live -= 1;
+            process.machine.recycle_vcpu(child_vcpu);
             Ok(Errno::EAGAIN.negated())
         }
     }
