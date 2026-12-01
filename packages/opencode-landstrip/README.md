@@ -29,6 +29,9 @@ requests without a live presenter remain denied.
 Unlisted network domains are denied without prompting. To permit one, add it to
 `network.allowedDomains` in the sandbox configuration.
 
+On Windows AppContainer, the proxy requires an explicit `windows.allowLoopback`
+opt-in, which exposes all local loopback services, not just the proxy.
+
 Configuration loads in order, appending to list fields and overriding scalar
 fields:
 
