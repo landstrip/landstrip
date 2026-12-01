@@ -665,6 +665,7 @@ function resolveWriteRoots(writeRoots, baseDirectory) {
       addRoot(start);
       continue;
     }
+    const maxDepth = tail.split('/').length;
     const matcher = globToRegExp(normalizePathForComparison(lexical));
     const pending = [[start, 0]];
     let matched = false;
@@ -677,7 +678,7 @@ function resolveWriteRoots(writeRoots, baseDirectory) {
           addRoot(current);
           matched = true;
         }
-        if (metadata.isDirectory() && !metadata.isSymbolicLink()) {
+        if (depth < maxDepth && metadata.isDirectory() && !metadata.isSymbolicLink()) {
           for (const entry of readdirSync(current)) {
             pending.push([join(current, entry), depth + 1]);
           }

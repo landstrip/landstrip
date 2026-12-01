@@ -223,10 +223,19 @@ impl GlobPattern {
         }
 
         let remaining_depth = (LIMIT - depth) as usize;
-        let mut walk = walkdir::WalkDir::new(path)
+        let mut walker = walkdir::WalkDir::new(path)
             .follow_links(false)
-            .follow_root_links(false)
-            .into_iter();
+            .follow_root_links(false);
+        if !self.is_recursive()
+            && let Ok(relative) = path.strip_prefix(&self.base)
+        {
+            let pattern_depth = Path::new(self.suffix()).components().count();
+            let Some(max_depth) = pattern_depth.checked_sub(relative.components().count()) else {
+                return Ok(());
+            };
+            walker = walker.max_depth(max_depth);
+        }
+        let mut walk = walker.into_iter();
         let mut directory = None;
         while let Some(result) = walk.next() {
             // Walkdir yields directories before reporting failures to open them.
