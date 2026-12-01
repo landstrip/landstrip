@@ -280,6 +280,7 @@ export { parseSeatbeltDenials };
 interface LandstripBashCallbacks {
   onStderr?: (data: Buffer) => void;
   onErrorFd?: (data: Buffer) => void;
+  onExit?: (code: number | null) => void;
   onSeatbeltDenials?: (denials: readonly SeatbeltDenial[]) => void;
   onRejectedPath?: (operation: 'read' | 'write', path: string) => void;
   promptOnBlock?: boolean;
@@ -2729,6 +2730,7 @@ function createLandstripIntegrationWithPrompts(
 
             child.once('exit', (code) => {
               clearTimeout(timeoutHandle);
+              callbacks.onExit?.(code);
               childExited = true;
               childExitCode = code;
               execAbort.abort();
@@ -2776,6 +2778,7 @@ function createLandstripIntegrationWithPrompts(
     let stderrOutput = '';
     let stderrOutputDecoder = new StringDecoder('utf8');
     let seatbeltDenials: readonly SeatbeltDenial[] = [];
+    let commandSucceeded = false;
     const rejectedPaths = {
       read: new Set<string>(),
       write: new Set<string>(),
@@ -2795,6 +2798,9 @@ function createLandstripIntegrationWithPrompts(
           },
           onStderr: (data) => {
             stderrOutput += stderrOutputDecoder.write(data);
+          },
+          onExit: (code) => {
+            commandSucceeded = code === 0;
           },
           onSeatbeltDenials: (denials) => {
             seatbeltDenials = denials;
@@ -2916,6 +2922,8 @@ function createLandstripIntegrationWithPrompts(
     try {
       result = await run();
     } catch (error) {
+      // Output handling or teardown can fail after the command already succeeded.
+      if (commandSucceeded) throw error;
       const errorText = formatError(error);
       const fallbackOutput = `${stderrOutput}\n${errorText}`;
       const blockedWritePath =
@@ -2943,6 +2951,8 @@ function createLandstripIntegrationWithPrompts(
     if (trapMessage) {
       result.content.unshift({ type: 'text', text: `\n${trapMessage}\n` });
     }
+    if (commandSucceeded || !result.isError) return result;
+
     const blockedWritePath =
       extractTrapBlockedPath(trustedTrapOutput(), ctx.cwd, 'write') ??
       seatbeltBlockedPath('write', stderrOutput) ??
