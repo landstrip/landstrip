@@ -7,7 +7,7 @@ mod doctor;
 
 pub(super) use doctor::{probe_null_device, status};
 
-use super::acl::PathAccessEntry;
+use super::acl::{FILESYSTEM_ACL_LOCK, PathAccessEntry};
 use super::process::{BreakawayError, CommandLine, SandboxJob, SpawnedProcess};
 use super::win32::{LocalSid, NamedMutex, OsStatus, ToWideNul};
 use crate::config::AppContainerMode;
@@ -650,7 +650,8 @@ fn apply_appcontainer_entry(entry: &PathAccessEntry, sid: PSID) -> Result<()> {
     match entry.apply(sid) {
         Ok(()) => Ok(()),
         Err((api, error))
-            if api != "SetEntriesInAclW"
+            if api != FILESYSTEM_ACL_LOCK
+                && api != "SetEntriesInAclW"
                 && entry.access_mode == GRANT_ACCESS
                 && OsStatus::is_locked(&error) =>
         {
