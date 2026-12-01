@@ -641,7 +641,11 @@ function windowsStatus(): WindowsStatus {
   } catch {
     throw new Error(result.stderr.trim() || 'Windows sandbox status check failed');
   }
-  if (result.status !== 0 || status.healthy !== true) {
+  if (
+    result.status !== 0 ||
+    status?.healthy !== true ||
+    (status.active !== 'appContainer' && status.active !== 'restrictedUser')
+  ) {
     throw new Error(
       result.stderr.trim() ||
         'The Windows restricted-user installation is unhealthy. Run "landstrip windows status".',
@@ -650,32 +654,31 @@ function windowsStatus(): WindowsStatus {
   return status;
 }
 
-function shouldStartProxy(config: SandboxConfig): boolean {
+function shouldStartProxy(config: SandboxConfig, windows: WindowsStatus | undefined): boolean {
   if (config.network.allowNetwork) return false;
-  return (
-    process.platform !== 'win32' ||
-    windowsStatus().active === 'restrictedUser' ||
-    config.windows.allowLoopback
-  );
+  return windows?.active !== 'appContainer' || config.windows.allowLoopback;
 }
 
-function restrictedUserProxyPortRange(): ProxyPortRange | undefined {
-  if (process.platform !== 'win32') return undefined;
-
-  const status = windowsStatus();
-  if (status.active === 'appContainer') return undefined;
+function restrictedUserProxyPortRange(
+  status: WindowsStatus | undefined,
+): ProxyPortRange | undefined {
+  if (status?.active !== 'restrictedUser') return undefined;
+  const { proxyPortLow: low, proxyPortHigh: high } = status;
   if (
     status.installed !== true ||
-    !Number.isInteger(status.proxyPortLow) ||
-    !Number.isInteger(status.proxyPortHigh) ||
-    status.proxyPortLow! < 1 ||
-    status.proxyPortHigh! < status.proxyPortLow!
+    typeof low !== 'number' ||
+    typeof high !== 'number' ||
+    !Number.isInteger(low) ||
+    !Number.isInteger(high) ||
+    low < 1 ||
+    high < low ||
+    high > 65535
   ) {
     throw new Error(
       'The Windows restricted-user installation is unhealthy. Run "landstrip windows status".',
     );
   }
-  return { low: status.proxyPortLow!, high: status.proxyPortHigh! };
+  return { low, high };
 }
 
 export function matchesPattern(
@@ -2091,14 +2094,16 @@ function createLandstripIntegrationWithPrompts(
       }
     }
     const { token: proxyToken, authorization: proxyAuthorization } = createProxyCredentials();
-    const proxy = shouldStartProxy(config)
+    const windows =
+      process.platform === 'win32' && !config.network.allowNetwork ? windowsStatus() : undefined;
+    const proxy = shouldStartProxy(config, windows)
       ? await startProxy(
           options.ctx,
           options.cwd,
           processAllowances,
           options.signal,
           proxyAuthorization,
-          restrictedUserProxyPortRange(),
+          restrictedUserProxyPortRange(windows),
         )
       : null;
     let policy: ReturnType<typeof writePolicyFile> | undefined;
@@ -2127,7 +2132,8 @@ function createLandstripIntegrationWithPrompts(
     };
     try {
       if (options.signal?.aborted) throw new Error('Task cancelled');
-      policy = writePolicyFile(options.cwd, proxy?.port ?? null, 'worker', processAllowances);
+      const policyProxyPort = windows?.active === 'appContainer' ? null : (proxy?.port ?? null);
+      policy = writePolicyFile(options.cwd, policyProxyPort, 'worker', processAllowances);
       if (process.platform !== 'win32') {
         [trapSocket, childEnd] = await createSocketPair();
         if (options.signal?.aborted) throw new Error('Task cancelled');
@@ -2356,14 +2362,18 @@ function createLandstripIntegrationWithPrompts(
         const provider = activeShellProvider();
         const config = loadConfig(cwd, ctx);
         const { token: proxyToken, authorization: proxyAuthorization } = createProxyCredentials();
-        const proxy = shouldStartProxy(config)
+        const windows =
+          process.platform === 'win32' && !config.network.allowNetwork
+            ? windowsStatus()
+            : undefined;
+        const proxy = shouldStartProxy(config, windows)
           ? await startProxy(
               ctx,
               cwd,
               allowances,
               signal,
               proxyAuthorization,
-              restrictedUserProxyPortRange(),
+              restrictedUserProxyPortRange(windows),
             )
           : null;
 
@@ -2409,7 +2419,8 @@ function createLandstripIntegrationWithPrompts(
             invocation.executable,
             cwd,
           );
-          policy = writePolicyFile(cwd, proxy?.port ?? null, 'shell', processAllowances, ctx);
+          const policyProxyPort = windows?.active === 'appContainer' ? null : (proxy?.port ?? null);
+          policy = writePolicyFile(cwd, policyProxyPort, 'shell', processAllowances, ctx);
           landstripArgs = buildLandstripRunArgs(
             policy.path,
             invocation.executable,
