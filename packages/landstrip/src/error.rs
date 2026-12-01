@@ -71,6 +71,8 @@ pub(crate) enum PolicyViolation {
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     LocalBindingUnsupported,
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    AppContainerTcpPortsUnsupported,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     UnixSocketUnsupported,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     UnixSocketPath,
@@ -98,6 +100,9 @@ impl PolicyViolation {
             Self::DenyWriteAlwaysUnsupported => "denyWriteAlways is unsupported on Windows",
             Self::LocalBindingUnsupported => {
                 "local binding is unsupported by the active Windows sandbox"
+            }
+            Self::AppContainerTcpPortsUnsupported => {
+                "per-port TCP policy is unsupported by AppContainer; use restricted-user isolation"
             }
             Self::UnixSocketUnsupported => {
                 "Unix socket policy is unsupported by the active Windows sandbox"

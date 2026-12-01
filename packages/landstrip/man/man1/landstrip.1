@@ -274,9 +274,11 @@ permits listed pathname sockets and
 permits all pathname Unix sockets, independently of
 .Va allowNetwork .
 Windows supports neither local binding nor Unix socket policy.
-AppContainer permits loopback TCP to the declared proxy ports.
-Restricted-user mode adds per-run loopback permits for the same ports, so an
-undeclared port stays closed even inside the installed proxy port range.
+AppContainer rejects per-port TCP policy; the separate
+.Va windows.allowLoopback
+opt-in exempts the container from loopback isolation without a port limit.
+Restricted-user mode allows loopback TCP only to the proxy ports declared for
+the current run, even inside the installed proxy port range.
 .Va allowNetwork
 permits general IP networking without relaxing Unix socket, filesystem, or
 escape-prevention rules.
