@@ -641,7 +641,12 @@ struct GrantedAccess {
 impl Drop for GrantedAccess {
     fn drop(&mut self) {
         for entry in self.entries.iter().rev() {
-            let _ = entry.revoke(self.sid);
+            if let Err((api, error)) = entry.revoke(self.sid) {
+                log::warn!(
+                    "revoke AppContainer access on {}: {api} failed: {error}",
+                    entry.path.display()
+                );
+            }
         }
     }
 }
