@@ -6,7 +6,7 @@ import type { Plugin } from '@opencode/plugin';
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { rmSync } from 'node:fs';
-import { type AddressInfo, createServer } from 'node:net';
+import { type AddressInfo, createServer, type Socket } from 'node:net';
 import { basename } from 'node:path';
 import { gte, parse } from 'semver';
 import { parse as parseShell, quote as quoteShell } from 'shell-quote';
@@ -60,14 +60,13 @@ interface BashSandboxState {
   port: number | null;
   proxyToken: string | null;
   stop: (() => Promise<void>) | null;
-  trapServer: ReturnType<typeof createServer> | null;
-  trapServerPort: number | null;
-  trapStanzas: string[];
+  trapServer: Awaited<ReturnType<typeof startTrapServer>> | null;
   tuiConnected: boolean;
   darwinLogTag?: string | undefined;
+  pendingShellTimer?: NodeJS.Timeout;
   shellID?: string;
   shellExited?: boolean;
-  background?: boolean;
+  finishOnShellExit?: boolean;
 }
 
 type SandboxPermissionKind = 'read' | 'write' | 'domain';
@@ -83,6 +82,7 @@ type ToastVariant = 'info' | 'success' | 'warning' | 'error';
 
 const REQUIRED_LANDSTRIP_VERSION = '0.17.0';
 const SUPPORTED_PLATFORMS = new Set<NodeJS.Platform>(['linux', 'darwin', 'win32']);
+const SHELL_CREATION_EVENT_TIMEOUT_MS = 30_000;
 
 function evaluateReadPermission(
   path: string,
@@ -273,9 +273,12 @@ function startTrapServer(
   baseDirectory: string,
   denyReadAlways: string[] = [],
   denyWriteAlways: string[] = [],
-): Promise<{ server: ReturnType<typeof createServer>; port: number; trapStanzas: string[] }> {
+) {
   const trapStanzas: string[] = [];
+  const sockets = new Set<Socket>();
   const server = createServer((trapSocket) => {
+    sockets.add(trapSocket);
+    trapSocket.once('close', () => sockets.delete(trapSocket));
     trapSocket.setEncoding('utf8');
     let buffer = '';
     const handleStanza = (stanza: string): void => {
@@ -324,12 +327,30 @@ function startTrapServer(
     trapSocket.on('error', () => {});
   });
 
-  return new Promise((resolve, reject) => {
-    server.on('error', reject);
+  return new Promise<{
+    port: number;
+    trapStanzas: string[];
+    stop: (drain: boolean) => Promise<void>;
+  }>((resolve, reject) => {
+    server.once('error', reject);
     server.listen(0, '127.0.0.1', () => {
       server.removeListener('error', reject);
       const address = server.address() as AddressInfo;
-      resolve({ server, port: address.port, trapStanzas });
+      const destroySockets = () => {
+        for (const socket of sockets) socket.destroy();
+      };
+      const stop = (drain: boolean): Promise<void> =>
+        new Promise((closed, failed) => {
+          // Let final diagnostics arrive, but don't wait indefinitely for open sockets.
+          const timer = drain ? setTimeout(destroySockets, 250) : undefined;
+          server.close((error) => {
+            clearTimeout(timer);
+            if (error) failed(error);
+            else closed();
+          });
+          if (!drain) destroySockets();
+        });
+      resolve({ port: address.port, trapStanzas, stop });
     });
   });
 }
@@ -586,27 +607,45 @@ const plugin: Plugin.Plugin = {
       return config;
     }
 
-    async function cleanupBash(callID: string): Promise<void> {
+    function forgetPendingCommand(command: string): void {
+      pendingByCommand.delete(command);
+      if (pendingByCommand.size === 0) exitedShells.clear();
+    }
+
+    async function releaseBashResources(
+      policyDir: string | undefined,
+      stopProxy: (() => Promise<void>) | null,
+      trapServer: BashSandboxState['trapServer'],
+      drainTrap: boolean,
+    ): Promise<void> {
+      const results = await Promise.allSettled([
+        Promise.resolve().then(() => stopProxy?.()),
+        Promise.resolve().then(() => trapServer?.stop(drainTrap)),
+      ]);
+      const errors = results.flatMap((result) =>
+        result.status === 'rejected' ? [result.reason] : [],
+      );
+      if (policyDir !== undefined) {
+        try {
+          rmSync(policyDir, { recursive: true, force: true });
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length > 0) throw new AggregateError(errors, 'Shell sandbox cleanup failed');
+    }
+
+    async function cleanupBash(callID: string, drainTrap = false): Promise<void> {
       const state = activeBash.get(callID);
       if (!state) return;
 
       activeBash.delete(callID);
+      clearTimeout(state.pendingShellTimer);
       if (pendingByCommand.get(state.wrappedCommand)?.callID === callID) {
-        pendingByCommand.delete(state.wrappedCommand);
+        forgetPendingCommand(state.wrappedCommand);
       }
       if (state.shellID !== undefined) callByShellID.delete(state.shellID);
-      if (state.stop) await state.stop().catch(() => undefined);
-      await closeTrapServer(state);
-      rmSync(state.policyDir, { recursive: true, force: true });
-    }
-
-    async function closeTrapServer(state: BashSandboxState): Promise<void> {
-      const server = state.trapServer;
-      if (!server) return;
-      state.trapServer = null;
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-      });
+      await releaseBashResources(state.policyDir, state.stop, state.trapServer, drainTrap);
     }
 
     async function prepareBash(
@@ -616,6 +655,7 @@ const plugin: Plugin.Plugin = {
       config: SandboxConfig,
       env?: Record<string, string | undefined>,
       overrideShell?: string,
+      standalone = false,
     ): Promise<void> {
       if (typeof args.command !== 'string') return;
       const normalizedSessionID = sessionID?.trim() || undefined;
@@ -664,6 +704,10 @@ const plugin: Plugin.Plugin = {
           ? null
           : createProxyCredentials();
       const proxyToken = proxyCredentials ? proxyCredentials.token : null;
+      const darwinLogTag =
+        process.platform === 'darwin'
+          ? createDarwinLogTag('opencode-landstrip', config.macos?.logTag)
+          : undefined;
       const proxy = proxyCredentials
         ? await startFilterProxy({
             isDomainAllowed: (domain) => isDomainAllowed(domain, config.network),
@@ -672,72 +716,81 @@ const plugin: Plugin.Plugin = {
           })
         : null;
       const proxyPort = proxy ? proxy.port : null;
-      const darwinLogTag =
-        process.platform === 'darwin'
-          ? createDarwinLogTag('opencode-landstrip', config.macos?.logTag)
-          : undefined;
-      let policy: { dir: string; path: string };
+      let policy: { dir: string; path: string } | undefined;
+      let trapServer: BashSandboxState['trapServer'] = null;
 
       try {
         const policyProxyPort = portRange === null ? null : proxyPort;
         policy = writePolicyFile(config, directory, policyProxyPort, darwinLogTag);
+        const originalCommand = args.command as string;
+
+        // The TUI owns interactive query handling. Fall back to an in-process
+        // broker when no TUI endpoint or session identity is available.
+        const interactiveSessionID = normalizedSessionID ?? '';
+        const tuiTrapPort =
+          process.platform === 'linux' && interactiveSessionID
+            ? await discovery.connectablePort()
+            : null;
+        if (process.platform !== 'win32' && tuiTrapPort === null) {
+          trapServer = await startTrapServer(
+            config.filesystem.allowRead,
+            config.filesystem.allowWrite,
+            config.filesystem.denyRead,
+            config.filesystem.denyWrite,
+            directory,
+            config.filesystem.denyReadAlways,
+            config.filesystem.denyWriteAlways,
+          );
+        }
+        shellEventsAbort.signal.throwIfAborted();
+        const trapPort = tuiTrapPort ?? trapServer?.port ?? null;
+
+        const wrappedCommand = buildWrappedCommand(
+          policy.path,
+          overrideShell ?? process.env.SHELL ?? '/bin/sh',
+          originalCommand,
+          trapPort,
+          tuiTrapPort === null ? undefined : interactiveSessionID,
+          config.linux?.backend,
+        );
+
+        args.command = wrappedCommand;
+        rewriteDescription();
+        if (env) {
+          const envVars = proxyEnv(proxyPort, proxyToken);
+          if (envVars) Object.assign(env, envVars);
+        }
+
+        const state: BashSandboxState = {
+          originalCommand,
+          wrappedCommand,
+          sessionID: normalizedSessionID,
+          policyDir: policy.dir,
+          port: proxyPort,
+          proxyToken,
+          stop: proxy ? proxy.stop : null,
+          trapServer,
+          tuiConnected: tuiTrapPort !== null,
+          darwinLogTag,
+          finishOnShellExit: standalone,
+        };
+        if (standalone) {
+          // A failed standalone creation has no tool after-hook and may never publish a shell ID.
+          state.pendingShellTimer = setTimeout(() => {
+            void cleanupBash(callID).catch((error: unknown) => {
+              console.error('opencode-landstrip: Untracked shell cleanup failed:', error);
+            });
+          }, SHELL_CREATION_EVENT_TIMEOUT_MS).unref();
+        }
+        activeBash.set(callID, state);
+        pendingByCommand.set(wrappedCommand, { callID, sessionID });
       } catch (error) {
-        if (proxy) await proxy.stop().catch(() => undefined);
+        try {
+          await releaseBashResources(policy?.dir, proxy ? proxy.stop : null, trapServer, false);
+        } catch (cleanupError) {
+          throw new AggregateError([error, cleanupError], 'Shell sandbox setup and cleanup failed');
+        }
         throw error;
-      }
-
-      const originalCommand = args.command as string;
-
-      // The TUI owns interactive query handling. Fall back to an in-process
-      // broker when no TUI endpoint or session identity is available.
-      const interactiveSessionID = normalizedSessionID ?? '';
-      const tuiTrapPort =
-        process.platform === 'linux' && interactiveSessionID
-          ? await discovery.connectablePort()
-          : null;
-      const trapServer =
-        process.platform !== 'win32' && tuiTrapPort === null
-          ? await startTrapServer(
-              config.filesystem.allowRead,
-              config.filesystem.allowWrite,
-              config.filesystem.denyRead,
-              config.filesystem.denyWrite,
-              directory,
-              config.filesystem.denyReadAlways,
-              config.filesystem.denyWriteAlways,
-            )
-          : null;
-      const trapPort = tuiTrapPort ?? trapServer?.port ?? null;
-
-      const wrappedCommand = buildWrappedCommand(
-        policy.path,
-        overrideShell ?? process.env.SHELL ?? '/bin/sh',
-        originalCommand,
-        trapPort,
-        tuiTrapPort === null ? undefined : interactiveSessionID,
-        config.linux?.backend,
-      );
-
-      activeBash.set(callID, {
-        originalCommand,
-        wrappedCommand,
-        sessionID: normalizedSessionID,
-        policyDir: policy.dir,
-        port: proxyPort,
-        proxyToken,
-        stop: proxy ? proxy.stop : null,
-        trapServer: trapServer?.server ?? null,
-        trapServerPort: trapPort,
-        trapStanzas: trapServer?.trapStanzas ?? [],
-        tuiConnected: tuiTrapPort !== null,
-        darwinLogTag,
-      });
-
-      args.command = wrappedCommand;
-      rewriteDescription();
-      if (env) {
-        const envVars = proxyEnv(proxyPort, proxyToken);
-        if (envVars) Object.assign(env, envVars);
       }
     }
 
@@ -790,7 +843,6 @@ const plugin: Plugin.Plugin = {
       if (event.tool === 'shell') {
         if (typeof args.command === 'string') {
           await prepareBash(event.id, event.sessionID, args, config);
-          pendingByCommand.set(args.command, { callID: event.id, sessionID: event.sessionID });
         }
         return;
       }
@@ -828,18 +880,21 @@ const plugin: Plugin.Plugin = {
         config,
         invocation.env,
         invocation.shell,
+        pending === undefined,
       );
     });
 
     function trackShell(callID: string, state: BashSandboxState, shellID: string): void {
+      clearTimeout(state.pendingShellTimer);
+      delete state.pendingShellTimer;
       state.shellID = shellID;
-      state.shellExited ||= exitedShells.has(shellID);
+      const alreadyExited = exitedShells.delete(shellID);
+      state.shellExited ||= alreadyExited;
       if (!state.shellExited) callByShellID.set(shellID, callID);
     }
 
     const shellEvents = (async () => {
       for await (const event of context.event.subscribe({
-        types: ['shell.created', 'shell.exited', 'shell.deleted'],
         signal: shellEventsAbort.signal,
       })) {
         if (event.type === 'shell.created') {
@@ -847,27 +902,29 @@ const plugin: Plugin.Plugin = {
           const pending = pendingByCommand.get(command);
           if (!pending) continue;
           const state = activeBash.get(pending.callID);
-          pendingByCommand.delete(command);
-          if (!state) continue;
-          state.shellExited ||= status !== 'running';
-          trackShell(pending.callID, state, id);
+          if (state) {
+            state.shellExited ||= status !== 'running';
+            trackShell(pending.callID, state, id);
+          }
+          forgetPendingCommand(command);
+          if (state?.shellExited && state.finishOnShellExit) {
+            await finishOnShellExit(pending.callID, state);
+          }
           continue;
         }
 
+        if (event.type !== 'shell.exited' && event.type !== 'shell.deleted') continue;
         const { id } = event.data;
-        if (event.type === 'shell.deleted') exitedShells.delete(id);
-        else exitedShells.add(id);
         const callID = callByShellID.get(id);
-        if (callID === undefined) continue;
+        if (callID === undefined) {
+          if (pendingByCommand.size > 0) exitedShells.add(id);
+          continue;
+        }
         callByShellID.delete(id);
         const state = activeBash.get(callID);
         if (!state) continue;
         state.shellExited = true;
-        if (state.background) {
-          await finishBash(callID, state, '').catch((error: unknown) => {
-            console.error('opencode-landstrip: Background shell cleanup failed:', error);
-          });
-        }
+        if (state.finishOnShellExit) await finishOnShellExit(callID, state);
       }
     })().catch((error: unknown) => {
       if (!shellEventsAbort.signal.aborted) {
@@ -881,42 +938,53 @@ const plugin: Plugin.Plugin = {
       const state = activeBash.get(event.id);
       if (!state) return;
 
+      if (event.status === 'error') {
+        await finishBash(event.id, state, '', false);
+        return;
+      }
+
       let outputText = '';
-      if (event.status === 'completed') {
-        const { output, content } = event.result;
-        if (isRecord(output) && output.status === 'running' && typeof output.shellID === 'string') {
-          trackShell(event.id, state, output.shellID);
-          if (!state.shellExited) {
-            state.background = true;
-            return;
-          }
+      const { output, content } = event.result;
+      if (isRecord(output) && output.status === 'running' && typeof output.shellID === 'string') {
+        trackShell(event.id, state, output.shellID);
+        if (!state.shellExited) {
+          state.finishOnShellExit = true;
+          return;
         }
-        if (typeof output === 'string') {
-          outputText = output;
-        } else if (isRecord(output) && typeof output.output === 'string') {
-          outputText = output.output;
-        } else if (typeof content === 'string') {
-          outputText = content;
-        } else if (Array.isArray(content)) {
-          outputText = content
-            .flatMap((part) =>
-              isRecord(part) && part.type === 'text' && typeof part.text === 'string'
-                ? [part.text]
-                : [],
-            )
-            .join('\n');
-        }
+      }
+      if (typeof output === 'string') {
+        outputText = output;
+      } else if (isRecord(output) && typeof output.output === 'string') {
+        outputText = output.output;
+      } else if (typeof content === 'string') {
+        outputText = content;
+      } else if (Array.isArray(content)) {
+        outputText = content
+          .flatMap((part) =>
+            isRecord(part) && part.type === 'text' && typeof part.text === 'string'
+              ? [part.text]
+              : [],
+          )
+          .join('\n');
       }
       await finishBash(event.id, state, outputText);
     });
+
+    async function finishOnShellExit(callID: string, state: BashSandboxState): Promise<void> {
+      await finishBash(callID, state, '').catch((error: unknown) => {
+        console.error('opencode-landstrip: Shell cleanup failed:', error);
+      });
+    }
 
     async function finishBash(
       callID: string,
       state: BashSandboxState,
       outputText: string,
+      drainTrap = true,
     ): Promise<void> {
-      await closeTrapServer(state);
-      const trapOutput = state.trapServerPort !== null ? state.trapStanzas.join('') : outputText;
+      await cleanupBash(callID, drainTrap);
+      const trapOutput =
+        state.trapServer?.trapStanzas.join('') ?? (state.tuiConnected ? '' : outputText);
       const traps = parseLandstripTraps(trapOutput).filter(
         (trap: LandstripTrap) => !isQueryTrap(trap),
       );
@@ -948,8 +1016,6 @@ const plugin: Plugin.Plugin = {
           );
         }
       }
-
-      await cleanupBash(callID);
     }
 
     return async () => {
