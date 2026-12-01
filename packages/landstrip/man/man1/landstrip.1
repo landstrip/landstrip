@@ -66,6 +66,8 @@ Exits 0 when every scenario passes and 1 otherwise.
 .It Cm windows install
 Install restricted-user isolation; elevation must use the requesting Windows
 account, not another administrator's credentials.
+After upgrading from a release with restricted-user installation version 2,
+stop older Landstrip processes and reinstall to remove stale firewall permits.
 .It Cm windows prepare-appcontainer
 Prepare null-device and root directory lookup access for standard AppContainer
 and LPAC; requires elevation and verifies both modes.

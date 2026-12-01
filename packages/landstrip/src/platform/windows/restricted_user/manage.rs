@@ -79,7 +79,8 @@ pub(in crate::platform::windows) fn status() -> Result<Option<WindowsStatusRepor
     };
 
     let (accounts_healthy, runner_healthy) = installation.health();
-    let healthy = installation.complete && accounts_healthy && runner_healthy;
+    let readiness_error = installation.ensure_ready().err();
+    let healthy = readiness_error.is_none() && accounts_healthy && runner_healthy;
     Ok(Some(WindowsStatusReport {
         active: WindowsBackend::RestrictedUser,
         installed: true,
@@ -105,7 +106,9 @@ pub(in crate::platform::windows) fn status() -> Result<Option<WindowsStatusRepor
         runner: Some(installation.runner_path),
         runner_healthy: Some(runner_healthy),
         accounts_healthy: Some(accounts_healthy),
-        error: (!healthy).then(|| "restricted-user installation is unhealthy".to_owned()),
+        error: readiness_error
+            .map(|error| error.to_string())
+            .or_else(|| (!healthy).then(|| "restricted-user installation is unhealthy".to_owned())),
     }))
 }
 

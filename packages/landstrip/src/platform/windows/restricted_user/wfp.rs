@@ -8,25 +8,28 @@
 //! duration of a single run and disappear when that session closes.
 
 use super::super::win32::{OwnedSecurityDescriptor, ToWideNul};
-use super::state::{Account, Installation, NetworkMode};
+use super::state::{Account, Installation, LEGACY_INSTALLATION_VERSION, NetworkMode};
 use anyhow::{Context, Result, bail};
 use std::ptr;
 use windows_sys::Win32::Foundation::{
-    FWP_E_ALREADY_EXISTS, FWP_E_FILTER_NOT_FOUND, FWP_E_NOT_FOUND, HANDLE,
+    FWP_E_ALREADY_EXISTS, FWP_E_FILTER_NOT_FOUND, FWP_E_NOT_FOUND, FWP_E_PROVIDER_NOT_FOUND,
+    FWP_E_SUBLAYER_NOT_FOUND, HANDLE,
 };
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FWP_ACTION_BLOCK, FWP_ACTION_PERMIT, FWP_BYTE_BLOB, FWP_CONDITION_VALUE0,
-    FWP_CONDITION_VALUE0_0, FWP_EMPTY, FWP_MATCH_EQUAL, FWP_MATCH_RANGE, FWP_RANGE_TYPE,
-    FWP_RANGE0, FWP_SECURITY_DESCRIPTOR_TYPE, FWP_UINT8, FWP_UINT16, FWP_V4_ADDR_AND_MASK,
-    FWP_V4_ADDR_MASK, FWP_V6_ADDR_AND_MASK, FWP_V6_ADDR_MASK, FWP_VALUE0, FWP_VALUE0_0,
-    FWPM_ACTION0, FWPM_ACTION0_0, FWPM_CONDITION_ALE_USER_ID, FWPM_CONDITION_IP_PROTOCOL,
-    FWPM_CONDITION_IP_REMOTE_ADDRESS, FWPM_CONDITION_IP_REMOTE_PORT, FWPM_DISPLAY_DATA0,
-    FWPM_FILTER_CONDITION0, FWPM_FILTER_FLAG_PERSISTENT, FWPM_FILTER0, FWPM_FILTER0_0,
-    FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWPM_LAYER_ALE_AUTH_LISTEN_V4,
-    FWPM_LAYER_ALE_AUTH_LISTEN_V6, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
-    FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, FWPM_PROVIDER_FLAG_PERSISTENT, FWPM_PROVIDER0,
-    FWPM_SESSION0, FWPM_SUBLAYER_FLAG_PERSISTENT, FWPM_SUBLAYER0, FwpmEngineClose0,
-    FwpmEngineOpen0, FwpmFilterAdd0, FwpmFilterDeleteByKey0, FwpmProviderAdd0,
+    FWP_CONDITION_VALUE0_0, FWP_EMPTY, FWP_FILTER_ENUM_FLAG_INCLUDE_DISABLED, FWP_MATCH_EQUAL,
+    FWP_MATCH_RANGE, FWP_RANGE_TYPE, FWP_RANGE0, FWP_SECURITY_DESCRIPTOR_TYPE, FWP_UINT8,
+    FWP_UINT16, FWP_V4_ADDR_AND_MASK, FWP_V4_ADDR_MASK, FWP_V6_ADDR_AND_MASK, FWP_V6_ADDR_MASK,
+    FWP_VALUE0, FWP_VALUE0_0, FWPM_ACTION0, FWPM_ACTION0_0, FWPM_CONDITION_ALE_USER_ID,
+    FWPM_CONDITION_IP_PROTOCOL, FWPM_CONDITION_IP_REMOTE_ADDRESS, FWPM_CONDITION_IP_REMOTE_PORT,
+    FWPM_DISPLAY_DATA0, FWPM_FILTER_CONDITION0, FWPM_FILTER_ENUM_TEMPLATE0,
+    FWPM_FILTER_FLAG_PERSISTENT, FWPM_FILTER0, FWPM_FILTER0_0, FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+    FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWPM_LAYER_ALE_AUTH_LISTEN_V4, FWPM_LAYER_ALE_AUTH_LISTEN_V6,
+    FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6,
+    FWPM_PROVIDER_FLAG_PERSISTENT, FWPM_PROVIDER0, FWPM_SESSION_FLAG_DYNAMIC, FWPM_SESSION0,
+    FWPM_SUBLAYER_FLAG_PERSISTENT, FWPM_SUBLAYER0, FwpmEngineClose0, FwpmEngineOpen0,
+    FwpmFilterAdd0, FwpmFilterCreateEnumHandle0, FwpmFilterDeleteByKey0,
+    FwpmFilterDestroyEnumHandle0, FwpmFilterEnum0, FwpmFreeMemory0, FwpmProviderAdd0,
     FwpmProviderDeleteByKey0, FwpmSubLayerAdd0, FwpmSubLayerDeleteByKey0, FwpmTransactionAbort0,
     FwpmTransactionBegin0, FwpmTransactionCommit0,
 };
@@ -52,7 +55,7 @@ const NOT_FOUND_STATUSES: [u32; 2] = [
 ];
 
 pub(super) fn install(installation: &Installation) -> Result<()> {
-    let engine = Engine::open()?;
+    let engine = Engine::open(0)?;
     let transaction = Transaction::begin(&engine)?;
     let provider = parse_key(&installation.wfp_provider)?;
     let sublayer = parse_key(&installation.wfp_sublayer)?;
@@ -77,33 +80,140 @@ pub(super) fn install(installation: &Installation) -> Result<()> {
 }
 
 pub(super) fn uninstall(installation: &Installation) -> Result<()> {
-    let engine = Engine::open()?;
+    let engine = Engine::open(0)?;
     let transaction = Transaction::begin(&engine)?;
+    let sublayer = parse_key(&installation.wfp_sublayer)?;
+    let provider = parse_key(&installation.wfp_provider)?;
 
+    if installation.version == LEGACY_INSTALLATION_VERSION {
+        // Old non-dynamic sessions left unrecorded permits behind. Find them
+        // only in this installation's provider/sublayer, before removing its
+        // blocks. Keep the whole removal atomic.
+        for (layer, _) in CONNECT_LAYERS {
+            for key in legacy_permit_keys(&engine, provider, sublayer, layer)? {
+                delete_filter(&engine, &key)?;
+            }
+        }
+    }
     for key in installation.wfp_filters.iter().rev() {
-        let key = parse_key(key)?;
-        ensure_success_or(
-            unsafe { FwpmFilterDeleteByKey0(engine.handle, &raw const key) },
-            "FwpmFilterDeleteByKey0",
-            &NOT_FOUND_STATUSES,
-        )?;
+        delete_filter(&engine, &parse_key(key)?)?;
     }
 
-    let sublayer = parse_key(&installation.wfp_sublayer)?;
     ensure_success_or(
         unsafe { FwpmSubLayerDeleteByKey0(engine.handle, &raw const sublayer) },
         "FwpmSubLayerDeleteByKey0",
-        &NOT_FOUND_STATUSES,
+        &[
+            FWP_E_SUBLAYER_NOT_FOUND.cast_unsigned(),
+            FWP_E_NOT_FOUND.cast_unsigned(),
+        ],
     )?;
-    let provider = parse_key(&installation.wfp_provider)?;
     ensure_success_or(
         unsafe { FwpmProviderDeleteByKey0(engine.handle, &raw const provider) },
         "FwpmProviderDeleteByKey0",
-        &NOT_FOUND_STATUSES,
+        &[
+            FWP_E_PROVIDER_NOT_FOUND.cast_unsigned(),
+            FWP_E_NOT_FOUND.cast_unsigned(),
+        ],
     )?;
 
     transaction.commit()?;
     Ok(())
+}
+
+fn delete_filter(engine: &Engine, key: &GUID) -> Result<()> {
+    ensure_success_or(
+        unsafe { FwpmFilterDeleteByKey0(engine.handle, key) },
+        "FwpmFilterDeleteByKey0",
+        &NOT_FOUND_STATUSES,
+    )
+}
+
+fn legacy_permit_keys(
+    engine: &Engine,
+    mut provider: GUID,
+    sublayer: GUID,
+    layer: GUID,
+) -> Result<Vec<GUID>> {
+    const PAGE_SIZE: u32 = 64;
+
+    let template = FWPM_FILTER_ENUM_TEMPLATE0 {
+        providerKey: &raw mut provider,
+        layerKey: layer,
+        flags: FWP_FILTER_ENUM_FLAG_INCLUDE_DISABLED,
+        actionMask: u32::MAX,
+        ..Default::default()
+    };
+    let mut handle = ptr::null_mut();
+    let status =
+        unsafe { FwpmFilterCreateEnumHandle0(engine.handle, &raw const template, &raw mut handle) };
+    if status == FWP_E_PROVIDER_NOT_FOUND.cast_unsigned() {
+        return Ok(Vec::new());
+    }
+    ensure_success_or(status, "FwpmFilterCreateEnumHandle0", &[])?;
+    let enumeration = FilterEnumeration { engine, handle };
+    let mut keys = Vec::new();
+    loop {
+        let mut entries = ptr::null_mut();
+        let mut count = 0;
+        ensure_success_or(
+            unsafe {
+                FwpmFilterEnum0(
+                    engine.handle,
+                    enumeration.handle,
+                    PAGE_SIZE,
+                    &raw mut entries,
+                    &raw mut count,
+                )
+            },
+            "FwpmFilterEnum0",
+            &[],
+        )?;
+        let page = FilterPage(entries);
+        if count == 0 {
+            return Ok(keys);
+        }
+        if page.0.is_null() || count > PAGE_SIZE {
+            bail!("FwpmFilterEnum0 returned an invalid filter page");
+        }
+        for &entry in unsafe { std::slice::from_raw_parts(page.0, count as usize) } {
+            let filter = unsafe { entry.as_ref() }.context("missing enumerated WFP filter")?;
+            if same_key(&filter.subLayerKey, &sublayer) && filter.action.r#type == FWP_ACTION_PERMIT
+            {
+                keys.push(filter.filterKey);
+            }
+        }
+        if count < PAGE_SIZE {
+            return Ok(keys);
+        }
+    }
+}
+
+fn same_key(left: &GUID, right: &GUID) -> bool {
+    left.data1 == right.data1
+        && left.data2 == right.data2
+        && left.data3 == right.data3
+        && left.data4 == right.data4
+}
+
+struct FilterEnumeration<'a> {
+    engine: &'a Engine,
+    handle: HANDLE,
+}
+
+impl Drop for FilterEnumeration<'_> {
+    fn drop(&mut self) {
+        unsafe { FwpmFilterDestroyEnumHandle0(self.engine.handle, self.handle) };
+    }
+}
+
+struct FilterPage(*mut *mut FWPM_FILTER0);
+
+impl Drop for FilterPage {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { FwpmFreeMemory0((&raw mut self.0).cast()) };
+        }
+    }
 }
 
 /// Loopback permits for the ports one run may reach.
@@ -123,7 +233,8 @@ impl RunPermits {
         if ports.is_empty() {
             return Ok(None);
         }
-        let engine = Engine::open()?;
+        let engine = Engine::open(FWPM_SESSION_FLAG_DYNAMIC)?;
+        let transaction = Transaction::begin(&engine)?;
         let provider = parse_key(&installation.wfp_provider)?;
         let sublayer = parse_key(&installation.wfp_sublayer)?;
         let user = UserCondition::new(account_sid)?;
@@ -143,6 +254,7 @@ impl RunPermits {
                 )?;
             }
         }
+        transaction.commit()?;
         Ok(Some(Self { _engine: engine }))
     }
 }
@@ -426,12 +538,12 @@ struct Engine {
 }
 
 impl Engine {
-    fn open() -> Result<Self> {
+    fn open(flags: u32) -> Result<Self> {
         let name = "Landstrip restricted-user management".to_wide_nul();
         let session = FWPM_SESSION0 {
             sessionKey: GUID::from_u128(0),
             displayData: display(&name),
-            flags: 0,
+            flags,
             txnWaitTimeoutInMSec: u32::MAX,
             processId: 0,
             sid: ptr::null_mut(),
