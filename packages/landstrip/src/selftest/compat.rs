@@ -50,6 +50,7 @@ impl Compat {
         })];
         let mut differences = Vec::new();
         for &check in SysCheck::VARIANTS {
+            log::debug!("compat: compare {check}");
             let probe = Probe::from(SysProbe::Check {
                 check,
                 dir: self.state.abs_path(WORK),
@@ -57,11 +58,12 @@ impl Compat {
             let host = Self::observe(&Self::on_host(&self.state, &probe));
             let sandbox = Self::observe(&Self::in_sandbox(&self.state, &policy, &probe));
             if sandbox != host {
-                differences.push(format!(
-                    "{check}: {sandbox} in the sandbox, {host} on the host"
-                ));
+                let difference = format!("{check}: {sandbox} in the sandbox, {host} on the host");
+                log::debug!("compat: {difference}");
+                differences.push(difference);
             }
         }
+        log::debug!("compat: compare syscall sweep");
         let sweep = Probe::from(SysProbe::Sweep);
         let host = Self::sweep(&Self::on_host(&self.state, &sweep));
         let sandbox = Self::sweep(&Self::in_sandbox(&self.state, &policy, &sweep));
@@ -78,9 +80,10 @@ impl Compat {
                 None => Self::kind(sandbox) == Self::kind(host),
             };
             if !agrees {
-                differences.push(format!(
-                    "syscall {name}: {sandbox} in the sandbox, {host} on the host"
-                ));
+                let difference =
+                    format!("syscall {name}: {sandbox} in the sandbox, {host} on the host");
+                log::debug!("compat: {difference}");
+                differences.push(difference);
             }
         }
         let _ = std::fs::remove_dir_all(self.state.abs_path(WORK));
@@ -194,8 +197,10 @@ impl Compat {
             Ok(ProbeReply::Denied { errno }) => format!("is denied (errno {errno:?})"),
             Ok(ProbeReply::Broken { reason }) => format!("fails ({reason})"),
             Err(_) => format!(
-                "ends without a reply (exit {}, signal {:?})",
-                result.code, result.signal
+                "ends without a reply (exit {}, signal {:?}, stderr {:?})",
+                result.code,
+                result.signal,
+                result.stderr.trim()
             ),
         }
     }
