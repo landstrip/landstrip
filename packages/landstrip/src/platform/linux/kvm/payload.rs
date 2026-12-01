@@ -24,6 +24,7 @@ use goblin::elf::header::EM_X86_64;
 use goblin::elf::header::{ET_DYN, ET_EXEC};
 use goblin::elf::program_header::program_header64::SIZEOF_PHDR;
 use goblin::elf::program_header::{PT_INTERP, PT_LOAD, ProgramHeader};
+use memmap2::Mmap;
 use serde::{Deserialize, Serialize};
 use std::ffi::{CString, OsStr, OsString};
 use std::io::{self, Read};
@@ -122,8 +123,22 @@ impl Segment {
     }
 }
 
+enum ImageBytes {
+    Owned(Vec<u8>),
+    Mapped(Mmap),
+}
+
+impl ImageBytes {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Owned(bytes) => bytes,
+            Self::Mapped(bytes) => bytes,
+        }
+    }
+}
+
 pub(crate) struct Image {
-    bytes: Vec<u8>,
+    bytes: ImageBytes,
     pub(crate) entry: u64,
     pub(crate) load_bias: u64,
     pub(crate) segments: Vec<Segment>,
@@ -139,7 +154,12 @@ impl Image {
     /// `ET_EXEC` images keep their linked addresses: their absolute references
     /// are not relocatable.
     pub(crate) fn parse(bytes: Vec<u8>, base: u64) -> Result<Self> {
-        let header = Elf::parse_header(&bytes).context("payload is not an ELF image")?;
+        Self::parse_bytes(ImageBytes::Owned(bytes), base)
+    }
+
+    fn parse_bytes(image_bytes: ImageBytes, base: u64) -> Result<Self> {
+        let bytes = image_bytes.as_slice();
+        let header = Elf::parse_header(bytes).context("payload is not an ELF image")?;
         let container = header.container().context("invalid ELF class")?;
         let endianness = header.endianness().context("invalid ELF endianness")?;
         if container != Container::Big || endianness != Endian::Little {
@@ -173,7 +193,7 @@ impl Image {
             "payload has a truncated program header table"
         );
         let phdrs = ProgramHeader::parse(
-            &bytes,
+            bytes,
             usize::try_from(header.e_phoff)?,
             usize::from(header.e_phnum),
             Ctx::new(container, endianness),
@@ -185,10 +205,10 @@ impl Image {
         let mut lowest = u64::MAX;
         for phdr in &phdrs {
             if phdr.p_type == PT_INTERP && interpreter.is_none() {
-                interpreter = Some(Self::parse_interpreter(phdr, &bytes)?);
+                interpreter = Some(Self::parse_interpreter(phdr, bytes)?);
                 continue;
             }
-            if let Some(segment) = Segment::from_phdr(phdr, &bytes)? {
+            if let Some(segment) = Segment::from_phdr(phdr, bytes)? {
                 lowest = lowest.min(segment.address);
                 segments.push(segment);
             }
@@ -198,7 +218,7 @@ impl Image {
         }
 
         let mut image = Self {
-            bytes,
+            bytes: image_bytes,
             entry: header.e_entry,
             load_bias: 0,
             segments,
@@ -277,6 +297,7 @@ impl Image {
                 let end = usize::try_from(copy_offset + copy_len)?;
                 let bytes = self
                     .bytes
+                    .as_slice()
                     .get(start..end)
                     .context("payload has a truncated segment")?;
                 memory.write(copy_addr, bytes)?;
@@ -612,12 +633,12 @@ pub(super) struct ExecProgram {
 impl ExecProgram {
     pub(super) fn save(program: LoadedProgram, inherit: &mut Inherited) -> Result<Self> {
         Ok(Self {
-            image: inherit.save_image(&program.payload.image.bytes)?,
+            image: inherit.save_image(program.payload.image.bytes.as_slice())?,
             interpreter: program
                 .payload
                 .interpreter
                 .as_ref()
-                .map(|image| inherit.save_image(&image.bytes))
+                .map(|image| inherit.save_image(image.bytes.as_slice()))
                 .transpose()?,
             arguments: program.arguments,
             executable: program.executable.into_os_string(),
@@ -626,12 +647,20 @@ impl ExecProgram {
     }
 
     pub(super) fn restore(self, floor: RawFd) -> Result<LoadedProgram> {
-        let image = Image::parse(SealedFile::load_bytes(self.image, floor)?, PAYLOAD_BASE)?;
+        let image = Image::parse_bytes(
+            ImageBytes::Mapped(SealedFile::map_image(self.image, floor)?),
+            PAYLOAD_BASE,
+        )?;
         let interpreter_base = (image.end().div_ceil(PAGE_BYTES) * PAGE_BYTES + INTERPRETER_GAP)
             .max(INTERPRETER_FLOOR);
         let interpreter = self
             .interpreter
-            .map(|fd| Image::parse(SealedFile::load_bytes(fd, floor)?, interpreter_base))
+            .map(|fd| {
+                Image::parse_bytes(
+                    ImageBytes::Mapped(SealedFile::map_image(fd, floor)?),
+                    interpreter_base,
+                )
+            })
             .transpose()?;
         Ok(LoadedProgram {
             payload: Payload { image, interpreter },

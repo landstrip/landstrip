@@ -8,13 +8,14 @@ use anyhow::{Context, Result, ensure};
 use goblin::elf::dynamic::{DT_RPATH, DT_RUNPATH, dyn64};
 use goblin::elf::header::{EI_CLASS, EI_DATA, ELFCLASS64, ELFDATA2LSB, ELFMAG, SELFMAG, header64};
 use goblin::elf::program_header::program_header64::{ProgramHeader, SIZEOF_PHDR};
+use memmap2::Mmap;
 use nix::fcntl::{OFlag, open};
 use nix::sys::memfd::{MFdFlags, memfd_create};
 use nix::sys::stat::Mode;
 use serde::{Serialize, de::DeserializeOwned};
 use std::ffi::CString;
 use std::fs::File;
-use std::io::{self, BufReader, BufWriter, Read, Seek, Write};
+use std::io::{self, BufReader, BufWriter, Seek, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::FileExt;
 use std::sync::OnceLock;
@@ -181,35 +182,24 @@ impl Inherited {
 pub(super) struct SealedFile(BrokerHandle<File>);
 
 impl SealedFile {
-    pub(super) fn open(fd: BrokerFd) -> Result<Self> {
+    fn open(fd: BrokerFd) -> Result<Self> {
         let seals = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GET_SEALS) };
         ensure!(
             seals >= 0 && seals & SEALS == SEALS,
             "broker handoff file is not sealed"
         );
-        let mut file = fd.map_same_fd(File::from);
-        file.get_mut()
-            .rewind()
-            .context("rewind broker handoff file")?;
-        Ok(Self(file))
+        Ok(Self(fd.map_same_fd(File::from)))
     }
 
     pub(super) fn load_json<T: DeserializeOwned>(fd: BrokerFd) -> Result<T> {
-        serde_json::from_reader(BufReader::new(Self::open(fd)?))
-            .context("decode broker handoff capsule")
+        let mut sealed = Self::open(fd)?;
+        let file = sealed.0.get_mut();
+        file.rewind().context("rewind broker handoff file")?;
+        serde_json::from_reader(BufReader::new(file)).context("decode broker handoff capsule")
     }
 
-    pub(super) fn load_bytes(raw: RawFd, floor: RawFd) -> Result<Vec<u8>> {
-        let mut file = Self::open(Inherited::adopt(raw, floor)?)?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)
-            .context("read handoff ELF image")?;
-        Ok(bytes)
-    }
-}
-
-impl Read for SealedFile {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.0.get_mut().read(buf)
+    pub(super) fn map_image(raw: RawFd, floor: RawFd) -> Result<Mmap> {
+        let file = Self::open(Inherited::adopt(raw, floor)?)?;
+        Mmap::map_if_safe(file.0.get()).context("map handoff ELF image")
     }
 }
