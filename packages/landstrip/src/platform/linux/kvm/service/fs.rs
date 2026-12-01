@@ -298,17 +298,6 @@ impl Call<'_> {
         self.check(request, &specs)
     }
 
-    fn is_tmpfile_parent_allowed(self, denial: &policy::Denial) -> bool {
-        let Some(parent) = denial.path.parent() else {
-            return false;
-        };
-        self.sink.is_cached_allow(denial.access, parent)
-            && self
-                .policy
-                .denial_at(DirBase::Cwd, parent, denial.access, true, Missing::Rules)
-                .is_some_and(|parent_denial| parent_denial.reason == denial.reason)
-    }
-
     fn verify_opened_fd(self, result: u64, flags: i32) -> u64 {
         let guarded = GuestFd::guard_created(result);
         let signed = GuestReg(guarded).as_c_long();
@@ -325,13 +314,14 @@ impl Call<'_> {
         {
             let allowed = denial.queryable
                 && (self.sink.is_cached_allow(denial.access, &denial.path)
-                    || (is_tmpfile && self.is_tmpfile_parent_allowed(&denial)));
+                    || (is_tmpfile
+                        && GuestFd::from_raw(raw_fd).pin().is_ok_and(|fd| {
+                            self.sink
+                                .inherits_tmpfile_allow(self.policy, &denial, fd.as_fd())
+                        })));
             if !allowed {
                 unsafe { libc::close(raw_fd) };
                 return Errno::EACCES.negated();
-            }
-            if is_tmpfile {
-                self.sink.cache_allow(denial.access, &denial.path);
             }
         }
         guarded
@@ -993,6 +983,7 @@ impl Call<'_> {
         let ptrs = Self::copied_path_args(specs, &copied, &pinned_dfds, syscall);
         let mut paths: Vec<Resolved> = Vec::with_capacity(specs.len());
         let mut descriptor_target = false;
+        let mut source_fd = None;
         for (spec_index, (spec, path)) in specs.iter().zip(&copied).enumerate() {
             let raw_dirfd = spec
                 .dirfd
@@ -1000,7 +991,8 @@ impl Call<'_> {
             let dir = pinned_dfds
                 .get(spec_index)
                 .map_or(DirBase::Cwd, PinnedDir::as_base);
-            let resolution = if path.as_path().as_os_str().is_empty() {
+            let empty_path = path.as_path().as_os_str().is_empty();
+            let resolution = if empty_path {
                 if !Self::spec_names_descriptor(syscall, spec_index, raw_dirfd, path, &arguments) {
                     return Ok(SyscallArgs::forward_translated(
                         self.registers,
@@ -1036,7 +1028,15 @@ impl Call<'_> {
                         return Err(errno);
                     }
                 }
-                Resolution::Resolved(resolved) => paths.push(resolved),
+                Resolution::Resolved(resolved) => {
+                    if spec_index == 0
+                        && empty_path
+                        && let DirBase::Pinned(fd) = dir
+                    {
+                        source_fd = Some(fd);
+                    }
+                    paths.push(resolved);
+                }
             }
         }
         let reached = match mutation {
@@ -1050,13 +1050,31 @@ impl Call<'_> {
                 PathSpec::pins(specs, &arguments).then(|| Pinned::open(&path.label))?
             })
             .flatten();
-        if let Some(denial) = mutation.denial(self.policy, &paths).filter(|_| reached) {
+        let approved = |index, denial: &policy::Denial| {
+            index == 0
+                && source_fd
+                    .is_some_and(|fd| self.sink.inherits_tmpfile_allow(self.policy, denial, fd))
+        };
+        let denial = mutation
+            .denial(self.policy, &paths, approved)
+            .filter(|_| reached);
+        self.finish_mutation(denial, pinned, copied.first(), &ptrs)
+    }
+
+    fn finish_mutation(
+        self,
+        denial: Option<policy::Denial>,
+        pinned: Option<Pinned>,
+        path: Option<&HostCString>,
+        ptrs: &[Arg<'_>],
+    ) -> std::result::Result<u64, Errno> {
+        let syscall = self.syscall;
+        if let Some(denial) = denial {
             if let Some(errno) = self.sink.refuse(self.policy, syscall, denial, Vec::new()) {
                 return Err(errno);
             }
             if let Some(pinned) = pinned {
-                if copied
-                    .first()
+                if path
                     .and_then(HostCString::as_bytes)
                     .is_some_and(|bytes| bytes.ends_with(b"/"))
                     && !pinned.is_dir()
@@ -1066,7 +1084,7 @@ impl Call<'_> {
                 return Ok(SyscallArgs::with_translated(
                     self.registers,
                     self.memory,
-                    &ptrs,
+                    ptrs,
                     |raw| pinned.mutate(syscall, raw),
                 ));
             }
@@ -1075,7 +1093,7 @@ impl Call<'_> {
             self.registers,
             self.memory,
             syscall,
-            &ptrs,
+            ptrs,
         ))
     }
 

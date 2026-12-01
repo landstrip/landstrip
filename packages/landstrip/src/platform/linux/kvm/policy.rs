@@ -1351,22 +1351,29 @@ impl Policy {
 }
 
 impl Mutation {
-    pub(crate) fn denial(self, policy: &Policy, paths: &[Resolved]) -> Option<Denial> {
+    pub(crate) fn denial(
+        self,
+        policy: &Policy,
+        paths: &[Resolved],
+        mut approved: impl FnMut(usize, &Denial) -> bool,
+    ) -> Option<Denial> {
         let rules = policy.rules();
         let reparent = self == Self::Reparent;
         let removal = self == Self::Removal;
         let name_change = reparent || removal;
         let source = paths.first()?;
-        let deny = |index: usize, access: Access, reason: DenialReason, queryable: bool| {
+        let make_denial = |index: usize, access: Access, reason: DenialReason, queryable: bool| {
             let target = &paths[index];
-            Some(Denial {
+            Denial {
                 access,
                 path: target.label.clone(),
                 requested_path: target.lexical.clone(),
                 reason,
                 queryable,
-            })
+            }
         };
+        let deny =
+            |index, access, reason, queryable| Some(make_denial(index, access, reason, queryable));
 
         if let Some(index) = paths.iter().position(|target| {
             Policy::is_forbidden_proc_or_internal(&target.label)
@@ -1403,7 +1410,10 @@ impl Mutation {
         }
         for (index, target) in paths.iter().enumerate() {
             if let Some(reason) = rules.write_reason(&target.label, true) {
-                return deny(index, Access::Write, reason, true);
+                let denial = make_denial(index, Access::Write, reason, true);
+                if !approved(index, &denial) {
+                    return Some(denial);
+                }
             }
             if reparent && rules.write_denials.has_denied_under(&target.label) {
                 return deny(index, Access::Write, DenialReason::DenyMatch, true);
@@ -1438,7 +1448,10 @@ impl Mutation {
             })
         };
         if let Some(reason) = unreadable(source) {
-            return deny(0, Access::Read, reason, true);
+            let denial = make_denial(0, Access::Read, reason, true);
+            if !approved(0, &denial) {
+                return Some(denial);
+            }
         }
         let (index, target) = paths.iter().enumerate().nth(1)?;
         let reason = unreadable(target)?;
