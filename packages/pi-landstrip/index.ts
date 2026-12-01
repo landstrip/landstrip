@@ -2326,6 +2326,7 @@ function createLandstripIntegrationWithPrompts(
               void cleanup().then(() => reject(error), reject);
             });
             child.once('exit', (code) => {
+              clearTimeout(timeoutHandle);
               childExited = true;
               childExitCode = code;
               maybeFinishAfterExit();
@@ -2727,6 +2728,7 @@ function createLandstripIntegrationWithPrompts(
             });
 
             child.once('exit', (code) => {
+              clearTimeout(timeoutHandle);
               childExited = true;
               childExitCode = code;
               execAbort.abort();
@@ -2736,6 +2738,7 @@ function createLandstripIntegrationWithPrompts(
               }
             });
             child.once('close', (code) => {
+              clearTimeout(timeoutHandle);
               childExited = true;
               childExitCode ??= code;
               stdoutEnded = true;
