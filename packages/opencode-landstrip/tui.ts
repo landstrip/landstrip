@@ -347,16 +347,18 @@ const tui: TuiPlugin.Definition = {
 
     function pump(): void {
       const route = context.ui.router.current();
-      if (route.type !== 'session' || !route.sessionID) return;
-      const routeSessionID = route.sessionID;
+      const routeSessionID = route.type === 'session' ? route.sessionID : undefined;
 
       const active = activeEntry();
       if (activeId !== undefined) {
-        if (active?.sessionID === routeSessionID) return;
+        if (active && active.sessionID === routeSessionID && !nativePermissionPending(active)) {
+          return;
+        }
         if (active && !resolved.has(active.id)) queue.unshift(active);
         activeId = undefined;
         setActiveEntry(undefined);
       }
+      if (!routeSessionID) return;
 
       for (let index = queue.length - 1; index >= 0; index -= 1) {
         const entry = queue[index];
@@ -465,8 +467,19 @@ const tui: TuiPlugin.Definition = {
       if (!socket.destroyed) socket.write(controlResponseStanza(queryId, action));
     }
 
+    function canAnswerPrompt(entry: QueueEntry): boolean {
+      const route = context.ui.router.current();
+      return (
+        activeId === entry.id &&
+        !resolved.has(entry.id) &&
+        route.type === 'session' &&
+        route.sessionID === entry.sessionID &&
+        !nativePermissionPending(entry)
+      );
+    }
+
     function resolveFsQuery(entry: FsQueryEntry, choice: QueryChoice): void {
-      if (resolved.has(entry.id)) return;
+      if (!canAnswerPrompt(entry)) return;
       const action = choice === 'deny' ? 'deny' : 'allow';
       const verb = entry.operation === 'read' ? 'Read' : 'Write';
       const directory = entry.directory;
@@ -523,7 +536,7 @@ const tui: TuiPlugin.Definition = {
     }
 
     function resolveNetworkQuery(entry: NetworkQueryEntry, choice: QueryChoice): void {
-      if (resolved.has(entry.id)) return;
+      if (!canAnswerPrompt(entry)) return;
       const action = choice === 'deny' ? 'deny' : 'allow';
       let responseAction: 'allow' | 'deny' = action;
 

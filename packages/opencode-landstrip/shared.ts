@@ -219,8 +219,7 @@ export function nextSandboxPermissionIndex<T extends { sessionID: string }>(
   routeSessionID: string,
   blocked: (entry: T) => boolean,
 ): number {
-  const entry = queue[0];
-  return entry && entry.sessionID === routeSessionID && !blocked(entry) ? 0 : -1;
+  return queue.findIndex((entry) => entry.sessionID === routeSessionID && !blocked(entry));
 }
 
 export function shouldRenderSandboxPermission(
