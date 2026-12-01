@@ -37,6 +37,7 @@ use super::namespace::{ForkResult, Launch};
 use super::signals::ForwardSignals;
 use crate::error::{Error, Mechanism};
 use crate::policy::AccessPolicy;
+use crate::trap::Trap;
 use crate::trap_fd::TrapFd;
 use anyhow::{Context, Result, bail};
 use memory::GuestMemory;
@@ -45,12 +46,16 @@ use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::wait::{WaitStatus, waitpid};
 use nix::unistd::Pid;
 use std::ffi::{OsStr, OsString};
-use std::io::Read;
+use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
 const RAM_SIZE: usize = machine::ADDRESS_SPACE_SIZE;
+
+fn send_error(mut stream: &UnixStream, error: &anyhow::Error) -> io::Result<()> {
+    stream.write_all(Trap::from(error).to_string().as_bytes())
+}
 
 pub(crate) trait ErrnoExt {
     fn negated(self) -> u64;
@@ -182,7 +187,8 @@ impl Sandbox {
                 if message.is_empty() {
                     Ok(code)
                 } else {
-                    Err(anyhow::anyhow!("{message}"))
+                    Trap::emit_record(&message, trap_fd.as_deref());
+                    Ok(1)
                 }
             }
         }
@@ -237,16 +243,11 @@ impl Sandbox {
                     cancellation,
                 )
             });
-        if let Err(error) = &outcome {
-            let formatted = format!("{error:#}");
-            unsafe {
-                let _ = libc::send(
-                    writer.as_raw_fd(),
-                    formatted.as_ptr().cast(),
-                    formatted.len(),
-                    libc::MSG_NOSIGNAL,
-                );
-            }
+        if let Err(error) = &outcome
+            && let Err(send_error) = send_error(writer.get(), error)
+        {
+            log::warn!("report payload failure: {send_error}");
+            Trap::from(error).emit_with_fd(None);
         }
         outcome
     }
