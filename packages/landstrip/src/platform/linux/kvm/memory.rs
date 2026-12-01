@@ -9,6 +9,7 @@
 use super::ErrnoExt;
 use anyhow::{Context, Result, bail};
 use std::ffi::{CStr, CString, OsStr, OsString};
+use std::fmt;
 use std::io;
 use std::ops::Range;
 use std::os::fd::RawFd;
@@ -19,6 +20,30 @@ use syscalls::Errno;
 use vm_memory::mmap::MmapRegion;
 
 const PATH_MAX_BYTES: usize = 4096;
+
+#[derive(Debug)]
+pub(crate) enum GuestRangeError {
+    Reserved(u64),
+    Overflow,
+    OutOfBounds { offset: u64, length: u64 },
+}
+
+impl fmt::Display for GuestRangeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Reserved(offset) => write!(f, "guest buffer {offset:#x} is in reserved memory"),
+            Self::Overflow => f.write_str("guest buffer overflows the address space"),
+            Self::OutOfBounds { offset, length } => {
+                write!(
+                    f,
+                    "guest buffer {offset:#x}+{length:#x} is outside guest memory"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for GuestRangeError {}
 
 /// The outcome of [`GuestMemory::compare_exchange_u32`].
 pub(crate) struct Exchange {
@@ -390,28 +415,32 @@ impl GuestMemory {
         u64::try_from(self.pointer.addr()).unwrap_or(u64::MAX)
     }
 
-    fn supervisor_range(&self, offset: u64, length: u64) -> Result<Range<usize>> {
-        let end = offset
-            .checked_add(length)
-            .context("guest buffer overflows the address space")?;
-        if end > self.allocation_size() {
-            bail!("guest buffer {offset:#x}+{length:#x} is outside guest memory");
-        }
-        let start = usize::try_from(offset).context("guest buffer offset")?;
-        Ok(start..start + usize::try_from(length).context("guest buffer length")?)
+    fn supervisor_range(&self, offset: u64, length: u64) -> Result<Range<usize>, GuestRangeError> {
+        Self::bounded_range(offset, length, self.allocation_size())
     }
 
-    fn range(&self, offset: u64, length: u64) -> Result<Range<usize>> {
+    fn range(&self, offset: u64, length: u64) -> Result<Range<usize>, GuestRangeError> {
         if offset < super::machine::RESERVED_END {
-            bail!("guest buffer {offset:#x} is in reserved memory");
+            return Err(GuestRangeError::Reserved(offset));
         }
+        Self::bounded_range(offset, length, self.size())
+    }
+
+    fn bounded_range(
+        offset: u64,
+        length: u64,
+        limit: u64,
+    ) -> Result<Range<usize>, GuestRangeError> {
         let end = offset
             .checked_add(length)
-            .context("guest buffer overflows the address space")?;
-        if end > self.size() {
-            bail!("guest buffer {offset:#x}+{length:#x} is outside guest memory");
+            .ok_or(GuestRangeError::Overflow)?;
+        if end > limit {
+            return Err(GuestRangeError::OutOfBounds { offset, length });
         }
-        self.supervisor_range(offset, length)
+        let (Ok(start), Ok(end)) = (usize::try_from(offset), usize::try_from(end)) else {
+            return Err(GuestRangeError::OutOfBounds { offset, length });
+        };
+        Ok(start..end)
     }
 
     fn copy_into(&self, start: usize, dest: &mut [u8]) {
@@ -487,7 +516,7 @@ impl GuestMemory {
     }
 
     /// Host address of a guest buffer of `length` bytes.
-    pub(crate) fn address(&self, offset: u64, length: u64) -> Result<u64> {
+    pub(crate) fn address(&self, offset: u64, length: u64) -> Result<u64, GuestRangeError> {
         self.range(offset, length)?;
         Ok(self.base() + offset)
     }
