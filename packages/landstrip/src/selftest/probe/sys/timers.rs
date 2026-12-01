@@ -269,6 +269,20 @@ pub(super) fn overrun() -> ProbeResult<Vec<u8>> {
         }
         Ok(b"blocked timer reports overruns and sigval".to_vec())
     });
+    // The periodic timer can queue one more notification before deletion.
+    // POSIX leaves deletion of a pending notification unspecified; consume it
+    // while SIGALRM is still blocked rather than restoring its default action.
+    let zero = spec(Duration::ZERO, Duration::ZERO).it_value;
+    loop {
+        let rc =
+            unsafe { libc::sigtimedwait(&raw const mask, std::ptr::null_mut(), &raw const zero) };
+        match rc.os_result() {
+            Ok(_) => {}
+            Err(error) if error.raw_os_error() == Some(libc::EINTR) => {}
+            Err(error) if error.raw_os_error() == Some(libc::EAGAIN) => break,
+            Err(error) => return Err(error.into()),
+        }
+    }
     let restored =
         unsafe { libc::sigprocmask(libc::SIG_SETMASK, &raw const old, std::ptr::null_mut()) }
             .os_result();
