@@ -15,6 +15,7 @@ import {
   createProxyCredentials,
   createProxyEnvironment,
   startFilterProxy,
+  type ProxyPortRange,
 } from '@landstrip/landstrip-api/proxy';
 
 import type { LandstripLinuxBackend, LandstripTrap } from '@landstrip/landstrip-api';
@@ -185,6 +186,47 @@ function evaluateCommandDomains(
   return extractDomainsFromCommand(command).map((domain) =>
     evaluateDomainPermission(domain, config),
   );
+}
+
+// A piped "windows status" writes JSON. AppContainer has no per-port policy;
+// restricted-user mode requires ports from its installed WFP range.
+function windowsProxyPortRange(): ProxyPortRange | null {
+  const result = spawnSync(landstripBinaryPath(), ['windows', 'status'], {
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  if (result.error) throw result.error;
+  const failure = () =>
+    new Error(
+      result.stderr.trim() ||
+        'Windows sandbox status check failed. Run "landstrip windows status".',
+    );
+  if (result.status !== 0) throw failure();
+
+  let status: unknown;
+  try {
+    status = JSON.parse(result.stdout);
+  } catch {
+    throw failure();
+  }
+  if (!isRecord(status) || status.healthy !== true) throw failure();
+  if (status.active === 'appContainer') return null;
+
+  const { proxyPortLow: low, proxyPortHigh: high } = status;
+  if (
+    status.active !== 'restrictedUser' ||
+    status.installed !== true ||
+    typeof low !== 'number' ||
+    typeof high !== 'number' ||
+    !Number.isInteger(low) ||
+    !Number.isInteger(high) ||
+    low < 1 ||
+    high < low ||
+    high > 65535
+  ) {
+    throw failure();
+  }
+  return { low, high };
 }
 
 function writePolicyFile(
@@ -615,14 +657,20 @@ const plugin: Plugin.Plugin = {
         }
       }
 
-      const proxyCredentials = allowNetwork ? null : createProxyCredentials();
+      const portRange =
+        process.platform === 'win32' && !allowNetwork ? windowsProxyPortRange() : undefined;
+      const proxyCredentials =
+        allowNetwork || (portRange === null && config.windows?.allowLoopback !== true)
+          ? null
+          : createProxyCredentials();
       const proxyToken = proxyCredentials ? proxyCredentials.token : null;
-      const proxy = allowNetwork
-        ? null
-        : await startFilterProxy({
+      const proxy = proxyCredentials
+        ? await startFilterProxy({
             isDomainAllowed: (domain) => isDomainAllowed(domain, config.network),
-            ...(proxyCredentials ? { authorization: proxyCredentials.authorization } : {}),
-          });
+            authorization: proxyCredentials.authorization,
+            ...(portRange ? { portRange } : {}),
+          })
+        : null;
       const proxyPort = proxy ? proxy.port : null;
       const darwinLogTag =
         process.platform === 'darwin'
@@ -631,7 +679,8 @@ const plugin: Plugin.Plugin = {
       let policy: { dir: string; path: string };
 
       try {
-        policy = writePolicyFile(config, directory, proxyPort, darwinLogTag);
+        const policyProxyPort = portRange === null ? null : proxyPort;
+        policy = writePolicyFile(config, directory, policyProxyPort, darwinLogTag);
       } catch (error) {
         if (proxy) await proxy.stop().catch(() => undefined);
         throw error;
