@@ -520,7 +520,7 @@ impl Machine {
             memory,
             vm,
             target,
-            pool: VcpuPool::new(),
+            pool: VcpuPool::new(&kvm, u64::MAX),
         };
         machine.reset_vcpu(vcpu.get_mut())?;
         Ok((machine, vcpu))
@@ -547,8 +547,8 @@ impl Machine {
 
     /// Allocates a fresh vCPU above the payload descriptor ceiling.
     pub(crate) fn allocate_vcpu(&self) -> Result<super::BrokerHandle<VcpuFd>> {
-        let id = self.pool.next_id();
         let _range = super::super::fds::Range::occupy_unused()?;
+        let id = self.pool.next_id()?;
         self.vm
             .get()
             .create_vcpu(id)

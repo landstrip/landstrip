@@ -74,21 +74,32 @@ pub(super) enum ExitReason {
 /// slots instead of exhausting the per-VM vCPU limit.
 struct VcpuPool {
     next_id: AtomicU64,
+    id_limit: u64,
     tlb_epoch: AtomicU64,
     idle: Mutex<Vec<BrokerHandle<VcpuFd>>>,
 }
 
 impl VcpuPool {
-    fn new() -> Self {
+    fn new(kvm: &Kvm, arch_limit: u64) -> Self {
         Self {
             next_id: AtomicU64::new(1),
+            id_limit: (kvm.get_max_vcpus().min(kvm.get_max_vcpu_id()) as u64).min(arch_limit),
             tlb_epoch: AtomicU64::new(0),
             idle: Mutex::new(Vec::new()),
         }
     }
 
-    fn next_id(&self) -> u64 {
-        self.next_id.fetch_add(1, Ordering::Relaxed)
+    fn next_id(&self) -> Result<u64> {
+        self.next_id
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
+                if id < self.id_limit {
+                    Some(id + 1)
+                } else {
+                    None
+                }
+            })
+            .map_err(|_| std::io::Error::from_raw_os_error(libc::EAGAIN))
+            .context("allocate a guest vCPU ID")
     }
 
     fn bump_tlb(&self) {

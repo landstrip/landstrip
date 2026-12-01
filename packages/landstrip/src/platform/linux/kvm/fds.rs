@@ -871,7 +871,7 @@ impl Range {
                 let err = io::Error::last_os_error();
                 Self::release_held(&held, fill);
                 OCCUPY_ACTIVE.fetch_sub(1, Ordering::Release);
-                bail!("occupy unused descriptor: {err}");
+                return Err(err).context("occupy unused descriptor");
             }
             if fd >= floor {
                 unsafe { libc::close(fd) };
@@ -901,10 +901,8 @@ impl Range {
         let null = File::open("/dev/null").context("open the descriptor fill")?;
         let moved = unsafe { libc::fcntl(null.as_raw_fd(), libc::F_DUPFD_CLOEXEC, base) };
         if moved < 0 {
-            bail!(
-                "move the descriptor fill above {base}: {}",
-                io::Error::last_os_error()
-            );
+            return Err(io::Error::last_os_error())
+                .with_context(|| format!("move the descriptor fill above {base}"));
         }
         let fill = unsafe { OwnedFd::from_raw_fd(moved) };
         drop(null);
