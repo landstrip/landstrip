@@ -324,10 +324,19 @@ impl FilterSet {
             Self::load_program(errno, 0)?;
         }
         Self::load_program(&self.enosys, 0)?;
-        let listener = Self::load_program(&self.notify, libc::SECCOMP_FILTER_FLAG_NEW_LISTENER)?
-            .ok_or_else(|| LandstripError::sandbox_setup(Mechanism::Seccomp, "listener missing"))?;
+        let listener = Self::load_listener(&self.notify)?;
         Self::load_program(&self.eperm, 0)?;
         Ok(listener)
+    }
+
+    pub(super) fn probe_listener() -> Result<OwnedFd> {
+        Self::load_listener(&Self::build_notify_filter([libc::SYS_getppid])?)
+    }
+
+    fn load_listener(program: &BpfProgram) -> Result<OwnedFd> {
+        Self::load_program(program, libc::SECCOMP_FILTER_FLAG_NEW_LISTENER)?.ok_or_else(|| {
+            LandstripError::sandbox_setup(Mechanism::Seccomp, "listener missing").into()
+        })
     }
 
     fn build_errno_filter(

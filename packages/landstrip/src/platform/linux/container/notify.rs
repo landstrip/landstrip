@@ -95,7 +95,7 @@ impl<'a> NotificationChannel<'a> {
         Self(fd)
     }
 
-    pub(super) fn ensure_supported() -> Result<()> {
+    pub(super) fn ensure_supported() -> crate::error::Result<()> {
         let mut action = libc::SECCOMP_RET_USER_NOTIF;
         Self::probe(
             libc::SECCOMP_GET_ACTION_AVAIL,
@@ -109,14 +109,13 @@ impl<'a> NotificationChannel<'a> {
         )
     }
 
-    fn probe(operation: libc::c_uint, data: *mut libc::c_void) -> Result<()> {
+    fn probe(operation: libc::c_uint, data: *mut libc::c_void) -> crate::error::Result<()> {
         let rc = unsafe { libc::syscall(libc::SYS_seccomp, operation, 0, data) };
         if rc < 0 {
             return Err(LandstripError::sandbox_setup(
                 Mechanism::Seccomp,
                 io::Error::last_os_error(),
-            )
-            .into());
+            ));
         }
         Ok(())
     }
