@@ -850,6 +850,12 @@ impl Broker {
         if has_sighand || flags & u64::from(CLONE_FILES | CLONE_FS) != 0 || (has_vm && !is_vfork) {
             return Err(Errno::EINVAL);
         }
+        // The native fork used for process clones can only deliver SIGCHLD.
+        if flags & u64::from(libc::CSIGNAL.cast_unsigned())
+            != u64::from(libc::SIGCHLD.cast_unsigned())
+        {
+            return Err(Errno::EINVAL);
+        }
         Ok(false)
     }
 
