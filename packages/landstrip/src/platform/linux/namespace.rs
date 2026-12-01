@@ -280,6 +280,13 @@ impl InitSignals {
 }
 
 pub(super) fn probe() -> Result<()> {
+    probe_with(|| {}, || ())
+}
+
+/// Run a backend-specific probe between the namespace tool and the launcher.
+/// Each callback owns its end of any channel used to communicate with the
+/// other; close the unused end before waiting on that channel.
+pub(super) fn probe_with<T>(tool: impl FnOnce(), broker: impl FnOnce() -> T) -> Result<T> {
     let launch = Launch::new()?;
     let (reader, writer) = UnixStream::pair().context("create namespace probe channel")?;
     let mut reader = File::from(OwnedFd::from(reader));
@@ -288,9 +295,13 @@ pub(super) fn probe() -> Result<()> {
     match unsafe { launch.fork() }? {
         ForkResult::Child(child) => {
             drop(reader);
+            drop(broker);
             let result = child.spawn_tool(&[writer.as_raw_fd()]);
             let code = match result {
-                Ok(()) => 0,
+                Ok(()) => {
+                    tool();
+                    0
+                }
                 Err(error) => {
                     if write!(writer, "{error:#}").is_ok() {
                         1
@@ -303,6 +314,8 @@ pub(super) fn probe() -> Result<()> {
         }
         ForkResult::Parent { child } => {
             drop(writer);
+            drop(tool);
+            let outcome = broker();
             let mut message = String::new();
             let received = reader.read_to_string(&mut message);
             let status = loop {
@@ -319,7 +332,7 @@ pub(super) fn probe() -> Result<()> {
                 matches!(status, WaitStatus::Exited(_, 0)),
                 "namespace probe failed: {status:?}"
             );
-            Ok(())
+            Ok(outcome)
         }
     }
 }

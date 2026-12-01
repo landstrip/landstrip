@@ -42,10 +42,7 @@ impl ResolvedBackend {
 
     pub(crate) fn doctor(self) -> Result<()> {
         match self {
-            Self::Container => {
-                container::Sandbox::probe()?;
-                namespace::probe()
-            }
+            Self::Container => container::Sandbox::check_host().map_err(Into::into),
             Self::Machine => {
                 kvm::Sandbox::probe()?;
                 namespace::probe()
@@ -85,15 +82,7 @@ impl Backend {
 
     pub(crate) fn check_host(self) -> crate::error::Result<()> {
         match self.resolve() {
-            ResolvedBackend::Container => {
-                container::Sandbox::check_host()?;
-                namespace::probe().map_err(|error| {
-                    crate::error::Error::sandbox_setup(
-                        crate::error::Mechanism::Namespace,
-                        error.into_boxed_dyn_error(),
-                    )
-                })
-            }
+            ResolvedBackend::Container => container::Sandbox::check_host(),
             ResolvedBackend::Machine => {
                 kvm::Sandbox::probe().map_err(|error| {
                     crate::error::Error::sandbox_setup(
