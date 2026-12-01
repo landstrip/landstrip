@@ -132,13 +132,13 @@ impl<'a> NotificationChannel<'a> {
         }
     }
 
-    pub(super) fn is_id_valid(&self, id: u64) -> Result<bool> {
+    pub(super) fn is_id_valid(&self, id: u64) -> std::result::Result<bool, Errno> {
         loop {
             match unsafe { seccomp_notif_id_valid(self.0.as_raw_fd(), ptr::addr_of!(id)) } {
                 Ok(_) => return Ok(true),
                 Err(Errno::EINTR) => {}
                 Err(Errno::ENOENT) => return Ok(false),
-                Err(error) => return Err(LandstripError::supervise_errno(error).into()),
+                Err(error) => return Err(error),
             }
         }
     }

@@ -35,6 +35,17 @@ impl TargetProcess {
         ProcPath::pid_entry(self.pid, entry)
     }
 
+    pub(super) fn umask(&self) -> SysResult<libc::mode_t> {
+        let status = fs::read(self.proc_path("status"))?;
+        status
+            .split(|byte| *byte == b'\n')
+            .find_map(|line| line.strip_prefix(b"Umask:"))
+            .and_then(|value| std::str::from_utf8(value).ok())
+            .and_then(|value| libc::mode_t::from_str_radix(value.trim(), 8).ok())
+            .filter(|mask| *mask <= 0o777)
+            .ok_or_else(|| BrokerError::syscall(libc::EIO))
+    }
+
     pub(super) fn context(&self) -> ProcessContext {
         let pid = self.pid.as_raw().cast_unsigned();
         ProcessContext {

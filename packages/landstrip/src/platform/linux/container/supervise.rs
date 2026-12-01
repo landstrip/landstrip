@@ -482,7 +482,7 @@ impl<'a> Supervisor<'a> {
                     &mut self.dbus_proxies,
                     &mut self.abstract_sockets,
                     self.notify,
-                    request.id,
+                    &request,
                 );
             }
         }
@@ -569,7 +569,11 @@ impl<'a> Supervisor<'a> {
         let Some(request) = self.notify.receive()? else {
             return Ok(None);
         };
-        if !self.notify.is_id_valid(request.id)? {
+        if !self
+            .notify
+            .is_id_valid(request.id)
+            .map_err(LandstripError::supervise_errno)?
+        {
             return Ok(None);
         }
         let handle_result = match self.mount_namespace.verify(request.pid) {
@@ -578,7 +582,11 @@ impl<'a> Supervisor<'a> {
                 HandleResult::Respond(NotificationResponse::error(request.id, error.errno()))
             }
         };
-        if !self.notify.is_id_valid(request.id)? {
+        if !self
+            .notify
+            .is_id_valid(request.id)
+            .map_err(LandstripError::supervise_errno)?
+        {
             return Ok(None);
         }
         Ok(Some((request, handle_result)))
@@ -678,7 +686,7 @@ impl<'a> Supervisor<'a> {
                             &mut self.dbus_proxies,
                             &mut self.abstract_sockets,
                             self.notify,
-                            id,
+                            &pending.request,
                         );
                     } else {
                         let _ = self
