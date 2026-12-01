@@ -101,6 +101,14 @@ impl<'a> ProcFd<'a> {
     }
 
     pub(super) fn reopen(self, flags: i32) -> SysResult<OwnedFd> {
+        // The pinned inode cannot turn into a FIFO between this check and open.
+        // Linux does not wait for a peer when opening a FIFO read-write.
+        if flags & (libc::O_NONBLOCK | libc::O_PATH) == 0
+            && matches!(flags & libc::O_ACCMODE, libc::O_RDONLY | libc::O_WRONLY)
+            && fstat(self.0)?.st_mode & libc::S_IFMT == libc::S_IFIFO
+        {
+            return Err(BrokerError::syscall(libc::EOPNOTSUPP));
+        }
         Self::open_c_path(self.proc_path().c_str()?, flags)
     }
 

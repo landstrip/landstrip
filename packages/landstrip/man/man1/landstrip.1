@@ -323,6 +323,10 @@ Both backends mediate filesystem and network system calls, report denials and
 interactive
 .Fl -trap
 queries, and block service-manager sockets and io_uring.
+In the container backend, brokered blocking opens of a FIFO for reading
+or writing alone fail with
+.Er EOPNOTSUPP ;
+nonblocking and read-write FIFO opens are unaffected.
 In the machine backend, process-style
 .Fn clone
 supports only
