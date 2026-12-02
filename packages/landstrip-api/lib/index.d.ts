@@ -273,6 +273,12 @@ export interface SandboxWindowsConfig {
 
 export interface SandboxConfig {
   enabled: boolean;
+  /**
+   * Deny sandbox approval prompts instead of asking. Preserved for clients;
+   * opencode-landstrip denies the request instead of prompting. It never
+   * grants access. Defaults to false.
+   */
+  autoDenySandboxPrompts?: boolean;
   shell?: SandboxShellConfig;
   network: SandboxNetworkConfig;
   filesystem: SandboxFilesystemConfig;
@@ -290,6 +296,7 @@ export type SandboxWindowsConfigFile = Partial<SandboxWindowsConfig>;
 
 export interface SandboxConfigFile {
   enabled?: boolean;
+  autoDenySandboxPrompts?: boolean;
   shell?: SandboxShellConfigFile;
   network?: SandboxNetworkConfigFile;
   filesystem?: SandboxFilesystemConfigFile;

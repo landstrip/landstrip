@@ -51,8 +51,9 @@ execFileSync(
   `rmSync(dir, { recursive: true, force: true })` after use; failed cleanup
   reports both errors and `dir` in an `AggregateError`.
 - `parseSandboxConfig` and `deepMergeSandboxConfig` validate and merge
-  `SandboxConfigFile` layers, including `macos.logTag` (forwarded by
-  `buildLandstripPolicy`) and `linux.backend`
+  `SandboxConfigFile` layers, including `autoDenySandboxPrompts` (preserved for
+  clients; opencode-landstrip denies prompts when it is set), `macos.logTag`
+  (forwarded by `buildLandstripPolicy`) and `linux.backend`
   (`'auto' | 'container' | 'machine'`, passed as `--backend` to
   `landstrip run`).
 - `decodeLandstripTrap`, `parseTrapStanza`, `serializeTrapStanza`,

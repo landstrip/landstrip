@@ -906,6 +906,7 @@ function parseSandboxConfig(value) {
   requireSandboxObject(value, 'sandbox config');
   rejectUnknownSandboxFields(value, [
     'enabled',
+    'autoDenySandboxPrompts',
     'shell',
     'network',
     'filesystem',
@@ -913,11 +914,14 @@ function parseSandboxConfig(value) {
     'macos',
     'windows',
   ]);
-  validateBooleanFields(value, ['enabled']);
+  validateBooleanFields(value, ['enabled', 'autoDenySandboxPrompts']);
 
   const config = {};
   if (value.enabled !== undefined) {
     config.enabled = value.enabled;
+  }
+  if (value.autoDenySandboxPrompts !== undefined) {
+    config.autoDenySandboxPrompts = value.autoDenySandboxPrompts;
   }
 
   if (value.shell !== undefined) {
@@ -1101,6 +1105,8 @@ function deepMergeSandboxConfig(base, overrides) {
 
   const result = {
     enabled: overrides.enabled ?? base.enabled,
+    autoDenySandboxPrompts:
+      overrides.autoDenySandboxPrompts ?? base.autoDenySandboxPrompts ?? false,
     network: {
       allowNetwork: network?.allowNetwork ?? base.network?.allowNetwork ?? false,
       allowLocalBinding: network?.allowLocalBinding ?? base.network?.allowLocalBinding ?? false,
