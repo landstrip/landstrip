@@ -753,7 +753,6 @@ impl Broker {
         thread: &mut ThreadState,
         registers: &mut Regs,
     ) -> Result<Option<ExitKind>> {
-        let lifecycle = Arc::clone(&process.lifecycle);
         let syscall = registers.syscall();
         let changes_lifecycle = matches!(
             syscall,
@@ -762,7 +761,8 @@ impl Broker {
         #[cfg(target_arch = "x86_64")]
         let changes_lifecycle =
             changes_lifecycle || matches!(syscall, Some(Sysno::fork | Sysno::vfork));
-        let _lifecycle = changes_lifecycle.then(|| {
+        let lifecycle = changes_lifecycle.then(|| Arc::clone(&process.lifecycle));
+        let _lifecycle_guard = lifecycle.as_ref().map(|lifecycle| {
             lifecycle
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
