@@ -1,22 +1,24 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-//! Destruction of guest virtual machines off the guest exit path.
+//! Destruction of guest virtual machines off the guest exit and exec paths.
 //!
 //! Releasing the last reference to a KVM virtual machine waits for RCU grace
 //! periods, which costs tens of milliseconds per process. A detached reaper
 //! process holds an extra reference to every virtual machine and closes it
-//! after the owning process has exited. The reaper exits once every sandboxed
-//! process has exited.
+//! once its owner no longer uses it: after the owning process has exited, or
+//! after the broker restarted by a native exec releases the machine it ran
+//! before. The reaper exits once every sandboxed process has exited.
 
 use super::fds::{BrokerFd, GuestFd};
+use super::handoff::Inherited;
 use anyhow::{Context, Result, ensure};
 use kvm_ioctls::VmFd;
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::socket::{
-    AddressFamily, ControlMessage, ControlMessageOwned, MsgFlags, SockFlag, SockType, recvmsg,
-    sendmsg, socketpair,
+    AddressFamily, ControlMessage, ControlMessageOwned, MsgFlags, SockFlag, SockType, recv,
+    recvmsg, send, sendmsg, socketpair,
 };
 use std::io::{self, IoSlice, IoSliceMut};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -30,10 +32,15 @@ const HOLDER_STACK_BYTES: usize = 64 << 10;
 /// The sending end of the reaper socket, shared by every sandboxed broker.
 pub(super) struct Reaper(BrokerFd);
 
-/// A virtual machine held by the reaper until `owner` exits.
+/// The broker end of the release socket of one registered virtual machine.
+pub(super) struct Lease(BrokerFd);
+
+/// A virtual machine held by the reaper until `owner` exits or a byte arrives
+/// on `release`.
 struct Held {
     vm: OwnedFd,
     owner: OwnedFd,
+    release: Option<OwnedFd>,
 }
 
 impl Reaper {
@@ -106,41 +113,52 @@ impl Reaper {
         GuestFd::relocate_above(fd).map(Self)
     }
 
-    /// Hands the reaper a reference to `vm`, which it keeps until the calling
-    /// process exits. A failure leaves the virtual machine to be destroyed by
-    /// its owner.
-    pub(super) fn register(&self, vm: &VmFd) {
-        if let Err(error) = self.try_register(vm) {
-            log::debug!("kvm: register virtual machine: {error:#}");
-        }
+    pub(super) fn from_handoff(raw: RawFd, floor: RawFd) -> Result<Self> {
+        Inherited::adopt(raw, floor).map(Self)
     }
 
-    fn try_register(&self, vm: &VmFd) -> Result<()> {
+    pub(super) fn keep(&self, inherit: &mut Inherited) -> Result<RawFd> {
+        inherit.keep(self.0.as_fd())
+    }
+
+    /// Hands the reaper a reference to `vm`, which it keeps until the calling
+    /// process exits or the returned lease is released. A failure leaves the
+    /// virtual machine to be destroyed by its owner.
+    pub(super) fn register(&self, vm: &VmFd) -> Option<Lease> {
+        self.try_register(vm)
+            .inspect_err(|error| log::debug!("kvm: register virtual machine: {error:#}"))
+            .ok()
+    }
+
+    fn try_register(&self, vm: &VmFd) -> Result<Lease> {
         let _fd_lock = GuestFd::read_fd_table();
         let pid = usize::try_from(unsafe { libc::getpid() })?;
         let owner = unsafe { syscalls::syscall!(syscalls::Sysno::pidfd_open, pid, 0_usize) }
             .map_err(|errno| io::Error::from_raw_os_error(errno.into_raw()))
             .context("open the broker pidfd")?;
         let owner = unsafe { OwnedFd::from_raw_fd(RawFd::try_from(owner)?) };
+        let (release, lease) = Self::socket_pair()?;
+        let lease = GuestFd::relocate_above(lease)?;
         sendmsg::<()>(
             self.0.as_raw_fd(),
             &[IoSlice::new(&[0])],
             &[ControlMessage::ScmRights(&[
                 vm.as_raw_fd(),
                 owner.as_raw_fd(),
+                release.as_raw_fd(),
             ])],
             MsgFlags::MSG_NOSIGNAL,
             None,
         )
         .context("send the virtual machine to the reaper")?;
-        Ok(())
+        Ok(Lease(lease))
     }
 
     fn receive(socket: &OwnedFd) -> Result<Option<Held>> {
         loop {
             let mut byte = [0_u8; 1];
             let mut slices = [IoSliceMut::new(&mut byte)];
-            let mut ancillary = nix::cmsg_space!([RawFd; 2]);
+            let mut ancillary = nix::cmsg_space!([RawFd; 3]);
             let msg = match recvmsg::<()>(
                 socket.as_raw_fd(),
                 &mut slices,
@@ -162,8 +180,12 @@ impl Reaper {
                     );
                 }
             }
-            if let Ok([vm, owner]) = <[OwnedFd; 2]>::try_from(fds) {
-                return Ok(Some(Held { vm, owner }));
+            if let Ok([vm, owner, release]) = <[OwnedFd; 3]>::try_from(fds) {
+                return Ok(Some(Held {
+                    vm,
+                    owner,
+                    release: Some(release),
+                }));
             }
         }
     }
@@ -179,10 +201,57 @@ impl Reaper {
     }
 }
 
+impl Lease {
+    pub(super) fn from_handoff(raw: RawFd, floor: RawFd) -> Result<Self> {
+        Inherited::adopt(raw, floor).map(Self)
+    }
+
+    pub(super) fn keep(&self, inherit: &mut Inherited) -> Result<RawFd> {
+        inherit.keep(self.0.as_fd())
+    }
+
+    /// Lets the reaper close the virtual machine. The caller must no longer
+    /// hold any descriptor of it.
+    pub(super) fn release(self) {
+        if let Err(error) = send(self.0.as_raw_fd(), &[0], MsgFlags::MSG_NOSIGNAL) {
+            log::debug!("kvm: release virtual machine: {error}");
+        }
+    }
+
+    pub(super) fn close_for_forked_parent(&self) {
+        self.0.close_for_forked_parent();
+    }
+}
+
 impl Held {
-    fn reap(self) {
+    fn reap(mut self) {
+        self.wait();
+        drop(self.vm);
+    }
+
+    fn wait(&mut self) {
+        while let Some(release) = &self.release {
+            let mut fds = [
+                PollFd::new(self.owner.as_fd(), PollFlags::POLLIN),
+                PollFd::new(release.as_fd(), PollFlags::POLLIN),
+            ];
+            match poll(&mut fds, PollTimeout::NONE) {
+                Ok(_) => {}
+                Err(Errno::EINTR) => continue,
+                Err(_) => return,
+            }
+            if fds[0].any().unwrap_or(false) {
+                return;
+            }
+            if fds[1].any().unwrap_or(false) {
+                match recv(release.as_raw_fd(), &mut [0], MsgFlags::MSG_DONTWAIT) {
+                    Ok(1) => return,
+                    Err(Errno::EINTR | Errno::EAGAIN) => {}
+                    Ok(_) | Err(_) => self.release = None,
+                }
+            }
+        }
         let mut fds = [PollFd::new(self.owner.as_fd(), PollFlags::POLLIN)];
         while let Err(Errno::EINTR) = poll(&mut fds, PollTimeout::NONE) {}
-        drop(self.vm);
     }
 }

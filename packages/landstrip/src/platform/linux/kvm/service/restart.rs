@@ -9,6 +9,7 @@ use super::super::{
     payload::ExecProgram,
     policy::ExecPolicy,
     ptrace::PtraceTable,
+    reaper::{Lease, Reaper},
     robust::RobustMirror,
 };
 use super::{
@@ -33,6 +34,8 @@ pub(in super::super) struct State {
     channel: [RawFd; 2],
     cancellation: [RawFd; 3],
     trap: Option<RawFd>,
+    reaper: Option<RawFd>,
+    lease: Option<RawFd>,
     policy: ExecPolicy,
     proxies: ExecProxies,
     query: QueryState,
@@ -87,6 +90,16 @@ impl Process {
             channel: self.denials.keep_channel(&mut inherit)?,
             cancellation: self.cancellation.exec_descriptors(&mut inherit)?,
             trap: self.denials.keep_trap(&mut inherit)?,
+            reaper: self
+                .reaper
+                .as_ref()
+                .map(|reaper| reaper.keep(&mut inherit))
+                .transpose()?,
+            lease: self
+                .lease
+                .as_ref()
+                .map(|lease| lease.keep(&mut inherit))
+                .transpose()?,
             policy: self.policy.exec_state(),
             proxies: self.dbus_proxies.exec_state(&mut inherit)?,
             query: self.denials.query_snapshot(),
@@ -135,6 +148,13 @@ impl State {
 
     fn run(self, error: Option<&BrokerHandle<UnixStream>>) -> Result<i32> {
         let floor = self.fd_limits.broker_base;
+        if let Some(lease) = self.lease {
+            Lease::from_handoff(lease, floor)?.release();
+        }
+        let reaper = self
+            .reaper
+            .map(|fd| Reaper::from_handoff(fd, floor))
+            .transpose()?;
         let mqueue = MqueueNamespace::from_saved(self.mqueue_device);
         let ptrace = PtraceTable::from_handoff(self.ptrace, floor)?;
         let image = RestartImage::from_handoff(self.image, floor)?;
@@ -178,7 +198,7 @@ impl State {
                 mqueue,
                 ptrace,
                 restart_image: Some(image),
-                reaper: None,
+                reaper,
             },
         )?;
         let process =
