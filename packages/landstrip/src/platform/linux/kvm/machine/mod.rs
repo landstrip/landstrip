@@ -24,7 +24,7 @@ pub(super) use x86_64::{Machine, Regs, VcpuState};
 
 use super::fds::BrokerHandle;
 use anyhow::{Context, Result, bail};
-use kvm_ioctls::{Kvm, VcpuFd};
+use kvm_ioctls::{Kvm, VcpuFd, VmFd};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -129,6 +129,10 @@ impl Machine {
             bail!("unsupported KVM API version {version}");
         }
         Ok(kvm)
+    }
+
+    pub(super) fn vm(&self) -> &VmFd {
+        self.vm.get()
     }
 
     /// Returns a recycled vCPU when an earlier guest thread has already exited.

@@ -178,6 +178,7 @@ impl State {
                 mqueue,
                 ptrace,
                 restart_image: Some(image),
+                reaper: None,
             },
         )?;
         let process =
