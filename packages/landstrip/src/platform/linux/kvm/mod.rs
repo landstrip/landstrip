@@ -34,7 +34,7 @@ mod reaper;
 mod robust;
 pub(crate) mod service;
 
-use super::namespace::{ForkResult, Launch};
+use super::namespace::{self, ForkResult, Launch};
 use super::signals::ForwardSignals;
 use crate::error::Error;
 use crate::policy::AccessPolicy;
@@ -43,6 +43,7 @@ use crate::trap_fd::TrapFd;
 use anyhow::{Context, Result, bail};
 use memory::GuestMemory;
 use nix::errno::Errno;
+use nix::mount::MsFlags;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::wait::{WaitStatus, waitpid};
 use nix::unistd::Pid;
@@ -234,7 +235,7 @@ impl Sandbox {
             &loaded.executable
         };
         let outcome = child
-            .spawn_tool(&[])
+            .spawn_tool(&[], || namespace::mount_procfs(MsFlags::empty()))
             .and_then(|()| {
                 std::env::set_current_dir(target_cwd)
                     .or_else(|_| nix::unistd::fchdir(cwd_fd.as_fd()).map_err(std::io::Error::from))

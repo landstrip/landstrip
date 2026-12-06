@@ -81,7 +81,11 @@ pub(super) struct NamespaceChild {
 }
 
 impl NamespaceChild {
-    pub(super) fn spawn_tool(self, retained: &[RawFd]) -> Result<()> {
+    pub(super) fn spawn_tool(
+        self,
+        retained: &[RawFd],
+        setup_mounts: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         ensure!(getpid() == Pid::from_raw(1), "namespace child is not PID 1");
         prctl::set_pdeathsig(Signal::SIGKILL).context("set namespace parent-death signal")?;
         self.wait_for_broker()?;
@@ -89,7 +93,8 @@ impl NamespaceChild {
         self.configure_id_maps()?;
         // Neither the reaper nor the tool needs the launcher pidfd after setup.
         drop(self);
-        mount_filesystems()?;
+        make_mounts_private()?;
+        setup_mounts()?;
         drop_capabilities()?;
         prctl::set_no_new_privs().context("set namespace no_new_privs")?;
         prctl::set_dumpable(false).context("protect namespace init from ptrace")?;
@@ -139,7 +144,7 @@ impl NamespaceChild {
     }
 }
 
-fn mount_filesystems() -> Result<()> {
+fn make_mounts_private() -> Result<()> {
     mount(
         None::<&str>,
         "/",
@@ -147,13 +152,15 @@ fn mount_filesystems() -> Result<()> {
         MsFlags::MS_REC | MsFlags::MS_PRIVATE,
         None::<&str>,
     )
-    .context("make mount propagation private")?;
+    .context("make mount propagation private")
+}
 
+pub(super) fn mount_procfs(flags: MsFlags) -> Result<()> {
     mount(
         Some("proc"),
         "/proc",
         Some("proc"),
-        MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_NOEXEC,
+        flags | MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_NOEXEC,
         None::<&str>,
     )
     .context("mount namespace procfs")
@@ -282,13 +289,17 @@ impl InitSignals {
 }
 
 pub(super) fn probe() -> Result<()> {
-    probe_with(|| {}, || ())
+    probe_with(|| mount_procfs(MsFlags::empty()), || {}, || ())
 }
 
 /// Run a backend-specific probe between the namespace tool and the launcher.
 /// Each callback owns its end of any channel used to communicate with the
 /// other; close the unused end before waiting on that channel.
-pub(super) fn probe_with<T>(tool: impl FnOnce(), broker: impl FnOnce() -> T) -> Result<T> {
+pub(super) fn probe_with<T>(
+    setup_mounts: impl FnOnce() -> Result<()>,
+    tool: impl FnOnce(),
+    broker: impl FnOnce() -> T,
+) -> Result<T> {
     let launch = Launch::new()?;
     let (reader, writer) = UnixStream::pair().context("create namespace probe channel")?;
     let mut reader = File::from(OwnedFd::from(reader));
@@ -298,7 +309,7 @@ pub(super) fn probe_with<T>(tool: impl FnOnce(), broker: impl FnOnce() -> T) -> 
         ForkResult::Child(child) => {
             drop(reader);
             drop(broker);
-            let result = child.spawn_tool(&[writer.as_raw_fd()]);
+            let result = child.spawn_tool(&[writer.as_raw_fd()], setup_mounts);
             let code = match result {
                 Ok(()) => {
                     tool();
@@ -316,6 +327,7 @@ pub(super) fn probe_with<T>(tool: impl FnOnce(), broker: impl FnOnce() -> T) -> 
         }
         ForkResult::Parent { child } => {
             drop(writer);
+            drop(setup_mounts);
             drop(tool);
             let outcome = broker();
             let mut message = String::new();

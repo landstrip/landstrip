@@ -25,6 +25,7 @@ use anyhow::Result;
 use filter::FilterSet;
 use landlock::LandlockRuleset;
 use nix::errno::Errno;
+use nix::mount::MsFlags;
 use nix::sys::socket::{ControlMessageOwned, MsgFlags, recvmsg, setsockopt, sockopt};
 use nix::unistd::Pid;
 use notify::NotificationChannel;
@@ -182,6 +183,9 @@ impl NotifySocket {
 pub(super) struct Sandbox;
 
 impl Sandbox {
+    fn setup_mounts() -> Result<()> {
+        namespace::mount_procfs(MsFlags::MS_RDONLY)
+    }
     pub(super) fn check_host() -> crate::error::Result<()> {
         LandlockRuleset::probe()?;
         let seccomp_error = |error: anyhow::Error| match error.downcast::<LandstripError>() {
@@ -195,6 +199,7 @@ impl Sandbox {
         // namespace tool, where ptrace and pidfd_getfd restrictions apply.
         // Normal execution already performs this handoff during startup.
         namespace::probe_with(
+            Self::setup_mounts,
             move || {
                 let result = match FilterSet::probe_listener() {
                     Ok(listener) => child.send_listener(listener.as_fd()),
@@ -248,11 +253,12 @@ impl Sandbox {
                 let mut handed_off = false;
 
                 let result = (|| -> Result<()> {
-                    child.spawn_tool(&[]).map_err(|error| {
+                    child.spawn_tool(&[], Self::setup_mounts).map_err(|error| {
                         LandstripError::sandbox_setup(error.into_boxed_dyn_error())
                     })?;
                     std::env::set_current_dir(cwd)
                         .map_err(|error| LandstripError::launch(tool, error))?;
+
                     let socket = child_sock.as_raw_fd();
                     let excluded: &[RawFd] = match trap_fd {
                         Some(trap_fd) => &[socket, trap_fd.as_raw_fd()],
