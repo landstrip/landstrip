@@ -183,8 +183,7 @@ pub(super) struct Sandbox;
 
 impl Sandbox {
     pub(super) fn check_host() -> crate::error::Result<()> {
-        LandlockRuleset::probe()
-            .map_err(|error| LandstripError::sandbox_setup(error.into_boxed_dyn_error()))?;
+        LandlockRuleset::probe()?;
         let seccomp_error = |error: anyhow::Error| match error.downcast::<LandstripError>() {
             Ok(LandstripError::SuperviseFailed { source }) => LandstripError::sandbox_setup(source),
             Ok(error) => error,

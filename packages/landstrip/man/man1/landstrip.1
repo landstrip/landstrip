@@ -317,6 +317,7 @@ architecture
 with guest threads sharing memory across multiple vCPUs, while the
 .Va container
 backend enforces policy in-kernel with Landlock and a seccomp-notify broker.
+It requires Landlock ABI 6 or newer (upstream Linux 6.12 or later).
 Both backends mediate filesystem and network system calls, report denials and
 interactive
 .Fl -trap

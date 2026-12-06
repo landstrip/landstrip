@@ -5,9 +5,8 @@ use crate::error::{Error, PathIo};
 use crate::policy::AccessPolicy;
 use anyhow::{Context, Result};
 use landlock::{
-    ABI, Access, AccessFs, AccessNet, BitFlags, CompatLevel, Compatible, Erratum, LandlockStatus,
-    NetPort, PathBeneath, Ruleset, RulesetAttr, RulesetCreated, RulesetCreatedAttr, RulesetStatus,
-    Scope,
+    ABI, AccessFs, AccessNet, BitFlags, CompatLevel, Compatible, Erratum, NetPort, PathBeneath,
+    Ruleset, RulesetAttr, RulesetCreated, RulesetCreatedAttr, RulesetError, RulesetStatus, Scope,
 };
 use nix::fcntl::{OFlag, open};
 use nix::sys::stat::{Mode, fstat};
@@ -15,12 +14,9 @@ use std::io;
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 
-const TARGET_ABI: ABI = ABI::V7;
+const REQUIRED_ABI: ABI = ABI::V6;
 
-pub(super) struct LandlockRuleset {
-    created: RulesetCreated,
-    handled_access_net: BitFlags<AccessNet>,
-}
+pub(super) struct LandlockRuleset(RulesetCreated);
 
 impl TryFrom<&AccessPolicy> for LandlockRuleset {
     type Error = Error;
@@ -34,62 +30,43 @@ impl TryFrom<&AccessPolicy> for LandlockRuleset {
             handled_access_net |= AccessNet::BindTcp;
         }
 
-        let mut ruleset = Ruleset::default()
-            .handle_access(AccessFs::from_write(TARGET_ABI))
-            .map_err(Error::sandbox_setup)?;
-        if !handled_access_net.is_empty() {
-            ruleset = ruleset
-                .handle_access(handled_access_net)
-                .map_err(Error::sandbox_setup)?;
-        }
-        ruleset = ruleset
-            .scope(Scope::AbstractUnixSocket | Scope::Signal)
-            .map_err(Error::sandbox_setup)?;
-        let mut created = ruleset.create().map_err(Error::sandbox_setup)?;
-
+        let mut created = Self::create(handled_access_net)?;
         created = Self::add_path_rules(created, &policy.write_roots)?;
 
         if !handled_access_net.is_empty() {
             created = Self::add_network_rules(created, policy)?;
         }
 
-        Ok(Self {
-            created,
-            handled_access_net,
-        })
+        Ok(Self(created))
     }
 }
 
 impl LandlockRuleset {
-    pub(super) fn probe() -> Result<()> {
-        Ruleset::default()
-            .set_compatibility(CompatLevel::HardRequirement)
-            .handle_access(AccessFs::Execute)
-            .context("Landlock execute access is unavailable")?
-            .create()
-            .context("create a Landlock ruleset")?;
+    pub(super) fn probe() -> crate::error::Result<()> {
+        Self::create(AccessNet::ConnectTcp | AccessNet::BindTcp)?;
         Ok(())
     }
 
-    pub(super) fn enforce(self) -> Result<()> {
-        let Self {
-            created,
-            handled_access_net,
-        } = self;
-        let status = created.restrict_self().map_err(Error::sandbox_setup)?;
-        match status.ruleset {
-            RulesetStatus::FullyEnforced => {}
-            RulesetStatus::PartiallyEnforced => log::debug!(
-                "{}",
-                Self::partial_enforcement_warning(status.landlock, handled_access_net)
-            ),
-            RulesetStatus::NotEnforced => {
-                return Err(Error::sandbox_setup(
-                    "not enforced by the kernel (Linux 5.13+ with CONFIG_SECURITY_LANDLOCK required, \
-                     and not disabled via the lsm= boot parameter)",
-                )
-                .into());
+    fn create(handled_access_net: BitFlags<AccessNet>) -> Result<RulesetCreated, Error> {
+        let create = || -> Result<RulesetCreated, RulesetError> {
+            let mut ruleset = Ruleset::default()
+                .set_compatibility(CompatLevel::HardRequirement)
+                .handle_access(AccessFs::from_write(REQUIRED_ABI))?
+                .scope(Scope::AbstractUnixSocket | Scope::Signal)?;
+            if !handled_access_net.is_empty() {
+                ruleset = ruleset.handle_access(handled_access_net)?;
             }
+            ruleset.create()
+        };
+        create()
+            .context("create Landlock ruleset (requires Landlock ABI 6 or newer)")
+            .map_err(|error| Error::sandbox_setup(error.into_boxed_dyn_error()))
+    }
+
+    pub(super) fn enforce(self) -> Result<()> {
+        let status = self.0.restrict_self().map_err(Error::sandbox_setup)?;
+        if status.ruleset != RulesetStatus::FullyEnforced {
+            return Err(Error::sandbox_setup("Landlock ruleset is not fully enforced").into());
         }
         if !Erratum::current().contains(Erratum::ScopedSignalHandling) {
             log::debug!(
@@ -101,58 +78,11 @@ impl LandlockRuleset {
         Ok(())
     }
 
-    fn partial_enforcement_warning(
-        status: LandlockStatus,
-        handled_access_net: BitFlags<AccessNet>,
-    ) -> String {
-        let LandlockStatus::Available { effective_abi, .. } = status else {
-            return "landlock: kernel only partially enforced the policy".to_owned();
-        };
-        let supported_fs = AccessFs::from_all(effective_abi);
-        let supported_net = AccessNet::from_all(effective_abi);
-        let mut missing = Vec::new();
-        for (access, name) in [
-            (AccessFs::Refer, "filesystem REFER"),
-            (AccessFs::Truncate, "filesystem TRUNCATE"),
-            (AccessFs::IoctlDev, "filesystem IOCTL_DEV"),
-        ] {
-            if !supported_fs.contains(access) {
-                missing.push(name);
-            }
-        }
-        for (access, name) in [
-            (AccessNet::BindTcp, "network BIND_TCP"),
-            (AccessNet::ConnectTcp, "network CONNECT_TCP"),
-        ] {
-            if handled_access_net.contains(access) && !supported_net.contains(access) {
-                missing.push(name);
-            }
-        }
-        let supported_scope = Scope::from_all(effective_abi);
-        if !supported_scope.contains(Scope::AbstractUnixSocket) {
-            missing.push("scope ABSTRACT_UNIX_SOCKET");
-        }
-        if !supported_scope.contains(Scope::Signal) {
-            missing.push("scope SIGNAL");
-        }
-
-        let details = if missing.is_empty() {
-            "some requested features".to_owned()
-        } else {
-            missing.join(", ")
-        };
-        format!(
-            "landlock: kernel ABI {effective_abi} only partially enforced the policy; unsupported \
-             access rights: {details}; supported rights remain enforced; Landlock ABI 6 or newer \
-             (upstream Linux 6.12+) is required for complete enforcement"
-        )
-    }
-
     fn add_path_rules(
         mut ruleset: RulesetCreated,
         paths: &[PathBuf],
     ) -> std::result::Result<RulesetCreated, Error> {
-        let access = AccessFs::from_write(TARGET_ABI);
+        let access = AccessFs::from_write(REQUIRED_ABI);
         for path in paths {
             let fd = match open(path, OFlag::O_PATH | OFlag::O_CLOEXEC, Mode::empty())
                 .map_err(io::Error::from)
@@ -171,7 +101,7 @@ impl LandlockRuleset {
             let path_access = if Self::fd_is_dir(&fd)? {
                 access
             } else {
-                access & AccessFs::from_file(TARGET_ABI)
+                access & AccessFs::from_file(REQUIRED_ABI)
             };
             if path_access.is_empty() {
                 continue;
