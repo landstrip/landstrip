@@ -47,9 +47,8 @@ shell reads to `allowRead`:
 { "shell": { "readAccess": "policy" } }
 ```
 
-On Linux, `linux.backend` selects `"auto"` (default; uses `"machine"` when
-`/dev/kvm` is accessible, otherwise `"container"`), `"container"`, or
-`"machine"`.
+On Linux, `linux.backend` selects `"container"` (default) or `"machine"` (KVM).
+Remove `"auto"` from existing configurations to use the default.
 
 Worker boundaries:
 

@@ -99,7 +99,7 @@ pub(super) struct PolicyRequest {
 ))]
 #[derive(Clone, Copy, Debug, Default, Args)]
 pub(crate) struct BackendArgs {
-    /// Select the Linux sandbox backend.
+    /// Select the Linux sandbox backend (default: container).
     #[arg(long, value_enum, value_name = "BACKEND")]
     pub(crate) backend: Option<LinuxBackend>,
 }

@@ -69,7 +69,7 @@ impl Default for SandboxContext {
                 target_os = "linux",
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
-            backend: LinuxBackend::Auto,
+            backend: LinuxBackend::default(),
         }
     }
 }
@@ -251,8 +251,8 @@ impl SandboxContext {
             target_os = "linux",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
-        if self.backend != LinuxBackend::Auto && subcmd.first() != Some(&WorkerArgs::SUBCOMMAND) {
-            cmd.args(["--backend", &self.backend.to_string()]);
+        if subcmd.first() != Some(&WorkerArgs::SUBCOMMAND) {
+            cmd.args(["--backend", self.backend.as_str()]);
         }
         cmd.args(subcmd)
             .stdin(Stdio::null())
@@ -277,9 +277,7 @@ impl SandboxContext {
             target_os = "linux",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
-        if self.backend != LinuxBackend::Auto {
-            cmd.args(["--backend", &self.backend.to_string()]);
-        }
+        cmd.args(["--backend", self.backend.as_str()]);
         for &(key, val) in spec.env_overrides {
             cmd.env(key, val);
         }

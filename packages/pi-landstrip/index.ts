@@ -262,11 +262,7 @@ export function buildLandstripRunArgs(
 ): string[] {
   const platform = options.platform ?? process.platform;
   const runArgs = ['run', '-p', policyPath];
-  if (
-    platform === 'linux' &&
-    options.linuxBackend !== undefined &&
-    options.linuxBackend !== 'auto'
-  ) {
+  if (platform === 'linux' && options.linuxBackend !== undefined) {
     runArgs.push('--backend', options.linuxBackend);
   }
   if (options.inheritFd !== undefined) runArgs.push('--inherit', String(options.inheritFd));

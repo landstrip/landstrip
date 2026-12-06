@@ -232,9 +232,7 @@ impl Process {
 
         let mut cmd = Command::new(&ctx.exe);
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-        if ctx.backend != crate::platform::LinuxBackend::Auto {
-            cmd.args(["--backend", &ctx.backend.to_string()]);
-        }
+        cmd.args(["--backend", ctx.backend.as_str()]);
         let mut child = cmd
             .args(["run", "-p"])
             .arg(pol_file)

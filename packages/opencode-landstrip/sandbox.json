@@ -24,6 +24,6 @@
     "denyWriteAlways": []
   },
   "linux": {
-    "backend": "auto"
+    "backend": "container"
   }
 }

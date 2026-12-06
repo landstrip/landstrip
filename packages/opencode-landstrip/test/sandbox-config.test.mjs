@@ -121,8 +121,8 @@ test('parseSandboxConfig rejects invalid types and enums', () => {
     /shell\.readAccess must be host or policy/,
   );
   assert.throws(
-    () => parseSandboxConfig({ linux: { backend: 'invalid' } }),
-    /linux\.backend must be auto, container, or machine/,
+    () => parseSandboxConfig({ linux: { backend: 'auto' } }),
+    /linux\.backend must be container or machine/,
   );
   assert.throws(
     () => parseSandboxConfig({ windows: { appContainerMode: 'invalid' } }),
@@ -151,7 +151,7 @@ test('deepMergeSandboxConfig deep merges partial config into base config', () =>
       denyWriteAlways: ['/base/denyWriteAlways'],
     },
     linux: {
-      backend: 'auto',
+      backend: 'container',
     },
     macos: {
       allowTrustd: false,

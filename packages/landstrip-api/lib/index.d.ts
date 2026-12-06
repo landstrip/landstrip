@@ -223,7 +223,7 @@ export interface SandboxNetworkConfig {
   deniedDomains: string[];
 }
 
-export type LandstripLinuxBackend = 'auto' | 'container' | 'machine';
+export type LandstripLinuxBackend = 'container' | 'machine';
 
 export interface SandboxLinuxConfig {
   backend: LandstripLinuxBackend;

@@ -52,9 +52,8 @@ execFileSync(
   reports both errors and `dir` in an `AggregateError`.
 - `parseSandboxConfig` and `deepMergeSandboxConfig` validate and merge
   `SandboxConfigFile` layers, including `macos.logTag` (forwarded by
-  `buildLandstripPolicy`) and `linux.backend`
-  (`'auto' | 'container' | 'machine'`, passed as `--backend` to
-  `landstrip run`).
+  `buildLandstripPolicy`) and `linux.backend` (`'container'` by default, or
+  `'machine'`, passed as `--backend` to `landstrip run`).
 - `decodeLandstripTrap`, `parseTrapStanza`, `serializeTrapStanza`,
   `isQueryTrap`, and `controlResponseStanza(queryId, action)` handle `--trap`
   stanzas; missing or unknown denial states normalize to `'info'`.

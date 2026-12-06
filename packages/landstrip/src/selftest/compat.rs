@@ -10,7 +10,7 @@ use super::machine::{Require, ScenarioMachine};
 use super::probe::{Probe, ProbeReply, SysCheck, SysProbe};
 use super::state::SandboxState;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-use crate::platform::ResolvedLinuxBackend;
+use crate::platform::LinuxBackend;
 use hegel::TestCase;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -72,9 +72,7 @@ impl Compat {
             let agrees = match Self::ANSWERS.iter().find(|(answered, _)| answered == name) {
                 Some((_, answer)) => sandbox == *answer,
                 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-                None if name == "rseq"
-                    && self.state.ctx.backend.resolve() == ResolvedLinuxBackend::Machine =>
-                {
+                None if name == "rseq" && self.state.ctx.backend == LinuxBackend::Machine => {
                     sandbox == "ENOSYS"
                 }
                 None => Self::kind(sandbox) == Self::kind(host),

@@ -27,7 +27,7 @@
     "denyWriteAlways": []
   },
   "linux": {
-    "backend": "auto"
+    "backend": "container"
   },
   "windows": {
     "appContainerMode": "standard",

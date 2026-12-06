@@ -25,7 +25,7 @@ describe('sandbox config in pi-landstrip', () => {
     expect(parsed.network?.allowNetwork).toBe(false);
     expect(parsed.filesystem?.allowRead).toContain('.');
     expect(parsed.filesystem?.denyWrite).toContain('**/.env');
-    expect(parsed.linux?.backend).toBe('auto');
+    expect(parsed.linux?.backend).toBe('container');
     expect(parsed.windows?.appContainerMode).toBe('standard');
   });
 
@@ -50,7 +50,7 @@ describe('sandbox config in pi-landstrip', () => {
         denyWriteAlways: [],
       },
       linux: {
-        backend: 'auto',
+        backend: 'container',
       },
       windows: {
         appContainerMode: 'standard',
@@ -69,7 +69,7 @@ describe('sandbox config in pi-landstrip', () => {
         readAccess: 'policy',
       },
       linux: {
-        backend: 'container',
+        backend: 'machine',
       },
     };
 
@@ -78,7 +78,7 @@ describe('sandbox config in pi-landstrip', () => {
     expect(merged.shell?.readAccess).toBe('policy');
     expect(merged.network.allowedDomains).toEqual(['example.com', 'api.example.com']);
     expect(merged.filesystem.denyWriteAlways).toEqual(['/etc/passwd']);
-    expect(merged.linux?.backend).toBe('container');
+    expect(merged.linux?.backend).toBe('machine');
   });
 
   it('formats 3-line sandbox boundary prompt guidelines', () => {
@@ -102,7 +102,7 @@ describe('sandbox config in pi-landstrip', () => {
         denyWriteAlways: ['**/*.pem'],
       },
       linux: {
-        backend: 'auto',
+        backend: 'container',
       },
       windows: {
         appContainerMode: 'standard',
@@ -127,7 +127,6 @@ describe('sandbox config in pi-landstrip', () => {
   it('builds landstrip run arguments with Linux backend overrides', () => {
     expect(
       buildLandstripRunArgs('/tmp/policy.json', '/bin/sh', ['-c', 'true'], {
-        linuxBackend: 'auto',
         trapFd: 3,
         platform: 'linux',
       }),

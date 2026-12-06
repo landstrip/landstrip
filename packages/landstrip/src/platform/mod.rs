@@ -37,9 +37,7 @@ mod windows;
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-pub(crate) use linux::{
-    Backend as LinuxBackend, ResolvedBackend as ResolvedLinuxBackend, resume_if_requested,
-};
+pub(crate) use linux::{Backend as LinuxBackend, resume_if_requested};
 
 use crate::outcome::DoctorReport;
 #[cfg(any(
@@ -138,8 +136,7 @@ pub(crate) fn check(policy: &crate::policy::AccessPolicy) -> crate::error::Resul
 ))]
 #[allow(clippy::unnecessary_wraps, reason = "uniform platform doctor API")]
 pub(crate) fn doctor(backend: LinuxBackend) -> anyhow::Result<DoctorReport> {
-    let (resolved, result) = backend.doctor();
-    Ok(doctor_report(SandboxPlatform::Linux, result).with_backend(resolved))
+    Ok(doctor_report(SandboxPlatform::Linux, backend.doctor()).with_backend(backend))
 }
 
 #[cfg(target_os = "macos")]

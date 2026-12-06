@@ -144,7 +144,7 @@ pub(crate) struct DoctorReport {
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) backend: Option<crate::platform::ResolvedLinuxBackend>,
+    pub(crate) backend: Option<crate::platform::LinuxBackend>,
     pub(crate) supported: FeatureCapabilities,
     pub(crate) available: FeatureCapabilities,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -186,7 +186,7 @@ impl DoctorReport {
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
-    pub(crate) fn with_backend(mut self, backend: crate::platform::ResolvedLinuxBackend) -> Self {
+    pub(crate) fn with_backend(mut self, backend: crate::platform::LinuxBackend) -> Self {
         self.backend = Some(backend);
         self
     }

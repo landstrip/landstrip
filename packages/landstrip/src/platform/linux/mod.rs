@@ -10,29 +10,21 @@ use crate::policy::AccessPolicy;
 use crate::trap_fd::TrapFd;
 use anyhow::Result;
 use clap::ValueEnum;
-use clap::builder::PossibleValue;
 use serde::Serialize;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::os::fd::RawFd;
 use std::path::Path;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum Backend {
     #[default]
-    Auto,
     Container,
     Machine,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum ResolvedBackend {
-    Container,
-    Machine,
-}
-
-impl ResolvedBackend {
+impl Backend {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Container => "container",
@@ -49,41 +41,11 @@ impl ResolvedBackend {
             }
         }
     }
-}
-
-impl fmt::Display for Backend {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.to_possible_value()
-            .as_ref()
-            .map_or("", PossibleValue::get_name)
-            .fmt(f)
-    }
-}
-
-impl Backend {
-    pub(crate) fn resolve(self) -> ResolvedBackend {
-        match self {
-            Self::Auto => {
-                if kvm::Sandbox::is_available() {
-                    ResolvedBackend::Machine
-                } else {
-                    ResolvedBackend::Container
-                }
-            }
-            Self::Container => ResolvedBackend::Container,
-            Self::Machine => ResolvedBackend::Machine,
-        }
-    }
-
-    pub(crate) fn doctor(self) -> (ResolvedBackend, Result<()>) {
-        let resolved = self.resolve();
-        (resolved, resolved.doctor())
-    }
 
     pub(crate) fn check_host(self) -> crate::error::Result<()> {
-        match self.resolve() {
-            ResolvedBackend::Container => container::Sandbox::check_host(),
-            ResolvedBackend::Machine => {
+        match self {
+            Self::Container => container::Sandbox::check_host(),
+            Self::Machine => {
                 kvm::Sandbox::probe().map_err(|error| {
                     crate::error::Error::sandbox_setup(error.into_boxed_dyn_error())
                 })?;
@@ -103,8 +65,8 @@ impl Backend {
         trap_fd: Option<&mut TrapFd>,
         inherited_fds: &[RawFd],
     ) -> Result<i32> {
-        match self.resolve() {
-            ResolvedBackend::Container => container::Sandbox::execute(
+        match self {
+            Self::Container => container::Sandbox::execute(
                 policy,
                 cwd,
                 tool,
@@ -112,10 +74,14 @@ impl Backend {
                 trap_fd.as_deref(),
                 inherited_fds,
             ),
-            ResolvedBackend::Machine => {
-                kvm::Sandbox::execute(policy, cwd, tool, args, trap_fd, inherited_fds)
-            }
+            Self::Machine => kvm::Sandbox::execute(policy, cwd, tool, args, trap_fd, inherited_fds),
         }
+    }
+}
+
+impl fmt::Display for Backend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 

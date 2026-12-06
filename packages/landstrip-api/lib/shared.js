@@ -991,11 +991,10 @@ function parseSandboxConfig(value) {
     rejectUnknownSandboxFields(value.linux, ['backend'], 'linux.');
     if (
       value.linux.backend !== undefined &&
-      value.linux.backend !== 'auto' &&
       value.linux.backend !== 'container' &&
       value.linux.backend !== 'machine'
     ) {
-      throw new Error('linux.backend must be auto, container, or machine');
+      throw new Error('linux.backend must be container or machine');
     }
     config.linux = {};
     if (value.linux.backend !== undefined) {
@@ -1102,7 +1101,7 @@ function deepMergeSandboxConfig(base, overrides) {
 
   if (base.linux !== undefined || linux !== undefined) {
     result.linux = {
-      backend: linux?.backend ?? base.linux?.backend ?? 'auto',
+      backend: linux?.backend ?? base.linux?.backend ?? 'container',
     };
   }
   if (base.macos !== undefined || macos !== undefined) {

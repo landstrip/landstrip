@@ -71,7 +71,7 @@ impl CliAndFds {
         ))]
         assert_eq!(
             doc.get("backend").and_then(Value::as_str),
-            Some(self.state.ctx.backend.resolve().as_str())
+            Some(self.state.ctx.backend.as_str())
         );
         let tiers = doc
             .pointer("/supported/filesystemTiers")

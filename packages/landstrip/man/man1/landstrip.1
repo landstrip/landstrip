@@ -7,7 +7,7 @@
 .Sh SYNOPSIS
 .Nm
 .Op Fl -debug
-.Op Fl -backend Ar auto|container|machine
+.Op Fl -backend Ar container|machine
 .Cm run
 .Op Fl p Ar file
 .Op Fl -policy-format Ar format
@@ -19,7 +19,7 @@
 .Op Ar args ...
 .Nm
 .Op Fl -debug
-.Op Fl -backend Ar auto|container|machine
+.Op Fl -backend Ar container|machine
 .Ar command
 .Op Ar options
 .Sh DESCRIPTION
@@ -41,7 +41,7 @@ Check parsing, paths, executable policy, and platform support.
 .It Cm resolve
 Print the normalized merged policy as JSON, indented when stdout is a terminal.
 .It Cm doctor
-Report sandbox health, the resolved Linux backend, and supported/available
+Report sandbox health, the selected Linux backend, and supported/available
 capabilities.
 .It Cm selftest Oo Fl -seed Ar seed Oc Oo Fl -cases Ar n Oc Oo Fl -reproduce Ar blob Oc Op Ar scenario ...
 Run the randomized model-based self-test against this executable.
@@ -81,18 +81,11 @@ Remove restricted-user isolation and return to AppContainer.
 .Bl -tag -width Ds
 .It Fl -debug
 Enable debug logging.
-.It Fl -backend Ar auto|container|machine
+.It Fl -backend Ar container|machine
 Linux only.
 Select the sandbox backend:
-.Va auto
-(default; uses
-.Va machine
-when
-.Pa /dev/kvm
-is accessible and falls back to
-.Va container ) ,
 .Va container
-(Landlock and seccomp-notify), or
+(default; Landlock and seccomp-notify), or
 .Va machine
 (KVM).
 .It Fl V , Fl -version

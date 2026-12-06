@@ -364,9 +364,7 @@ function buildWrappedCommand(
   linuxBackend?: LandstripLinuxBackend,
 ): string {
   const backendArgs =
-    process.platform === 'linux' && linuxBackend !== undefined && linuxBackend !== 'auto'
-      ? ['--backend', linuxBackend]
-      : [];
+    process.platform === 'linux' && linuxBackend !== undefined ? ['--backend', linuxBackend] : [];
   const baseArgs = ['run', ...backendArgs, '-p', policyPath, '--', ...shellArgs(shell, command)];
   const plain = quoteShell([landstripBinaryPath(), ...baseArgs]);
   if (trapPort === null) return plain;

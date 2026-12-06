@@ -44,9 +44,8 @@ fields:
 
 Persistent approvals write to the active global or project file. Defaults allow
 project writes, deny sensitive-file writes, and block direct networking. On
-Linux, `linux.backend` selects `"auto"` (default; uses `"machine"` when
-`/dev/kvm` is accessible, otherwise `"container"`), `"container"`, or
-`"machine"`.
+Linux, `linux.backend` selects `"container"` (default) or `"machine"` (KVM).
+Remove `"auto"` from existing configurations to use the default.
 
 See [landstrip(1)](../landstrip/man/man1/landstrip.1) for policy rules, native
 traps, and platform limits.

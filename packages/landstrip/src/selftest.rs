@@ -240,11 +240,7 @@ impl SelftestArgs {
                     target_os = "linux",
                     any(target_arch = "x86_64", target_arch = "aarch64")
                 ))]
-                let backend_arg = if backend == LinuxBackend::Auto {
-                    String::new()
-                } else {
-                    format!("--backend {backend} ")
-                };
+                let backend_arg = format!("--backend {backend} ");
                 #[cfg(not(all(
                     target_os = "linux",
                     any(target_arch = "x86_64", target_arch = "aarch64")
