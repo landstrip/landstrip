@@ -246,7 +246,7 @@ sandboxTest.for(
           if (process.platform === 'linux') {
             expect(f.ctx.ui.notify).toHaveBeenCalledTimes(1);
             expect(f.ctx.ui.notify).toHaveBeenCalledWith(
-              `landstrip: filesystem write denied (${hardDeniedPath}) [kvm]`,
+              `landstrip: filesystem write denied (${hardDeniedPath})`,
               'error',
             );
           }
@@ -281,7 +281,6 @@ test('formatLandstripTraps deduplicates identical formatted trap lines across PI
       syscall: operation === 'write' ? 'mkdirat' : 'openat',
       path,
       errno: 'EACCES',
-      mechanism: 'kvm',
       reason: 'deny_match',
       pid,
       exe: '/usr/bin/node',
@@ -296,8 +295,8 @@ test('formatLandstripTraps deduplicates identical formatted trap lines across PI
   );
   expect(formatLandstripTraps(traps)).toBe(
     [
-      'landstrip: filesystem write denied (/tmp/secret.lock) [kvm]',
-      'landstrip: filesystem read denied (/tmp/other) [kvm]',
+      'landstrip: filesystem write denied (/tmp/secret.lock)',
+      'landstrip: filesystem read denied (/tmp/other)',
     ].join('\n'),
   );
 });

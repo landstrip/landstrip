@@ -1,15 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
-/** The kernel layer an event is attributed to. */
-export type LandstripMechanism =
-  | 'landlock'
-  | 'seccomp'
-  | 'kvm'
-  | 'namespace'
-  | 'seatbelt'
-  | 'appcontainer'
-  | 'windowsuser';
-
 /**
  * `query` holds the syscall until the launcher answers with a
  * {@link LandstripControlResponse}; `info` is terminal. Queries need a socket
@@ -36,7 +26,6 @@ export interface LandstripFilesystemTrap {
   errno: string;
   flags?: string[];
   reason: LandstripTrapReason;
-  mechanism: 'kvm' | 'seccomp';
   pid: number;
   exe?: string;
   cwd?: string;
@@ -54,7 +43,6 @@ export interface LandstripNetworkTrap {
   target: string;
   syscall: string;
   errno: string;
-  mechanism: 'kvm' | 'seccomp';
   pid: number;
   exe?: string;
   cwd?: string;
@@ -108,19 +96,11 @@ export type LandstripInternalCode =
   | 'INTERNAL_ERROR';
 
 /** Everything that fails before the tool runs. */
-export type LandstripInternalTrap =
-  | {
-      kind: 'internal';
-      code: 'SANDBOX_SETUP_FAILED';
-      mechanism: LandstripMechanism;
-      message: string;
-    }
-  | {
-      kind: 'internal';
-      code: Exclude<LandstripInternalCode, 'SANDBOX_SETUP_FAILED'>;
-      mechanism?: never;
-      message: string;
-    };
+export interface LandstripInternalTrap {
+  kind: 'internal';
+  code: LandstripInternalCode;
+  message: string;
+}
 
 /**
  * One landstrip event. Failure and completed-denial events are written to
