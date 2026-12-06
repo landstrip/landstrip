@@ -253,6 +253,13 @@ impl Sandbox {
                     })?;
                     std::env::set_current_dir(cwd)
                         .map_err(|error| LandstripError::launch(tool, error))?;
+                    let socket = child_sock.as_raw_fd();
+                    let excluded: &[RawFd] = match trap_fd {
+                        Some(trap_fd) => &[socket, trap_fd.as_raw_fd()],
+                        None => &[socket],
+                    };
+                    close_inherited_fds(excluded, inherited_fds)
+                        .map_err(LandstripError::supervise)?;
                     LandlockRuleset::try_from(policy)?.enforce()?;
 
                     {
@@ -260,13 +267,6 @@ impl Sandbox {
                         child_sock.send_listener(notify.as_fd())?;
                         handed_off = true;
                     }
-
-                    let mut excluded = vec![child_sock.as_raw_fd()];
-                    if let Some(trap_fd) = trap_fd {
-                        excluded.push(trap_fd.as_raw_fd());
-                    }
-                    close_inherited_fds(&excluded, inherited_fds)
-                        .map_err(LandstripError::supervise)?;
 
                     let mut child_tool = Command::new(tool);
                     child_tool.args(args);

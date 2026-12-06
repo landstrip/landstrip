@@ -87,10 +87,12 @@ impl NamespaceChild {
         self.wait_for_broker()?;
         nix::unistd::setsid().context("isolate sandbox session and process group")?;
         self.configure_id_maps()?;
+        // Neither the reaper nor the tool needs the launcher pidfd after setup.
+        drop(self);
         mount_filesystems()?;
         drop_capabilities()?;
         prctl::set_no_new_privs().context("set namespace no_new_privs")?;
-        prctl::set_dumpable(true).context("restore broker ptrace access")?;
+        prctl::set_dumpable(false).context("protect namespace init from ptrace")?;
 
         let signals = InitSignals::install()?;
         // SAFETY: namespace init is single-threaded; the tool child execs or _exits.
@@ -100,10 +102,10 @@ impl NamespaceChild {
                     .context("set namespace parent-death signal")?;
                 ensure!(unsafe { libc::getppid() } == 1, "namespace init exited");
                 signals.restore()?;
+                prctl::set_dumpable(true).context("restore broker ptrace access")?;
                 Ok(())
             }
             nix::unistd::ForkResult::Parent { child } => {
-                prctl::set_dumpable(false).context("protect namespace init from ptrace")?;
                 close_inherited_fds(retained, &[]).context("close namespace init descriptors")?;
                 signals.reap(child)
             }
