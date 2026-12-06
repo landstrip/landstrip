@@ -7,6 +7,7 @@ mod filter;
 mod fs;
 mod grant;
 mod landlock;
+mod mounts;
 pub(crate) mod network;
 pub(crate) mod notify;
 pub(crate) mod process;
@@ -184,7 +185,7 @@ pub(super) struct Sandbox;
 
 impl Sandbox {
     fn setup_mounts() -> Result<()> {
-        namespace::mount_procfs(MsFlags::MS_RDONLY)
+        namespace::mount_procfs("/proc", MsFlags::MS_RDONLY)
     }
     pub(super) fn check_host() -> crate::error::Result<()> {
         LandlockRuleset::probe()?;
@@ -195,11 +196,10 @@ impl Sandbox {
         };
         NotificationChannel::ensure_supported()?;
         let (mut parent, mut child) = NotifySocket::pair().map_err(seccomp_error)?;
-        // Check the installed listener can actually be copied from the
-        // namespace tool, where ptrace and pidfd_getfd restrictions apply.
-        // Normal execution already performs this handoff during startup.
+        // Probe the private mount tree before checking pidfd listener handoff.
+        // Workload launch needs the explicit policy-to-mount mapping first.
         namespace::probe_with(
-            Self::setup_mounts,
+            mounts::probe,
             move || {
                 let result = match FilterSet::probe_listener() {
                     Ok(listener) => child.send_listener(listener.as_fd()),

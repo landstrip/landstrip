@@ -155,10 +155,10 @@ fn make_mounts_private() -> Result<()> {
     .context("make mount propagation private")
 }
 
-pub(super) fn mount_procfs(flags: MsFlags) -> Result<()> {
+pub(super) fn mount_procfs(target: &str, flags: MsFlags) -> Result<()> {
     mount(
         Some("proc"),
-        "/proc",
+        target,
         Some("proc"),
         flags | MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_NOEXEC,
         None::<&str>,
@@ -289,7 +289,7 @@ impl InitSignals {
 }
 
 pub(super) fn probe() -> Result<()> {
-    probe_with(|| mount_procfs(MsFlags::empty()), || {}, || ())
+    probe_with(|| mount_procfs("/proc", MsFlags::empty()), || {}, || ())
 }
 
 /// Run a backend-specific probe between the namespace tool and the launcher.

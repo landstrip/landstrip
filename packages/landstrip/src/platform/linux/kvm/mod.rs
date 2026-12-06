@@ -235,7 +235,7 @@ impl Sandbox {
             &loaded.executable
         };
         let outcome = child
-            .spawn_tool(&[], || namespace::mount_procfs(MsFlags::empty()))
+            .spawn_tool(&[], || namespace::mount_procfs("/proc", MsFlags::empty()))
             .and_then(|()| {
                 std::env::set_current_dir(target_cwd)
                     .or_else(|_| nix::unistd::fchdir(cwd_fd.as_fd()).map_err(std::io::Error::from))
