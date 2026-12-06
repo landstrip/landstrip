@@ -328,7 +328,9 @@ impl GuestFd {
     }
 
     /// Captures the caller's native `RLIMIT_NOFILE` for the guest and raises
-    /// the host soft limit so broker descriptors can sit near the hard limit.
+    /// the host soft limit to the hard limit for the guest to grow into.
+    /// Broker descriptors stay below `LOW_LIMIT`, because the kernel sizes
+    /// the descriptor table, which every fork copies, by the highest one.
     pub(crate) fn init_limits(inherited: &[RawFd]) -> Result<()> {
         let mut native = libc::rlimit64 {
             rlim_cur: 1024,
@@ -342,7 +344,10 @@ impl GuestFd {
         let reserve_floor = DEFAULT_RESERVE_FLOOR
             .min(host_cap.saturating_sub(MARGIN))
             .max(2 * MARGIN);
-        let broker_base = host_cap.saturating_sub(BROKER_HEADROOM).max(reserve_floor);
+        let broker_base = host_cap
+            .min(LOW_LIMIT)
+            .saturating_sub(BROKER_HEADROOM)
+            .max(reserve_floor);
         BROKER_FDS.set_high_base(broker_base);
         let _ = CONFIG.set(FdConfig {
             reserve_floor,
