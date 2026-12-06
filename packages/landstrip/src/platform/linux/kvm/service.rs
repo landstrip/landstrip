@@ -35,6 +35,7 @@ use super::network;
 use super::payload;
 use super::policy::{Access, DirBase, Missing, Policy};
 use super::ptrace::PtraceTable;
+use super::reaper::Reaper;
 use super::robust::{HEAD_BYTES as ROBUST_HEAD_BYTES, RobustMirror};
 use crate::trap::NetworkOperation;
 use crate::trap_fd::TrapFd;
@@ -252,6 +253,7 @@ struct Process {
     ptrace: Arc<PtraceTable>,
     robust: RobustMirror,
     restart_image: Option<Arc<RestartImage>>,
+    reaper: Option<Arc<Reaper>>,
     vfork_sync: Mutex<Option<VforkSync>>,
     /// `membarrier` registration commands of the guest image. The kernel
     /// keeps the broker registered across a guest exec, which clears these.
@@ -452,6 +454,7 @@ pub(super) struct BrokerFiles {
     pub(super) mqueue: MqueueNamespace,
     pub(super) ptrace: PtraceTable,
     pub(super) restart_image: Option<RestartImage>,
+    pub(super) reaper: Option<Reaper>,
 }
 
 impl Broker {
@@ -471,6 +474,7 @@ impl Broker {
             mqueue,
             ptrace,
             restart_image,
+            reaper,
         } = files;
         let space = AddressSpace::new(launch.end, &launch.segments, launch.interpreter.clone());
         if space.break_point() >= MAPPING_CEILING {
@@ -479,6 +483,9 @@ impl Broker {
         space.sync_page_tables(&machine)?;
         let robust = RobustMirror::reserve(&machine.memory)?;
         GuestSignals::init_host_defaults();
+        if let Some(reaper) = &reaper {
+            reaper.register(machine.vm());
+        }
         let process = Arc::new(Process {
             machine,
             denials: Denials::new(trap, channel),
@@ -496,6 +503,7 @@ impl Broker {
             ptrace: Arc::new(ptrace),
             robust,
             restart_image: restart_image.map(Arc::new),
+            reaper: reaper.map(Arc::new),
             vfork_sync: Mutex::new(None),
             membarrier: AtomicU32::new(0),
         });
@@ -2401,6 +2409,9 @@ impl ForkSnapshot {
         for (start, end) in omitted {
             machine.protect_pages(start, end - start, 0)?;
         }
+        if let Some(reaper) = &process.reaper {
+            reaper.register(machine.vm());
+        }
 
         let child_process = Arc::new(Process {
             machine,
@@ -2419,6 +2430,7 @@ impl ForkSnapshot {
             ptrace: Arc::clone(&process.ptrace),
             robust: process.robust,
             restart_image: process.restart_image.clone(),
+            reaper: process.reaper.clone(),
             vfork_sync: Mutex::new(vfork_sync),
             membarrier: AtomicU32::new(process.membarrier.load(Ordering::Acquire)),
         });

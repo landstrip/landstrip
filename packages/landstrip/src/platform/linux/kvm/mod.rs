@@ -30,6 +30,7 @@ pub(crate) mod network;
 pub(crate) mod payload;
 pub(crate) mod policy;
 mod ptrace;
+mod reaper;
 mod robust;
 pub(crate) mod service;
 
@@ -85,13 +86,18 @@ pub(super) struct Sandbox;
 impl Sandbox {
     pub(crate) fn resume_if_requested() -> Option<Result<i32>> {
         let mut args = std::env::args_os().skip(1);
-        if args.next().as_deref() != Some(OsStr::new(handoff::RESUME)) {
+        let mode = args.next()?;
+        let resume: fn(RawFd) -> Result<i32> = if mode == handoff::RESUME {
+            service::RestartState::resume
+        } else if mode == reaper::REAP {
+            reaper::Reaper::serve
+        } else {
             return None;
-        }
+        };
         Some((|| {
             let number = args.next().context("missing broker handoff descriptor")?;
             anyhow::ensure!(args.next().is_none(), "unexpected broker handoff argument");
-            service::RestartState::resume(
+            resume(
                 number
                     .to_str()
                     .context("invalid broker handoff descriptor")?
@@ -150,6 +156,9 @@ impl Sandbox {
                 ),
             })?;
 
+        let vm_reaper = reaper::Reaper::spawn()
+            .inspect_err(|error| log::debug!("kvm: {error:#}"))
+            .ok();
         let launch = Launch::new().map_err(Self::namespace_error)?;
         let (mut reader, writer) = UnixStream::pair().context("create the payload channel")?;
         let (supervisor, cancellation) = cancel::Client::pair()?;
@@ -170,6 +179,7 @@ impl Sandbox {
                     trap_fd,
                     inherited,
                     cancellation,
+                    vm_reaper,
                 )
                 .unwrap_or(127);
                 unsafe { libc::_exit(code) }
@@ -178,6 +188,7 @@ impl Sandbox {
                 drop(cwd_fd);
                 drop(writer);
                 drop(cancellation);
+                drop(vm_reaper);
                 let mut supervisor = cancel::Supervisor::new(supervisor, child.as_raw());
                 let code = Self::wait_code(child, &mut supervisor)?;
                 let mut message = String::new();
@@ -207,9 +218,11 @@ impl Sandbox {
         trap_fd: Option<&mut TrapFd>,
         inherited: &[RawFd],
         cancellation: cancel::PendingClient,
+        reaper: Option<OwnedFd>,
     ) -> Result<i32> {
         fds::GuestFd::init_limits(inherited)?;
         let cancellation = cancellation.relocate_above()?;
+        let reaper = reaper.map(reaper::Reaper::adopt).transpose()?;
         let writer =
             fds::GuestFd::relocate_above(OwnedFd::from(writer))?.map_same_fd(UnixStream::from);
         let cwd_fd = fds::GuestFd::relocate_above(cwd_fd)?;
@@ -241,6 +254,7 @@ impl Sandbox {
                     inherited,
                     error_pipe,
                     cancellation,
+                    reaper,
                 )
             });
         if let Err(error) = &outcome
@@ -252,6 +266,7 @@ impl Sandbox {
         outcome
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run(
         loaded: &payload::LoadedProgram,
         execfn: &OsStr,
@@ -260,6 +275,7 @@ impl Sandbox {
         inherited: &[RawFd],
         error_pipe: Option<fds::BrokerHandle<UnixStream>>,
         cancellation: cancel::Client,
+        reaper: Option<reaper::Reaper>,
     ) -> Result<i32> {
         let restart_image = handoff::RestartImage::pin()?;
         if let Some(fd) = trap_fd.as_mut() {
@@ -303,6 +319,7 @@ impl Sandbox {
                 mqueue,
                 ptrace,
                 restart_image,
+                reaper,
             },
         )?;
         broker.run()
