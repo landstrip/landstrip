@@ -12,7 +12,7 @@ mod state;
 mod wfp;
 mod worker;
 
-use crate::error::{Error, Mechanism};
+use crate::error::Error;
 use crate::policy::AccessPolicy;
 use anyhow::Result;
 use std::ffi::{OsStr, OsString};
@@ -32,16 +32,13 @@ pub(super) fn execute(
 ) -> Result<i32> {
     installation.ensure_ready()?;
     let network_mode = installation.resolve_network_mode(policy)?;
-    let store = state::StateStore::locate()
-        .map_err(|source| Error::sandbox_setup(Mechanism::Windowsuser, source))?;
+    let store = state::StateStore::locate().map_err(Error::sandbox_setup)?;
     let lease = lease::Lease::acquire(&store, installation, network_mode)?;
     // Installation management holds every lease while it removes the WFP
     // boundary. A run that read state before removal must not use that snapshot.
-    let current = state::Installation::load_from(&store)
-        .map_err(|source| Error::sandbox_setup(Mechanism::Windowsuser, source))?;
+    let current = state::Installation::load_from(&store).map_err(Error::sandbox_setup)?;
     if current.id != installation.id {
         return Err(Error::sandbox_setup(
-            Mechanism::Windowsuser,
             "restricted-user installation changed while acquiring an account",
         )
         .into());
@@ -55,18 +52,17 @@ pub(super) fn execute(
             &lease.account().sid,
             policy.network_access.connect_tcp_ports(),
         )
-        .map_err(|source| Error::sandbox_setup(Mechanism::Windowsuser, source))?,
+        .map_err(Error::sandbox_setup)?,
         state::NetworkMode::Unrestricted => None,
     };
-    let request_id = account::random_identifier(16)
-        .map_err(|source| Error::sandbox_setup(Mechanism::Windowsuser, source))?;
+    let request_id = account::random_identifier(16).map_err(Error::sandbox_setup)?;
     let request_path = store.runs_dir().join(format!("{request_id}.json"));
     let grants = access::GrantPlan::new(policy, &request_path)?;
     worker::write_request(&store, &request_path, &lease.account().sid, tool, args, cwd)
-        .map_err(|source| Error::sandbox_setup(Mechanism::Windowsuser, source))?;
+        .map_err(Error::sandbox_setup)?;
     if let Err(error) = lease.write_journal(&grants) {
         let _ = fs::remove_file(&request_path);
-        return Err(Error::sandbox_setup(Mechanism::Windowsuser, error).into());
+        return Err(Error::sandbox_setup(error).into());
     }
 
     let applied_grants;
@@ -80,7 +76,7 @@ pub(super) fn execute(
                     let _ = lease.clear_journal();
                 }
                 let _ = fs::remove_file(&request_path);
-                return Err(Error::sandbox_setup(Mechanism::Windowsuser, error).into());
+                return Err(Error::sandbox_setup(error).into());
             }
             applied_grants = applied;
             broker::launch(lease.account(), &installation.runner_path, &request_path)
@@ -95,9 +91,7 @@ pub(super) fn execute(
     drop(permits);
     let revoke_result = applied_grants.revoke(&lease.account().sid);
     let clear_result = if revoke_result.is_ok() {
-        lease
-            .clear_journal()
-            .map_err(|source| Error::sandbox_setup(Mechanism::Windowsuser, source))
+        lease.clear_journal().map_err(Error::sandbox_setup)
     } else {
         Ok(())
     };

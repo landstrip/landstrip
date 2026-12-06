@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::win32::{NamedMutex, OsStatus, OwnedLocal, OwnedSecurityDescriptor, ToWideNul};
-use crate::error::{Error, Mechanism, PolicyViolation};
+use crate::error::{Error, PolicyViolation};
 use crate::paths::PathExt;
 use crate::policy::{AccessPolicy, ReadAccess};
 use serde::{Deserialize, Serialize};
@@ -196,7 +196,6 @@ impl PathAccessEntry {
     }
 
     pub(super) fn format_error(
-        mechanism: Mechanism,
         path: &Path,
         mode: ACCESS_MODE,
         api: &str,
@@ -208,13 +207,10 @@ impl PathAccessEntry {
             REVOKE_ACCESS => "revoke",
             _ => "update",
         };
-        Error::sandbox_setup(
-            mechanism,
-            format!(
-                "{api} failed to {action} ACL for {}: {source}",
-                path.display()
-            ),
-        )
+        Error::sandbox_setup(format!(
+            "{api} failed to {action} ACL for {}: {source}",
+            path.display()
+        ))
     }
 }
 

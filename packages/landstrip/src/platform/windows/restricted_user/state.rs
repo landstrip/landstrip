@@ -7,7 +7,7 @@ use super::super::win32::{
     AtomicFile, NamedMutex, OsStatus, OwnedLocal, OwnedSecurityDescriptor, ProcessToken, ToWideNul,
 };
 use super::account;
-use crate::error::{Error as LandstripError, Mechanism, PolicyViolation};
+use crate::error::{Error as LandstripError, PolicyViolation};
 use crate::policy::AccessPolicy;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -337,22 +337,19 @@ impl Installation {
     }
 
     pub(in crate::platform::windows) fn load_installed() -> crate::error::Result<Option<Self>> {
-        Self::load_optional().map_err(|error| {
-            LandstripError::sandbox_setup(Mechanism::Windowsuser, error.into_boxed_dyn_error())
-        })
+        Self::load_optional()
+            .map_err(|error| LandstripError::sandbox_setup(error.into_boxed_dyn_error()))
     }
 
     pub(super) fn ensure_ready(&self) -> crate::error::Result<()> {
         if self.version != INSTALLATION_VERSION {
             return Err(LandstripError::sandbox_setup(
-                Mechanism::Windowsuser,
                 "restricted-user WFP policy needs an upgrade; stop older Landstrip processes \
                  and rerun `landstrip windows install`",
             ));
         }
         if !self.complete {
             return Err(LandstripError::sandbox_setup(
-                Mechanism::Windowsuser,
                 "restricted-user installation is incomplete",
             ));
         }
@@ -364,7 +361,6 @@ impl Installation {
         let (accounts_healthy, runner_healthy) = self.health();
         if !accounts_healthy || !runner_healthy {
             return Err(LandstripError::sandbox_setup(
-                Mechanism::Windowsuser,
                 "restricted-user installation is unhealthy",
             ));
         }
@@ -378,7 +374,6 @@ impl Installation {
     ) -> crate::error::Result<NetworkMode> {
         if !policy.allow_windows_additive_grants {
             return Err(LandstripError::sandbox_setup(
-                Mechanism::Windowsuser,
                 "restricted-user isolation cannot enforce allowRead/allowWrite allowlists; \
                  set windows.allowAdditiveGrants to accept additive grants or uninstall it \
                  to use the AppContainer backend",
@@ -407,7 +402,6 @@ impl Installation {
     fn validate_restricted_network(&self, policy: &AccessPolicy) -> crate::error::Result<()> {
         if policy.allow_windows_loopback {
             return Err(LandstripError::sandbox_setup(
-                Mechanism::Windowsuser,
                 "windows.allowLoopback is not supported by restricted-user isolation",
             ));
         }
@@ -421,7 +415,6 @@ impl Installation {
             .any(|port| *port < self.proxy_port_low || *port > self.proxy_port_high)
         {
             return Err(LandstripError::sandbox_setup(
-                Mechanism::Windowsuser,
                 "restricted-user proxy port is outside the installed proxy port range",
             ));
         }

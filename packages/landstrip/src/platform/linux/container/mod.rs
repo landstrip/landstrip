@@ -16,7 +16,7 @@ pub(crate) mod supervise;
 
 use super::namespace::{self, ForkResult, Launch};
 use super::signals::ForwardSignals;
-use crate::error::{Error as LandstripError, Mechanism};
+use crate::error::Error as LandstripError;
 use crate::platform::unix::close_inherited_fds;
 use crate::policy::{AccessPolicy, ReadAccess};
 use crate::trap::Trap;
@@ -183,17 +183,12 @@ pub(super) struct Sandbox;
 
 impl Sandbox {
     pub(super) fn check_host() -> crate::error::Result<()> {
-        LandlockRuleset::probe().map_err(|error| {
-            LandstripError::sandbox_setup(Mechanism::Landlock, error.into_boxed_dyn_error())
-        })?;
+        LandlockRuleset::probe()
+            .map_err(|error| LandstripError::sandbox_setup(error.into_boxed_dyn_error()))?;
         let seccomp_error = |error: anyhow::Error| match error.downcast::<LandstripError>() {
-            Ok(LandstripError::SuperviseFailed { source }) => {
-                LandstripError::sandbox_setup(Mechanism::Seccomp, source)
-            }
+            Ok(LandstripError::SuperviseFailed { source }) => LandstripError::sandbox_setup(source),
             Ok(error) => error,
-            Err(error) => {
-                LandstripError::sandbox_setup(Mechanism::Seccomp, error.into_boxed_dyn_error())
-            }
+            Err(error) => LandstripError::sandbox_setup(error.into_boxed_dyn_error()),
         };
         NotificationChannel::ensure_supported()?;
         let (mut parent, mut child) = NotifySocket::pair().map_err(seccomp_error)?;
@@ -215,9 +210,7 @@ impl Sandbox {
                 NotifyStartup::Trap(trap) => Err(anyhow::anyhow!("{trap}")),
             },
         )
-        .map_err(|error| {
-            LandstripError::sandbox_setup(Mechanism::Namespace, error.into_boxed_dyn_error())
-        })?
+        .map_err(|error| LandstripError::sandbox_setup(error.into_boxed_dyn_error()))?
         .map_err(seccomp_error)
     }
 
@@ -244,14 +237,12 @@ impl Sandbox {
 
         let filters = FilterSet::new(policy, SyscallClass::notified(policy, needs_filesystem))?;
         let (mut parent, mut child_sock) = NotifySocket::pair()?;
-        let launch = Launch::new().map_err(|error| {
-            LandstripError::sandbox_setup(Mechanism::Namespace, error.into_boxed_dyn_error())
-        })?;
+        let launch = Launch::new()
+            .map_err(|error| LandstripError::sandbox_setup(error.into_boxed_dyn_error()))?;
         let mut subreaper = Subreaper::acquire()?;
 
-        let fork_result = unsafe { launch.fork() }.map_err(|error| {
-            LandstripError::sandbox_setup(Mechanism::Namespace, error.into_boxed_dyn_error())
-        })?;
+        let fork_result = unsafe { launch.fork() }
+            .map_err(|error| LandstripError::sandbox_setup(error.into_boxed_dyn_error()))?;
         match fork_result {
             ForkResult::Child(child) => {
                 drop(parent);
@@ -259,10 +250,7 @@ impl Sandbox {
 
                 let result = (|| -> Result<()> {
                     child.spawn_tool(&[]).map_err(|error| {
-                        LandstripError::sandbox_setup(
-                            Mechanism::Namespace,
-                            error.into_boxed_dyn_error(),
-                        )
+                        LandstripError::sandbox_setup(error.into_boxed_dyn_error())
                     })?;
                     std::env::set_current_dir(cwd)
                         .map_err(|error| LandstripError::launch(tool, error))?;

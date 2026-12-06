@@ -85,16 +85,10 @@ impl Backend {
             ResolvedBackend::Container => container::Sandbox::check_host(),
             ResolvedBackend::Machine => {
                 kvm::Sandbox::probe().map_err(|error| {
-                    crate::error::Error::sandbox_setup(
-                        crate::error::Mechanism::Kvm,
-                        error.into_boxed_dyn_error(),
-                    )
+                    crate::error::Error::sandbox_setup(error.into_boxed_dyn_error())
                 })?;
                 namespace::probe().map_err(|error| {
-                    crate::error::Error::sandbox_setup(
-                        crate::error::Mechanism::Namespace,
-                        error.into_boxed_dyn_error(),
-                    )
+                    crate::error::Error::sandbox_setup(error.into_boxed_dyn_error())
                 })
             }
         }

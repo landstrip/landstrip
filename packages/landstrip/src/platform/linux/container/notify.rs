@@ -3,7 +3,7 @@
 
 use super::grant::Grant;
 use super::supervise::{Denial, QuerySubject};
-use crate::error::{Error as LandstripError, Mechanism};
+use crate::error::Error as LandstripError;
 use crate::trap::Trap;
 use anyhow::Result;
 use nix::errno::Errno;
@@ -112,10 +112,7 @@ impl<'a> NotificationChannel<'a> {
     fn probe(operation: libc::c_uint, data: *mut libc::c_void) -> crate::error::Result<()> {
         let rc = unsafe { libc::syscall(libc::SYS_seccomp, operation, 0, data) };
         if rc < 0 {
-            return Err(LandstripError::sandbox_setup(
-                Mechanism::Seccomp,
-                io::Error::last_os_error(),
-            ));
+            return Err(LandstripError::sandbox_setup(io::Error::last_os_error()));
         }
         Ok(())
     }

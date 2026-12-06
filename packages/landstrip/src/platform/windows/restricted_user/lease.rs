@@ -6,7 +6,7 @@
 use super::super::win32::NamedMutex;
 use super::access::GrantPlan;
 use super::state::{Account, Installation, NetworkMode, StateStore};
-use crate::error::{Error as LandstripError, Mechanism};
+use crate::error::Error as LandstripError;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -49,13 +49,10 @@ impl<'a> Lease<'a> {
                 return Ok(lease);
             }
         }
-        Err(LandstripError::sandbox_setup(
-            Mechanism::Windowsuser,
-            io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "all matching restricted-user accounts are busy",
-            ),
-        )
+        Err(LandstripError::sandbox_setup(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "all matching restricted-user accounts are busy",
+        ))
         .into())
     }
 
@@ -113,7 +110,6 @@ impl<'a> Lease<'a> {
             serde_json::from_slice(&bytes).context("parse restricted-user lease journal")?;
         if !journal.account_sid.eq_ignore_ascii_case(&self.account.sid) {
             return Err(LandstripError::sandbox_setup(
-                Mechanism::Windowsuser,
                 "lease journal account SID does not match installation state",
             )
             .into());
@@ -132,13 +128,10 @@ impl<'a> Lease<'a> {
         let mut leases = Vec::with_capacity(installation.accounts.len());
         for account in &installation.accounts {
             let lease = Self::try_account(store, installation, account)?.ok_or_else(|| {
-                LandstripError::sandbox_setup(
-                    Mechanism::Windowsuser,
-                    io::Error::new(
-                        io::ErrorKind::WouldBlock,
-                        format!("restricted-user account {} is busy", account.name),
-                    ),
-                )
+                LandstripError::sandbox_setup(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    format!("restricted-user account {} is busy", account.name),
+                ))
             })?;
             lease.recover_stale()?;
             leases.push(lease);

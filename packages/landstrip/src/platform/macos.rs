@@ -36,7 +36,7 @@ pub(crate) fn execute(
 ) -> Result<i32> {
     SeatbeltProfile::try_from(policy)?.apply()?;
     close_inherited_fds(trap_fd.map(|fd| fd.as_raw_fd()).as_slice(), inherited_fds)
-        .map_err(Error::seatbelt)?;
+        .map_err(Error::sandbox_setup)?;
     let mut command = Command::new(tool);
     command.args(args).current_dir(cwd);
     let error = command.exec();
@@ -48,11 +48,11 @@ pub(crate) fn validate(policy: &AccessPolicy) -> crate::error::Result<()> {
 }
 
 pub(crate) fn doctor() -> Result<()> {
-    let operation = CString::new("file-read-data").map_err(Error::seatbelt)?;
+    let operation = CString::new("file-read-data").map_err(Error::sandbox_setup)?;
     let result =
         unsafe { ffi::sandbox_check(libc::getpid(), operation.as_ptr(), SANDBOX_FILTER_NONE) };
     if result < 0 {
-        return Err(Error::seatbelt(io::Error::last_os_error()).into());
+        return Err(Error::sandbox_setup(io::Error::last_os_error()).into());
     }
     Ok(())
 }
@@ -63,10 +63,10 @@ impl TryFrom<&AccessPolicy> for SeatbeltProfile {
     type Error = Error;
 
     fn try_from(policy: &AccessPolicy) -> std::result::Result<Self, Self::Error> {
-        let rendered = ProfileBuilder::render(policy).map_err(Error::seatbelt)?;
+        let rendered = ProfileBuilder::render(policy).map_err(Error::sandbox_setup)?;
         log::debug!("seatbelt profile:\n{rendered}");
         CString::new(rendered).map(Self).map_err(|source| {
-            Error::seatbelt(format!(
+            Error::sandbox_setup(format!(
                 "profile: interior nul at offset {}",
                 source.nul_position()
             ))
@@ -104,7 +104,7 @@ impl SeatbeltProfile {
         if rc == 0 {
             Ok(())
         } else {
-            Err(Error::seatbelt(take_sandbox_error(errorbuf)).into())
+            Err(Error::sandbox_setup(take_sandbox_error(errorbuf)).into())
         }
     }
 }

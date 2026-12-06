@@ -3,7 +3,7 @@
 
 use crate::config::{PolicyFormat, Settings};
 #[allow(unused_imports)]
-use crate::error::{Error, Mechanism};
+use crate::error::Error;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -442,8 +442,7 @@ impl From<WindowsArgs> for WindowsCommand {
 
 #[cfg(target_os = "windows")]
 fn is_restricted_user_runner() -> Result<bool, Error> {
-    let executable = env::current_exe()
-        .map_err(|source| Error::sandbox_setup(Mechanism::Windowsuser, source))?;
+    let executable = env::current_exe().map_err(Error::sandbox_setup)?;
     Ok(executable
         .file_name()
         .is_some_and(|name| name.eq_ignore_ascii_case(RESTRICTED_USER_RUNNER)))

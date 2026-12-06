@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use crate::error::{Error as LandstripError, Mechanism};
+use crate::error::Error as LandstripError;
 use crate::policy::AccessPolicy;
 use anyhow::Result;
 use seccompiler::{
@@ -44,11 +44,9 @@ impl Architecture {
                 target: TargetArch::aarch64,
                 audit: AUDIT_ARCH_AARCH64,
             }),
-            arch => Err(LandstripError::sandbox_setup(
-                Mechanism::Seccomp,
-                format!("unsupported target arch: {arch}"),
-            )
-            .into()),
+            arch => Err(
+                LandstripError::sandbox_setup(format!("unsupported target arch: {arch}")).into(),
+            ),
         }
     }
 }
@@ -81,7 +79,7 @@ impl FilterBuilder {
         val: u64,
     ) -> Result<SeccompCondition> {
         SeccompCondition::new(arg, len, op, val)
-            .map_err(|source| LandstripError::sandbox_setup(Mechanism::Seccomp, source).into())
+            .map_err(|source| LandstripError::sandbox_setup(source).into())
     }
 
     fn add_conditional_rule(
@@ -89,8 +87,7 @@ impl FilterBuilder {
         syscall: i64,
         conditions: Vec<SeccompCondition>,
     ) -> Result<()> {
-        let rule = SeccompRule::new(conditions)
-            .map_err(|source| LandstripError::sandbox_setup(Mechanism::Seccomp, source))?;
+        let rule = SeccompRule::new(conditions).map_err(LandstripError::sandbox_setup)?;
         self.rules.entry(syscall).or_default().push(rule);
         Ok(())
     }
@@ -98,9 +95,9 @@ impl FilterBuilder {
     pub(super) fn build(self, match_action: SeccompAction) -> Result<BpfProgram> {
         let arch = Architecture::current()?.target;
         let filter = SeccompFilter::new(self.rules, SeccompAction::Allow, match_action, arch)
-            .map_err(|source| LandstripError::sandbox_setup(Mechanism::Seccomp, source))?;
+            .map_err(LandstripError::sandbox_setup)?;
         <BpfProgram as TryFrom<SeccompFilter>>::try_from(filter)
-            .map_err(|source| LandstripError::sandbox_setup(Mechanism::Seccomp, source).into())
+            .map_err(|source| LandstripError::sandbox_setup(source).into())
     }
 
     fn add_inet_socket_filter(&mut self, socket: i64, allow_local_binding: bool) -> Result<()> {
@@ -334,9 +331,8 @@ impl FilterSet {
     }
 
     fn load_listener(program: &BpfProgram) -> Result<OwnedFd> {
-        Self::load_program(program, libc::SECCOMP_FILTER_FLAG_NEW_LISTENER)?.ok_or_else(|| {
-            LandstripError::sandbox_setup(Mechanism::Seccomp, "listener missing").into()
-        })
+        Self::load_program(program, libc::SECCOMP_FILTER_FLAG_NEW_LISTENER)?
+            .ok_or_else(|| LandstripError::sandbox_setup("listener missing").into())
     }
 
     fn build_errno_filter(
@@ -456,15 +452,11 @@ impl FilterSet {
 
     fn load_program(program: &BpfProgram, flags: libc::c_ulong) -> Result<Option<OwnedFd>> {
         if program.is_empty() {
-            return Err(LandstripError::sandbox_setup(Mechanism::Seccomp, "empty program").into());
+            return Err(LandstripError::sandbox_setup("empty program").into());
         }
 
         if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
-            return Err(LandstripError::sandbox_setup(
-                Mechanism::Seccomp,
-                io::Error::last_os_error(),
-            )
-            .into());
+            return Err(LandstripError::sandbox_setup(io::Error::last_os_error()).into());
         }
 
         let len =
@@ -483,11 +475,7 @@ impl FilterSet {
             )
         };
         if rc < 0 {
-            return Err(LandstripError::sandbox_setup(
-                Mechanism::Seccomp,
-                io::Error::last_os_error(),
-            )
-            .into());
+            return Err(LandstripError::sandbox_setup(io::Error::last_os_error()).into());
         }
 
         if flags & libc::SECCOMP_FILTER_FLAG_NEW_LISTENER == 0 {

@@ -36,16 +36,16 @@ impl TryFrom<&AccessPolicy> for LandlockRuleset {
 
         let mut ruleset = Ruleset::default()
             .handle_access(AccessFs::from_write(TARGET_ABI))
-            .map_err(Error::landlock)?;
+            .map_err(Error::sandbox_setup)?;
         if !handled_access_net.is_empty() {
             ruleset = ruleset
                 .handle_access(handled_access_net)
-                .map_err(Error::landlock)?;
+                .map_err(Error::sandbox_setup)?;
         }
         ruleset = ruleset
             .scope(Scope::AbstractUnixSocket | Scope::Signal)
-            .map_err(Error::landlock)?;
-        let mut created = ruleset.create().map_err(Error::landlock)?;
+            .map_err(Error::sandbox_setup)?;
+        let mut created = ruleset.create().map_err(Error::sandbox_setup)?;
 
         created = Self::add_path_rules(created, &policy.write_roots)?;
 
@@ -76,7 +76,7 @@ impl LandlockRuleset {
             created,
             handled_access_net,
         } = self;
-        let status = created.restrict_self().map_err(Error::landlock)?;
+        let status = created.restrict_self().map_err(Error::sandbox_setup)?;
         match status.ruleset {
             RulesetStatus::FullyEnforced => {}
             RulesetStatus::PartiallyEnforced => log::debug!(
@@ -84,7 +84,7 @@ impl LandlockRuleset {
                 Self::partial_enforcement_warning(status.landlock, handled_access_net)
             ),
             RulesetStatus::NotEnforced => {
-                return Err(Error::landlock(
+                return Err(Error::sandbox_setup(
                     "not enforced by the kernel (Linux 5.13+ with CONFIG_SECURITY_LANDLOCK required, \
                      and not disabled via the lsm= boot parameter)",
                 )
@@ -165,7 +165,7 @@ impl LandlockRuleset {
                     );
                     continue;
                 }
-                Err(error) => return Err(Error::landlock(error)),
+                Err(error) => return Err(Error::sandbox_setup(error)),
             };
 
             let path_access = if Self::fd_is_dir(&fd)? {
@@ -179,7 +179,7 @@ impl LandlockRuleset {
 
             ruleset = ruleset
                 .add_rule(PathBeneath::new(fd, path_access))
-                .map_err(Error::landlock)?;
+                .map_err(Error::sandbox_setup)?;
         }
 
         Ok(ruleset)
@@ -196,7 +196,7 @@ impl LandlockRuleset {
         for port in policy.network_access.connect_tcp_ports() {
             ruleset = ruleset
                 .add_rule(NetPort::new(*port, AccessNet::ConnectTcp))
-                .map_err(Error::landlock)?;
+                .map_err(Error::sandbox_setup)?;
         }
 
         Ok(ruleset)
@@ -208,7 +208,7 @@ impl LandlockRuleset {
             Err(error) if error.is_transport_failed() => {
                 return Ok(false);
             }
-            Err(error) => return Err(Error::landlock(error)),
+            Err(error) => return Err(Error::sandbox_setup(error)),
         };
 
         Ok((stat.st_mode & libc::S_IFMT) == libc::S_IFDIR)
