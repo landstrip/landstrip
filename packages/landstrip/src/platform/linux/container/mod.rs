@@ -24,7 +24,7 @@ use crate::trap::Trap;
 use crate::trap_fd::TrapFd;
 use anyhow::Result;
 use filter::FilterSet;
-use landlock::LandlockRuleset;
+use landlock::{Grant, LandlockRuleset};
 use nix::errno::Errno;
 use nix::mount::MsFlags;
 use nix::sys::socket::{ControlMessageOwned, MsgFlags, recvmsg, setsockopt, sockopt};
@@ -201,7 +201,15 @@ impl Sandbox {
         namespace::probe_with(
             mounts::probe,
             move || {
-                let result = match FilterSet::probe_listener() {
+                let listener = LandlockRuleset::from_grants(&[
+                    Grant::Read(Path::new("/usr")),
+                    Grant::Execute(Path::new("/usr/bin")),
+                    Grant::Write(Path::new("/tmp")),
+                ])
+                .map_err(|error| LandstripError::sandbox_setup(error.into_boxed_dyn_error()).into())
+                .and_then(LandlockRuleset::enforce)
+                .and_then(|()| FilterSet::probe_listener());
+                let result = match listener {
                     Ok(listener) => child.send_listener(listener.as_fd()),
                     Err(error) => child.send_trap(&Trap::from(&error)),
                 };

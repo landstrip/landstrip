@@ -3,20 +3,32 @@
 
 use crate::error::{Error, PathIo};
 use crate::policy::AccessPolicy;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use landlock::{
-    ABI, AccessFs, AccessNet, BitFlags, CompatLevel, Compatible, Erratum, NetPort, PathBeneath,
-    Ruleset, RulesetAttr, RulesetCreated, RulesetCreatedAttr, RulesetError, RulesetStatus, Scope,
+    ABI, Access, AccessFs, AccessNet, BitFlags, CompatLevel, Compatible, Erratum, NetPort,
+    PathBeneath, Ruleset, RulesetAttr, RulesetCreated, RulesetCreatedAttr, RulesetError,
+    RulesetStatus, Scope,
 };
-use nix::fcntl::{OFlag, open};
-use nix::sys::stat::{Mode, fstat};
+use nix::fcntl::{AT_FDCWD, OFlag, OpenHow, ResolveFlag, open, openat2};
+use nix::sys::stat::{Mode, SFlag, fstat};
+use nix::sys::statvfs::{FsFlags, fstatvfs};
+use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::os::fd::OwnedFd;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 const REQUIRED_ABI: ABI = ABI::V6;
 
 pub(super) struct LandlockRuleset(RulesetCreated);
+
+/// Additive grants on paths in the final, private mount view. Legacy
+/// deny selectors and carveouts cannot be encoded as these grants.
+#[derive(Clone, Copy)]
+pub(super) enum Grant<'a> {
+    Read(&'a Path),
+    Execute(&'a Path),
+    Write(&'a Path),
+}
 
 impl TryFrom<&AccessPolicy> for LandlockRuleset {
     type Error = Error;
@@ -30,7 +42,7 @@ impl TryFrom<&AccessPolicy> for LandlockRuleset {
             handled_access_net |= AccessNet::BindTcp;
         }
 
-        let mut created = Self::create(handled_access_net)?;
+        let mut created = Self::create(AccessFs::from_write(REQUIRED_ABI), handled_access_net)?;
         created = Self::add_path_rules(created, &policy.write_roots)?;
 
         if !handled_access_net.is_empty() {
@@ -43,15 +55,84 @@ impl TryFrom<&AccessPolicy> for LandlockRuleset {
 
 impl LandlockRuleset {
     pub(super) fn probe() -> crate::error::Result<()> {
-        Self::create(AccessNet::ConnectTcp | AccessNet::BindTcp)?;
+        Self::create(
+            AccessFs::from_all(REQUIRED_ABI),
+            AccessNet::ConnectTcp | AccessNet::BindTcp,
+        )?;
         Ok(())
     }
 
-    fn create(handled_access_net: BitFlags<AccessNet>) -> Result<RulesetCreated, Error> {
+    pub(super) fn from_grants(grants: &[Grant<'_>]) -> Result<Self> {
+        let write = AccessFs::from_write(REQUIRED_ABI)
+            & !(AccessFs::MakeBlock | AccessFs::MakeChar | AccessFs::IoctlDev);
+        let mut roots = BTreeMap::<_, BitFlags<AccessFs>>::new();
+        for &grant in grants {
+            let (path, access) = match grant {
+                Grant::Read(path) => (path, AccessFs::ReadFile | AccessFs::ReadDir),
+                Grant::Execute(path) => (path, AccessFs::Execute.into()),
+                Grant::Write(path) => (path, write),
+            };
+            ensure!(
+                path.is_absolute()
+                    && path != Path::new("/")
+                    && !path.components().any(|c| c == Component::ParentDir),
+                "invalid filesystem grant: {}",
+                path.display()
+            );
+            *roots.entry(path).or_default() |= access;
+        }
+
+        let mut ruleset = Self::create(AccessFs::from_all(REQUIRED_ABI), BitFlags::empty())?;
+        let mut objects = HashSet::with_capacity(roots.len());
+        for (path, mut access) in roots {
+            let fd = openat2(
+                AT_FDCWD,
+                path,
+                OpenHow::new()
+                    .flags(OFlag::O_PATH | OFlag::O_CLOEXEC)
+                    .resolve(ResolveFlag::RESOLVE_NO_SYMLINKS),
+            )
+            .with_context(|| format!("open filesystem grant {}", path.display()))?;
+            let stat = fstat(&fd).with_context(|| format!("stat grant {}", path.display()))?;
+            match SFlag::from_bits_truncate(stat.st_mode) {
+                SFlag::S_IFDIR => {}
+                SFlag::S_IFREG if stat.st_nlink == 1 => {
+                    access &= AccessFs::from_file(REQUIRED_ABI);
+                }
+                _ => anyhow::bail!(
+                    "grant is not a directory or singly linked regular file: {}",
+                    path.display()
+                ),
+            }
+            ensure!(
+                objects.insert((stat.st_dev, stat.st_ino)),
+                "aliased filesystem grant: {}",
+                path.display()
+            );
+            ensure!(
+                !access.intersects(write)
+                    || !fstatvfs(&fd)
+                        .with_context(|| format!("inspect mount for {}", path.display()))?
+                        .flags()
+                        .contains(FsFlags::ST_RDONLY),
+                "write grant on read-only mount: {}",
+                path.display()
+            );
+            ruleset = ruleset
+                .add_rule(PathBeneath::new(fd, access))
+                .with_context(|| format!("add filesystem grant {}", path.display()))?;
+        }
+        Ok(Self(ruleset))
+    }
+
+    fn create(
+        handled_access_fs: BitFlags<AccessFs>,
+        handled_access_net: BitFlags<AccessNet>,
+    ) -> Result<RulesetCreated, Error> {
         let create = || -> Result<RulesetCreated, RulesetError> {
             let mut ruleset = Ruleset::default()
                 .set_compatibility(CompatLevel::HardRequirement)
-                .handle_access(AccessFs::from_write(REQUIRED_ABI))?
+                .handle_access(handled_access_fs)?
                 .scope(Scope::AbstractUnixSocket | Scope::Signal)?;
             if !handled_access_net.is_empty() {
                 ruleset = ruleset.handle_access(handled_access_net)?;
