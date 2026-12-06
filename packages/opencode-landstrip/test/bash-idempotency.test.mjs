@@ -193,7 +193,6 @@ test('structured traps are trusted only from the trap channel when --trap is act
         syscall: 'openat',
         errno: 'EACCES',
         reason: 'deny_match',
-        mechanism: 'kvm',
         pid: 1,
       });
 
@@ -261,7 +260,7 @@ test('structured traps are trusted only from the trap channel when --trap is act
         `opencode-landstrip: Sandbox blocked read to "${blockedPath}". No live TUI presenter was available, so access remains denied.`,
       ]);
       assert.deepEqual(errors, [
-        `opencode-landstrip: landstrip: filesystem read denied (${blockedPath}) [kvm]`,
+        `opencode-landstrip: landstrip: filesystem read denied (${blockedPath})`,
       ]);
     },
   );
@@ -759,7 +758,6 @@ test('headless trap server answers queries without treating deferred query stanz
         syscall: 'openat',
         errno: 'EACCES',
         reason: 'allow_miss',
-        mechanism: 'kvm',
         pid: 1,
       });
       const infoStanza = serializeTrapStanza({
@@ -771,7 +769,6 @@ test('headless trap server answers queries without treating deferred query stanz
         syscall: 'openat',
         errno: 'EACCES',
         reason: 'deny_match',
-        mechanism: 'kvm',
         pid: 1,
       });
 
@@ -846,7 +843,7 @@ test('headless trap server answers queries without treating deferred query stanz
         `opencode-landstrip: Sandbox blocked read to "${blockedPath}". No live TUI presenter was available, so access remains denied.`,
       ]);
       assert.deepEqual(errors, [
-        `opencode-landstrip: landstrip: filesystem read denied (${blockedPath}) [kvm]`,
+        `opencode-landstrip: landstrip: filesystem read denied (${blockedPath})`,
       ]);
     },
   );
@@ -881,7 +878,6 @@ test(
           syscall: 'openat',
           errno: 'EACCES',
           reason: 'deny_match',
-          mechanism: 'seccomp',
           pid: 412,
         });
         const infoStanza = serializeTrapStanza({
@@ -893,7 +889,6 @@ test(
           syscall: 'openat',
           errno: 'EACCES',
           reason: 'deny_match',
-          mechanism: 'seccomp',
           pid: 412,
         });
         const event = {
@@ -935,7 +930,7 @@ test(
           result: { output: '' },
         });
         assert.deepEqual(errors, [
-          `opencode-landstrip: landstrip: filesystem read denied (${blockedPath}) [seccomp]`,
+          `opencode-landstrip: landstrip: filesystem read denied (${blockedPath})`,
         ]);
       },
     );

@@ -9,7 +9,7 @@ use super::grant::Grant;
 use super::network::NetBroker;
 use super::notify::{NotificationChannel, NotificationResponse, NotificationResult, QueryDecision};
 use super::process::TargetProcess;
-use crate::error::{Error as LandstripError, Mechanism};
+use crate::error::Error as LandstripError;
 use crate::policy::{AccessPolicy, DenialReason};
 use crate::trap::{
     FilesystemDenial, NetworkOperation, ProcessContext, Reply, ReplyAction, Trap, TrapOperation,
@@ -71,22 +71,18 @@ impl Denial {
 
     pub(super) fn to_trap(&self, query_id: Option<u64>) -> Trap {
         match self {
-            Self::Filesystem(denial) => denial.to_trap(query_id, Mechanism::Seccomp),
-            Self::Network(operation, target, process) => Trap::network(
-                *operation,
-                target.clone(),
-                process.clone(),
-                query_id,
-                Mechanism::Seccomp,
-            ),
+            Self::Filesystem(denial) => denial.to_trap(query_id),
+            Self::Network(operation, target, process) => {
+                Trap::network(*operation, target.clone(), process.clone(), query_id)
+            }
         }
     }
 
     pub(super) fn into_trap(self, query_id: Option<u64>) -> Trap {
         match self {
-            Self::Filesystem(denial) => denial.into_trap(query_id, Mechanism::Seccomp),
+            Self::Filesystem(denial) => denial.into_trap(query_id),
             Self::Network(operation, target, process) => {
-                Trap::network(operation, target, process, query_id, Mechanism::Seccomp)
+                Trap::network(operation, target, process, query_id)
             }
         }
     }

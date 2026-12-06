@@ -110,7 +110,6 @@ test('extractDeniedPath resolves structured traps, native errors, and candidate 
     syscall: 'openat',
     errno: 'EACCES',
     reason: 'deny_match',
-    mechanism: 'kvm',
     pid: 1,
   });
   assert.equal(extractDeniedPath(trapOutput, { cwd }), canonicalizePath('/opt/data', cwd));
@@ -132,33 +131,17 @@ test('extractDeniedPath resolves structured traps, native errors, and candidate 
   assert.equal(extractDeniedPath('command completed successfully', { cwd }), null);
 });
 
-test('decodeLandstripTrap aligns mechanisms and policy error codes with error.rs', () => {
+test('decodeLandstripTrap aligns policy error codes with error.rs', () => {
   assert.deepEqual(
     decodeLandstripTrap({
       kind: 'internal',
       code: 'SANDBOX_SETUP_FAILED',
-      mechanism: 'namespace',
       message: 'unshare failed',
     }),
     {
       kind: 'internal',
       code: 'SANDBOX_SETUP_FAILED',
-      mechanism: 'namespace',
       message: 'unshare failed',
-    },
-  );
-  assert.deepEqual(
-    decodeLandstripTrap({
-      kind: 'internal',
-      code: 'SANDBOX_SETUP_FAILED',
-      mechanism: 'kvm',
-      message: '/dev/kvm is not available',
-    }),
-    {
-      kind: 'internal',
-      code: 'SANDBOX_SETUP_FAILED',
-      mechanism: 'kvm',
-      message: '/dev/kvm is not available',
     },
   );
   assert.deepEqual(
@@ -228,7 +211,6 @@ test('stanza wire format round-trips escaped values, omitted fields, and replies
     errno: 'EACCES',
     flags: ['O_WRONLY', 'O_CREAT'],
     reason: 'allow_miss',
-    mechanism: 'kvm',
     pid: 412,
     exe: '/usr/bin/touch',
   });
@@ -246,7 +228,6 @@ test('stanza wire format round-trips escaped values, omitted fields, and replies
     errno: 'EACCES',
     flags: ['O_WRONLY', 'O_CREAT'],
     reason: 'allow_miss',
-    mechanism: 'kvm',
     pid: 412,
     exe: '/usr/bin/touch',
   });
@@ -269,31 +250,14 @@ test('stanza wire format round-trips escaped values, omitted fields, and replies
   assert.equal(controlResponseStanza('42', 'allow'), 'query_id=42\naction=allow\n\n');
   assert.throws(() => controlResponseStanza('0', 'allow'), TypeError);
 
-  const seccompQuery = serializeTrapStanza({
-    kind: 'filesystem',
-    code: 'FILESYSTEM_DENIED',
-    state: 'query',
-    query_id: '7',
-    operation: 'read',
-    path: '/etc/hosts',
-    syscall: 'openat',
-    errno: 'EACCES',
-    reason: 'allow_miss',
-    mechanism: 'seccomp',
-    pid: 99,
-  });
-  assert.equal(parseTrapStanza(seccompQuery)?.mechanism, 'seccomp');
-
-  const landlockFailure = serializeTrapStanza({
+  const setupFailure = serializeTrapStanza({
     kind: 'internal',
     code: 'SANDBOX_SETUP_FAILED',
-    mechanism: 'landlock',
     message: 'landlock ABI unsupported',
   });
-  assert.deepEqual(parseTrapStanza(landlockFailure), {
+  assert.deepEqual(parseTrapStanza(setupFailure), {
     kind: 'internal',
     code: 'SANDBOX_SETUP_FAILED',
-    mechanism: 'landlock',
     message: 'landlock ABI unsupported',
   });
 });

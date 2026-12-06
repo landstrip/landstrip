@@ -4,7 +4,7 @@
 //! The trap stanza: one blank-line-terminated `key=value` block per landstrip
 //! event, carrying `kind` and the stable [`Error`] code of the event.
 
-use crate::error::{Error, Mechanism};
+use crate::error::Error;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -192,7 +192,6 @@ pub(crate) struct FilesystemTrap {
     pub(crate) errno: &'static str,
     pub(crate) flags: Vec<&'static str>,
     pub(crate) reason: DenialReason,
-    pub(crate) mechanism: Mechanism,
     pub(crate) process: ProcessContext,
 }
 
@@ -311,7 +310,7 @@ pub(crate) struct FilesystemDenial {
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 impl FilesystemDenial {
-    pub(crate) fn to_trap(&self, query_id: Option<u64>, mechanism: Mechanism) -> Trap {
+    pub(crate) fn to_trap(&self, query_id: Option<u64>) -> Trap {
         let path = self.path.to_string_lossy().into_owned();
         let requested = self.requested_path.to_string_lossy();
         let requested_path = (requested.as_ref() != path).then(|| requested.into_owned());
@@ -325,12 +324,11 @@ impl FilesystemDenial {
             errno: "EACCES",
             flags: self.flags.clone(),
             reason: self.reason,
-            mechanism,
             process: self.process.clone(),
         }))
     }
 
-    pub(crate) fn into_trap(self, query_id: Option<u64>, mechanism: Mechanism) -> Trap {
+    pub(crate) fn into_trap(self, query_id: Option<u64>) -> Trap {
         let path = self.path.to_string_lossy().into_owned();
         let requested = self.requested_path.to_string_lossy();
         let requested_path = (requested.as_ref() != path).then(|| requested.into_owned());
@@ -344,7 +342,6 @@ impl FilesystemDenial {
             errno: "EACCES",
             flags: self.flags,
             reason: self.reason,
-            mechanism,
             process: self.process,
         }))
     }
@@ -362,7 +359,6 @@ pub(crate) struct NetworkTrap {
     pub(crate) target: String,
     pub(crate) syscall: &'static str,
     pub(crate) errno: &'static str,
-    pub(crate) mechanism: Mechanism,
     pub(crate) process: ProcessContext,
 }
 
@@ -387,7 +383,6 @@ pub(crate) struct UsageTrap {
 #[derive(Debug)]
 pub(crate) struct InternalTrap {
     pub(crate) code: &'static str,
-    pub(crate) mechanism: Option<Mechanism>,
     pub(crate) message: String,
 }
 
@@ -418,7 +413,6 @@ impl Trap {
         target: String,
         process: ProcessContext,
         query_id: Option<u64>,
-        mechanism: Mechanism,
     ) -> Self {
         let syscall = operation.into();
         Self::Network(Box::new(NetworkTrap {
@@ -428,7 +422,6 @@ impl Trap {
             target,
             syscall,
             errno: "EACCES",
-            mechanism,
             process,
         }))
     }
@@ -437,7 +430,6 @@ impl Trap {
     pub(crate) fn internal(message: String) -> Self {
         Self::Internal(InternalTrap {
             code: INTERNAL_ERROR,
-            mechanism: None,
             message,
         })
     }
@@ -501,14 +493,8 @@ impl From<&Error> for Trap {
                 errno: error.errno_name(),
                 message: source.to_string(),
             }),
-            Error::SandboxSetupFailed { mechanism, .. } => Self::Internal(InternalTrap {
-                code: error.code(),
-                mechanism: Some(*mechanism),
-                message: error.message(),
-            }),
             _ => Self::Internal(InternalTrap {
                 code: error.code(),
-                mechanism: None,
                 message: error.message(),
             }),
         }
@@ -540,7 +526,6 @@ impl fmt::Display for Trap {
                 stanza.field("errno", trap.errno)?;
                 stanza.list("flags", &trap.flags)?;
                 stanza.field("reason", trap.reason.into())?;
-                stanza.field("mechanism", trap.mechanism.into())?;
                 trap.process.write_fields(&mut stanza)?;
             }
             #[cfg(all(
@@ -555,7 +540,6 @@ impl fmt::Display for Trap {
                 stanza.field("target", &trap.target)?;
                 stanza.field("syscall", trap.syscall)?;
                 stanza.field("errno", trap.errno)?;
-                stanza.field("mechanism", trap.mechanism.into())?;
                 trap.process.write_fields(&mut stanza)?;
             }
             Self::Launch(trap) => {
@@ -573,7 +557,6 @@ impl fmt::Display for Trap {
             Self::Internal(trap) => {
                 stanza.field("kind", "internal")?;
                 stanza.field("code", trap.code)?;
-                stanza.optional("mechanism", trap.mechanism.map(Into::into))?;
                 stanza.field("message", &trap.message)?;
             }
         }

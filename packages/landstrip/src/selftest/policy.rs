@@ -8,11 +8,6 @@ use crate::config::{
     AppContainerMode, PathSelector, PolicyFormat, SandboxDarwin, SandboxFilesystem, SandboxNetwork,
     SandboxWindows, SelectorMode, SelectorPath, Settings,
 };
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
-use crate::error::Mechanism;
 use crate::error::{Error, PolicyViolation};
 use crate::paths::{GlobPattern, NormalizePatterns, NormalizeRoots, OverridesDeny, PathExt};
 #[cfg(target_os = "linux")]
@@ -452,8 +447,8 @@ fn check_linux_trap_and_reply(tc: &TestCase, program: &str, message: &str) {
             cwd: Some(message.to_owned()),
         },
     };
-    let borrowed = denial.to_trap(query_id, Mechanism::Seccomp).to_string();
-    let owned = denial.into_trap(query_id, Mechanism::Seccomp).to_string();
+    let borrowed = denial.to_trap(query_id).to_string();
+    let owned = denial.into_trap(query_id).to_string();
     assert_eq!(borrowed, owned);
     let parsed_fs = verify_stanza_framing(&borrowed);
     assert_eq!(parsed_fs.get("kind"), Some("filesystem"));
@@ -475,7 +470,6 @@ fn check_linux_trap_and_reply(tc: &TestCase, program: &str, message: &str) {
             cwd: None,
         },
         query_id,
-        Mechanism::Kvm,
     );
     let parsed_net = verify_stanza_framing(&net.to_string());
     assert_eq!(parsed_net.get("kind"), Some("network"));

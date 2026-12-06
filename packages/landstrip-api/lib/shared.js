@@ -141,15 +141,6 @@ function allowsAllDomains(allowedDomains) {
   return allowedDomains.includes('*');
 }
 
-const LANDSTRIP_MECHANISMS = new Set([
-  'landlock',
-  'seccomp',
-  'kvm',
-  'namespace',
-  'seatbelt',
-  'appcontainer',
-  'windowsuser',
-]);
 const LANDSTRIP_INTERNAL_CODES = new Set([
   'POLICY_PARSE_FAILED',
   'POLICY_IO_FAILED',
@@ -168,6 +159,7 @@ const LANDSTRIP_INTERNAL_CODES = new Set([
   'POLICY_TRAVERSAL_DEPTH',
   'POLICY_GLOB_TOO_LONG',
   'POLICY_SELECTOR_LIMIT',
+  'SANDBOX_SETUP_FAILED',
   'SUPERVISE_FAILED',
   'HOST_JOB_INCOMPATIBLE',
   'PLATFORM_UNSUPPORTED',
@@ -239,14 +231,13 @@ const TrapStanza = {
     const pid = TrapStanza.parsePid(value.pid);
     if (pid === null) return null;
     if (typeof value.syscall !== 'string' || typeof value.errno !== 'string') return null;
-    if (value.mechanism !== 'kvm' && value.mechanism !== 'seccomp') return null;
     if (value.exe !== undefined && typeof value.exe !== 'string') return null;
     if (value.cwd !== undefined && typeof value.cwd !== 'string') return null;
     if (value.state === 'query') {
       if (!TrapStanza.isValidQueryId(value.query_id)) return null;
-      return { state: 'query', query_id: value.query_id, pid, mechanism: value.mechanism };
+      return { state: 'query', query_id: value.query_id, pid };
     }
-    return { state: 'info', query_id: undefined, pid, mechanism: value.mechanism };
+    return { state: 'info', query_id: undefined, pid };
   },
 
   parseLine(line) {
@@ -342,7 +333,6 @@ const TrapStanza = {
           out += TrapStanza.formatField('flags', decoded.flags.join(','));
         }
         out += TrapStanza.formatField('reason', decoded.reason);
-        out += TrapStanza.formatField('mechanism', decoded.mechanism);
         out += TrapStanza.formatField('pid', decoded.pid);
         if (decoded.exe !== undefined) out += TrapStanza.formatField('exe', decoded.exe);
         if (decoded.cwd !== undefined) out += TrapStanza.formatField('cwd', decoded.cwd);
@@ -356,7 +346,6 @@ const TrapStanza = {
         out += TrapStanza.formatField('target', decoded.target);
         out += TrapStanza.formatField('syscall', decoded.syscall);
         out += TrapStanza.formatField('errno', decoded.errno);
-        out += TrapStanza.formatField('mechanism', decoded.mechanism);
         out += TrapStanza.formatField('pid', decoded.pid);
         if (decoded.exe !== undefined) out += TrapStanza.formatField('exe', decoded.exe);
         if (decoded.cwd !== undefined) out += TrapStanza.formatField('cwd', decoded.cwd);
@@ -370,9 +359,6 @@ const TrapStanza = {
         out += TrapStanza.formatField('message', decoded.message);
         break;
       case 'internal':
-        if (decoded.mechanism !== undefined) {
-          out += TrapStanza.formatField('mechanism', decoded.mechanism);
-        }
         out += TrapStanza.formatField('message', decoded.message);
         break;
     }
@@ -407,7 +393,6 @@ function decodeLandstripTrap(value) {
         syscall: value.syscall,
         errno: value.errno,
         reason: value.reason,
-        mechanism: base.mechanism,
         pid: base.pid,
       };
       if (base.query_id !== undefined) result.query_id = base.query_id;
@@ -440,7 +425,6 @@ function decodeLandstripTrap(value) {
         target: value.target,
         syscall: value.syscall,
         errno: value.errno,
-        mechanism: base.mechanism,
         pid: base.pid,
       };
       if (base.query_id !== undefined) result.query_id = base.query_id;
@@ -459,10 +443,7 @@ function decodeLandstripTrap(value) {
         ? { ...value }
         : null;
     case 'internal':
-      return typeof value.message === 'string' &&
-        (value.code === 'SANDBOX_SETUP_FAILED'
-          ? LANDSTRIP_MECHANISMS.has(value.mechanism)
-          : LANDSTRIP_INTERNAL_CODES.has(value.code) && value.mechanism === undefined)
+      return typeof value.message === 'string' && LANDSTRIP_INTERNAL_CODES.has(value.code)
         ? { ...value }
         : null;
     default:
@@ -497,21 +478,15 @@ function isQueryTrap(trap) {
 function formatLandstripTrap(trap) {
   switch (trap.kind) {
     case 'filesystem':
-      return `landstrip: filesystem ${trap.operation} denied (${trap.path})${
-        trap.mechanism ? ` [${trap.mechanism}]` : ''
-      }`;
+      return `landstrip: filesystem ${trap.operation} denied (${trap.path})`;
     case 'network':
-      return `landstrip: network ${trap.operation} denied (${trap.target})${
-        trap.mechanism ? ` [${trap.mechanism}]` : ''
-      }`;
+      return `landstrip: network ${trap.operation} denied (${trap.target})`;
     case 'launch':
       return `landstrip: launch failed (${trap.program})${trap.message ? `: ${trap.message}` : ''}`;
     case 'usage':
       return `landstrip: usage error: ${trap.message}`;
-    case 'internal': {
-      const mechanism = trap.mechanism ? ` [${trap.mechanism}]` : '';
-      return `landstrip: ${trap.code}${mechanism}: ${trap.message}`;
-    }
+    case 'internal':
+      return `landstrip: ${trap.code}: ${trap.message}`;
   }
 }
 
