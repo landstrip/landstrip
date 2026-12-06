@@ -11,7 +11,7 @@ use super::acl::{FILESYSTEM_ACL_LOCK, PathAccessEntry};
 use super::process::{BreakawayError, CommandLine, SandboxJob, SpawnedProcess};
 use super::win32::{LocalSid, NamedMutex, OsStatus, ToWideNul};
 use crate::config::AppContainerMode;
-use crate::error::{Cause, Error as LandstripError, Mechanism, PolicyViolation};
+use crate::error::{Cause, Error as LandstripError, PolicyViolation};
 use crate::policy::AccessPolicy;
 use anyhow::{Context, Result};
 use std::collections::hash_map::DefaultHasher;
@@ -188,17 +188,13 @@ impl AppContainerProfile {
         }
 
         if hresult_win32(hr).map(u32::from) != Some(ERROR_ALREADY_EXISTS) {
-            return Err(
-                LandstripError::sandbox_setup(Mechanism::Appcontainer, hresult_cause(hr)).into(),
-            );
+            return Err(LandstripError::sandbox_setup(hresult_cause(hr)).into());
         }
 
         let hr =
             unsafe { DeriveAppContainerSidFromAppContainerName(moniker.as_ptr(), &raw mut sid) };
         if hr != 0 {
-            return Err(
-                LandstripError::sandbox_setup(Mechanism::Appcontainer, hresult_cause(hr)).into(),
-            );
+            return Err(LandstripError::sandbox_setup(hresult_cause(hr)).into());
         }
 
         Ok(Self {
@@ -230,19 +226,13 @@ struct LoopbackExemption {
 
 impl LoopbackExemption {
     fn new(moniker: &str, sid: PSID) -> Result<Self> {
-        let _mutex = NamedMutex::lock(LOOPBACK_MUTEX_NAME)
-            .map_err(|source| LandstripError::sandbox_setup(Mechanism::Appcontainer, source))?;
+        let _mutex =
+            NamedMutex::lock(LOOPBACK_MUTEX_NAME).map_err(LandstripError::sandbox_setup)?;
         let state_dir = dirs::data_local_dir()
-            .ok_or_else(|| {
-                LandstripError::sandbox_setup(
-                    Mechanism::Appcontainer,
-                    "local data directory is unavailable",
-                )
-            })?
+            .ok_or_else(|| LandstripError::sandbox_setup("local data directory is unavailable"))?
             .join("landstrip")
             .join("loopback");
-        fs::create_dir_all(&state_dir)
-            .map_err(|source| LandstripError::sandbox_setup(Mechanism::Appcontainer, source))?;
+        fs::create_dir_all(&state_dir).map_err(LandstripError::sandbox_setup)?;
         cleanup_stale_loopback_profiles(&state_dir)?;
 
         let marker = state_dir.join(moniker);
@@ -250,7 +240,7 @@ impl LoopbackExemption {
             .write(true)
             .create_new(true)
             .open(&marker)
-            .map_err(|source| LandstripError::sandbox_setup(Mechanism::Appcontainer, source))?;
+            .map_err(LandstripError::sandbox_setup)?;
         update_loopback_config(Some(sid), &[])?;
 
         Ok(Self {
@@ -266,8 +256,8 @@ impl LoopbackExemption {
             return Ok(());
         }
 
-        let _mutex = NamedMutex::lock(LOOPBACK_MUTEX_NAME)
-            .map_err(|source| LandstripError::sandbox_setup(Mechanism::Appcontainer, source))?;
+        let _mutex =
+            NamedMutex::lock(LOOPBACK_MUTEX_NAME).map_err(LandstripError::sandbox_setup)?;
         update_loopback_config(None, &[self.sid])?;
         delete_appcontainer_profile(&self.moniker)?;
         remove_marker(&self.marker)?;
@@ -292,11 +282,8 @@ struct StaleLoopbackProfile {
 
 fn cleanup_stale_loopback_profiles(state_dir: &Path) -> Result<()> {
     let mut stale = Vec::new();
-    for entry in fs::read_dir(state_dir)
-        .map_err(|source| LandstripError::sandbox_setup(Mechanism::Appcontainer, source))?
-    {
-        let entry = entry
-            .map_err(|source| LandstripError::sandbox_setup(Mechanism::Appcontainer, source))?;
+    for entry in fs::read_dir(state_dir).map_err(LandstripError::sandbox_setup)? {
+        let entry = entry.map_err(LandstripError::sandbox_setup)?;
         let Some(moniker) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
@@ -363,9 +350,7 @@ fn derive_appcontainer_sid(moniker: &str) -> Result<Option<OwnedSid>> {
         return Ok(None);
     }
     if hr != 0 {
-        return Err(
-            LandstripError::sandbox_setup(Mechanism::Appcontainer, hresult_cause(hr)).into(),
-        );
+        return Err(LandstripError::sandbox_setup(hresult_cause(hr)).into());
     }
     Ok(Some(OwnedSid(sid)))
 }
@@ -374,9 +359,7 @@ fn delete_appcontainer_profile(moniker: &str) -> Result<()> {
     let moniker = moniker.to_wide_nul();
     let hr = unsafe { DeleteAppContainerProfile(moniker.as_ptr()) };
     if hr != 0 {
-        return Err(
-            LandstripError::sandbox_setup(Mechanism::Appcontainer, hresult_cause(hr)).into(),
-        );
+        return Err(LandstripError::sandbox_setup(hresult_cause(hr)).into());
     }
     Ok(())
 }
@@ -385,7 +368,7 @@ fn remove_marker(marker: &Path) -> Result<()> {
     match fs::remove_file(marker) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(LandstripError::sandbox_setup(Mechanism::Appcontainer, error).into()),
+        Err(error) => Err(LandstripError::sandbox_setup(error).into()),
     }
 }
 
@@ -422,11 +405,7 @@ fn update_loopback_config(add: Option<PSID>, remove: &[PSID]) -> Result<()> {
     };
     let status = unsafe { NetworkIsolationSetAppContainerConfig(count, entries_ptr) };
     if status != 0 {
-        return Err(LandstripError::sandbox_setup(
-            Mechanism::Appcontainer,
-            OsStatus::from_code(status),
-        )
-        .into());
+        return Err(LandstripError::sandbox_setup(OsStatus::from_code(status)).into());
     }
     Ok(())
 }
@@ -453,11 +432,7 @@ impl LoopbackConfig {
         let status =
             unsafe { NetworkIsolationGetAppContainerConfig(&raw mut count, &raw mut entries) };
         if status != 0 {
-            return Err(LandstripError::sandbox_setup(
-                Mechanism::Appcontainer,
-                OsStatus::from_code(status),
-            )
-            .into());
+            return Err(LandstripError::sandbox_setup(OsStatus::from_code(status)).into());
         }
         Ok(Self { count, entries })
     }
@@ -649,14 +624,9 @@ fn apply_appcontainer_entry(entry: &PathAccessEntry, sid: PSID) -> Result<()> {
             // fail-closed because AppContainer SIDs have no access by default.
             Ok(())
         }
-        Err((api, error)) => Err(PathAccessEntry::format_error(
-            Mechanism::Appcontainer,
-            &entry.path,
-            entry.access_mode,
-            api,
-            &error,
-        )
-        .into()),
+        Err((api, error)) => {
+            Err(PathAccessEntry::format_error(&entry.path, entry.access_mode, api, &error).into())
+        }
     }
 }
 
@@ -730,11 +700,7 @@ fn inheritable_standard_handle(
         )
     };
     if ok == 0 {
-        return Err(LandstripError::sandbox_setup(
-            Mechanism::Appcontainer,
-            io::Error::last_os_error(),
-        )
-        .into());
+        return Err(LandstripError::sandbox_setup(io::Error::last_os_error()).into());
     }
     let duplicate = unsafe { OwnedHandle::from_raw_handle(duplicate) };
     if duplicate.as_raw_handle() as isize <= 0
@@ -767,19 +733,11 @@ fn inheritable_null_handle(direction: StandardHandleDirection) -> Result<OwnedHa
         )
     };
     if handle == INVALID_HANDLE_VALUE || handle.is_null() {
-        return Err(LandstripError::sandbox_setup(
-            Mechanism::Appcontainer,
-            io::Error::last_os_error(),
-        )
-        .into());
+        return Err(LandstripError::sandbox_setup(io::Error::last_os_error()).into());
     }
     let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
     if !is_io_file_type(unsafe { GetFileType(handle.as_raw_handle()) }) {
-        return Err(LandstripError::sandbox_setup(
-            Mechanism::Appcontainer,
-            "NUL did not produce an I/O handle",
-        )
-        .into());
+        return Err(LandstripError::sandbox_setup("NUL did not produce an I/O handle").into());
     }
 
     Ok(handle)
@@ -818,7 +776,7 @@ fn create_process_in_appcontainer(
     startup_info.StartupInfo.hStdOutput = inherited_handles[1];
     startup_info.StartupInfo.hStdError = inherited_handles[2];
 
-    let job = SandboxJob::new(Mechanism::Appcontainer)?;
+    let job = SandboxJob::new()?;
     let mut job_handle = job.as_raw();
     let mut mitigation_policy = MITIGATION_POLICY;
     let attribute_count = if app_container_mode == AppContainerMode::Lpac {
@@ -869,9 +827,7 @@ fn create_process_in_appcontainer(
         BreakawayError::IncompatibleJob(source) => LandstripError::HostJobIncompatible {
             source: source.into(),
         },
-        BreakawayError::JobQuery(source) => {
-            LandstripError::sandbox_setup(Mechanism::Appcontainer, source)
-        }
+        BreakawayError::JobQuery(source) => LandstripError::sandbox_setup(source),
         BreakawayError::Os(source) => LandstripError::launch(tool, source),
     })?;
     drop(standard_handles);
@@ -890,22 +846,14 @@ impl ProcThreadAttributeList {
             unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), count, 0, &raw mut size) };
         let code = unsafe { GetLastError() };
         if ok != 0 || code != ERROR_INSUFFICIENT_BUFFER {
-            return Err(LandstripError::sandbox_setup(
-                Mechanism::Appcontainer,
-                io::Error::last_os_error(),
-            )
-            .into());
+            return Err(LandstripError::sandbox_setup(io::Error::last_os_error()).into());
         }
 
         let mut storage = vec![0_u8; size];
         let list = storage.as_mut_ptr().cast();
         let ok = unsafe { InitializeProcThreadAttributeList(list, count, 0, &raw mut size) };
         if ok == 0 {
-            return Err(LandstripError::sandbox_setup(
-                Mechanism::Appcontainer,
-                io::Error::last_os_error(),
-            )
-            .into());
+            return Err(LandstripError::sandbox_setup(io::Error::last_os_error()).into());
         }
 
         Ok(Self { storage })
@@ -940,11 +888,7 @@ impl ProcThreadAttributeList {
             )
         };
         if ok == 0 {
-            return Err(LandstripError::sandbox_setup(
-                Mechanism::Appcontainer,
-                io::Error::last_os_error(),
-            )
-            .into());
+            return Err(LandstripError::sandbox_setup(io::Error::last_os_error()).into());
         }
         Ok(())
     }
@@ -985,11 +929,7 @@ impl NetworkCapabilities {
                 )
             };
             if ok == 0 {
-                return Err(LandstripError::sandbox_setup(
-                    Mechanism::Appcontainer,
-                    io::Error::last_os_error(),
-                )
-                .into());
+                return Err(LandstripError::sandbox_setup(io::Error::last_os_error()).into());
             }
             sids.push(sid);
         }

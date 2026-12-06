@@ -36,7 +36,7 @@ pub(crate) mod service;
 
 use super::namespace::{ForkResult, Launch};
 use super::signals::ForwardSignals;
-use crate::error::{Error, Mechanism};
+use crate::error::Error;
 use crate::policy::AccessPolicy;
 use crate::trap::Trap;
 use crate::trap_fd::TrapFd;
@@ -326,11 +326,11 @@ impl Sandbox {
     }
 
     fn namespace_error(error: anyhow::Error) -> anyhow::Error {
-        Error::sandbox_setup(Mechanism::Namespace, error.into_boxed_dyn_error()).into()
+        Error::sandbox_setup(error.into_boxed_dyn_error()).into()
     }
 
     fn kvm_error(error: anyhow::Error) -> anyhow::Error {
-        Error::sandbox_setup(Mechanism::Kvm, error.into_boxed_dyn_error()).into()
+        Error::sandbox_setup(error.into_boxed_dyn_error()).into()
     }
 
     fn wait_code(child: Pid, supervisor: &mut cancel::Supervisor) -> Result<i32> {

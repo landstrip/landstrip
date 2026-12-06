@@ -13,52 +13,6 @@ use std::path::PathBuf;
 pub(crate) type Cause = Box<dyn StdError + Send + Sync>;
 pub(crate) type Result<T> = std::result::Result<T, Error>;
 
-/// The OS enforcement layer an error or a denial is attributed to.
-///
-/// `Display` renders the lowercase name used on the trap wire.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, strum::Display, strum::IntoStaticStr)]
-#[strum(serialize_all = "lowercase")]
-pub(crate) enum Mechanism {
-    #[cfg_attr(
-        not(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        )),
-        allow(dead_code)
-    )]
-    Landlock,
-    #[cfg_attr(
-        not(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        )),
-        allow(dead_code)
-    )]
-    Seccomp,
-    #[cfg_attr(
-        not(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        )),
-        allow(dead_code)
-    )]
-    Namespace,
-    #[cfg_attr(
-        not(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        )),
-        allow(dead_code)
-    )]
-    Kvm,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    Seatbelt,
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-    Appcontainer,
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-    Windowsuser,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq, strum::IntoStaticStr)]
 #[strum(prefix = "POLICY_", serialize_all = "SCREAMING_SNAKE_CASE")]
 pub(crate) enum PolicyViolation {
@@ -144,7 +98,6 @@ pub(crate) enum Error {
     },
     Policy(PolicyViolation),
     SandboxSetupFailed {
-        mechanism: Mechanism,
         source: Cause,
     },
     #[cfg_attr(
@@ -211,27 +164,10 @@ impl From<PolicyViolation> for Error {
 }
 
 impl Error {
-    pub(crate) fn sandbox_setup(mechanism: Mechanism, source: impl Into<Cause>) -> Self {
+    pub(crate) fn sandbox_setup(source: impl Into<Cause>) -> Self {
         Self::SandboxSetupFailed {
-            mechanism,
             source: source.into(),
         }
-    }
-
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub(crate) fn seatbelt(source: impl Into<Cause>) -> Self {
-        Self::sandbox_setup(Mechanism::Seatbelt, source)
-    }
-
-    #[cfg_attr(
-        not(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        )),
-        allow(dead_code)
-    )]
-    pub(crate) fn landlock(source: impl Into<Cause>) -> Self {
-        Self::sandbox_setup(Mechanism::Landlock, source)
     }
 
     #[cfg_attr(
@@ -257,6 +193,7 @@ impl Error {
     pub(crate) fn supervise_errno(errno: nix::errno::Errno) -> Self {
         Self::supervise(io::Error::from_raw_os_error(errno as i32))
     }
+
     #[cfg_attr(
         not(any(
             all(
@@ -321,32 +258,7 @@ impl Error {
                 }
             }
             Self::Policy(violation) => Some(violation.message().to_owned()),
-            Self::SandboxSetupFailed {
-                mechanism: Mechanism::Kvm,
-                ..
-            } => {
-                let rendered = self.message();
-                if rendered == self.code() {
-                    Some("/dev/kvm is not available".to_owned())
-                } else {
-                    Some(rendered)
-                }
-            }
-            Self::SandboxSetupFailed {
-                mechanism: Mechanism::Namespace,
-                ..
-            } => {
-                let rendered = self.message();
-                if rendered == self.code() {
-                    Some("user, PID, or mount namespaces are not available".to_owned())
-                } else {
-                    Some(rendered)
-                }
-            }
-            Self::SandboxSetupFailed {
-                mechanism: Mechanism::Landlock | Mechanism::Seccomp | Mechanism::Windowsuser,
-                ..
-            } => Some(self.message()),
+            Self::SandboxSetupFailed { .. } => Some(self.message()),
             Self::PlatformUnsupported => Some("the current platform is unsupported".to_owned()),
             _ => None,
         }

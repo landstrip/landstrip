@@ -6,7 +6,7 @@
 use super::super::process::{CommandLine, SpawnedProcess};
 use super::super::win32::{OwnedSecurityDescriptor, ProcessToken, ToWideNul};
 use super::state::StateStore;
-use crate::error::{Error as LandstripError, Mechanism};
+use crate::error::Error as LandstripError;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
@@ -133,7 +133,7 @@ fn launch(
         return Err(LandstripError::launch(tool, io::Error::last_os_error()).into());
     }
     let spawned = unsafe { SpawnedProcess::from_raw(process_info) };
-    spawned.resume_and_wait(Mechanism::Windowsuser)
+    spawned.resume_and_wait()
 }
 
 fn create_restricted_token(process_token: &ProcessToken) -> Result<OwnedHandle> {
@@ -160,10 +160,10 @@ fn create_restricted_token(process_token: &ProcessToken) -> Result<OwnedHandle> 
         )
     };
     if ok == 0 {
-        return Err(LandstripError::sandbox_setup(
-            Mechanism::Windowsuser,
-            format!("CreateRestrictedToken: {}", io::Error::last_os_error()),
-        )
+        return Err(LandstripError::sandbox_setup(format!(
+            "CreateRestrictedToken: {}",
+            io::Error::last_os_error()
+        ))
         .into());
     }
     Ok(unsafe { OwnedHandle::from_raw_handle(restricted_token) })
@@ -171,10 +171,9 @@ fn create_restricted_token(process_token: &ProcessToken) -> Result<OwnedHandle> 
 
 fn harden_worker_objects() -> Result<()> {
     let descriptor = OwnedSecurityDescriptor::from_sddl("D:P(A;;GA;;;SY)").map_err(|source| {
-        LandstripError::sandbox_setup(
-            Mechanism::Windowsuser,
-            format!("ConvertStringSecurityDescriptorToSecurityDescriptorW: {source}"),
-        )
+        LandstripError::sandbox_setup(format!(
+            "ConvertStringSecurityDescriptorToSecurityDescriptorW: {source}"
+        ))
     })?;
 
     for (handle, object) in [
@@ -189,13 +188,10 @@ fn harden_worker_objects() -> Result<()> {
             )
         } == 0
         {
-            return Err(LandstripError::sandbox_setup(
-                Mechanism::Windowsuser,
-                format!(
-                    "SetKernelObjectSecurity ({object}): {}",
-                    io::Error::last_os_error()
-                ),
-            )
+            return Err(LandstripError::sandbox_setup(format!(
+                "SetKernelObjectSecurity ({object}): {}",
+                io::Error::last_os_error()
+            ))
             .into());
         }
     }
@@ -205,10 +201,10 @@ fn harden_worker_objects() -> Result<()> {
 fn current_environment() -> Result<Vec<u16>> {
     let environment = unsafe { GetEnvironmentStringsW() };
     if environment.is_null() {
-        return Err(LandstripError::sandbox_setup(
-            Mechanism::Windowsuser,
-            format!("GetEnvironmentStringsW: {}", io::Error::last_os_error()),
-        )
+        return Err(LandstripError::sandbox_setup(format!(
+            "GetEnvironmentStringsW: {}",
+            io::Error::last_os_error()
+        ))
         .into());
     }
     let mut length = 0;
@@ -218,10 +214,10 @@ fn current_environment() -> Result<Vec<u16>> {
     length += 2;
     let result = unsafe { std::slice::from_raw_parts(environment, length) }.to_vec();
     if unsafe { FreeEnvironmentStringsW(environment) } == 0 {
-        return Err(LandstripError::sandbox_setup(
-            Mechanism::Windowsuser,
-            format!("FreeEnvironmentStringsW: {}", io::Error::last_os_error()),
-        )
+        return Err(LandstripError::sandbox_setup(format!(
+            "FreeEnvironmentStringsW: {}",
+            io::Error::last_os_error()
+        ))
         .into());
     }
     Ok(result)
@@ -307,18 +303,14 @@ fn merge_profile_environment(
 
 fn open_worker_token() -> Result<ProcessToken> {
     ProcessToken::current(TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY).map_err(|source| {
-        LandstripError::sandbox_setup(
-            Mechanism::Windowsuser,
-            format!("OpenProcessToken: {source}"),
-        )
-        .into()
+        LandstripError::sandbox_setup(format!("OpenProcessToken: {source}")).into()
     })
 }
 
 fn verify_current_sid(token: &ProcessToken, expected: &str) -> Result<()> {
-    let actual = token.user_sid_string().map_err(|source| {
-        LandstripError::sandbox_setup(Mechanism::Windowsuser, format!("TokenUser: {source}"))
-    })?;
+    let actual = token
+        .user_sid_string()
+        .map_err(|source| LandstripError::sandbox_setup(format!("TokenUser: {source}")))?;
     if !actual.eq_ignore_ascii_case(expected) {
         bail!("restricted-user worker account SID does not match request");
     }

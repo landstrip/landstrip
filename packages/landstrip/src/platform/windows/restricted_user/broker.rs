@@ -6,7 +6,7 @@
 use super::super::process::{CommandLine, SandboxJob, SpawnedProcess};
 use super::super::win32::ToWideNul;
 use super::state::{Account, SecretWide};
-use crate::error::{Error as LandstripError, Mechanism};
+use crate::error::Error as LandstripError;
 use anyhow::Result;
 use std::io;
 use std::mem;
@@ -18,20 +18,16 @@ use windows_sys::Win32::System::Threading::{
 
 pub(super) fn launch(account: &Account, runner_path: &Path, request_path: &Path) -> Result<u32> {
     if !runner_path.is_file() {
-        return Err(LandstripError::sandbox_setup(
-            Mechanism::Windowsuser,
-            "restricted-user runner is missing",
-        )
-        .into());
+        return Err(LandstripError::sandbox_setup("restricted-user runner is missing").into());
     }
     let executable = runner_path.to_wide_nul();
     let mut command_line = CommandLine::encode(runner_path.as_os_str(), [request_path.as_os_str()])
-        .map_err(|msg| LandstripError::sandbox_setup(Mechanism::Windowsuser, msg))?;
+        .map_err(LandstripError::sandbox_setup)?;
     let username = account.name.to_wide_nul();
     let domain = [0_u16];
     let password = SecretWide::decrypt(&account.encrypted_password)?;
     let current_directory = std::env::current_dir()?.to_wide_nul();
-    let job = SandboxJob::new(Mechanism::Windowsuser)?;
+    let job = SandboxJob::new()?;
     let startup = SpawnedProcess::std_startup_info()?;
 
     let mut process_info = unsafe { mem::zeroed::<PROCESS_INFORMATION>() };
@@ -51,13 +47,13 @@ pub(super) fn launch(account: &Account, runner_path: &Path, request_path: &Path)
         )
     };
     if ok == 0 {
-        return Err(LandstripError::sandbox_setup(
-            Mechanism::Windowsuser,
-            format!("CreateProcessWithLogonW: {}", io::Error::last_os_error()),
-        )
+        return Err(LandstripError::sandbox_setup(format!(
+            "CreateProcessWithLogonW: {}",
+            io::Error::last_os_error()
+        ))
         .into());
     }
     let spawned = unsafe { SpawnedProcess::from_raw(process_info) };
-    spawned.assign_to_job(&job, Mechanism::Windowsuser)?;
-    spawned.resume_and_wait(Mechanism::Windowsuser)
+    spawned.assign_to_job(&job)?;
+    spawned.resume_and_wait()
 }

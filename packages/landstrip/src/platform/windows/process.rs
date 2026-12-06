@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::win32::{OsStatus, ToWideNul};
-use crate::error::{Error, Mechanism};
+use crate::error::Error;
 use anyhow::{Context, Result, bail};
 use std::env;
 use std::ffi::OsStr;
@@ -36,10 +36,10 @@ pub(super) struct SandboxJob {
 }
 
 impl SandboxJob {
-    pub(super) fn new(mechanism: Mechanism) -> Result<Self> {
+    pub(super) fn new() -> Result<Self> {
         let handle = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
         if handle.is_null() {
-            return Err(Error::sandbox_setup(mechanism, io::Error::last_os_error()).into());
+            return Err(Error::sandbox_setup(io::Error::last_os_error()).into());
         }
 
         let job = Self {
@@ -57,7 +57,7 @@ impl SandboxJob {
             )
         };
         if ok == 0 {
-            return Err(Error::sandbox_setup(mechanism, io::Error::last_os_error()).into());
+            return Err(Error::sandbox_setup(io::Error::last_os_error()).into());
         }
 
         Ok(job)
@@ -228,28 +228,24 @@ impl SpawnedProcess {
         }
     }
 
-    pub(super) fn assign_to_job(&self, job: &SandboxJob, mechanism: Mechanism) -> Result<()> {
+    pub(super) fn assign_to_job(&self, job: &SandboxJob) -> Result<()> {
         if unsafe { AssignProcessToJobObject(job.as_raw(), self.process.as_raw_handle()) } == 0 {
             let error = io::Error::last_os_error();
             unsafe {
                 TerminateProcess(self.process.as_raw_handle(), 1);
             }
-            return Err(Error::sandbox_setup(
-                mechanism,
-                format!("AssignProcessToJobObject: {error}"),
-            )
-            .into());
+            return Err(Error::sandbox_setup(format!("AssignProcessToJobObject: {error}")).into());
         }
         Ok(())
     }
 
-    pub(super) fn resume_and_wait(self, mechanism: Mechanism) -> Result<u32> {
+    pub(super) fn resume_and_wait(self) -> Result<u32> {
         if unsafe { ResumeThread(self.thread.as_raw_handle()) } == u32::MAX {
             let error = io::Error::last_os_error();
             unsafe {
                 TerminateProcess(self.process.as_raw_handle(), 1);
             }
-            return Err(Error::sandbox_setup(mechanism, format!("ResumeThread: {error}")).into());
+            return Err(Error::sandbox_setup(format!("ResumeThread: {error}")).into());
         }
         drop(self.thread);
         Self::wait_exit(&self.process)

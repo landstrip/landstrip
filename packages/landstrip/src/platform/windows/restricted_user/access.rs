@@ -5,7 +5,7 @@
 
 use super::super::acl::{FILESYSTEM_ACL_LOCK, PathAccessEntry};
 use super::super::win32::{LocalSid, OsStatus};
-use crate::error::{Error as LandstripError, Mechanism};
+use crate::error::Error as LandstripError;
 use crate::policy::AccessPolicy;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -28,8 +28,7 @@ impl GrantPlan {
     }
 
     pub(super) fn apply(&self, sid: &str) -> Result<Self> {
-        let sid = LocalSid::try_from(sid)
-            .map_err(|source| LandstripError::sandbox_setup(Mechanism::Windowsuser, source))?;
+        let sid = LocalSid::try_from(sid).map_err(LandstripError::sandbox_setup)?;
         let mut applied = Self {
             entries: Vec::with_capacity(self.entries.len()),
         };
@@ -49,8 +48,7 @@ impl GrantPlan {
     }
 
     pub(super) fn revoke(&self, sid: &str) -> Result<()> {
-        let sid = LocalSid::try_from(sid)
-            .map_err(|source| LandstripError::sandbox_setup(Mechanism::Windowsuser, source))?;
+        let sid = LocalSid::try_from(sid).map_err(LandstripError::sandbox_setup)?;
         let mut first_error = None;
         for entry in self.entries.iter().rev() {
             let error = revoke_restricted_entry(entry, sid.as_ptr()).err();
@@ -79,14 +77,9 @@ fn apply_restricted_entry(entry: &PathAccessEntry, sid: PSID) -> Result<bool> {
         {
             Ok(false)
         }
-        Err((api, error)) => Err(PathAccessEntry::format_error(
-            Mechanism::Windowsuser,
-            &entry.path,
-            entry.access_mode,
-            api,
-            &error,
-        )
-        .into()),
+        Err((api, error)) => {
+            Err(PathAccessEntry::format_error(&entry.path, entry.access_mode, api, &error).into())
+        }
     }
 }
 
@@ -100,13 +93,8 @@ fn revoke_restricted_entry(entry: &PathAccessEntry, sid: PSID) -> Result<()> {
         {
             Ok(())
         }
-        Err((api, error)) => Err(PathAccessEntry::format_error(
-            Mechanism::Windowsuser,
-            &entry.path,
-            REVOKE_ACCESS,
-            api,
-            &error,
-        )
-        .into()),
+        Err((api, error)) => {
+            Err(PathAccessEntry::format_error(&entry.path, REVOKE_ACCESS, api, &error).into())
+        }
     }
 }

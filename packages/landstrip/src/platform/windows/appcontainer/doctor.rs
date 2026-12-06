@@ -3,7 +3,6 @@
 
 use super::{AppContainerProfile, LookupRoots, ProcThreadAttributeList};
 use crate::config::AppContainerMode;
-use crate::error::Mechanism;
 use crate::outcome::WindowsStatusReport;
 use crate::platform::windows::null_device;
 use crate::platform::windows::process::{BreakawayError, SandboxJob, SpawnedProcess};
@@ -50,7 +49,7 @@ fn probe(mode: AppContainerMode) -> Result<()> {
     let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let moniker = format!("landstrip.doctor.{}.{timestamp}", std::process::id());
     let profile = AppContainerProfile::new(&moniker, true)?;
-    let job = SandboxJob::new(Mechanism::Appcontainer)?;
+    let job = SandboxJob::new()?;
     let mut job_handle = job.as_raw();
     let mut attributes =
         ProcThreadAttributeList::new(if mode == AppContainerMode::Lpac { 3 } else { 2 })?;
