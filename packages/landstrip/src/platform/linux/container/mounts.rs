@@ -4,11 +4,11 @@
 use crate::platform::linux::namespace;
 use anyhow::{Context, Result, ensure};
 use nix::errno::Errno;
-use nix::fcntl::{OFlag, open};
+use nix::fcntl::{AT_FDCWD, OFlag, OpenHow, ResolveFlag, openat2};
 use nix::mount::{MntFlags, MsFlags, mount, umount2};
-use nix::sys::stat::Mode;
+use nix::sys::stat::fstat;
 use nix::unistd::{chdir, pivot_root};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::path::{Component, Path};
@@ -19,10 +19,22 @@ const SAFE_MOUNT: MsFlags = MsFlags::MS_NOSUID.union(MsFlags::MS_NODEV);
 /// Bind these directories read-only, without bringing along nested host mounts.
 /// Call only in the single-threaded namespace init after isolating mount
 /// propagation. Failure aborts launch; the namespace owns all attached mounts.
-fn enter(readonly: &[(&Path, &Path)]) -> Result<()> {
+pub(super) fn enter(readonly: &[(&Path, &Path)]) -> Result<()> {
     let mut mounts = BTreeMap::new();
+    let sources: BTreeSet<_> = readonly.iter().map(|&(source, _)| source).collect();
     for &(source, target) in readonly {
-        ensure!(source.is_absolute(), "mount source must be absolute");
+        ensure!(
+            source.is_absolute()
+                && source != Path::new("/")
+                && !source.components().any(|c| c == Component::ParentDir),
+            "invalid mount source {}",
+            source.display()
+        );
+        ensure!(
+            !source.ancestors().skip(1).any(|p| sources.contains(p)),
+            "overlapping mount source {}",
+            source.display()
+        );
         let relative = target
             .strip_prefix("/")
             .context("mount target must be absolute")?;
@@ -43,6 +55,7 @@ fn enter(readonly: &[(&Path, &Path)]) -> Result<()> {
         );
     }
     let mut trees = Vec::with_capacity(mounts.len());
+    let mut identities = HashSet::with_capacity(mounts.len());
     for (&target, source) in &mounts {
         ensure!(
             !target
@@ -52,7 +65,22 @@ fn enter(readonly: &[(&Path, &Path)]) -> Result<()> {
             "overlapping mount target /{}",
             target.display()
         );
-        let tree = clone_readonly(source)
+        let source_fd = openat2(
+            AT_FDCWD,
+            *source,
+            OpenHow::new()
+                .flags(OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC)
+                .resolve(ResolveFlag::RESOLVE_NO_SYMLINKS),
+        )
+        .with_context(|| format!("open mount source {}", source.display()))?;
+        let stat =
+            fstat(&source_fd).with_context(|| format!("stat mount source {}", source.display()))?;
+        ensure!(
+            identities.insert((stat.st_dev, stat.st_ino)),
+            "aliased mount source {}",
+            source.display()
+        );
+        let tree = clone_readonly(source_fd.as_fd())
             .with_context(|| format!("prepare read-only mount {}", source.display()))?;
         trees.push((target, tree));
     }
@@ -95,12 +123,7 @@ fn mount_tmpfs(target: &Path, opts: &str) -> nix::Result<()> {
     mount(Some("tmpfs"), target, Some("tmpfs"), SAFE_MOUNT, Some(opts))
 }
 
-fn clone_readonly(source: &Path) -> Result<OwnedFd> {
-    let source = open(
-        source,
-        OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
-        Mode::empty(),
-    )?;
+fn clone_readonly(source: BorrowedFd<'_>) -> Result<OwnedFd> {
     // SAFETY: the source is a live directory fd, and the pathname is a NUL.
     let fd = Errno::result(unsafe {
         libc::syscall(
@@ -150,9 +173,4 @@ fn attach(tree: BorrowedFd<'_>, target: &Path) -> nix::Result<()> {
         })
         .map(drop)
     })?
-}
-
-pub(super) fn probe() -> Result<()> {
-    let toolchain = Path::new("/usr");
-    enter(&[(toolchain, toolchain)])
 }

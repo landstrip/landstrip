@@ -181,12 +181,36 @@ impl NotifySocket {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Filesystem<'a> {
+    Inherited(&'a AccessPolicy),
+    Private {
+        readonly: &'a [(&'a Path, &'a Path)],
+        grants: &'a [Grant<'a>],
+    },
+}
+
+impl Filesystem<'_> {
+    fn mount(self) -> Result<()> {
+        match self {
+            Self::Inherited(_) => namespace::mount_procfs("/proc", MsFlags::MS_RDONLY),
+            Self::Private { readonly, .. } => mounts::enter(readonly),
+        }
+    }
+
+    fn restrict(self) -> Result<()> {
+        let ruleset = match self {
+            Self::Inherited(policy) => LandlockRuleset::try_from(policy)?,
+            Self::Private { grants, .. } => LandlockRuleset::from_grants(grants)
+                .map_err(|error| LandstripError::sandbox_setup(error.into_boxed_dyn_error()))?,
+        };
+        ruleset.enforce()
+    }
+}
+
 pub(super) struct Sandbox;
 
 impl Sandbox {
-    fn setup_mounts() -> Result<()> {
-        namespace::mount_procfs("/proc", MsFlags::MS_RDONLY)
-    }
     pub(super) fn check_host() -> crate::error::Result<()> {
         LandlockRuleset::probe()?;
         let seccomp_error = |error: anyhow::Error| match error.downcast::<LandstripError>() {
@@ -196,19 +220,21 @@ impl Sandbox {
         };
         NotificationChannel::ensure_supported()?;
         let (mut parent, mut child) = NotifySocket::pair().map_err(seccomp_error)?;
-        // Probe the private mount tree before checking pidfd listener handoff.
-        // Workload launch needs the explicit policy-to-mount mapping first.
+        let toolchain = Path::new("/usr");
+        let filesystem = Filesystem::Private {
+            readonly: &[(toolchain, toolchain)],
+            grants: &[
+                Grant::Read(toolchain),
+                Grant::Execute(Path::new("/usr/bin")),
+                Grant::Write(Path::new("/tmp")),
+            ],
+        };
         namespace::probe_with(
-            mounts::probe,
+            || filesystem.mount(),
             move || {
-                let listener = LandlockRuleset::from_grants(&[
-                    Grant::Read(Path::new("/usr")),
-                    Grant::Execute(Path::new("/usr/bin")),
-                    Grant::Write(Path::new("/tmp")),
-                ])
-                .map_err(|error| LandstripError::sandbox_setup(error.into_boxed_dyn_error()).into())
-                .and_then(LandlockRuleset::enforce)
-                .and_then(|()| FilterSet::probe_listener());
+                let listener = filesystem
+                    .restrict()
+                    .and_then(|()| FilterSet::probe_listener());
                 let result = match listener {
                     Ok(listener) => child.send_listener(listener.as_fd()),
                     Err(error) => child.send_trap(&Trap::from(&error)),
@@ -226,11 +252,32 @@ impl Sandbox {
         .map_err(seccomp_error)
     }
 
+    pub(super) fn execute(
+        policy: &AccessPolicy,
+        cwd: &Path,
+        tool: &OsStr,
+        args: &[OsString],
+        trap_fd: Option<&TrapFd>,
+        inherited_fds: &[RawFd],
+    ) -> Result<i32> {
+        // Keep the existing policy until the brokerless cutover.
+        Self::execute_with_filesystem(
+            Filesystem::Inherited(policy),
+            policy,
+            cwd,
+            tool,
+            args,
+            trap_fd,
+            inherited_fds,
+        )
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "broker setup and fork branches share one lifecycle"
     )]
-    pub(super) fn execute(
+    fn execute_with_filesystem(
+        filesystem: Filesystem<'_>,
         policy: &AccessPolicy,
         cwd: &Path,
         tool: &OsStr,
@@ -261,9 +308,11 @@ impl Sandbox {
                 let mut handed_off = false;
 
                 let result = (|| -> Result<()> {
-                    child.spawn_tool(&[], Self::setup_mounts).map_err(|error| {
-                        LandstripError::sandbox_setup(error.into_boxed_dyn_error())
-                    })?;
+                    child
+                        .spawn_tool(&[], || filesystem.mount())
+                        .map_err(|error| {
+                            LandstripError::sandbox_setup(error.into_boxed_dyn_error())
+                        })?;
                     std::env::set_current_dir(cwd)
                         .map_err(|error| LandstripError::launch(tool, error))?;
 
@@ -274,7 +323,7 @@ impl Sandbox {
                     };
                     close_inherited_fds(excluded, inherited_fds)
                         .map_err(LandstripError::supervise)?;
-                    LandlockRuleset::try_from(policy)?.enforce()?;
+                    filesystem.restrict()?;
 
                     {
                         let notify = filters.install()?;
