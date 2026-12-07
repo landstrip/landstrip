@@ -20,6 +20,7 @@
 //! The payload runs in its own user, PID and mount namespaces, so it sees a
 //! private `/proc` and cannot reach a host process, and it cannot reach the
 //! privileged layout either, which is mapped supervisor-only.
+mod abi;
 mod cancel;
 mod dbus;
 pub(crate) mod fds;

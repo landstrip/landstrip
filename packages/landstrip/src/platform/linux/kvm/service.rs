@@ -25,6 +25,7 @@ use self::mm::{AddressSpace, MAPPING_CEILING};
 use self::signal::{AltStack, GuestSignals, PendingSignal, SIGNAL_QUEUE, SavedFrame};
 use self::trap::{Denials, Empty, PendingDenials, QueryOutcome, QueryState, Request};
 use super::ErrnoExt;
+use super::abi::{FileCloneRange, Sigevent};
 use super::cancel::{Client, Request as CancelRequest};
 use super::dbus::DbusProxies;
 use super::fds::{BrokerFd, BrokerHandle, GuestFd};
@@ -45,7 +46,7 @@ use linux_raw_sys::general::{
     CLONE_CHILD_CLEARTID, CLONE_CHILD_SETTID, CLONE_FILES, CLONE_FS, CLONE_NEWCGROUP, CLONE_NEWIPC,
     CLONE_NEWNET, CLONE_NEWNS, CLONE_NEWPID, CLONE_NEWTIME, CLONE_NEWUSER, CLONE_NEWUTS,
     CLONE_PARENT_SETTID, CLONE_SETTLS, CLONE_SIGHAND, CLONE_THREAD, CLONE_VFORK, CLONE_VM,
-    file_clone_range, membarrier_cmd, membarrier_cmd_flag,
+    membarrier_cmd, membarrier_cmd_flag,
 };
 use linux_raw_sys::ioctl::{FICLONE, FICLONERANGE};
 use std::collections::{BTreeSet, HashSet};
@@ -59,10 +60,10 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use syscalls::{Errno, Sysno};
+use zerocopy::IntoBytes;
 
 const TIMEVAL_BYTES: u64 = std::mem::size_of::<libc::timeval>() as u64;
 const ITIMERSPEC_BYTES: u64 = std::mem::size_of::<libc::itimerspec>() as u64;
-const FILE_CLONE_RANGE_LEN: usize = std::mem::size_of::<file_clone_range>();
 const SOCKADDR_STORAGE_LEN: usize = std::mem::size_of::<libc::sockaddr_storage>();
 const WORD_SIZE: u64 = 8;
 const AT_EMPTY_PATH: u64 = libc::AT_EMPTY_PATH as u64;
@@ -341,7 +342,7 @@ impl VforkSync {
         };
         let host_base = process.machine.memory.base();
         let ranges = process.space_snapshot().writable_private_ranges();
-        let mut entries = vec![0_u8; 4096 * 8];
+        let mut entries = vec![0_u64; 4096];
         let mut page_buf = [0_u8; 4096];
         for (start, end) in ranges {
             let mut cursor = start & !(PAGE_BYTES - 1);
@@ -351,12 +352,15 @@ impl VforkSync {
                     break;
                 }
                 let host_vfn = (host_base + cursor) / PAGE_BYTES;
-                let slice = &mut entries[..pages * 8];
-                if pagemap.get().read_exact_at(slice, host_vfn * 8).is_err() {
+                let slice = &mut entries[..pages];
+                if pagemap
+                    .get()
+                    .read_exact_at(slice.as_mut_bytes(), host_vfn * 8)
+                    .is_err()
+                {
                     break;
                 }
-                for (idx, raw_entry) in slice.chunks_exact(8).enumerate() {
-                    let word = u64::from_ne_bytes(raw_entry.try_into().unwrap_or([0; 8]));
+                for (idx, &word) in slice.iter().enumerate() {
                     let present_or_swapped = word & ((1_u64 << 63) | (1_u64 << 62)) != 0;
                     let anon_exclusive = word & (1_u64 << 56) != 0;
                     if present_or_swapped && anon_exclusive {
@@ -1359,16 +1363,15 @@ impl Process {
         let event = if args[1] == 0 {
             None
         } else {
-            let Ok(bytes) = memory.read_obj::<[u8; std::mem::size_of::<libc::sigevent>()]>(args[1])
-            else {
+            let Ok(event) = memory.read_obj::<Sigevent>(args[1]) else {
                 return Errno::EFAULT.negated();
             };
-            Some(bytes)
+            Some(event)
         };
         let mut id = 0_i32;
-        args[1] = event
-            .as_ref()
-            .map_or(0, |bytes| bytes.as_ptr().expose_provenance() as u64);
+        args[1] = event.as_ref().map_or(0, |event| {
+            std::ptr::from_ref(event).expose_provenance() as u64
+        });
         args[2] = (&raw mut id).expose_provenance() as u64;
         let mut timers = self
             .timers
@@ -1794,18 +1797,17 @@ impl Process {
                 ],
             );
         }
-        let Ok(mut range_buf) = memory.read_obj::<[u8; FILE_CLONE_RANGE_LEN]>(args[2]) else {
+        let Ok(mut range) = memory.read_obj::<FileCloneRange>(args[2]) else {
             return Errno::EFAULT.negated();
         };
-        let src_fd = i64::from_le_bytes(range_buf[..8].try_into().unwrap_or([0; 8]));
-        let Ok(src_raw) = RawFd::try_from(src_fd) else {
+        let Ok(src_raw) = RawFd::try_from(range.src_fd) else {
             return Errno::EBADF.negated();
         };
         let src = match GuestFd::from_raw(src_raw).pin() {
             Ok(fd) => fd,
             Err(errno) => return errno.negated(),
         };
-        range_buf[..8].copy_from_slice(&i64::from(src.as_raw_fd()).to_le_bytes());
+        range.src_fd = i64::from(src.as_raw_fd());
         if let Some(errno) = self.denials.refuse_target(
             &self.policy,
             registers,
@@ -1818,7 +1820,7 @@ impl Process {
             &[
                 u64::from(dest.as_raw_fd().cast_unsigned()),
                 u64::from(cmd),
-                range_buf.as_mut_ptr().expose_provenance() as u64,
+                (&raw mut range).expose_provenance() as u64,
                 0,
                 0,
                 0,

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::super::ErrnoExt;
+use super::super::abi::{SigAction, SigFault, SigInfo, StackT, Timespec};
 use super::super::machine::{
     GuestFault, Machine, RESERVED_END, Regs, SEGV_ACCERR, SEGV_MAPERR, VcpuState,
 };
@@ -18,8 +19,8 @@ use std::cell::UnsafeCell;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use syscalls::{Errno, Sysno};
+use zerocopy::FromZeros;
 
-const STACK_T_LEN: usize = std::mem::size_of::<libc::stack_t>();
 #[cfg(target_arch = "x86_64")]
 const GUEST_MINSIGSTKSZ: u64 = 2048;
 #[cfg(target_arch = "aarch64")]
@@ -29,7 +30,6 @@ const SLOT_FREE: u8 = 0;
 const SLOT_WRITING: u8 = 1;
 const SLOT_READY: u8 = 2;
 const SLOT_CLAIMING: u8 = 3;
-const SIGACTION_LEN: usize = 32;
 const UCONTEXT_LEN: usize = std::mem::size_of::<libc::ucontext_t>();
 const UCONTEXT_BYTES: u64 = UCONTEXT_LEN as u64;
 
@@ -293,15 +293,7 @@ impl SignalQueue {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct GuestSigAction {
-    handler: u64,
-    flags: u64,
-    restorer: u64,
-    mask: u64,
-}
-
-pub(super) struct GuestSignals(Mutex<Box<[GuestSigAction; 64]>>);
+pub(super) struct GuestSignals(Mutex<Box<[SigAction; 64]>>);
 
 impl Clone for GuestSignals {
     fn clone(&self) -> Self {
@@ -408,17 +400,18 @@ impl Process {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let current = actions[bit_index as usize];
             if current.flags & u64::from(SA_RESETHAND) != 0 && current.handler > 1 {
-                actions[bit_index as usize] = GuestSigAction::default();
+                actions[bit_index as usize] = SigAction::default();
             }
             current
         };
         if action.handler <= 1 {
             return Ok(Some(ExitKind::Signaled(sig)));
         }
-        let mut info = [0u8; 128];
-        info[0..4].copy_from_slice(&sig.to_le_bytes());
-        info[8..12].copy_from_slice(&code.to_le_bytes());
-        info[16..24].copy_from_slice(&fault.address.to_le_bytes());
+        let mut info = SigFault::new_zeroed();
+        info.signo = sig;
+        info.code = code;
+        info.addr = fault.address;
+        let info: [u8; 128] = zerocopy::transmute!(info);
         GuestSignals::deliver_frame(
             &self.machine,
             vcpu,
@@ -440,35 +433,29 @@ impl Process {
     ) -> u64 {
         let [new_ss_addr, old_ss_addr, ..] = registers.arguments();
         let on_stack = thread.altstack.contains(registers.stack_pointer());
-        let mut old_raw = [0u8; 24];
-        if thread.altstack.flags & libc::SS_DISABLE != 0 {
-            old_raw[8..12].copy_from_slice(&libc::SS_DISABLE.to_le_bytes());
+        let old = if thread.altstack.flags & libc::SS_DISABLE != 0 {
+            StackT::new(0, libc::SS_DISABLE, 0)
         } else {
             let flags = (thread.altstack.flags & SS_AUTODISARM.cast_signed())
                 | if on_stack { libc::SS_ONSTACK } else { 0 };
-            old_raw[0..8].copy_from_slice(&thread.altstack.sp.to_le_bytes());
-            old_raw[8..12].copy_from_slice(&flags.to_le_bytes());
-            old_raw[16..24].copy_from_slice(&thread.altstack.size.to_le_bytes());
-        }
+            StackT::new(thread.altstack.sp, flags, thread.altstack.size)
+        };
         if new_ss_addr != 0 {
-            let Ok(raw) = memory.read_obj::<[u8; STACK_T_LEN]>(new_ss_addr) else {
+            let Ok(new) = memory.read_obj::<StackT>(new_ss_addr) else {
                 return Errno::EFAULT.negated();
             };
-            let new_sp = u64::from_le_bytes(raw[0..8].try_into().unwrap_or([0; 8]));
-            let new_flags = i32::from_le_bytes(raw[8..12].try_into().unwrap_or([0; 4]));
-            let new_size = u64::from_le_bytes(raw[16..24].try_into().unwrap_or([0; 8]));
             if on_stack {
                 return Errno::EPERM.negated();
             }
-            let parsed = match AltStack::parse(new_sp, new_flags, new_size) {
+            let parsed = match AltStack::parse(new.sp, new.flags, new.size) {
                 Ok(stack) => stack,
                 Err(errno) => return errno.negated(),
             };
-            if old_ss_addr != 0 && memory.write(old_ss_addr, &old_raw).is_err() {
+            if old_ss_addr != 0 && memory.write_obj(old_ss_addr, &old).is_err() {
                 return Errno::EFAULT.negated();
             }
             thread.altstack = parsed;
-        } else if old_ss_addr != 0 && memory.write(old_ss_addr, &old_raw).is_err() {
+        } else if old_ss_addr != 0 && memory.write_obj(old_ss_addr, &old).is_err() {
             return Errno::EFAULT.negated();
         }
         0
@@ -477,7 +464,7 @@ impl Process {
 
 impl GuestSignals {
     pub(super) fn new() -> Self {
-        Self(Mutex::new(Box::new([GuestSigAction::default(); 64])))
+        Self(Mutex::new(Box::new([SigAction::default(); 64])))
     }
 
     pub(super) fn init_host_defaults() {
@@ -520,7 +507,7 @@ impl GuestSignals {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for (index, entry) in actions.iter_mut().enumerate() {
             if entry.handler > 1 {
-                *entry = GuestSigAction::default();
+                *entry = SigAction::default();
                 let sig = i32::try_from(index + 1).unwrap_or(0);
                 Self::install_host_disposition(sig, 0);
             }
@@ -551,7 +538,8 @@ impl GuestSignals {
                     std::mem::size_of::<libc::siginfo_t>().min(128),
                 );
             }
-            let si_code = i32::from_ne_bytes(raw[8..12].try_into().unwrap_or([0; 4]));
+            let info: SigInfo = zerocopy::transmute!(raw);
+            let si_code = info.code;
             if matches!(
                 signal,
                 libc::SIGSEGV | libc::SIGBUS | libc::SIGILL | libc::SIGFPE | libc::SIGTRAP
@@ -605,15 +593,10 @@ impl GuestSignals {
         }
         let index = usize::try_from(sig - 1).unwrap_or(0);
         let new_action = if registers.arguments()[1] != 0 {
-            let Ok(raw) = memory.read_obj::<[u8; SIGACTION_LEN]>(registers.arguments()[1]) else {
+            let Ok(action) = memory.read_obj::<SigAction>(registers.arguments()[1]) else {
                 return Errno::EFAULT.negated();
             };
-            Some(GuestSigAction {
-                handler: u64::from_le_bytes(raw[0..8].try_into().unwrap_or([0; 8])),
-                flags: u64::from_le_bytes(raw[8..16].try_into().unwrap_or([0; 8])),
-                restorer: u64::from_le_bytes(raw[16..24].try_into().unwrap_or([0; 8])),
-                mask: u64::from_le_bytes(raw[24..32].try_into().unwrap_or([0; 8])),
-            })
+            Some(action)
         } else {
             None
         };
@@ -623,15 +606,12 @@ impl GuestSignals {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let previous = actions[index];
-        if registers.arguments()[2] != 0 {
-            let mut raw = [0u8; 32];
-            raw[0..8].copy_from_slice(&previous.handler.to_le_bytes());
-            raw[8..16].copy_from_slice(&previous.flags.to_le_bytes());
-            raw[16..24].copy_from_slice(&previous.restorer.to_le_bytes());
-            raw[24..32].copy_from_slice(&previous.mask.to_le_bytes());
-            if memory.write(registers.arguments()[2], &raw).is_err() {
-                return Errno::EFAULT.negated();
-            }
+        if registers.arguments()[2] != 0
+            && memory
+                .write_obj(registers.arguments()[2], &previous)
+                .is_err()
+        {
+            return Errno::EFAULT.negated();
         }
         if let Some(action) = new_action {
             actions[index] = action;
@@ -725,24 +705,20 @@ impl GuestSignals {
         let Ok(raw_mask) = memory.read_obj::<u64>(uthese) else {
             return Errno::EFAULT.negated();
         };
-        let mut ts = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        let ts_ptr = if uts != 0 {
-            let Ok(raw_ts) = memory.read_obj::<[u8; std::mem::size_of::<libc::timespec>()]>(uts)
-            else {
+        let ts = if uts != 0 {
+            let Ok(ts) = memory.read_obj::<Timespec>(uts) else {
                 return Errno::EFAULT.negated();
             };
-            ts.tv_sec = i64::from_le_bytes(raw_ts[0..8].try_into().unwrap_or([0; 8]));
-            ts.tv_nsec = i64::from_le_bytes(raw_ts[8..16].try_into().unwrap_or([0; 8]));
-            if ts.tv_sec < 0 || !(0..1_000_000_000).contains(&ts.tv_nsec) {
+            if ts.sec < 0 || !(0..1_000_000_000).contains(&ts.nsec) {
                 return Errno::EINVAL.negated();
             }
-            (&raw const ts).expose_provenance() as u64
+            Some(ts)
         } else {
-            0
+            None
         };
+        let ts_ptr = ts
+            .as_ref()
+            .map_or(0, |ts| std::ptr::from_ref(ts).expose_provenance() as u64);
         if uinfo != 0 && memory.address(uinfo, SIGINFO_BYTES).is_err() {
             return Errno::EFAULT.negated();
         }
@@ -878,7 +854,7 @@ impl GuestSignals {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let current = actions[bit_index as usize];
                 if current.flags & u64::from(SA_RESETHAND) != 0 && current.handler > 1 {
-                    actions[bit_index as usize] = GuestSigAction::default();
+                    actions[bit_index as usize] = SigAction::default();
                     Self::install_host_disposition(sig, 0);
                 }
                 current
@@ -919,7 +895,7 @@ impl GuestSignals {
         active_mask: u64,
         saved_mask: u64,
         bit_index: u32,
-        action: GuestSigAction,
+        action: SigAction,
         siginfo: &[u8; 128],
         fault_addr: u64,
         origin: Option<&Regs>,

@@ -599,26 +599,19 @@ impl Machine {
         let offset_in_stub = rel % HANDLER_SIZE;
         let pushed_rax = offset_in_stub >= 1;
         let has_err = ERROR_CODE_VECTORS.contains(&vector);
-        let words_needed = 4 + u64::from(pushed_rax) + u64::from(has_err);
+        // [rax] [error code] rip cs rflags rsp
+        let words_needed = 4 + usize::from(pushed_rax) + usize::from(has_err);
         let frame = self
             .memory
-            .read_supervisor(raw.rsp, words_needed * 8)
+            .read_supervisor_words(raw.rsp, words_needed)
             .context("read interrupted exception frame")?;
-        let word = |idx: usize| -> u64 {
-            let at = idx * 8;
-            u64::from_le_bytes(frame[at..at + 8].try_into().unwrap_or([0; 8]))
-        };
-        let mut idx = 0usize;
+        let (prefix, iret) = frame.split_at(frame.len() - 4);
         if pushed_rax {
-            raw.rax = word(idx);
-            idx += 1;
+            raw.rax = prefix[0];
         }
-        if has_err {
-            idx += 1;
-        }
-        raw.rip = word(idx);
-        raw.rflags = word(idx + 2);
-        raw.rsp = word(idx + 3);
+        raw.rip = iret[0];
+        raw.rflags = iret[2];
+        raw.rsp = iret[3];
         Ok(())
     }
 
@@ -900,25 +893,15 @@ impl Machine {
         let cr2 = self.raw_sregs(vcpu)?.cr2;
         let vector = registers.rax;
         let has_err = ERROR_CODE_VECTORS.contains(&vector);
-        let word_count = 6 + u64::from(has_err);
+        // rax [error code] rip cs rflags rsp ss
         let frame = self
             .memory
-            .read_supervisor(registers.rsp, word_count * 8)
+            .read_supervisor_words(registers.rsp, 6 + usize::from(has_err))
             .context("read guest exception frame")?;
-        let words: Vec<u64> = frame
-            .chunks_exact(8)
-            .map(|chunk| u64::from_le_bytes(chunk.try_into().unwrap_or([0; 8])))
-            .collect();
-        let saved_rax = words.first().copied().unwrap_or(0);
-        let (error_code, base) = if has_err {
-            (words.get(1).copied().unwrap_or(0), 2)
-        } else {
-            (0, 1)
-        };
-        let rip = words.get(base).copied().unwrap_or(0);
-        let cs = words.get(base + 1).copied().unwrap_or(0);
-        let rflags = words.get(base + 2).copied().unwrap_or(RFLAGS_RESERVED);
-        let user_rsp = words.get(base + 3).copied().unwrap_or(0);
+        let saved_rax = frame[0];
+        let error_code = if has_err { frame[1] } else { 0 };
+        let iret = &frame[frame.len() - 5..];
+        let (rip, cs, rflags, user_rsp) = (iret[0], iret[1], iret[2], iret[3]);
         if cs.trailing_zeros() >= 2 {
             bail!("supervisor fault {vector} at rip {rip:#x} (cr2 {cr2:#x})");
         }

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::super::ErrnoExt;
+use super::super::abi::Sigevent;
 use super::super::fds::BrokerFd;
 use super::{Arg, GuestFd, GuestMemory, GuestReg, SyscallArgs, TIMESPEC_BYTES, WORD_SIZE};
 use nix::sys::stat::fstat;
@@ -14,7 +15,6 @@ use syscalls::{Errno, Sysno};
 const SEMID64_BYTES: usize = 104;
 #[cfg(target_arch = "aarch64")]
 const SEMID64_BYTES: usize = 88;
-const SIGEVENT_LEN: usize = size_of::<libc::sigevent>();
 const NOTIFY_COOKIE_LEN: usize = 32;
 
 #[derive(Clone, Copy)]
@@ -190,23 +190,21 @@ impl SyscallArgs {
         let mut event = if self.0[1] == 0 {
             None
         } else {
-            let Ok(mut raw) = memory.read_obj::<[u8; SIGEVENT_LEN]>(self.0[1]) else {
+            let Ok(mut event) = memory.read_obj::<Sigevent>(self.0[1]) else {
                 return Errno::EFAULT.negated();
             };
-            let notify = i32::from_ne_bytes(raw[12..16].try_into().unwrap_or([0; 4]));
-            if notify == libc::SIGEV_THREAD {
-                let sock = i32::from_ne_bytes(raw[8..12].try_into().unwrap_or([0; 4]));
-                if GuestFd::from_raw(sock).is_broker() {
+            // With SIGEV_THREAD, the notification socket is in sigev_signo
+            // and sigev_value points to the cookie.
+            if event.notify == libc::SIGEV_THREAD {
+                if GuestFd::from_raw(event.signo).is_broker() {
                     return Errno::EBADF.negated();
                 }
-                let cookie_ptr = u64::from_ne_bytes(raw[0..8].try_into().unwrap_or([0; 8]));
-                if memory.read_into(cookie_ptr, &mut cookie).is_err() {
+                if memory.read_into(event.value, &mut cookie).is_err() {
                     return Errno::EFAULT.negated();
                 }
-                let host_cookie = cookie.as_ptr().expose_provenance() as u64;
-                raw[0..8].copy_from_slice(&host_cookie.to_ne_bytes());
+                event.value = cookie.as_ptr().expose_provenance() as u64;
             }
-            Some(raw)
+            Some(event)
         };
         // Check mqueue device without duplicating: closing a duplicate handle
         // flushes the process's notification registration in the kernel.
@@ -231,7 +229,7 @@ impl SyscallArgs {
         self.0[0] = u64::from(raw.cast_unsigned());
         self.0[1] = event
             .as_mut()
-            .map_or(0, |buf| buf.as_mut_ptr().expose_provenance() as u64);
+            .map_or(0, |event| (&raw mut *event).expose_provenance() as u64);
         self.forward_raw(Sysno::mq_notify)
     }
 

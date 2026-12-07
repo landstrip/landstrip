@@ -2,6 +2,10 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::super::ErrnoExt;
+use super::super::abi::{
+    CapUserHeader, Cmsghdr, FOwnerEx, FutexWaitv, Iovec, Mmsghdr, Msghdr, PollFd, Rlimit, SigInfo,
+    SigsetArg, Timespec,
+};
 use super::super::cancel::Client;
 use super::super::fds::{BrokerFd, GuestFd};
 use super::super::machine::Regs;
@@ -32,8 +36,10 @@ use linux_raw_sys::ioctl::{
 use linux_raw_sys::mempolicy::MPOL_F_ADDR;
 use linux_raw_sys::prctl::{PR_GET_NAME, PR_SET_NAME};
 use std::ffi::CString;
+use std::mem::{offset_of, size_of};
 use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
 use syscalls::{Errno, Sysno};
+use zerocopy::{FromBytes, FromZeros, IntoBytes};
 
 const STAT_BYTES: u64 = std::mem::size_of::<libc::stat>() as u64;
 const STATFS_BYTES: u64 = std::mem::size_of::<libc::statfs>() as u64;
@@ -44,15 +50,13 @@ const TIMEZONE_BYTES: u64 = std::mem::size_of::<libc::timezone>() as u64;
 const UTSNAME_BYTES: u64 = std::mem::size_of::<libc::utsname>() as u64;
 const SYSINFO_BYTES: u64 = std::mem::size_of::<libc::sysinfo>() as u64;
 const RLIMIT64_BYTES: u64 = std::mem::size_of::<libc::rlimit64>() as u64;
-const POLLFD_BYTES: u64 = std::mem::size_of::<libc::pollfd>() as u64;
 const EPOLL_EVENT_BYTES: u64 = std::mem::size_of::<libc::epoll_event>() as u64;
 const WINSIZE_BYTES: u64 = std::mem::size_of::<libc::winsize>() as u64;
 const FLOCK_BYTES: u64 = std::mem::size_of::<libc::flock>() as u64;
 const KERNEL_TERMIOS_BYTES: u64 = 36;
 const KERNEL_TERMIOS2_BYTES: u64 = std::mem::size_of::<termios2>() as u64;
 const MAX_VECTORS: usize = 1024;
-const MSGHDR_BYTES: u64 = std::mem::size_of::<KernelMsghdr>() as u64;
-const MMSGHDR_BYTES: u64 = std::mem::size_of::<KernelMmsghdr>() as u64;
+const MMSGHDR_BYTES: u64 = size_of::<Mmsghdr>() as u64;
 const CACHESTAT_RANGE_BYTES: u64 = std::mem::size_of::<cachestat_range>() as u64;
 const CACHESTAT_BYTES: u64 = std::mem::size_of::<cachestat>() as u64;
 const FUTEX_WORD_BYTES: u64 = 4;
@@ -361,24 +365,20 @@ impl SyscallArgs {
         count: u64,
         call: impl FnOnce(u64) -> u64,
     ) -> u64 {
-        const WAITV_LEN: usize = std::mem::size_of::<futex_waitv>();
         if vector == 0 || count == 0 || count > u64::from(FUTEX_WAITV_MAX) {
             // The kernel rejects these before reading the array.
             return call(u64::from(vector != 0));
         }
-        let mut copied = [0_u8; FUTEX_WAITV_MAX as usize * WAITV_LEN];
-        let mut filled = 0;
-        for index in 0..count {
+        let mut copied = [FutexWaitv::default(); FUTEX_WAITV_MAX as usize];
+        for (filled, index) in (0..count).enumerate() {
             let Some(mut element) = vector
                 .checked_add(index * FUTEX_WAITV_BYTES)
-                .and_then(|address| memory.read_obj::<[u8; WAITV_LEN]>(address).ok())
+                .and_then(|address| memory.read_obj::<FutexWaitv>(address).ok())
             else {
-                return Self::with_faulting_suffix(&copied[..filled], call);
+                return Self::with_faulting_suffix(copied[..filled].as_bytes(), call);
             };
-            let word = u64::from_le_bytes(element[8..16].try_into().unwrap_or([0; 8]));
-            element[8..16].copy_from_slice(&Self::futex_word(memory, word).to_le_bytes());
-            copied[filled..filled + WAITV_LEN].copy_from_slice(&element);
-            filled += WAITV_LEN;
+            element.uaddr = Self::futex_word(memory, element.uaddr);
+            copied[filled] = element;
         }
         call(copied.as_ptr().expose_provenance() as u64)
     }
@@ -522,12 +522,10 @@ impl SyscallArgs {
             return Errno::EPERM.negated();
         }
         let info_idx = if is_tg { 3 } else { 2 };
-        let Ok(mut info_buf) =
-            memory.read_obj::<[u8; std::mem::size_of::<libc::siginfo_t>()]>(args[info_idx])
-        else {
+        let Ok(mut info) = memory.read_obj::<SigInfo>(args[info_idx]) else {
             return Errno::EFAULT.negated();
         };
-        args[info_idx] = info_buf.as_mut_ptr().expose_provenance() as u64;
+        args[info_idx] = (&raw mut info).expose_provenance() as u64;
         Self::invoke(syscall, &args)
     }
 
@@ -562,11 +560,10 @@ impl SyscallArgs {
                 )
             }
             F_SETOWN_EX => {
-                let Ok(raw) = memory.read_obj::<[u8; 8]>(registers.arguments()[2]) else {
+                let Ok(owner) = memory.read_obj::<FOwnerEx>(registers.arguments()[2]) else {
                     return Errno::EFAULT.negated();
                 };
-                let owner_pid = i32::from_ne_bytes(raw[4..8].try_into().unwrap_or([0; 4]));
-                if owner_pid == 1 || owner_pid == -1 {
+                if owner.pid == 1 || owner.pid == -1 {
                     return Errno::EPERM.negated();
                 }
                 Self::forward_translated(
@@ -935,13 +932,14 @@ impl SyscallArgs {
             Sysno::signalfd => return Some(self.signalfd(memory, syscall)),
             Sysno::signalfd4 => return Some(self.signalfd(memory, syscall)),
             Sysno::capget | Sysno::capset => {
-                let data_len = memory.read_obj::<[u8; 8]>(self.0[0]).ok().map_or(0, |hdr| {
-                    match u32::from_le_bytes(hdr[..4].try_into().unwrap_or([0; 4])) {
+                let data_len = memory
+                    .read_obj::<CapUserHeader>(self.0[0])
+                    .ok()
+                    .map_or(0, |hdr| match hdr.version {
                         _LINUX_CAPABILITY_VERSION_1 => 12,
                         _LINUX_CAPABILITY_VERSION_2 | _LINUX_CAPABILITY_VERSION_3 => 24,
                         _ => 0,
-                    }
-                });
+                    });
                 return Some(self.translate_and_forward(
                     memory,
                     syscall,
@@ -965,10 +963,10 @@ impl SyscallArgs {
         if pid == 1 {
             return Errno::EPERM.negated();
         }
-        let Ok(mut size) = memory.read_obj::<[u8; 4]>(guest) else {
+        let Ok(mut size) = memory.read_obj::<u32>(guest) else {
             return Errno::EFAULT.negated();
         };
-        let length = match u32::from_ne_bytes(size) {
+        let length = match size {
             0 => ATTR_V0_BYTES,
             value => value,
         };
@@ -978,14 +976,14 @@ impl SyscallArgs {
         }
         let mut full_attr;
         let attr: &mut [u8] = if length < ATTR_V0_BYTES || i64::from(length) > page_size {
-            &mut size
+            size.as_mut_bytes()
         } else {
             let Ok(buffer) = memory.read(guest, u64::from(length)) else {
                 return Errno::EFAULT.negated();
             };
             full_attr = buffer;
             // Pin the length checked above even if the guest changes its copy.
-            full_attr[..4].copy_from_slice(&size);
+            full_attr[..4].copy_from_slice(size.as_bytes());
             &mut full_attr
         };
         self.0[1] = attr.as_mut_ptr().expose_provenance() as u64;
@@ -1087,12 +1085,9 @@ impl SyscallArgs {
                 &[Arg::bytes(1, RLIMIT64_BYTES)],
             );
         }
-        let Ok(raw) = memory.read_obj::<[u8; std::mem::size_of::<libc::rlimit64>()]>(self.0[1])
-        else {
+        let Ok(Rlimit { cur, max }) = memory.read_obj(self.0[1]) else {
             return Errno::EFAULT.negated();
         };
-        let cur = u64::from_le_bytes(raw[..8].try_into().unwrap_or([0; 8]));
-        let max = u64::from_le_bytes(raw[8..].try_into().unwrap_or([0; 8]));
         let outcome = if is_nofile {
             GuestFd::set_limits(cur, max)
         } else {
@@ -1105,10 +1100,7 @@ impl SyscallArgs {
     }
 
     fn write_fd_limit(memory: &GuestMemory, address: u64, (cur, max): (u64, u64)) -> u64 {
-        let mut raw = [0u8; 16];
-        raw[..8].copy_from_slice(&cur.to_ne_bytes());
-        raw[8..].copy_from_slice(&max.to_ne_bytes());
-        if memory.write(address, &raw).is_ok() {
+        if memory.write_obj(address, &Rlimit { cur, max }).is_ok() {
             0
         } else {
             Errno::EFAULT.negated()
@@ -1147,12 +1139,9 @@ impl SyscallArgs {
         old_ptr: u64,
     ) -> u64 {
         let new_limit = if new_ptr != 0 {
-            let Ok(raw) = memory.read_obj::<[u8; std::mem::size_of::<libc::rlimit64>()]>(new_ptr)
-            else {
+            let Ok(Rlimit { cur, max }) = memory.read_obj(new_ptr) else {
                 return Errno::EFAULT.negated();
             };
-            let cur = u64::from_le_bytes(raw[..8].try_into().unwrap_or([0; 8]));
-            let max = u64::from_le_bytes(raw[8..].try_into().unwrap_or([0; 8]));
             Some((cur, max))
         } else {
             None
@@ -1211,14 +1200,14 @@ impl SyscallArgs {
         id: u32,
         extra_opts: i32,
     ) -> Option<i32> {
-        let mut info = [0_u8; 128];
+        let mut info = SigInfo::new_zeroed();
         let opts = libc::WEXITED | libc::WSTOPPED | libc::WNOWAIT | extra_opts;
         let rc = Self::invoke(
             Sysno::waitid,
             &[
                 u64::from(idtype),
                 u64::from(id),
-                info.as_mut_ptr().expose_provenance() as u64,
+                (&raw mut info).expose_provenance() as u64,
                 i64::from(opts).cast_unsigned(),
                 0,
                 0,
@@ -1227,13 +1216,10 @@ impl SyscallArgs {
         if rc != 0 {
             return None;
         }
-        let si_signo = i32::from_ne_bytes(info[0..4].try_into().unwrap_or([0; 4]));
-        let si_code = i32::from_ne_bytes(info[8..12].try_into().unwrap_or([0; 4]));
-        let si_pid = i32::from_ne_bytes(info[16..20].try_into().unwrap_or([0; 4]));
-        (si_signo == libc::SIGCHLD
-            && matches!(si_code, libc::CLD_STOPPED | libc::CLD_TRAPPED)
-            && ptrace.is_traced_by(si_pid, parent))
-        .then_some(si_pid)
+        (info.signo == libc::SIGCHLD
+            && matches!(info.code, libc::CLD_STOPPED | libc::CLD_TRAPPED)
+            && ptrace.is_traced_by(info.pid, parent))
+        .then_some(info.pid)
     }
 
     fn wait4_syscall(mut self, ptrace: &PtraceTable, memory: &GuestMemory) -> u64 {
@@ -1335,18 +1321,15 @@ impl SyscallArgs {
         if result != 0 || infop == 0 {
             return result;
         }
-        if let Ok(info) = memory.read_obj::<[u8; 24]>(infop) {
-            let si_code = i32::from_ne_bytes(info[8..12].try_into().unwrap_or([0; 4]));
-            let si_pid = i32::from_ne_bytes(info[16..20].try_into().unwrap_or([0; 4]));
-            if orig_options & libc::WNOWAIT == 0
-                && si_pid > 1
-                && matches!(
-                    si_code,
-                    libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED
-                )
-            {
-                ptrace.forget_tracee(si_pid);
-            }
+        if let Ok(info) = memory.read_obj::<SigInfo>(infop)
+            && orig_options & libc::WNOWAIT == 0
+            && info.pid > 1
+            && matches!(
+                info.code,
+                libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED
+            )
+        {
+            ptrace.forget_tracee(info.pid);
         }
         0
     }
@@ -1367,10 +1350,7 @@ impl SyscallArgs {
     }
 
     fn clock_settime(self, memory: &GuestMemory) -> u64 {
-        if memory
-            .read_obj::<[u8; std::mem::size_of::<libc::timespec>()]>(self.0[1])
-            .is_err()
-        {
+        if memory.read_obj::<Timespec>(self.0[1]).is_err() {
             return Errno::EFAULT.negated();
         }
         Errno::EPERM.negated()
@@ -1486,13 +1466,11 @@ impl SyscallArgs {
             self.0[4] = 0;
             return self.forward(Sysno::move_pages);
         }
-        let Ok(raw_pages) = memory.read(self.0[2], count * WORD_SIZE) else {
+        let Ok(mut host_pages) = memory.read_slice::<u64>(self.0[2], count) else {
             return Errno::EFAULT.negated();
         };
-        let mut host_pages = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
-        for chunk in raw_pages.chunks_exact(8) {
-            let guest_addr = u64::from_le_bytes(chunk.try_into().unwrap_or([0; 8]));
-            host_pages.push(memory.address(guest_addr, 1).unwrap_or(1));
+        for page in &mut host_pages {
+            *page = memory.address(*page, 1).unwrap_or(1);
         }
         self.0[2] = host_pages.as_ptr().expose_provenance() as u64;
         let result = self.translate_and_forward(
@@ -1547,30 +1525,26 @@ impl SyscallArgs {
             return Errno::EINVAL.negated();
         }
         let guest_fds = self.0[0];
-        let bytes = u64::from(nfds).saturating_mul(POLLFD_BYTES);
-        let byte_len = usize::try_from(bytes).unwrap_or(usize::MAX);
-        let mut inline_fds = [0_u8; 64 * 8];
+        let mut inline_fds = [PollFd::default(); 64];
         let mut heap_fds;
-        let host_buf: &mut [u8] = if nfds == 0 {
+        let host_fds: &mut [PollFd] = if nfds == 0 {
             &mut []
-        } else if byte_len <= inline_fds.len() {
-            let slice = &mut inline_fds[..byte_len];
-            if memory.read_into(guest_fds, slice).is_err() {
+        } else if let Some(slice) = inline_fds.get_mut(..nfds as usize) {
+            if memory.read_into(guest_fds, slice.as_mut_bytes()).is_err() {
                 return Errno::EFAULT.negated();
             }
             slice
         } else {
-            let Ok(buf) = memory.read(guest_fds, bytes) else {
+            let Ok(fds) = memory.read_slice(guest_fds, u64::from(nfds)) else {
                 return Errno::EFAULT.negated();
             };
-            heap_fds = buf;
+            heap_fds = fds;
             &mut heap_fds
         };
         let mut invalid = Vec::new();
-        for (idx, chunk) in host_buf.chunks_exact_mut(8).enumerate() {
-            let fd = i32::from_le_bytes(chunk[..4].try_into().unwrap_or([0; 4]));
-            if GuestFd::from_raw(fd).is_broker() {
-                chunk[..4].copy_from_slice(&(-1i32).to_le_bytes());
+        for (idx, pollfd) in host_fds.iter_mut().enumerate() {
+            if GuestFd::from_raw(pollfd.fd).is_broker() {
+                pollfd.fd = -1;
                 invalid.push(idx);
             }
         }
@@ -1579,9 +1553,7 @@ impl SyscallArgs {
         if syscall == Sysno::ppoll {
             if !invalid.is_empty()
                 && self.0[2] != 0
-                && memory
-                    .read_obj::<[u8; std::mem::size_of::<libc::timespec>()]>(self.0[2])
-                    .is_err()
+                && memory.read_obj::<Timespec>(self.0[2]).is_err()
             {
                 return Errno::EFAULT.negated();
             }
@@ -1602,7 +1574,7 @@ impl SyscallArgs {
         self.0[0] = if nfds == 0 {
             0
         } else {
-            host_buf.as_mut_ptr().expose_provenance() as u64
+            host_fds.as_mut_ptr().expose_provenance() as u64
         };
         let result = if syscall == Sysno::ppoll {
             thread.run_with_temp_mask(memory, ss_ptr, ss_len, || self.forward(syscall))
@@ -1614,12 +1586,12 @@ impl SyscallArgs {
         }
         let mut ready = GuestReg(result).as_c_long();
         for idx in invalid {
-            host_buf[idx * 8 + 6..idx * 8 + 8].copy_from_slice(&libc::POLLNVAL.to_le_bytes());
+            host_fds[idx].revents = libc::POLLNVAL;
             ready += 1;
         }
-        for (idx, chunk) in host_buf.chunks_exact(8).enumerate() {
-            let offset = guest_fds + u64::try_from(idx * 8 + 6).unwrap_or(0);
-            if memory.write(offset, &chunk[6..8]).is_err() {
+        for (address, pollfd) in (guest_fds..).step_by(size_of::<PollFd>()).zip(&*host_fds) {
+            let offset = address + offset_of!(PollFd, revents) as u64;
+            if memory.write_obj(offset, &pollfd.revents).is_err() {
                 return Errno::EFAULT.negated();
             }
         }
@@ -1691,11 +1663,9 @@ impl SyscallArgs {
         let host_pack: [u64; 2];
         let mut temp_ss = (0u64, 0u64);
         if syscall == Sysno::pselect6 && translated.raw[5] != 0 {
-            if let Ok(raw) = memory.read_obj::<[u8; 16]>(translated.raw[5]) {
-                let ss = u64::from_le_bytes(raw[0..8].try_into().unwrap_or([0; 8]));
-                let ss_len = u64::from_le_bytes(raw[8..16].try_into().unwrap_or([0; 8]));
-                temp_ss = (ss, ss_len);
-                host_pack = [memory.translated_address(ss, ss_len), ss_len];
+            if let Ok(SigsetArg { set, len }) = memory.read_obj(translated.raw[5]) {
+                temp_ss = (set, len);
+                host_pack = [memory.translated_address(set, len), len];
                 translated.raw[5] = (&raw const host_pack).expose_provenance() as u64;
             } else {
                 translated.raw[5] = 1;
@@ -2050,12 +2020,9 @@ struct KernelMmsghdr {
     len: u32,
 }
 
-#[repr(C, align(8))]
-#[derive(Clone, Copy)]
-struct AlignedWord(u64);
-
+/// Control message bytes, 8-byte aligned as the kernel's `CMSG_ALIGN` needs.
 struct ControlBuffer {
-    words: Vec<AlignedWord>,
+    words: Vec<u64>,
     len: usize,
 }
 
@@ -2069,15 +2036,9 @@ impl ControlBuffer {
 
     fn zeroed(len: usize) -> Self {
         Self {
-            words: vec![AlignedWord(0); len.div_ceil(8)],
+            words: vec![0; len.div_ceil(8)],
             len,
         }
-    }
-
-    fn from_bytes(bytes: &[u8]) -> Self {
-        let mut buf = Self::zeroed(bytes.len());
-        buf.as_mut_slice().copy_from_slice(bytes);
-        buf
     }
 
     const fn is_empty(&self) -> bool {
@@ -2089,17 +2050,11 @@ impl ControlBuffer {
     }
 
     fn as_slice(&self) -> &[u8] {
-        if self.len == 0 {
-            return &[];
-        }
-        unsafe { std::slice::from_raw_parts(self.words.as_ptr().cast::<u8>(), self.len) }
+        &self.words.as_bytes()[..self.len]
     }
 
     fn as_mut_slice(&mut self) -> &mut [u8] {
-        if self.len == 0 {
-            return &mut [];
-        }
-        unsafe { std::slice::from_raw_parts_mut(self.words.as_mut_ptr().cast::<u8>(), self.len) }
+        &mut self.words.as_mut_bytes()[..self.len]
     }
 
     fn as_mut_ptr(&mut self) -> *mut libc::c_void {
@@ -2191,10 +2146,7 @@ impl KernelMsghdr {
                 }
                 break;
             };
-            if memory
-                .read_obj::<[u8; std::mem::size_of::<KernelMmsghdr>()]>(entry)
-                .is_err()
-            {
+            if memory.read_obj::<Mmsghdr>(entry).is_err() {
                 if index == 0 {
                     return Err(Errno::EFAULT);
                 }
@@ -2233,20 +2185,11 @@ impl KernelMsghdr {
         if count > MAX_VECTORS {
             return Err(Errno::EINVAL);
         }
+        let Ok(guest_vectors) = memory.read_slice::<Iovec>(address, count as u64) else {
+            return Err(Errno::EFAULT);
+        };
         let mut vectors = Vec::with_capacity(count);
-        for index in 0..count {
-            let Some(offset) = u64::try_from(index)
-                .ok()
-                .and_then(|i| i.checked_mul(2 * WORD_SIZE))
-                .and_then(|bytes| address.checked_add(bytes))
-            else {
-                return Err(Errno::EFAULT);
-            };
-            let Ok(vector) = memory.read_obj::<[u8; 16]>(offset) else {
-                return Err(Errno::EFAULT);
-            };
-            let base = u64::from_le_bytes(vector[..8].try_into().unwrap_or([0; 8]));
-            let length = u64::from_le_bytes(vector[8..].try_into().unwrap_or([0; 8]));
+        for Iovec { base, len: length } in guest_vectors {
             let Ok(len) = usize::try_from(length) else {
                 return Err(Errno::EINVAL);
             };
@@ -2267,7 +2210,7 @@ impl KernelMsghdr {
         Ok(vectors)
     }
 
-    const KERNEL_CMSG_HDR_LEN: usize = 16;
+    const KERNEL_CMSG_HDR_LEN: usize = size_of::<Cmsghdr>();
 
     const fn cmsg_align(len: usize) -> Option<usize> {
         let Some(padded) = len.checked_add(7) else {
@@ -2281,25 +2224,21 @@ impl KernelMsghdr {
         let len = bytes.len();
         let mut offset = 0usize;
         while len.saturating_sub(offset) >= Self::KERNEL_CMSG_HDR_LEN {
-            let hdr = &bytes[offset..offset + Self::KERNEL_CMSG_HDR_LEN];
-            let Ok(cmsg_len) =
-                usize::try_from(u64::from_ne_bytes(hdr[0..8].try_into().unwrap_or([0; 8])))
-            else {
+            let Ok((hdr, _)) = Cmsghdr::read_from_prefix(&bytes[offset..]) else {
                 return Err(Errno::EINVAL);
             };
-            let cmsg_level = i32::from_ne_bytes(hdr[8..12].try_into().unwrap_or([0; 4]));
-            let cmsg_type = i32::from_ne_bytes(hdr[12..16].try_into().unwrap_or([0; 4]));
+            let Ok(cmsg_len) = usize::try_from(hdr.len) else {
+                return Err(Errno::EINVAL);
+            };
             if cmsg_len < Self::KERNEL_CMSG_HDR_LEN || cmsg_len > len - offset {
                 return Err(Errno::EINVAL);
             }
-            if cmsg_level == libc::SOL_SOCKET && cmsg_type == libc::SCM_RIGHTS {
-                let data_len = cmsg_len - Self::KERNEL_CMSG_HDR_LEN;
-                if !data_len.is_multiple_of(std::mem::size_of::<RawFd>()) {
-                    return Err(Errno::EINVAL);
-                }
+            if hdr.level == libc::SOL_SOCKET && hdr.kind == libc::SCM_RIGHTS {
                 let data = &bytes[offset + Self::KERNEL_CMSG_HDR_LEN..offset + cmsg_len];
-                for chunk in data.chunks_exact(std::mem::size_of::<RawFd>()) {
-                    let fd = RawFd::from_ne_bytes(chunk.try_into().unwrap_or([0; 4]));
+                let Ok(fds) = <[RawFd]>::ref_from_bytes(data) else {
+                    return Err(Errno::EINVAL);
+                };
+                for &fd in fds {
                     if GuestFd::from_raw(fd).valid().is_none() {
                         return Err(Errno::EBADF);
                     }
@@ -2326,17 +2265,15 @@ impl KernelMsghdr {
         let mut overflowed = false;
         let mut offset = 0usize;
         while capped.saturating_sub(offset) >= Self::KERNEL_CMSG_HDR_LEN {
-            let hdr_slice = &bytes[offset..offset + Self::KERNEL_CMSG_HDR_LEN];
-            let Ok(cmsg_len) = usize::try_from(u64::from_ne_bytes(
-                hdr_slice[0..8].try_into().unwrap_or([0; 8]),
-            )) else {
+            let parsed = Cmsghdr::read_from_prefix(&bytes[offset..])
+                .ok()
+                .and_then(|(hdr, _)| Some((hdr, usize::try_from(hdr.len).ok()?)));
+            let Some((hdr, cmsg_len)) = parsed else {
                 if !overflowed {
                     kept_end = offset;
                 }
                 break;
             };
-            let cmsg_level = i32::from_ne_bytes(hdr_slice[8..12].try_into().unwrap_or([0; 4]));
-            let cmsg_type = i32::from_ne_bytes(hdr_slice[12..16].try_into().unwrap_or([0; 4]));
             if cmsg_len < Self::KERNEL_CMSG_HDR_LEN || cmsg_len > capped - offset {
                 if !overflowed {
                     kept_end = offset;
@@ -2344,22 +2281,30 @@ impl KernelMsghdr {
                 break;
             }
             let next_offset = Self::cmsg_align(cmsg_len).and_then(|step| offset.checked_add(step));
-            if cmsg_level == libc::SOL_SOCKET && cmsg_type == libc::SCM_RIGHTS {
+            if hdr.level == libc::SOL_SOCKET && hdr.kind == libc::SCM_RIGHTS {
                 let data_start = offset + Self::KERNEL_CMSG_HDR_LEN;
                 let data_end = offset + cmsg_len;
                 let mut kept_fds = 0usize;
                 let mut truncated_here = false;
-                for chunk in
-                    bytes[data_start..data_end].chunks_exact_mut(std::mem::size_of::<RawFd>())
-                {
-                    let raw_fd = RawFd::from_ne_bytes(chunk.try_into().unwrap_or([0; 4]));
+                let fd_count = (cmsg_len - Self::KERNEL_CMSG_HDR_LEN) / size_of::<RawFd>();
+                let Ok((fds, _)) = <[RawFd]>::mut_from_prefix_with_elems(
+                    &mut bytes[data_start..data_end],
+                    fd_count,
+                ) else {
+                    if !overflowed {
+                        kept_end = offset;
+                    }
+                    break;
+                };
+                for slot in fds {
+                    let raw_fd = *slot;
                     let fd = if overflowed {
                         raw_fd
                     } else {
                         GuestFd::relocate_received(raw_fd)
                     };
                     if !overflowed && GuestFd::within_soft_limit(fd) {
-                        chunk.copy_from_slice(&fd.to_ne_bytes());
+                        *slot = fd;
                         GuestFd::note_guest_fd(fd);
                         kept_fds += 1;
                     } else {
@@ -2371,7 +2316,7 @@ impl KernelMsghdr {
                         if fd >= 0 && !GuestFd::from_raw(fd).is_broker() {
                             unsafe { libc::close(fd) };
                         }
-                        chunk.fill(0);
+                        *slot = 0;
                     }
                 }
                 if truncated_here {
@@ -2420,20 +2365,23 @@ impl KernelMsghdr {
         address: u64,
         is_send: bool,
     ) -> std::result::Result<DecodedMsg, Errno> {
-        let Ok(raw) = memory.read_obj::<[u8; std::mem::size_of::<KernelMsghdr>()]>(address) else {
+        let Ok(Msghdr {
+            name,
+            namelen,
+            iov,
+            iovlen,
+            control,
+            controllen,
+            flags,
+            ..
+        }) = memory.read_obj(address)
+        else {
             return Err(Errno::EFAULT);
         };
-        let name = u64::from_le_bytes(raw[0..8].try_into().unwrap_or([0; 8]));
-        let namelen = u32::from_le_bytes(raw[8..12].try_into().unwrap_or([0; 4]));
-        if i32::from_ne_bytes(namelen.to_ne_bytes()) < 0 {
+        if namelen.cast_signed() < 0 {
             return Err(Errno::EINVAL);
         }
-        let iov = u64::from_le_bytes(raw[16..24].try_into().unwrap_or([0; 8]));
-        let iovlen = usize::try_from(u64::from_le_bytes(raw[24..32].try_into().unwrap_or([0; 8])))
-            .unwrap_or(usize::MAX);
-        let control = u64::from_le_bytes(raw[32..40].try_into().unwrap_or([0; 8]));
-        let controllen = u64::from_le_bytes(raw[40..48].try_into().unwrap_or([0; 8]));
-        let flags = i32::from_le_bytes(raw[48..52].try_into().unwrap_or([0; 4]));
+        let iovlen = usize::try_from(iovlen).unwrap_or(usize::MAX);
         let vectors = Self::decode_iovecs(memory, iov, iovlen)?;
         let mut send_name = None;
         let (host_name, host_namelen) = if name == 0 || (is_send && namelen == 0) {
@@ -2473,10 +2421,10 @@ impl KernelMsghdr {
                 if len > ARG_BYTES_LIMIT {
                     return Err(Errno::EINVAL);
                 }
-                let raw_control = memory
-                    .read(control, controllen)
+                control_buf = ControlBuffer::zeroed(len);
+                memory
+                    .read_into(control, control_buf.as_mut_slice())
                     .map_err(|_| Errno::EFAULT)?;
-                control_buf = ControlBuffer::from_bytes(&raw_control);
                 Self::validate_control(&mut control_buf)?;
                 len
             } else {
@@ -2504,14 +2452,18 @@ impl KernelMsghdr {
     }
 
     fn write_back(&self, memory: &GuestMemory, address: u64) -> std::result::Result<(), Errno> {
+        let field = |offset: usize| address + offset as u64;
         if memory
-            .write(address + 8, &self.namelen.to_le_bytes())
+            .write_obj(field(offset_of!(Msghdr, namelen)), &self.namelen)
             .is_err()
             || memory
-                .write_obj(address + 40, &(u64::try_from(self.controllen).unwrap_or(0)))
+                .write_obj(
+                    field(offset_of!(Msghdr, controllen)),
+                    &(self.controllen as u64),
+                )
                 .is_err()
             || memory
-                .write(address + 48, &self.flags.to_le_bytes())
+                .write_obj(field(offset_of!(Msghdr, flags)), &self.flags)
                 .is_err()
         {
             return Err(Errno::EFAULT);
@@ -2582,7 +2534,7 @@ impl KernelMsghdr {
         for (index, item) in items.iter().enumerate().take(processed) {
             if let Some(entry) = Self::mmsg_entry(base, index) {
                 if memory
-                    .write(entry + MSGHDR_BYTES, &item.len.to_le_bytes())
+                    .write_obj(entry + offset_of!(Mmsghdr, len) as u64, &item.len)
                     .is_err()
                 {
                     if index == 0 {
@@ -2637,7 +2589,7 @@ impl KernelMsghdr {
         {
             if let Some(entry) = Self::mmsg_entry(args.0[1], index) {
                 let hdr_ok = memory
-                    .write(entry + MSGHDR_BYTES, &item.len.to_le_bytes())
+                    .write_obj(entry + offset_of!(Mmsghdr, len) as u64, &item.len)
                     .is_ok();
                 let recv_ok = item
                     .hdr

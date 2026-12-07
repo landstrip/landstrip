@@ -541,6 +541,22 @@ impl GuestMemory {
         Ok(value)
     }
 
+    /// Reads `count` consecutive guest objects, checking the range before
+    /// allocating.
+    pub(crate) fn read_slice<T: FromBytes + IntoBytes + Clone>(
+        &self,
+        offset: u64,
+        count: u64,
+    ) -> Result<Vec<T>> {
+        let length = count
+            .checked_mul(size_of::<T>() as u64)
+            .context("guest buffer length")?;
+        let range = self.range(offset, length)?;
+        let mut values = vec![T::new_zeroed(); usize::try_from(count)?];
+        self.try_copy_into(range, values.as_mut_bytes())?;
+        Ok(values)
+    }
+
     pub(crate) fn read(&self, offset: u64, length: u64) -> Result<Vec<u8>> {
         let range = self.range(offset, length)?;
         let mut buffer = vec![0u8; range.len()];
@@ -549,11 +565,12 @@ impl GuestMemory {
     }
 
     #[cfg(target_arch = "x86_64")]
-    pub(crate) fn read_supervisor(&self, offset: u64, length: u64) -> Result<Vec<u8>> {
+    pub(crate) fn read_supervisor_words(&self, offset: u64, count: usize) -> Result<Vec<u64>> {
+        let mut words = vec![0_u64; count];
+        let length = u64::try_from(words.as_bytes().len()).context("supervisor read length")?;
         let range = self.supervisor_range(offset, length)?;
-        let mut buffer = vec![0u8; range.len()];
-        self.copy_into(range.start, &mut buffer);
-        Ok(buffer)
+        self.copy_into(range.start, words.as_mut_bytes());
+        Ok(words)
     }
 
     pub(crate) fn read_supervisor_u64(&self, offset: u64) -> Result<u64> {
