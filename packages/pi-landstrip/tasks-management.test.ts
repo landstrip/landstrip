@@ -21,6 +21,7 @@ import {
   SessionManager,
 } from '@earendil-works/pi-coding-agent';
 import { visibleWidth } from '@earendil-works/pi-tui';
+import fc from 'fast-check';
 import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 
 import type { AgentCatalog } from './agents.ts';
@@ -30,11 +31,13 @@ import {
   matchingTasksById,
 } from './commands.ts';
 import {
+  default as registerLandstrip,
   createLandstripIntegration,
   type LandstripBashInput,
   type LandstripIntegration,
 } from './index.ts';
 import type { RpcProcess } from './rpc-process.ts';
+import * as subagents from './subagents.ts';
 import { SubagentRuntime, type SubagentTaskRecord, type TasksToolInput } from './subagents.ts';
 
 afterEach(() => {
@@ -657,134 +660,7 @@ describe('Foreground vs Background Task Differentiation', () => {
   });
 });
 
-describe('Background Subagent Lifecycle & Context Seeding', () => {
-  test('supports non-blocking background lifecycle, steer, bounded inspect slicing, and parent context seeding', async () => {
-    const root = mkdtempSync(join(homedir(), '.pi-landstrip-test-'));
-    try {
-      vi.stubEnv('PI_CODING_AGENT_DIR', root);
-      const mockApi = createMockExtensionAPI();
-      const integration = createLandstripIntegration({ registerBashTool: true, cwd: root });
-      const runtime = new SubagentRuntime(mockApi.api, integration);
-      integration.setSubagentRuntime?.(runtime);
-      integration.register(mockApi.api);
-      runtime.register();
-
-      const ctx = createMockExtensionContext(root);
-      (ctx.sessionManager as any).getBranch = () => [
-        {
-          type: 'message',
-          message: {
-            role: 'user',
-            content: 'We need to audit worker auth paths.',
-          },
-        },
-        {
-          type: 'message',
-          message: {
-            role: 'assistant',
-            content: [{ type: 'text', text: 'I found worker-auth-runtime.ts.' }],
-          },
-        },
-      ];
-
-      for (const listener of mockApi.listeners.get('session_start') ?? []) {
-        await listener({}, ctx);
-      }
-
-      const bgTask: SubagentTaskRecord = {
-        version: 1,
-        id: 'bg-lifecycle-1234',
-        kind: 'subagent',
-        agent: 'explore',
-        description: 'Audit worker auth',
-        parentSessionId: 'test-session-123',
-        depth: 1,
-        state: 'running',
-        background: true,
-        toolCalls: 2,
-        startedAt: Date.now() - 1000,
-        output: Array.from({ length: 10 }, (_, i) => `Step ${i + 1}`).join('\n'),
-      };
-      (runtime as any).tasks.set(bgTask.id, bgTask);
-
-      let resolveRun!: (value: string) => void;
-      const runPromise = new Promise<string>((r) => {
-        resolveRun = r;
-      });
-      (runtime as any).runPromises.set(bgTask.id, runPromise);
-      void (runtime as any).notifyWhenDone(bgTask, runPromise, ctx);
-
-      const bashTool = mockApi.tools.get('bash');
-      const taskTool = mockApi.tools.get('task');
-      const tasksTool = mockApi.tools.get('tasks');
-      expect(bashTool?.promptGuidelines?.join('\n')).toContain(
-        'Do not sleep or poll tasks to wait',
-      );
-      expect(taskTool?.promptGuidelines?.join('\n')).toContain('Do not poll tasks to wait');
-      expect(tasksTool?.promptGuidelines?.join('\n')).toContain('not as a waiting primitive');
-
-      // Bounded inspect with offset + lines and active background guidance
-      const slicedInspect = await tasksTool.execute(
-        'call-slice',
-        {
-          action: 'inspect',
-          task_id: 'bg-lifecycle',
-          offset: 2,
-          lines: 3,
-        } satisfies TasksToolInput,
-        new AbortController().signal,
-        () => {},
-        ctx,
-      );
-      expect(slicedInspect.content[0].text).toContain('Step 3\nStep 4\nStep 5');
-      expect(slicedInspect.content[0].text).toContain(
-        'Next action: task is still active; do not poll inspect in a loop—end this turn and wait for the automatic completion follow-up turn.',
-      );
-      expect(slicedInspect.content[0].text).not.toContain('Step 1');
-      expect(slicedInspect.content[0].text).not.toContain('Step 6');
-
-      // Steer active background subagent
-      const steerRes = await tasksTool.execute(
-        'call-steer',
-        {
-          action: 'steer',
-          task_id: 'bg-lifecycle',
-          message: 'Focus on seccomp EACCES',
-        } satisfies TasksToolInput,
-        new AbortController().signal,
-        () => {},
-        ctx,
-      );
-      expect(steerRes.content[0].text).toContain('Steered task bg-lifec (@explore)');
-      expect((runtime as any).pendingSteers.get(bgTask.id)).toEqual(['Focus on seccomp EACCES']);
-
-      // Automatic follow-up turn delivery when background task completes
-      bgTask.state = 'completed';
-      bgTask.output = 'Completed audit.';
-      bgTask.finishedAt = Date.now();
-      resolveRun('Completed audit.');
-      await runPromise;
-      await new Promise((resolve) => setTimeout(resolve, 0));
-
-      expect(mockApi.messages).toContainEqual({
-        message: expect.objectContaining({
-          customType: 'landstrip.task.result',
-          content: expect.stringContaining('Completed audit.'),
-          details: { taskId: bgTask.id },
-        }),
-        options: { triggerTurn: true, deliverAs: 'followUp' },
-      });
-      // Verify parent context projection helper used by include_context
-      const seededPrompt = (runtime as any).withParentContext('Check line 55', ctx);
-      expect(seededPrompt).toContain('<parent_context>');
-      expect(seededPrompt).toContain('[user]: We need to audit worker auth paths.');
-      expect(seededPrompt).toContain('[assistant]: I found worker-auth-runtime.ts.');
-      expect(seededPrompt).toContain('</parent_context>\n\nCheck line 55');
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
+describe('Primary sandbox tool behavior', () => {
   test('primary file tools follow sandbox.json readAccess and write policy directly', async () => {
     const root = mkdtempSync(join(homedir(), '.pi-landstrip-test-'));
     try {
@@ -1085,185 +961,308 @@ describe('Background Subagent Lifecycle & Context Seeding', () => {
   }, 30_000);
 });
 
-async function createReloadHarness() {
-  const root = mkdtempSync(join(homedir(), '.pi-landstrip-reload-test-'));
-  vi.stubEnv('PI_CODING_AGENT_DIR', root);
-  const mockApi = createMockExtensionAPI();
-  const ctx = createMockExtensionContext(root);
-  let maxSubagents = 1;
-  const catalog: AgentCatalog = {
-    agents: new Map([
-      [
-        'build',
+describe('Pi client task model', () => {
+  const actions = ['submit', 'finish', 'cancel', 'delete', 'reload', 'steer'] as const;
+  type Step = readonly [(typeof actions)[number], number?];
+  type State = 'queued' | 'running' | 'completed' | 'cancelled';
+  const output = Array.from({ length: 10 }, (_, index) => `Step ${index + 1}`).join('\n');
+
+  const run = async (trace: readonly Step[]) => {
+    const root = mkdtempSync(join(homedir(), '.pi-landstrip-model-'));
+    vi.stubEnv('PI_CODING_AGENT_DIR', root);
+    const host = createMockExtensionAPI();
+    const ctx = {
+      ...createMockExtensionContext(root),
+      mode: 'tui' as const,
+      hasUI: true,
+      isProjectTrusted: () => true,
+    };
+    let input: ((key: string) => void) | undefined;
+    const editor = vi.fn(async (_title: string, document: string) => document);
+    let onEdit: ((message: string, level: string) => void) | undefined;
+    Object.assign(ctx.ui, {
+      custom(
+        factory: (
+          tui: unknown,
+          theme: unknown,
+          keys: unknown,
+          done: () => void,
+        ) => { handleInput(key: string): void },
+      ) {
+        return new Promise<void>((done) => {
+          const view = factory({ requestRender() {} }, {}, {}, done);
+          input = view.handleInput.bind(view);
+        });
+      },
+      editor,
+      setStatus() {},
+      notify: (message: string, level: string) => onEdit?.(message, level),
+    });
+    Object.assign(ctx.sessionManager, {
+      getBranch: () => [
+        { type: 'message', message: { role: 'user', content: 'Parent question' } },
         {
-          name: 'build',
-          source: 'global',
-          prompt: 'Test agent',
-          mode: 'all',
-          hidden: false,
-          disabled: false,
-          permissions: [],
-          providerOptions: {},
+          type: 'message',
+          message: { role: 'assistant', content: [{ type: 'text', text: 'Parent answer' }] },
         },
       ],
-    ]),
-    permissions: [{ permission: '*', pattern: '*', action: 'allow' }],
-    diagnostics: [],
-    maxSubagents,
-  };
-  const workers = new Map<string, { finish: () => void; dispose: ReturnType<typeof vi.fn> }>();
-  // Drain the current promise chain without advancing a timer or releasing a worker.
-  const checkpoint = () => new Promise<void>((resolve) => setImmediate(resolve));
-  const runtime = new SubagentRuntime(
-    mockApi.api,
-    createLandstripIntegration({ registerBashTool: false, cwd: root }),
-    async (task) => {
-      let finish!: () => void;
-      const completed = new Promise<void>((resolve) => {
-        finish = resolve;
-      });
-      const dispose = vi.fn(async () => {});
-      workers.set(task.description, { finish, dispose });
-      return {
-        rpc: {
-          onEvent() {},
-          prompt: () => completed,
-          getLastAssistantText: async () => 'Done',
-          stop: async () => finish(),
-        } as unknown as RpcProcess,
-        dispose,
-      };
-    },
-    () => ({ ...catalog, maxSubagents }),
-  );
-  onTestFinished(async () => {
-    try {
-      for (const listener of mockApi.listeners.get('session_shutdown') ?? []) {
-        await listener({}, ctx);
+    });
+    const emit = async (event: string) => {
+      for (const listener of host.listeners.get(event) ?? []) await listener({}, ctx);
+    };
+    let configuredLimit = 1;
+    let limit = 1;
+    const agent = {
+      source: 'global' as const,
+      prompt: 'Test agent',
+      hidden: false,
+      disabled: false,
+      permissions: [],
+      providerOptions: {},
+    };
+    const catalog: AgentCatalog = {
+      agents: new Map([
+        ['build', { ...agent, name: 'build', mode: 'primary' }],
+        ['worker', { ...agent, name: 'worker', mode: 'subagent' }],
+      ]),
+      permissions: [{ permission: '*', pattern: '*', action: 'allow' }],
+      diagnostics: [],
+      maxSubagents: 1,
+    };
+    const workers = new Map<
+      string,
+      {
+        finish: () => void;
+        dispose: ReturnType<typeof vi.fn>;
+        prompt: ReturnType<typeof vi.fn>;
+        steer: ReturnType<typeof vi.fn>;
       }
-      for (const worker of workers.values()) expect(worker.dispose).toHaveBeenCalledTimes(1);
+    >();
+    const model = new Map<string, { name: string; state: State; steers: string[] }>();
+    const dispatched: string[] = [];
+    const delivered: Array<{
+      taskId: string;
+      description: string;
+      state: 'completed' | 'cancelled';
+    }> = [];
+    const checkpoint = () => new Promise<void>((resolve) => setImmediate(resolve));
+    const execute = (tool: string, args: object) =>
+      host.tools.get(tool).execute('model-call', args, undefined, undefined, ctx);
+    const command = (args: string) => host.commands.get('landstrip-subagents').handler(args, ctx);
+    const expectClient = async () => {
+      const list = await execute('tasks', { action: 'list' });
+      expect(list.details.count).toBe(model.size);
+      expect(JSON.parse(list.content[0].text)).toEqual(
+        [...model].map(([id, task]) =>
+          expect.objectContaining({
+            id,
+            description: task.name,
+            mode: 'background',
+            state: task.state,
+          }),
+        ),
+      );
+      expect([...workers.keys()]).toEqual(dispatched);
+      for (const { name, steers } of model.values()) {
+        const worker = workers.get(name);
+        if (!worker) continue;
+        expect(worker.steer.mock.calls).toEqual(steers.map((message) => [message]));
+        expect(worker.prompt).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining(
+            `<parent_context>\n[user]: Parent question\n\n[assistant]: Parent answer\n</parent_context>\n\n${name}`,
+          ),
+        );
+      }
+      expect(host.api.getActiveTools().includes('task')).toBe(limit > 0);
+      expect(host.messages).toEqual(
+        delivered.map(({ taskId, description, state }) => ({
+          message: expect.objectContaining({
+            customType: 'landstrip.task.result',
+            content: expect.stringContaining(
+              state === 'completed' ? output : `Background task cancelled: ${description}`,
+            ),
+            details: { taskId },
+          }),
+          options: { triggerTurn: true, deliverAs: 'followUp' },
+        })),
+      );
+    };
+
+    try {
+      writeFileSync(join(root, 'sandbox.json'), JSON.stringify({ enabled: false }));
+      const register = vi
+        .spyOn(subagents, 'registerSubagents')
+        .mockImplementationOnce((pi, integration, prompts) => {
+          const runtime = new SubagentRuntime(
+            pi,
+            integration,
+            async (task) => {
+              let finish!: () => void;
+              const promise = new Promise<void>((resolve) => {
+                finish = resolve;
+              });
+              const dispose = vi.fn(async () => {});
+              const steer = vi.fn(async (_message: string) => {});
+              const prompt = vi.fn((_message: string) => promise);
+              workers.set(task.description, { finish, dispose, prompt, steer });
+              return {
+                rpc: {
+                  onEvent() {},
+                  prompt,
+                  steer,
+                  getLastAssistantText: async () => output,
+                  abort: async () => finish(),
+                  stop: async () => finish(),
+                } as unknown as RpcProcess,
+                dispose,
+              };
+            },
+            () => ({ ...catalog, maxSubagents: configuredLimit }),
+            prompts,
+          );
+          runtime.register();
+          return runtime;
+        });
+      try {
+        registerLandstrip(host.api);
+      } finally {
+        register.mockRestore();
+      }
+      await emit('session_start');
+      expect(host.tools.get('bash').promptGuidelines.join('\n')).toContain(
+        'Do not sleep or poll tasks to wait',
+      );
+      expect(host.tools.get('task').promptGuidelines.join('\n')).toContain(
+        'Do not poll tasks to wait',
+      );
+      expect(host.tools.get('tasks').promptGuidelines.join('\n')).toContain(
+        'not as a waiting primitive',
+      );
+      await expectClient();
+      for (const [step, [action, choice = 0]] of trace.entries()) {
+        if (action === 'submit') {
+          const name = `task-${step}`;
+          const pending = execute('task', {
+            description: name,
+            prompt: name,
+            subagent_type: 'worker',
+            background: true,
+            include_context: true,
+          });
+          if (limit === 0) {
+            await expect(pending).rejects.toThrow('Subagents are disabled by maxSubagents: 0');
+          } else {
+            const { details } = await pending;
+            model.set(details.taskId, { name, state: 'queued', steers: [] });
+          }
+        } else if (action === 'reload') {
+          configuredLimit = limit = choice % 3;
+          editor.mockClear();
+          const edited = new Promise<void>((resolve, reject) => {
+            onEdit = (message, level) => {
+              if (message === 'Updated project agent build') resolve();
+              else if (level === 'error') reject(new Error(message));
+            };
+          });
+          const closed = command('agents');
+          expect(input).toBeDefined();
+          input!('e');
+          expect(editor).toHaveBeenCalledOnce();
+          await edited;
+          onEdit = undefined;
+          await checkpoint();
+          input!('\x1b');
+          input = undefined;
+          await closed;
+        } else {
+          const candidates = [...model].filter(([, { state }]) => {
+            if (action === 'finish') return state === 'running';
+            const terminal = state === 'completed' || state === 'cancelled';
+            return action === 'delete' ? terminal : !terminal;
+          });
+          const target = candidates[choice % candidates.length];
+          if (target) {
+            const [id, task] = target;
+            const prefix = id.slice(0, 8);
+            if (action === 'finish') {
+              workers.get(task.name)!.finish();
+              task.state = 'completed';
+              delivered.push({ taskId: id, description: task.name, state: task.state });
+              await checkpoint();
+              const inspected = await execute('tasks', {
+                action: 'inspect',
+                task_id: prefix,
+                offset: 2,
+                lines: 3,
+              });
+              expect(inspected.content[0].text.split('Recent Output:\n')[1]).toBe(
+                'Step 3\nStep 4\nStep 5',
+              );
+            } else if (action === 'delete') {
+              await command(`tasks delete ${id}`);
+              model.delete(id);
+            } else {
+              const inspected = await execute('tasks', { action: 'inspect', task_id: prefix });
+              expect(inspected.details).toMatchObject({ taskId: id, state: task.state });
+              expect(inspected.content[0].text).toContain(
+                'Next action: task is still active; do not poll inspect in a loop—end this turn and wait for the automatic completion follow-up turn.',
+              );
+              if (action === 'steer') {
+                const message = `Follow-up ${step}`;
+                const result = await execute('tasks', { action, task_id: prefix, message });
+                expect(result.content[0].text).toContain(`Steered task ${prefix} (@worker)`);
+                task.steers.push(message);
+              } else {
+                const result = await execute('tasks', { action, task_id: prefix });
+                expect(result.details).toEqual({ taskId: id, cancelled: true });
+                task.state = 'cancelled';
+                delivered.push({ taskId: id, description: task.name, state: task.state });
+              }
+            }
+          }
+        }
+        let slots = limit - [...model.values()].filter(({ state }) => state === 'running').length;
+        for (const task of model.values()) {
+          if (slots <= 0) break;
+          if (task.state !== 'queued') continue;
+          task.state = 'running';
+          dispatched.push(task.name);
+          slots--;
+        }
+        await checkpoint();
+        await expectClient();
+      }
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      try {
+        await emit('session_shutdown');
+        for (const worker of workers.values()) expect(worker.dispose).toHaveBeenCalledTimes(1);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     }
-  });
-  runtime.register();
-  for (const listener of mockApi.listeners.get('session_start') ?? []) await listener({}, ctx);
-
-  const submit = (description: string) =>
-    mockApi.tools
-      .get('task')
-      .execute(
-        description,
-        { description, prompt: description, subagent_type: 'build', background: true },
-        undefined,
-        undefined,
-        ctx,
-      );
-  return {
-    runtime,
-    workers,
-    submit,
-    async launch(description: string) {
-      const result = await submit(description);
-      await checkpoint();
-      return runtime.getTasks().find((task) => task.id === result.details.taskId)!;
-    },
-    async finish(description: string) {
-      workers.get(description)!.finish();
-      await checkpoint();
-    },
-    async reload(limit: number) {
-      maxSubagents = limit;
-      // The primary-agent TUI edit/reload path calls this without restarting the session.
-      await (
-        runtime as unknown as { restorePrimaryAgent(ctx: ExtensionContext): Promise<void> }
-      ).restorePrimaryAgent(ctx);
-      await checkpoint();
-      expect(runtime.getMaxSubagents()).toBe(limit);
-      expect(mockApi.api.getActiveTools()).toEqual(
-        limit > 0 ? ['bash', 'tasks', 'task'] : ['bash', 'tasks'],
-      );
-    },
   };
-}
 
-describe('Primary agent reload concurrency', () => {
-  test('keeps active workers and old and new waiters on the same limit', async () => {
-    const h = await createReloadHarness();
-    const active = await h.launch('active');
-    const queued = await h.launch('queued');
-    expect([active.state, queued.state]).toEqual(['running', 'queued']);
-
-    await h.reload(1);
-    const newest = await h.launch('newest');
-    expect([active.state, queued.state, newest.state]).toEqual(['running', 'queued', 'queued']);
-    expect([...h.workers.keys()]).toEqual(['active']);
-
-    await h.finish('active');
-    expect([active.state, queued.state, newest.state]).toEqual(['completed', 'running', 'queued']);
-    await h.finish('queued');
-    expect([queued.state, newest.state]).toEqual(['completed', 'running']);
-    await h.finish('newest');
-    expect(newest.state).toBe('completed');
-  });
-
-  test('increases capacity for existing waiters and decreases it without forgetting active workers', async () => {
-    const h = await createReloadHarness();
-    const first = await h.launch('first');
-    const second = await h.launch('second');
-    const third = await h.launch('third');
-
-    await h.reload(2);
-    expect([first.state, second.state, third.state]).toEqual(['running', 'running', 'queued']);
-    const fourth = await h.launch('fourth');
-    expect(fourth.state).toBe('queued');
-
-    await h.reload(1);
-    expect([first.state, second.state, third.state, fourth.state]).toEqual([
-      'running',
-      'running',
-      'queued',
-      'queued',
-    ]);
-    await h.finish('first');
-    expect([first.state, second.state, third.state, fourth.state]).toEqual([
-      'completed',
-      'running',
-      'queued',
-      'queued',
-    ]);
-    await h.finish('second');
-    expect([second.state, third.state, fourth.state]).toEqual(['completed', 'running', 'queued']);
-    await h.finish('third');
-    expect([third.state, fourth.state]).toEqual(['completed', 'running']);
-    await h.finish('fourth');
-    expect(fourth.state).toBe('completed');
-  });
-
-  test('zero disables task dispatch without cancelling active workers or losing waiters', async () => {
-    const h = await createReloadHarness();
-    const active = await h.launch('active');
-    const queued = await h.launch('queued');
-
-    await h.reload(0);
-    expect([active.state, queued.state]).toEqual(['running', 'queued']);
-    await expect(h.submit('disabled')).rejects.toThrow('Subagents are disabled by maxSubagents: 0');
-    expect(h.runtime.getTasks()).toHaveLength(2);
-    await h.finish('active');
-    expect([active.state, queued.state]).toEqual(['completed', 'queued']);
-    expect([...h.workers.keys()]).toEqual(['active']);
-
-    await h.reload(1);
-    expect(queued.state).toBe('running');
-    const newest = await h.launch('newest');
-    expect(newest.state).toBe('queued');
-    await h.finish('queued');
-    expect([queued.state, newest.state]).toEqual(['completed', 'running']);
-    await h.finish('newest');
-    expect(newest.state).toBe('completed');
-  });
+  test('matches the lifecycle model for fixed and generated traces', async () => {
+    const submit = ['submit'] as const;
+    const finish = ['finish'] as const;
+    const finishAll = [finish, finish, finish, finish];
+    const regressions: Step[][] = [
+      [submit, submit, ['reload', 1], submit, finish, finish, finish],
+      [submit, submit, submit, ['reload', 2], submit, ['reload', 1], ...finishAll],
+      [submit, submit, ['reload', 0], submit, finish, ['reload', 1], submit, finish, finish],
+      [submit, submit, ['steer', 1], ['steer'], finish, finish],
+      [submit, submit, ['cancel', 1], ['cancel'], ['delete'], ['delete']],
+    ];
+    for (const trace of regressions) await run(trace);
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(fc.tuple(fc.constantFrom(...actions), fc.nat(7)), { minLength: 1, maxLength: 25 }),
+        run,
+      ),
+      { numRuns: 100 },
+    );
+  }, 30_000);
 });
-
 describe('Subagent Markdown Report and Log Formatting', () => {
   const colorCode: Record<string, number> = {
     mdHeading: 201,
