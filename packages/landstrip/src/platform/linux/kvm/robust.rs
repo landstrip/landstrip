@@ -143,7 +143,7 @@ impl RobustMirror {
             }
             let read = |host: u64| {
                 memory
-                    .read_array::<8>(host.checked_sub(snapshot.base)?)
+                    .read_obj::<[u8; 8]>(host.checked_sub(snapshot.base)?)
                     .ok()
                     .map(u64::from_ne_bytes)
             };
@@ -325,7 +325,7 @@ impl RobustMirror {
             return;
         };
         let entry_at = |address: u64| {
-            let entry = memory.read_u64(address).ok()?;
+            let entry = memory.read_obj::<u64>(address).ok()?;
             Some((entry & !1, entry & 1 != 0))
         };
         if head == 0 {
@@ -334,7 +334,7 @@ impl RobustMirror {
         let Some((mut entry, mut pi)) = entry_at(head) else {
             return;
         };
-        let Ok(offset) = memory.read_u64(head.wrapping_add(8)) else {
+        let Ok(offset) = memory.read_obj::<u64>(head.wrapping_add(8)) else {
             return;
         };
         let Some((pending, pending_pi)) = entry_at(head.wrapping_add(16)) else {

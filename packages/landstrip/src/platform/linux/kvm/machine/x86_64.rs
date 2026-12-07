@@ -345,7 +345,7 @@ impl Regs {
         arguments: [u64; 3],
     ) -> Result<()> {
         let stack = frame.saturating_sub(8);
-        memory.write_u64(stack, restorer.unwrap_or(0))?;
+        memory.write_obj(stack, &restorer.unwrap_or(0))?;
         let flags = if self.in_kernel_stub {
             self.raw.r11
         } else {

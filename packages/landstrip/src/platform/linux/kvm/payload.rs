@@ -495,7 +495,7 @@ impl Launch {
             "initial stack exceeds stack reservation"
         );
         for (index, word) in words.iter().enumerate() {
-            memory.write_u64(cursor + u64::try_from(index)? * 8, *word)?;
+            memory.write_obj(cursor + u64::try_from(index)? * 8, word)?;
         }
         Ok(InitialStack {
             pointer: cursor,

@@ -190,7 +190,7 @@ impl SyscallArgs {
         let mut event = if self.0[1] == 0 {
             None
         } else {
-            let Ok(mut raw) = memory.read_array::<SIGEVENT_LEN>(self.0[1]) else {
+            let Ok(mut raw) = memory.read_obj::<[u8; SIGEVENT_LEN]>(self.0[1]) else {
                 return Errno::EFAULT.negated();
             };
             let notify = i32::from_ne_bytes(raw[12..16].try_into().unwrap_or([0; 4]));

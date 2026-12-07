@@ -536,10 +536,10 @@ pub fn check_guest_memory_isolation(tc: &TestCase) {
         Some(Errno::EFAULT)
     );
     mem.reset(RESERVED_END).require("reset guest memory");
-    mem.write_u64(guard_base, sup_word)
+    mem.write_obj(guard_base, &sup_word)
         .require("write after reset");
     assert_eq!(
-        mem.read_u64(guard_base).require("read after reset"),
+        mem.read_obj::<u64>(guard_base).require("read after reset"),
         sup_word
     );
 }
@@ -552,14 +552,15 @@ pub fn check_guest_memory_vectors_and_cas(tc: &TestCase) {
 
     for (idx, item) in items.iter().enumerate() {
         let slot = vec_base + u64::try_from(idx * 8).require("slot offset");
-        mem.write_u64(slot, str_cursor).require("write argv ptr");
+        mem.write_obj(slot, &str_cursor).require("write argv ptr");
         let mut raw = item.as_bytes().to_vec();
         raw.push(0);
         mem.write(str_cursor, &raw).require("write argv string");
         str_cursor += u64::try_from(raw.len()).require("advance cursor");
     }
     let end_slot = vec_base + u64::try_from(items.len() * 8).require("end slot");
-    mem.write_u64(end_slot, 0).require("write null terminator");
+    mem.write_obj(end_slot, &0_u64)
+        .require("write null terminator");
 
     let decoded = mem
         .read_cstring_vec(vec_base, items.len() + 1, 64, 4096)
@@ -582,7 +583,10 @@ pub fn check_guest_memory_vectors_and_cas(tc: &TestCase) {
         .compare_exchange_u32(word_offset, initial, updated)
         .require("cas hit");
     assert!(hit.atomic && hit.found == initial);
-    assert_eq!(mem.read_u32(word_offset).require("read u32"), updated);
+    assert_eq!(
+        mem.read_obj::<u32>(word_offset).require("read u32"),
+        updated
+    );
 
     mem.advise(RESERVED_END + 3 * PAGE_BYTES, PAGE_BYTES, libc::MADV_NORMAL)
         .require("mark custom mappings");
@@ -591,7 +595,8 @@ pub fn check_guest_memory_vectors_and_cas(tc: &TestCase) {
         .require("cas fallback");
     assert!(!fallback.atomic && fallback.found == updated);
     assert_eq!(
-        mem.read_u32(word_offset).require("read fallback u32"),
+        mem.read_obj::<u32>(word_offset)
+            .require("read fallback u32"),
         initial
     );
 }

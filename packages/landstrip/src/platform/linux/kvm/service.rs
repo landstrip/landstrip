@@ -171,7 +171,7 @@ impl ThreadState {
         if ss_ptr == 0 || ss_len != WORD_SIZE {
             return call();
         }
-        let Ok(raw_mask) = memory.read_u64(ss_ptr) else {
+        let Ok(raw_mask) = memory.read_obj::<u64>(ss_ptr) else {
             return call();
         };
         let uncatchable = (1u64 << (libc::SIGKILL - 1)) | (1u64 << (libc::SIGSTOP - 1));
@@ -1359,7 +1359,7 @@ impl Process {
         let event = if args[1] == 0 {
             None
         } else {
-            let Ok(bytes) = memory.read_array::<{ std::mem::size_of::<libc::sigevent>() }>(args[1])
+            let Ok(bytes) = memory.read_obj::<[u8; std::mem::size_of::<libc::sigevent>()]>(args[1])
             else {
                 return Errno::EFAULT.negated();
             };
@@ -1794,7 +1794,7 @@ impl Process {
                 ],
             );
         }
-        let Ok(mut range_buf) = memory.read_array::<FILE_CLONE_RANGE_LEN>(args[2]) else {
+        let Ok(mut range_buf) = memory.read_obj::<[u8; FILE_CLONE_RANGE_LEN]>(args[2]) else {
             return Errno::EFAULT.negated();
         };
         let src_fd = i64::from_le_bytes(range_buf[..8].try_into().unwrap_or([0; 8]));
@@ -2332,8 +2332,10 @@ impl Process {
         if head > u64::MAX - 4095 {
             return head;
         }
-        if memory.write_u64(length_pointer, ROBUST_HEAD_BYTES).is_err()
-            || memory.write_u64(head_pointer, head).is_err()
+        if memory
+            .write_obj(length_pointer, &ROBUST_HEAD_BYTES)
+            .is_err()
+            || memory.write_obj(head_pointer, &head).is_err()
         {
             return Errno::EFAULT.negated();
         }
@@ -2361,7 +2363,7 @@ impl Process {
             }
             ARCH_GET_FS | ARCH_GET_GS => {
                 let base = self.machine.segment_base(vcpu, code == ARCH_GET_GS)?;
-                Ok(if self.machine.memory.write_u64(address, base).is_ok() {
+                Ok(if self.machine.memory.write_obj(address, &base).is_ok() {
                     0
                 } else {
                     Errno::EFAULT.negated()

@@ -451,7 +451,7 @@ impl Process {
             old_raw[16..24].copy_from_slice(&thread.altstack.size.to_le_bytes());
         }
         if new_ss_addr != 0 {
-            let Ok(raw) = memory.read_array::<STACK_T_LEN>(new_ss_addr) else {
+            let Ok(raw) = memory.read_obj::<[u8; STACK_T_LEN]>(new_ss_addr) else {
                 return Errno::EFAULT.negated();
             };
             let new_sp = u64::from_le_bytes(raw[0..8].try_into().unwrap_or([0; 8]));
@@ -605,7 +605,7 @@ impl GuestSignals {
         }
         let index = usize::try_from(sig - 1).unwrap_or(0);
         let new_action = if registers.arguments()[1] != 0 {
-            let Ok(raw) = memory.read_array::<SIGACTION_LEN>(registers.arguments()[1]) else {
+            let Ok(raw) = memory.read_obj::<[u8; SIGACTION_LEN]>(registers.arguments()[1]) else {
                 return Errno::EFAULT.negated();
             };
             Some(GuestSigAction {
@@ -671,7 +671,7 @@ impl GuestSignals {
         if args[1] != WORD_SIZE {
             return Errno::EINVAL.negated();
         }
-        let Ok(host_mask) = memory.read_u64(args[0]) else {
+        let Ok(host_mask) = memory.read_obj::<u64>(args[0]) else {
             return Errno::EFAULT.negated();
         };
         thread.run_with_temp_mask(memory, args[0], args[1], || {
@@ -722,7 +722,7 @@ impl GuestSignals {
         if sigsetsize != WORD_SIZE {
             return Errno::EINVAL.negated();
         }
-        let Ok(raw_mask) = memory.read_u64(uthese) else {
+        let Ok(raw_mask) = memory.read_obj::<u64>(uthese) else {
             return Errno::EFAULT.negated();
         };
         let mut ts = libc::timespec {
@@ -730,7 +730,7 @@ impl GuestSignals {
             tv_nsec: 0,
         };
         let ts_ptr = if uts != 0 {
-            let Ok(raw_ts) = memory.read_array::<{ std::mem::size_of::<libc::timespec>() }>(uts)
+            let Ok(raw_ts) = memory.read_obj::<[u8; std::mem::size_of::<libc::timespec>()]>(uts)
             else {
                 return Errno::EFAULT.negated();
             };
@@ -796,7 +796,7 @@ impl GuestSignals {
         };
         let Ok(uc_raw) = machine
             .memory
-            .read_array::<UCONTEXT_LEN>(saved.ucontext_addr)
+            .read_obj::<[u8; UCONTEXT_LEN]>(saved.ucontext_addr)
         else {
             return Ok(Some(sigsegv));
         };

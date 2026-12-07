@@ -18,6 +18,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use syscalls::Errno;
 use vm_memory::mmap::MmapRegion;
+use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 const PATH_MAX_BYTES: usize = 4096;
 
@@ -534,18 +535,10 @@ impl GuestMemory {
         self.try_copy_into(range, dest)
     }
 
-    pub(crate) fn read_array<const N: usize>(&self, offset: u64) -> Result<[u8; N]> {
-        let mut out = [0u8; N];
-        self.read_into(offset, &mut out)?;
-        Ok(out)
-    }
-
-    pub(crate) fn read_u32(&self, offset: u64) -> Result<u32> {
-        self.read_array::<4>(offset).map(u32::from_le_bytes)
-    }
-
-    pub(crate) fn read_u64(&self, offset: u64) -> Result<u64> {
-        self.read_array::<8>(offset).map(u64::from_le_bytes)
+    pub(crate) fn read_obj<T: FromBytes + IntoBytes>(&self, offset: u64) -> Result<T> {
+        let mut value = T::new_zeroed();
+        self.read_into(offset, value.as_mut_bytes())?;
+        Ok(value)
     }
 
     pub(crate) fn read(&self, offset: u64, length: u64) -> Result<Vec<u8>> {
@@ -608,8 +601,8 @@ impl GuestMemory {
         Ok(())
     }
 
-    pub(crate) fn write_u64(&self, offset: u64, value: u64) -> Result<()> {
-        self.write(offset, &value.to_le_bytes())
+    pub(crate) fn write_obj<T: IntoBytes + Immutable>(&self, offset: u64, value: &T) -> Result<()> {
+        self.write(offset, value.as_bytes())
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -802,7 +795,7 @@ impl GuestMemory {
             else {
                 return Err(Errno::EFAULT);
             };
-            let Ok(at) = self.read_u64(slot) else {
+            let Ok(at) = self.read_obj::<u64>(slot) else {
                 return Err(Errno::EFAULT);
             };
             if at == 0 {

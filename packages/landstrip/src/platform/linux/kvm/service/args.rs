@@ -371,7 +371,7 @@ impl SyscallArgs {
         for index in 0..count {
             let Some(mut element) = vector
                 .checked_add(index * FUTEX_WAITV_BYTES)
-                .and_then(|address| memory.read_array::<WAITV_LEN>(address).ok())
+                .and_then(|address| memory.read_obj::<[u8; WAITV_LEN]>(address).ok())
             else {
                 return Self::with_faulting_suffix(&copied[..filled], call);
             };
@@ -523,7 +523,7 @@ impl SyscallArgs {
         }
         let info_idx = if is_tg { 3 } else { 2 };
         let Ok(mut info_buf) =
-            memory.read_array::<{ std::mem::size_of::<libc::siginfo_t>() }>(args[info_idx])
+            memory.read_obj::<[u8; std::mem::size_of::<libc::siginfo_t>()]>(args[info_idx])
         else {
             return Errno::EFAULT.negated();
         };
@@ -562,7 +562,7 @@ impl SyscallArgs {
                 )
             }
             F_SETOWN_EX => {
-                let Ok(raw) = memory.read_array::<8>(registers.arguments()[2]) else {
+                let Ok(raw) = memory.read_obj::<[u8; 8]>(registers.arguments()[2]) else {
                     return Errno::EFAULT.negated();
                 };
                 let owner_pid = i32::from_ne_bytes(raw[4..8].try_into().unwrap_or([0; 4]));
@@ -935,15 +935,13 @@ impl SyscallArgs {
             Sysno::signalfd => return Some(self.signalfd(memory, syscall)),
             Sysno::signalfd4 => return Some(self.signalfd(memory, syscall)),
             Sysno::capget | Sysno::capset => {
-                let data_len =
-                    memory.read_array::<8>(self.0[0]).ok().map_or(
-                        0,
-                        |hdr| match u32::from_le_bytes(hdr[..4].try_into().unwrap_or([0; 4])) {
-                            _LINUX_CAPABILITY_VERSION_1 => 12,
-                            _LINUX_CAPABILITY_VERSION_2 | _LINUX_CAPABILITY_VERSION_3 => 24,
-                            _ => 0,
-                        },
-                    );
+                let data_len = memory.read_obj::<[u8; 8]>(self.0[0]).ok().map_or(0, |hdr| {
+                    match u32::from_le_bytes(hdr[..4].try_into().unwrap_or([0; 4])) {
+                        _LINUX_CAPABILITY_VERSION_1 => 12,
+                        _LINUX_CAPABILITY_VERSION_2 | _LINUX_CAPABILITY_VERSION_3 => 24,
+                        _ => 0,
+                    }
+                });
                 return Some(self.translate_and_forward(
                     memory,
                     syscall,
@@ -967,7 +965,7 @@ impl SyscallArgs {
         if pid == 1 {
             return Errno::EPERM.negated();
         }
-        let Ok(mut size) = memory.read_array::<4>(guest) else {
+        let Ok(mut size) = memory.read_obj::<[u8; 4]>(guest) else {
             return Errno::EFAULT.negated();
         };
         let length = match u32::from_ne_bytes(size) {
@@ -1004,7 +1002,7 @@ impl SyscallArgs {
         const TIMEX_LEN: usize = size_of::<libc::timex>();
         let index = usize::from(syscall == Sysno::clock_adjtime);
         let guest = self.0[index];
-        let Ok(mut timex) = memory.read_array::<TIMEX_LEN>(guest) else {
+        let Ok(mut timex) = memory.read_obj::<[u8; TIMEX_LEN]>(guest) else {
             return Errno::EFAULT.negated();
         };
         // Use the same private copy for validation and the syscall so another
@@ -1089,7 +1087,7 @@ impl SyscallArgs {
                 &[Arg::bytes(1, RLIMIT64_BYTES)],
             );
         }
-        let Ok(raw) = memory.read_array::<{ std::mem::size_of::<libc::rlimit64>() }>(self.0[1])
+        let Ok(raw) = memory.read_obj::<[u8; std::mem::size_of::<libc::rlimit64>()]>(self.0[1])
         else {
             return Errno::EFAULT.negated();
         };
@@ -1149,7 +1147,7 @@ impl SyscallArgs {
         old_ptr: u64,
     ) -> u64 {
         let new_limit = if new_ptr != 0 {
-            let Ok(raw) = memory.read_array::<{ std::mem::size_of::<libc::rlimit64>() }>(new_ptr)
+            let Ok(raw) = memory.read_obj::<[u8; std::mem::size_of::<libc::rlimit64>()]>(new_ptr)
             else {
                 return Errno::EFAULT.negated();
             };
@@ -1337,7 +1335,7 @@ impl SyscallArgs {
         if result != 0 || infop == 0 {
             return result;
         }
-        if let Ok(info) = memory.read_array::<24>(infop) {
+        if let Ok(info) = memory.read_obj::<[u8; 24]>(infop) {
             let si_code = i32::from_ne_bytes(info[8..12].try_into().unwrap_or([0; 4]));
             let si_pid = i32::from_ne_bytes(info[16..20].try_into().unwrap_or([0; 4]));
             if orig_options & libc::WNOWAIT == 0
@@ -1370,7 +1368,7 @@ impl SyscallArgs {
 
     fn clock_settime(self, memory: &GuestMemory) -> u64 {
         if memory
-            .read_array::<{ std::mem::size_of::<libc::timespec>() }>(self.0[1])
+            .read_obj::<[u8; std::mem::size_of::<libc::timespec>()]>(self.0[1])
             .is_err()
         {
             return Errno::EFAULT.negated();
@@ -1381,14 +1379,14 @@ impl SyscallArgs {
     fn settimeofday(self, memory: &GuestMemory) -> u64 {
         if self.0[0] != 0
             && memory
-                .read_array::<{ std::mem::size_of::<libc::timeval>() }>(self.0[0])
+                .read_obj::<[u8; std::mem::size_of::<libc::timeval>()]>(self.0[0])
                 .is_err()
         {
             return Errno::EFAULT.negated();
         }
         if self.0[1] != 0
             && memory
-                .read_array::<{ std::mem::size_of::<libc::timezone>() }>(self.0[1])
+                .read_obj::<[u8; std::mem::size_of::<libc::timezone>()]>(self.0[1])
                 .is_err()
         {
             return Errno::EFAULT.negated();
@@ -1582,7 +1580,7 @@ impl SyscallArgs {
             if !invalid.is_empty()
                 && self.0[2] != 0
                 && memory
-                    .read_array::<{ std::mem::size_of::<libc::timespec>() }>(self.0[2])
+                    .read_obj::<[u8; std::mem::size_of::<libc::timespec>()]>(self.0[2])
                     .is_err()
             {
                 return Errno::EFAULT.negated();
@@ -1693,7 +1691,7 @@ impl SyscallArgs {
         let host_pack: [u64; 2];
         let mut temp_ss = (0u64, 0u64);
         if syscall == Sysno::pselect6 && translated.raw[5] != 0 {
-            if let Ok(raw) = memory.read_array::<16>(translated.raw[5]) {
+            if let Ok(raw) = memory.read_obj::<[u8; 16]>(translated.raw[5]) {
                 let ss = u64::from_le_bytes(raw[0..8].try_into().unwrap_or([0; 8]));
                 let ss_len = u64::from_le_bytes(raw[8..16].try_into().unwrap_or([0; 8]));
                 temp_ss = (ss, ss_len);
@@ -1768,7 +1766,7 @@ impl SyscallArgs {
             translated.raw[len_idx] = 0;
             return translated.forward(syscall);
         }
-        let Ok(raw_len) = memory.read_u32(guest_len_ptr) else {
+        let Ok(raw_len) = memory.read_obj::<u32>(guest_len_ptr) else {
             translated.raw[buf_idx] = 1;
             translated.raw[len_idx] = 1;
             return translated.forward(syscall);
@@ -2194,7 +2192,7 @@ impl KernelMsghdr {
                 break;
             };
             if memory
-                .read_array::<{ std::mem::size_of::<KernelMmsghdr>() }>(entry)
+                .read_obj::<[u8; std::mem::size_of::<KernelMmsghdr>()]>(entry)
                 .is_err()
             {
                 if index == 0 {
@@ -2244,7 +2242,7 @@ impl KernelMsghdr {
             else {
                 return Err(Errno::EFAULT);
             };
-            let Ok(vector) = memory.read_array::<16>(offset) else {
+            let Ok(vector) = memory.read_obj::<[u8; 16]>(offset) else {
                 return Err(Errno::EFAULT);
             };
             let base = u64::from_le_bytes(vector[..8].try_into().unwrap_or([0; 8]));
@@ -2422,7 +2420,7 @@ impl KernelMsghdr {
         address: u64,
         is_send: bool,
     ) -> std::result::Result<DecodedMsg, Errno> {
-        let Ok(raw) = memory.read_array::<{ std::mem::size_of::<KernelMsghdr>() }>(address) else {
+        let Ok(raw) = memory.read_obj::<[u8; std::mem::size_of::<KernelMsghdr>()]>(address) else {
             return Err(Errno::EFAULT);
         };
         let name = u64::from_le_bytes(raw[0..8].try_into().unwrap_or([0; 8]));
@@ -2510,7 +2508,7 @@ impl KernelMsghdr {
             .write(address + 8, &self.namelen.to_le_bytes())
             .is_err()
             || memory
-                .write_u64(address + 40, u64::try_from(self.controllen).unwrap_or(0))
+                .write_obj(address + 40, &(u64::try_from(self.controllen).unwrap_or(0)))
                 .is_err()
             || memory
                 .write(address + 48, &self.flags.to_le_bytes())
