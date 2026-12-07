@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { parse as parseShell } from 'shell-quote';
 import { serializeTrapStanza } from '@landstrip/landstrip-api/shared';
+import fc from 'fast-check';
 
 import { packageRoot, transpile } from './helper.mjs';
 
@@ -134,45 +135,45 @@ const shellResultCases = [
   ['missing output', () => ({}), false],
 ];
 
-for (const [name, makeResult, hasDiagnostic] of shellResultCases) {
-  test(`shell diagnostics handle native denial in ${name}`, async (t) => {
-    await withPlugin(
-      {
-        enabled: true,
-        filesystem: { allowRead: ['.'], allowWrite: ['.'], denyRead: [], denyWrite: [] },
-        network: { allowNetwork: true },
-      },
-      async ({ handlers, tempDir }) => {
-        const blockedPath = join(await realpath(tempDir), 'secret.txt');
-        const text = `cat: ${blockedPath}: Permission denied`;
-        const event = {
-          id: 'diagnostic-call',
-          sessionID: 'test-session',
-          tool: 'shell',
-          input: { command: 'cat secret.txt' },
-        };
-        await handlers.tool['execute.before'](event);
-
-        const warnings = [];
-        const errors = [];
-        t.mock.method(console, 'warn', (message) => warnings.push(message));
-        t.mock.method(console, 'error', (message) => errors.push(message));
-        const completed = { ...event, status: 'completed', result: makeResult(text) };
-        await handlers.tool['execute.after'](completed);
-        await handlers.tool['execute.after'](completed);
-
-        assert.deepEqual(
-          warnings,
-          hasDiagnostic
-            ? [
-                `opencode-landstrip: Sandbox blocked read to "${blockedPath}". No live TUI presenter was available, so access remains denied.`,
-              ]
-            : [],
-        );
-        assert.deepEqual(errors, []);
-      },
-    );
-  });
+function shellModel(handlers, cwd, t) {
+  const warnings = [];
+  const errors = [];
+  t.mock.method(console, 'warn', (message) => warnings.push(message));
+  t.mock.method(console, 'error', (message) => errors.push(message));
+  let id = 0;
+  return async ([name, makeResult, hasDiagnostic], before, afterCount) => {
+    warnings.length = 0;
+    const filename = `secret-${id++}.txt`;
+    const path = join(cwd, filename);
+    const command = `cat ${filename}`;
+    const event = {
+      id: filename,
+      sessionID: 'test-session',
+      tool: 'shell',
+      input: { command, description: name },
+    };
+    await handlers.tool['execute.before'](event);
+    const wrapped = event.input.command;
+    assert.notEqual(wrapped, command);
+    for (const hook of before) {
+      const input = {
+        command: hook === 'tool-original' ? command : wrapped,
+        description: event.input.description,
+        env: {},
+      };
+      if (hook === 'shell') await handlers.shell['create.before'](input);
+      else await handlers.tool['execute.before']({ ...event, input });
+      assert.equal(input.command, wrapped);
+      assert.equal(input.description, `${name} (landstrip)`);
+    }
+    const result = makeResult(`cat: ${path}: Permission denied`);
+    for (let delivery = 0; delivery < afterCount; delivery++) {
+      await handlers.tool['execute.after']({ ...event, status: 'completed', result });
+      const warning = `opencode-landstrip: Sandbox blocked read to "${path}". No live TUI presenter was available, so access remains denied.`;
+      assert.deepEqual(warnings, hasDiagnostic ? [warning] : [], name);
+      assert.deepEqual(errors, [], name);
+    }
+  };
 }
 
 test('structured traps are trusted only from the trap channel when --trap is active', async (t) => {
@@ -266,43 +267,7 @@ test('structured traps are trusted only from the trap channel when --trap is act
   );
 });
 
-test('permission evaluation preserves host denials and denies unlisted domains', async () => {
-  await withPlugin(
-    {
-      enabled: true,
-      filesystem: { allowRead: ['.'], allowWrite: ['.'], denyRead: [], denyWrite: [] },
-      network: { allowNetwork: false, allowedDomains: [], deniedDomains: [] },
-    },
-    async ({ handlers, tempDir }) => {
-      const evaluation = {
-        action: 'read',
-        resources: [join(tempDir, 'public.txt')],
-        effect: 'deny',
-      };
-      await handlers.permission.evaluate(evaluation);
-      assert.equal(evaluation.effect, 'deny');
-
-      const shell = { action: 'shell', resources: ['curl https://example.com'], effect: 'allow' };
-      await handlers.permission.evaluate(shell);
-      assert.equal(shell.effect, 'deny');
-      assert.match(shell.message, /network\.allowedDomains/);
-      const hostDeniedShell = { ...shell, effect: 'deny' };
-      await handlers.permission.evaluate(hostDeniedShell);
-      assert.equal(hostDeniedShell.effect, 'deny');
-      await assert.rejects(
-        handlers.tool['execute.before']({
-          id: 'not-approved',
-          sessionID: 'test-session',
-          tool: 'shell',
-          input: { command: 'curl https://example.com' },
-        }),
-        /example\.com/,
-      );
-    },
-  );
-});
-
-test('permission evaluation hard-denies denyReadAlways and denyWriteAlways without prompting', async () => {
+test('client model: shell invocations and permission decisions', async (t) => {
   await withPlugin(
     {
       enabled: true,
@@ -311,70 +276,104 @@ test('permission evaluation hard-denies denyReadAlways and denyWriteAlways witho
         denyRead: [],
         denyReadAlways: ['private'],
         allowWrite: ['.'],
-        denyWrite: ['read-only'],
-        denyWriteAlways: ['never-write'],
+        denyWrite: ['read-only', 'blocked.txt'],
+        denyWriteAlways: ['never-write', 'protected.txt'],
       },
       network: { allowNetwork: false, allowedDomains: [], deniedDomains: [] },
     },
     async ({ handlers, tempDir }) => {
-      const readAlways = {
-        action: 'read',
-        resources: [join(tempDir, 'private', 'secret.txt')],
-        effect: 'allow',
+      const cwd = await realpath(tempDir);
+      const shell = shellModel(handlers, cwd, t);
+      const cases = [
+        ['read', 'public.txt', 'allow'],
+        ['read', 'private/secret.txt', 'deny', /denyReadAlways/],
+        ['read', '../other.txt', 'ask'],
+        ['edit', 'read-only/file.txt', 'ask'],
+        ['edit', 'allowed.txt', 'allow'],
+        ['edit', 'never-write/log.txt', 'deny', /denyWriteAlways/],
+        ['shell', 'curl https://example.com', 'deny', /network\.allowedDomains/],
+      ];
+      const evaluate = async ([action, resource, decision, reason], effect) => {
+        const isShell = action === 'shell';
+        const path = isShell ? resource : join(tempDir, resource);
+        const evaluation = { action, resources: [path], effect };
+        await handlers.permission.evaluate(evaluation);
+        assert.equal(
+          evaluation.effect,
+          decision === 'allow' || effect === 'deny' ? effect : decision,
+        );
+        if (effect === 'deny') assert.equal(evaluation.message, undefined);
+        else if (decision === 'ask') {
+          const message = evaluation.message;
+          assert.match(message, /^Sandbox: (read|write) access requires approval for "[^\n]+"\.$/);
+          await handlers.permission.evaluate(evaluation);
+          assert.equal(evaluation.effect, 'ask');
+          assert.equal(evaluation.message, message);
+        } else if (reason) {
+          assert.match(evaluation.message, reason);
+          await assert.rejects(
+            handlers.tool['execute.before']({
+              id: 'denied',
+              sessionID: 'test-session',
+              tool: action === 'edit' ? 'write' : action,
+              input: isShell ? { command: resource } : { path },
+            }),
+            isShell ? /example\.com/ : reason,
+          );
+        }
       };
-      await handlers.permission.evaluate(readAlways);
-      assert.equal(readAlways.effect, 'deny');
-
-      const readAsk = {
-        action: 'read',
-        resources: [join(tempDir, '..', 'other.txt')],
-        effect: 'allow',
-      };
-      await handlers.permission.evaluate(readAsk);
-      assert.equal(readAsk.effect, 'ask');
-
-      const writeAlways = {
-        action: 'edit',
-        resources: [join(tempDir, 'never-write', 'log.txt')],
-        effect: 'allow',
-      };
-      await handlers.permission.evaluate(writeAlways);
-      assert.equal(writeAlways.effect, 'deny');
-
-      const writeDeny = {
-        action: 'edit',
-        resources: [join(tempDir, 'read-only', 'file.txt')],
-        effect: 'allow',
-      };
-      await handlers.permission.evaluate(writeDeny);
-      assert.equal(writeDeny.effect, 'ask');
-
-      const writeAllow = {
-        action: 'edit',
-        resources: [join(tempDir, 'allowed.txt')],
-        effect: 'allow',
-      };
-      await handlers.permission.evaluate(writeAllow);
-      assert.equal(writeAllow.effect, 'allow');
-
-      await assert.rejects(
-        handlers.tool['execute.before']({
-          id: 'read-blocked',
+      const files = ['existing.txt', 'old.txt', 'source.txt', 'protected.txt', 'blocked.txt'];
+      for (const file of files) await writeFile(join(tempDir, file), 'before\n');
+      const patch = async ([lines, blocked, approvalPath]) => {
+        const patchText = ['*** Begin Patch', ...lines, '*** End Patch'].join('\n');
+        const event = {
+          id: 'patch',
           sessionID: 'test-session',
-          tool: 'read',
-          input: { path: join(tempDir, 'private', 'secret.txt') },
-        }),
-        /denyReadAlways/,
+          tool: 'patch',
+          input: { patchText },
+        };
+        const before = handlers.tool['execute.before'](event);
+        if (blocked) {
+          await assert.rejects(
+            before,
+            (error) =>
+              error.message.includes(
+                `Sandbox: write access denied for "${join(cwd, 'protected.txt')}" (denyWriteAlways).`,
+              ) && error.message.includes(join(tempDir, '.opencode', 'sandbox.json')),
+          );
+        } else await before;
+        if (approvalPath) {
+          const evaluation = { action: 'edit', resources: [approvalPath], effect: 'allow' };
+          await handlers.permission.evaluate(evaluation);
+          assert.equal(evaluation.effect, 'ask');
+        }
+        assert.equal(event.input.patchText, patchText);
+        for (const file of files)
+          assert.equal(await readFile(join(tempDir, file), 'utf8'), 'before\n');
+      };
+      for (const example of shellResultCases) await shell(example, ['tool-original', 'shell'], 2);
+      for (const example of cases)
+        for (const effect of ['allow', 'ask', 'deny']) await evaluate(example, effect);
+      for (const example of patchPermissionCases) await patch(example);
+      const step = fc.oneof(
+        fc.tuple(
+          fc.constant(shell),
+          fc.constantFrom(...shellResultCases),
+          fc.array(fc.constantFrom('tool-original', 'tool-wrapped', 'shell'), { maxLength: 4 }),
+          fc.integer({ min: 1, max: 4 }),
+        ),
+        fc.tuple(
+          fc.constant(evaluate),
+          fc.constantFrom(...cases),
+          fc.constantFrom('allow', 'ask', 'deny'),
+        ),
+        fc.tuple(fc.constant(patch), fc.constantFrom(...patchPermissionCases)),
       );
-
-      await assert.rejects(
-        handlers.tool['execute.before']({
-          id: 'write-blocked',
-          sessionID: 'test-session',
-          tool: 'write',
-          input: { path: join(tempDir, 'never-write', 'log.txt') },
+      await fc.assert(
+        fc.asyncProperty(fc.array(step, { minLength: 1, maxLength: 10 }), async (trace) => {
+          for (const [run, ...args] of trace) await run(...args);
         }),
-        /denyWriteAlways/,
+        { numRuns: 100 },
       );
     },
   );
@@ -600,112 +599,34 @@ test('headless sandbox denies protected file access without hanging', linuxOnly,
   );
 });
 
+const update = (path, moveTo) => [
+  `*** Update File: ${path}`,
+  ...(moveTo ? [`*** Move to: ${moveTo}`] : []),
+  '@@',
+  '-before',
+  '+after',
+];
+const add = (path) => [`*** Add File: ${path}`, '+new'];
+const remove = (path) => [`*** Delete File: ${path}`];
 const patchPermissionCases = [
   [
-    'allows add, update, delete, and move',
     [
-      '*** Add File: new.txt',
-      '+new',
-      '*** Update File: existing.txt',
-      '@@',
-      '-before',
-      '+after',
-      '*** Delete File: old.txt',
-      '*** Update File: source.txt',
-      '*** Move to: destination.txt',
-      '@@',
-      '-before',
-      '+after',
+      ...add('new.txt'),
+      ...update('existing.txt'),
+      ...remove('old.txt'),
+      ...update('source.txt', 'destination.txt'),
     ],
+    false,
   ],
-  ['denies add', ['*** Add File: protected.txt', '+new'], 'protected.txt', 'denyWriteAlways'],
-  [
-    'denies update',
-    ['*** Update File: protected.txt', '@@', '-before', '+after'],
-    'protected.txt',
-    'denyWriteAlways',
-  ],
-  ['denies delete', ['*** Delete File: protected.txt'], 'protected.txt', 'denyWriteAlways'],
-  [
-    'checks later files in a multi-file patch',
-    ['*** Add File: new.txt', '+new', '*** Delete File: protected.txt'],
-    'protected.txt',
-    'denyWriteAlways',
-  ],
-  [
-    'denies a protected move source',
-    ['*** Update File: protected.txt', '*** Move to: destination.txt', '@@', '-before', '+after'],
-    'protected.txt',
-    'denyWriteAlways',
-  ],
-  [
-    'denies a protected move destination',
-    ['*** Update File: source.txt', '*** Move to: protected.txt', '@@', '-before', '+after'],
-    'protected.txt',
-    'denyWriteAlways',
-  ],
-  [
-    'prompts on denyWrite inside allowWrite',
-    ['*** Update File: blocked.txt', '@@', '-before', '+after'],
-  ],
+  [add('protected.txt'), true],
+  [update('protected.txt'), true],
+  [remove('protected.txt'), true],
+  [[...add('new.txt'), ...remove('protected.txt')], true],
+  [update('protected.txt', 'destination.txt'), true],
+  [update('source.txt', 'protected.txt'), true],
+  [update('blocked.txt'), false, 'blocked.txt'],
+  [add('../outside.txt'), false, '../outside.txt'],
 ];
-
-for (const [name, lines, blockedFile, reason] of patchPermissionCases) {
-  test(`patch permissions: patch ${name}`, async () => {
-    await withPlugin(
-      {
-        enabled: true,
-        filesystem: {
-          allowWrite: ['.'],
-          denyWrite: ['blocked.txt'],
-          denyWriteAlways: ['protected.txt'],
-        },
-        network: { allowNetwork: true },
-      },
-      async ({ handlers, tempDir }) => {
-        for (const file of [
-          'existing.txt',
-          'old.txt',
-          'source.txt',
-          'protected.txt',
-          'blocked.txt',
-        ]) {
-          await writeFile(join(tempDir, file), 'before\n');
-        }
-        const patchText = ['*** Begin Patch', ...lines, '*** End Patch'].join('\n');
-        const event = {
-          id: 'patch-call',
-          sessionID: 'test-session',
-          tool: 'patch',
-          input: { patchText },
-        };
-        if (blockedFile) {
-          const blockedPath = join(await realpath(tempDir), blockedFile);
-          await assert.rejects(
-            handlers.tool['execute.before'](event),
-            (error) =>
-              error.message.includes(
-                `Sandbox: write access denied for "${blockedPath}" (${reason}).`,
-              ) && error.message.includes(join(tempDir, '.opencode', 'sandbox.json')),
-          );
-        } else {
-          await handlers.tool['execute.before'](event);
-        }
-        assert.equal(event.input.patchText, patchText);
-        for (const file of [
-          'existing.txt',
-          'old.txt',
-          'source.txt',
-          'protected.txt',
-          'blocked.txt',
-        ]) {
-          assert.equal(await readFile(join(tempDir, file), 'utf8'), 'before\n');
-        }
-      },
-    );
-  });
-}
-
 test('patch permissions: patch leaves execution alone when disabled', async () => {
   await withPlugin(
     { enabled: false, filesystem: { denyWriteAlways: ['protected.txt'] } },
@@ -718,24 +639,6 @@ test('patch permissions: patch leaves execution alone when disabled', async () =
       });
     },
   );
-});
-
-test('patch permissions: V2 defers unlisted paths to host approval', async () => {
-  await withPlugin({ enabled: true, filesystem: { allowWrite: ['.'] } }, async ({ handlers }) => {
-    await handlers.tool['execute.before']({
-      id: 'unlisted-patch',
-      sessionID: 'test-session',
-      tool: 'patch',
-      input: { patchText: '*** Begin Patch\n*** Add File: ../outside.txt\n+new\n*** End Patch' },
-    });
-    const evaluation = {
-      action: 'edit',
-      resources: ['../outside.txt'],
-      effect: 'allow',
-    };
-    await handlers.permission.evaluate(evaluation);
-    assert.equal(evaluation.effect, 'ask');
-  });
 });
 
 test('headless trap server answers queries without treating deferred query stanzas as terminal denials', async (t) => {
