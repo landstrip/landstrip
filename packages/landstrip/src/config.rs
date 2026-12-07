@@ -20,7 +20,7 @@ impl PolicyFormat {
     pub(crate) fn parse_document(self, document: &str) -> Result<Value> {
         let mut value: Value = match self {
             Self::Json => serde_json::from_str(document).map_err(Error::parse_failed)?,
-            Self::Yaml => serde_yml::from_str(document).map_err(Error::parse_failed)?,
+            Self::Yaml => serde_norway::from_str(document).map_err(Error::parse_failed)?,
         };
         if !value.is_object()
             || value

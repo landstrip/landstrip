@@ -329,7 +329,7 @@ impl SandboxContext {
             }
             PolicyDelivery::YamlSingle => {
                 let merged = Self::first_or_empty(policies);
-                let yaml = serde_yml::to_string(&merged).unwrap_or_else(|_| "{}".to_owned());
+                let yaml = serde_norway::to_string(&merged).unwrap_or_else(|_| "{}".to_owned());
                 let file = stage.join("policy.yaml");
                 let _ = std::fs::write(&file, yaml);
                 cmd.args(["--policy-format", "yaml", "-p"]).arg(file);

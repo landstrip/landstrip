@@ -691,7 +691,7 @@ impl Policy {
     fn config_json_yaml_roundtrip(&mut self, tc: TestCase) {
         let settings = draw_settings(&tc);
         let json_doc = serde_json::to_string(&settings).require("serialize json");
-        let yaml_doc = serde_yml::to_string(&settings).require("serialize yaml");
+        let yaml_doc = serde_norway::to_string(&settings).require("serialize yaml");
         let from_json = PolicyFormat::Json
             .parse_document(&json_doc)
             .require("parse json");
