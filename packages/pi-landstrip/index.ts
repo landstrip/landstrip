@@ -840,7 +840,7 @@ function patchProcessGroupKill(child: ChildProcess): void {
   };
 }
 
-async function stopPreparedChild(child: ChildProcess | undefined): Promise<void> {
+async function stopChild(child: ChildProcess | undefined): Promise<void> {
   if (!child || child.pid === undefined || child.exitCode !== null || child.signalCode !== null) {
     return;
   }
@@ -2003,7 +2003,7 @@ function createLandstripIntegrationWithPrompts(
       dispose() {
         disposePromise ??= (async () => {
           disposed = true;
-          await stopPreparedChild(preparedChild);
+          await stopChild(preparedChild);
         })();
         return disposePromise;
       },
@@ -2111,7 +2111,7 @@ function createLandstripIntegrationWithPrompts(
     const cleanup = async (): Promise<unknown[]> => {
       const errors: unknown[] = [];
       for (const release of [
-        () => stopPreparedChild(preparedChild),
+        () => stopChild(preparedChild),
         () => trapSocket?.destroy(),
         () => childEnd?.destroy(),
         () => {
@@ -2301,7 +2301,7 @@ function createLandstripIntegrationWithPrompts(
               if (childExited && stdoutEnded && stderrEnded) finish(childExitCode);
             };
             const killChild = (): void => {
-              child.kill('SIGKILL');
+              void stopChild(child);
             };
             function onAbort(): void {
               killChild();
@@ -2471,7 +2471,7 @@ function createLandstripIntegrationWithPrompts(
             pendingSocketPair = undefined;
 
             function killChild(): void {
-              child.kill('SIGKILL');
+              void stopChild(child);
             }
 
             const execAbort = new AbortController();
