@@ -567,7 +567,7 @@ dependencies = [
 
 [[package]]
 name = "landstrip"
-version = "0.22.13"
+version = "0.22.14"
 dependencies = [
  "anyhow",
  "bitflags 2.13.2",
