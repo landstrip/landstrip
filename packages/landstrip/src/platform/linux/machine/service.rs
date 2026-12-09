@@ -9,6 +9,7 @@
 
 mod args;
 mod descriptor;
+mod dispatch;
 mod fs;
 mod ipc;
 pub(crate) mod mm;
@@ -837,55 +838,9 @@ impl Broker {
             Sysno::arch_prctl => {
                 registers.set_syscall_result(process.arch_prctl(vcpu.get_mut(), registers)?);
             }
-            _ => registers.set_syscall_result(Self::dispatch(process, thread, syscall, registers)),
+            _ => registers.set_syscall_result(dispatch::serve(process, thread, syscall, registers)),
         }
         Ok(None)
-    }
-
-    fn dispatch(
-        process: &Process,
-        thread: &mut ThreadState,
-        syscall: Sysno,
-        registers: &Regs,
-    ) -> std::result::Result<u64, Errno> {
-        use self::descriptor::DescriptorCall;
-        use self::fs::Call;
-        use self::mm::MemoryCall;
-        use self::socket::SocketCall;
-        use self::task::TaskCall;
-        if syscall.is_denied() {
-            return Err(Errno::EPERM);
-        }
-        let memory = &process.machine.memory;
-        SocketCall { process, registers }
-            .dispatch(syscall)
-            .or_else(|| {
-                let call = Call {
-                    process,
-                    sink: &process.denials,
-                    policy: &process.policy,
-                    syscall,
-                    registers,
-                    memory,
-                };
-                call.open_syscall().or_else(|| call.mutation_syscall())
-            })
-            .or_else(|| MemoryCall { process, registers }.dispatch(syscall))
-            .or_else(|| DescriptorCall { process, registers }.dispatch(syscall))
-            .or_else(|| {
-                TaskCall {
-                    process,
-                    registers,
-                    thread,
-                }
-                .dispatch(syscall)
-            })
-            .or_else(|| process.timers.dispatch(syscall, registers, memory))
-            .or_else(|| SyscallArgs::plain_syscall(process, thread, syscall, registers, memory))
-            .unwrap_or_else(|| {
-                log::debug!("kvm: unhandled syscall {}", syscall.name());
-                Err(Errno::ENOSYS)
-            })
     }
 
     fn validate_clone_flags(flags: u64) -> std::result::Result<bool, Errno> {
