@@ -152,6 +152,36 @@ impl MutationSyscall {
         }
     }
 
+    /// How the path at `index` treats a trailing symlink, given the
+    /// syscall-wide `source` mode.
+    fn path_symlink_mode(self, index: usize, source: SymlinkMode) -> SymlinkMode {
+        let follows = match self {
+            Self::Rename
+            | Self::Renameat
+            | Self::Renameat2
+            | Self::Symlink
+            | Self::Symlinkat
+            | Self::Mkdir
+            | Self::Mkdirat
+            | Self::Mknod
+            | Self::Mknodat => false,
+            Self::Link | Self::Linkat => index == 0,
+            _ => true,
+        };
+        SymlinkMode::from_follow(source.follows() && follows)
+    }
+
+    /// What the path at `index` may name when it does not exist yet, where
+    /// `source_is_directory` tells whether the first path names a directory.
+    fn missing_target(self, index: usize, source_is_directory: bool) -> MissingTarget {
+        let renames = matches!(self, Self::Rename | Self::Renameat | Self::Renameat2);
+        if self.is_mkdir() || (index == 1 && renames && source_is_directory) {
+            MissingTarget::Directory
+        } else {
+            MissingTarget::File
+        }
+    }
+
     pub(super) fn is_mkdir(self) -> bool {
         matches!(self, Self::Mkdir | Self::Mkdirat)
     }
@@ -994,10 +1024,6 @@ impl FsBroker {
         )?))
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "mutation path checks and grant construction share one policy decision"
-    )]
     pub(super) fn handle_mutation(
         policy: &AccessPolicy,
         request: &libc::seccomp_notif,
@@ -1029,36 +1055,9 @@ impl FsBroker {
             if spec.kind.empty_path_uses_fd(&request.data.args, &path)? {
                 return Self::handle_fd_mutation(policy, spec, request, denials);
             }
-            let follow = SymlinkMode::from_follow(
-                source_mode.follows()
-                    && match spec.kind {
-                        MutationSyscall::Rename
-                        | MutationSyscall::Renameat
-                        | MutationSyscall::Renameat2
-                        | MutationSyscall::Symlink
-                        | MutationSyscall::Symlinkat
-                        | MutationSyscall::Mkdir
-                        | MutationSyscall::Mkdirat
-                        | MutationSyscall::Mknod
-                        | MutationSyscall::Mknodat => false,
-                        MutationSyscall::Link | MutationSyscall::Linkat => index == 0,
-                        _ => true,
-                    },
-            );
-            let missing = if spec.kind.is_mkdir()
-                || (index == 1
-                    && matches!(
-                        spec.kind,
-                        MutationSyscall::Rename
-                            | MutationSyscall::Renameat
-                            | MutationSyscall::Renameat2
-                    )
-                    && paths.first().is_some_and(|(from, _)| from.is_directory()))
-            {
-                MissingTarget::Directory
-            } else {
-                MissingTarget::File
-            };
+            let follow = spec.kind.path_symlink_mode(index, source_mode);
+            let source_is_directory = paths.first().is_some_and(|(from, _)| from.is_directory());
+            let missing = spec.kind.missing_target(index, source_is_directory);
             let target = filesystem.resolve(dirfd, &path, follow, missing, 0)?;
             if spec.kind.is_mkdir()
                 && target

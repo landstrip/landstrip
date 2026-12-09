@@ -287,28 +287,31 @@ impl SandboxBackend for Sandbox {
         Self::execute_with_filesystem(
             Filesystem::Inherited(policy),
             policy,
-            cwd,
-            tool,
-            args,
-            monitor_socket.as_deref(),
-            inherited_fds,
+            &ToolCommand {
+                cwd,
+                tool,
+                args,
+                monitor_socket: monitor_socket.as_deref(),
+                inherited_fds,
+            },
         )
     }
 }
 
+/// The tool the sandboxed child execs and the descriptors it keeps.
+struct ToolCommand<'a> {
+    cwd: &'a Path,
+    tool: &'a OsStr,
+    args: &'a [OsString],
+    monitor_socket: Option<&'a Socket>,
+    inherited_fds: &'a [RawFd],
+}
+
 impl Sandbox {
-    #[allow(
-        clippy::too_many_lines,
-        reason = "broker setup and fork branches share one lifecycle"
-    )]
     fn execute_with_filesystem(
         filesystem: Filesystem<'_>,
         policy: &AccessPolicy,
-        cwd: &Path,
-        tool: &OsStr,
-        args: &[OsString],
-        monitor_socket: Option<&Socket>,
-        inherited_fds: &[RawFd],
+        command: &ToolCommand<'_>,
     ) -> Result<i32> {
         NotificationChannel::ensure_supported()?;
 
@@ -317,10 +320,10 @@ impl Sandbox {
             || !policy.write_denials.patterns.is_empty()
             || policy.write_denials.carveouts.has_patterns()
             || !matches!(policy.read_access, ReadAccess::Unrestricted)
-            || monitor_socket.is_some();
+            || command.monitor_socket.is_some();
 
         let filters = FilterSet::new(policy, SyscallClass::notified(policy, needs_filesystem))?;
-        let (mut parent, mut child_sock) = NotifySocket::pair()?;
+        let (parent, child_sock) = NotifySocket::pair()?;
         let launch = Launch::new()
             .map_err(|error| LandstripError::sandbox_setup(error.into_boxed_dyn_error()))?;
         let mut subreaper = Subreaper::acquire()?;
@@ -330,78 +333,109 @@ impl Sandbox {
         match fork_result {
             ForkResult::Child(child) => {
                 drop(parent);
-                let mut handed_off = false;
-
-                let result = (|| -> Result<()> {
-                    child
-                        .spawn_tool(&[], || filesystem.mount())
-                        .map_err(|error| {
-                            LandstripError::sandbox_setup(error.into_boxed_dyn_error())
-                        })?;
-                    std::env::set_current_dir(cwd)
-                        .map_err(|error| LandstripError::launch(tool, error))?;
-
-                    let socket = child_sock.as_raw_fd();
-                    let excluded: &[RawFd] = match monitor_socket {
-                        Some(monitor_socket) => &[socket, monitor_socket.as_raw_fd()],
-                        None => &[socket],
-                    };
-                    close_inherited_fds(excluded, inherited_fds)
-                        .map_err(LandstripError::supervise)?;
-                    filesystem.restrict()?;
-
-                    {
-                        let notify = filters.install()?;
-                        child_sock.send_listener(notify.as_fd())?;
-                        handed_off = true;
-                    }
-
-                    let mut child_tool = Command::new(tool);
-                    child_tool.args(args);
-
-                    let error = child_tool.exec();
-                    Err(LandstripError::launch(tool, error).into())
-                })();
-
-                if let Err(error) = result {
-                    let monitor = Call::from(&error);
-                    if handed_off || child_sock.send_call(&monitor).is_err() {
-                        monitor.emit_with_fd(monitor_socket);
-                    }
-                }
-
-                // Successful exec never returns here; keep the program's own
-                // status distinct from a launcher failure.
-                unsafe { libc::_exit(1) }
+                Self::exec_child(child, filesystem, &filters, child_sock, command)
             }
             ForkResult::Parent { child } => {
                 subreaper.track_descendants();
                 drop(child_sock);
                 let mut signals = ForwardSignals::new(child)
                     .map_err(|error| LandstripError::supervise(error.into_boxed_dyn_error()))?;
-                let result = (|| match parent.receive()? {
-                    NotifyStartup::Ready(notify, namespace) => {
-                        let notify = subreaper.retain_listener(notify);
-                        signals.process_pending()?;
-                        Supervisor::new(
-                            policy,
-                            child,
-                            notify,
-                            needs_filesystem,
-                            monitor_socket,
-                            namespace,
-                            &mut signals,
-                        )
-                        .run()
-                    }
-                    NotifyStartup::Call(monitor) => {
-                        Call::emit_record(&monitor, monitor_socket);
-                        Ok(1)
-                    }
-                })();
-                drop(parent);
+                let result = Self::supervise_child(
+                    policy,
+                    child,
+                    parent,
+                    &mut subreaper,
+                    &mut signals,
+                    needs_filesystem,
+                    command.monitor_socket,
+                );
                 subreaper.finish()?;
                 result
+            }
+        }
+    }
+
+    /// Confines the forked child and execs the tool, reporting a setup
+    /// failure to the parent before exiting.
+    fn exec_child(
+        child: namespace::NamespaceChild,
+        filesystem: Filesystem<'_>,
+        filters: &FilterSet,
+        mut child_sock: NotifySocket,
+        command: &ToolCommand<'_>,
+    ) -> ! {
+        let monitor_socket = command.monitor_socket;
+        let mut handed_off = false;
+
+        let result = (|| -> Result<()> {
+            child
+                .spawn_tool(&[], || filesystem.mount())
+                .map_err(|error| LandstripError::sandbox_setup(error.into_boxed_dyn_error()))?;
+            std::env::set_current_dir(command.cwd)
+                .map_err(|error| LandstripError::launch(command.tool, error))?;
+
+            let socket = child_sock.as_raw_fd();
+            let excluded: &[RawFd] = match monitor_socket {
+                Some(monitor_socket) => &[socket, monitor_socket.as_raw_fd()],
+                None => &[socket],
+            };
+            close_inherited_fds(excluded, command.inherited_fds)
+                .map_err(LandstripError::supervise)?;
+            filesystem.restrict()?;
+
+            {
+                let notify = filters.install()?;
+                child_sock.send_listener(notify.as_fd())?;
+                handed_off = true;
+            }
+
+            let mut child_tool = Command::new(command.tool);
+            child_tool.args(command.args);
+
+            let error = child_tool.exec();
+            Err(LandstripError::launch(command.tool, error).into())
+        })();
+
+        if let Err(error) = result {
+            let monitor = Call::from(&error);
+            if handed_off || child_sock.send_call(&monitor).is_err() {
+                monitor.emit_with_fd(monitor_socket);
+            }
+        }
+
+        // Successful exec never returns here; keep the program's own
+        // status distinct from a launcher failure.
+        unsafe { libc::_exit(1) }
+    }
+
+    /// Supervises the child once it hands over its seccomp listener.
+    fn supervise_child(
+        policy: &AccessPolicy,
+        child: Pid,
+        mut parent: NotifySocket,
+        subreaper: &mut Subreaper,
+        signals: &mut ForwardSignals,
+        needs_filesystem: bool,
+        monitor_socket: Option<&Socket>,
+    ) -> Result<i32> {
+        match parent.receive()? {
+            NotifyStartup::Ready(notify, namespace) => {
+                let notify = subreaper.retain_listener(notify);
+                signals.process_pending()?;
+                Supervisor::new(
+                    policy,
+                    child,
+                    notify,
+                    needs_filesystem,
+                    monitor_socket,
+                    namespace,
+                    signals,
+                )
+                .run()
+            }
+            NotifyStartup::Call(monitor) => {
+                Call::emit_record(&monitor, monitor_socket);
+                Ok(1)
             }
         }
     }
