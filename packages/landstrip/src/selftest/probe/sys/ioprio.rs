@@ -4,6 +4,7 @@
 //! Per-thread I/O priority and inheritance, compared with the host by `compat`.
 
 use super::{OsResult, ProbeError, ProbeResult};
+use nix::unistd::{getpgrp, getpid, gettid, getuid};
 use std::io;
 
 const PROCESS: i32 = 1;
@@ -12,12 +13,29 @@ const USER: i32 = 3;
 const BEST_EFFORT: i32 = 2 << 13;
 const IDLE: i32 = 3 << 13;
 
-fn get(which: i32, who: i32) -> io::Result<libc::c_long> {
+fn get_raw(which: u64, who: u64) -> io::Result<libc::c_long> {
+    // SAFETY: ioprio_get takes two integer arguments, neither a pointer.
     unsafe { libc::syscall(libc::SYS_ioprio_get, which, who) }.os_result()
 }
 
-fn set(which: i32, who: i32, priority: i32) -> io::Result<libc::c_long> {
+fn set_raw(which: u64, who: u64, priority: u64) -> io::Result<libc::c_long> {
+    // SAFETY: ioprio_set takes three integer arguments, none a pointer.
     unsafe { libc::syscall(libc::SYS_ioprio_set, which, who, priority) }.os_result()
+}
+
+pub(in super::super) fn get(which: i32, who: i32) -> io::Result<libc::c_long> {
+    get_raw(
+        u64::from(which.cast_unsigned()),
+        u64::from(who.cast_unsigned()),
+    )
+}
+
+pub(in super::super) fn set(which: i32, who: i32, priority: i32) -> io::Result<libc::c_long> {
+    set_raw(
+        u64::from(which.cast_unsigned()),
+        u64::from(who.cast_unsigned()),
+        u64::from(priority.cast_unsigned()),
+    )
 }
 
 fn expect(who: i32, priority: i32) -> ProbeResult {
@@ -29,10 +47,10 @@ fn expect(who: i32, priority: i32) -> ProbeResult {
 
 fn inheritance() -> ProbeResult {
     set(PROCESS, 0, BEST_EFFORT | 4)?;
-    let main = unsafe { libc::gettid() };
+    let main = gettid().as_raw();
     std::thread::spawn(move || {
         expect(0, BEST_EFFORT | 4)?;
-        expect(unsafe { libc::gettid() }, BEST_EFFORT | 4)?;
+        expect(gettid().as_raw(), BEST_EFFORT | 4)?;
         expect(main, BEST_EFFORT | 4)?;
         set(PROCESS, 0, IDLE)?;
         expect(0, IDLE)?;
@@ -67,13 +85,13 @@ pub(super) fn run() -> ProbeResult<Vec<u8>> {
     for priority in [IDLE, BEST_EFFORT | 4, 0] {
         set(PROCESS, 0, priority)?;
         expect(0, priority)?;
-        expect(unsafe { libc::getpid() }, priority)?;
+        expect(getpid().as_raw(), priority)?;
     }
     // Group/user reads may include other tasks, so compare selector aliases,
     // not their environment-dependent aggregate priority with the host's.
     for (which, who) in [
-        (GROUP, unsafe { libc::getpgrp() }),
-        (USER, unsafe { libc::getuid() }.cast_signed()),
+        (GROUP, getpgrp().as_raw()),
+        (USER, getuid().as_raw().cast_signed()),
     ] {
         if who <= 0 && which == GROUP {
             return Err(ProbeError::broken(
@@ -113,17 +131,9 @@ pub(super) fn run() -> ProbeResult<Vec<u8>> {
         set(PROCESS, 0, BEST_EFFORT | 6)?;
     }
     let high = 1_u64 << 32;
-    unsafe {
-        libc::syscall(
-            libc::SYS_ioprio_set,
-            high | 1,
-            high,
-            high | u64::from(IDLE.cast_unsigned()),
-        )
-    }
-    .os_result()?;
+    set_raw(high | 1, high, high | u64::from(IDLE.cast_unsigned()))?;
     expect(0, IDLE)?;
-    let query = unsafe { libc::syscall(libc::SYS_ioprio_get, high | 1, high) }.os_result()?;
+    let query = get_raw(high | 1, high)?;
     if query != libc::c_long::from(IDLE) {
         return Err(ProbeError::broken(
             "I/O priority arguments were not narrowed to int",

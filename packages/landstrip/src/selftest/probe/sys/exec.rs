@@ -12,6 +12,34 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+fn set_signal_mask(mask: u64) -> io::Result<()> {
+    // SAFETY: the kernel reads exactly one mask word and has no output pointer.
+    unsafe {
+        libc::syscall(
+            libc::SYS_rt_sigprocmask,
+            libc::SIG_SETMASK,
+            &raw const mask,
+            std::ptr::null_mut::<u64>(),
+            size_of::<u64>(),
+        )
+    }
+    .os_result()?;
+    Ok(())
+}
+
+fn wait_futex(word: &AtomicU32, expected: u32, private: bool) {
+    let flags = if private { libc::FUTEX_PRIVATE_FLAG } else { 0 };
+    // SAFETY: the atomic word remains alive and FUTEX_WAIT needs no other memory.
+    unsafe {
+        libc::syscall(
+            libc::SYS_futex,
+            word.as_ptr(),
+            libc::FUTEX_WAIT | flags,
+            expected,
+            std::ptr::null::<libc::timespec>(),
+        )
+    };
+}
 impl SysCheck {
     pub(super) fn thread_exec(self, dir: &Path) -> ProbeResult<Vec<u8>> {
         match self {
@@ -34,15 +62,7 @@ impl SysCheck {
                             if tid == 0 {
                                 break;
                             }
-                            unsafe {
-                                libc::syscall(
-                                    libc::SYS_futex,
-                                    leader.as_ptr(),
-                                    libc::FUTEX_WAIT,
-                                    tid,
-                                    std::ptr::null::<libc::timespec>(),
-                                );
-                            }
+                            wait_futex(&leader, tid, false);
                         }
                     }
                     let result =
@@ -114,16 +134,7 @@ impl SysCheck {
         let (tx, rx) = std::sync::mpsc::sync_channel(0);
         std::thread::spawn(move || {
             let mask = u64::MAX;
-            let result = unsafe {
-                libc::syscall(
-                    libc::SYS_rt_sigprocmask,
-                    libc::SIG_SETMASK,
-                    &raw const mask,
-                    std::ptr::null_mut::<u64>(),
-                    8,
-                )
-            };
-            if result < 0 || tx.send(()).is_err() {
+            if set_signal_mask(mask).is_err() || tx.send(()).is_err() {
                 unsafe { libc::_exit(1) }
             }
             match self {
@@ -135,15 +146,7 @@ impl SysCheck {
                 }
                 Self::ExecBlockedFutex => {
                     let word = AtomicU32::new(0);
-                    unsafe {
-                        libc::syscall(
-                            libc::SYS_futex,
-                            word.as_ptr(),
-                            libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG,
-                            0,
-                            std::ptr::null::<libc::timespec>(),
-                        );
-                    }
+                    wait_futex(&word, 0, true);
                 }
                 _ => {
                     let mut poll = libc::pollfd {
@@ -189,13 +192,7 @@ impl SysCheck {
                 let mask = (1u64 << (libc::SIGUSR2 - 1))
                     | (1u64 << (libc::SIGWINCH - 1))
                     | (1u64 << (libc::SIGRTMIN() - 1));
-                libc::syscall(
-                    libc::SYS_rt_sigprocmask,
-                    libc::SIG_SETMASK,
-                    &raw const mask,
-                    std::ptr::null_mut::<u64>(),
-                    8,
-                );
+                set_signal_mask(mask)?;
                 libc::raise(libc::SIGWINCH);
                 for _ in 0..96 {
                     libc::raise(libc::SIGRTMIN()).os_result()?;

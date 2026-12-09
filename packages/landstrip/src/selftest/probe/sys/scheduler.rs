@@ -3,24 +3,80 @@
 
 //! Read-only CPU, scheduler and process-accounting queries, compared with the host.
 
-use super::super::proc::Mapping;
-use super::{OsResult, ProbeError, ProbeResult};
+use super::{GuardedPage, OsResult, ProbeError, ProbeResult};
 use std::io;
 use std::time::{Duration, Instant};
 
+/// Kernel output slot: either a live typed value or a controlled test address.
+struct Output<'a, T> {
+    ptr: *mut T,
+    _lifetime: std::marker::PhantomData<&'a mut T>,
+}
+
+impl<'a, T> Output<'a, T> {
+    const NULL: Self = Self::address(0);
+    const LOW: Self = Self::address(1);
+    const HIGH: Self = Self::address(usize::MAX);
+
+    const fn address(address: usize) -> Self {
+        Self {
+            ptr: std::ptr::without_provenance_mut(address),
+            _lifetime: std::marker::PhantomData,
+        }
+    }
+
+    fn value(value: &'a mut T) -> Self {
+        Self {
+            ptr: std::ptr::from_mut(value),
+            _lifetime: std::marker::PhantomData,
+        }
+    }
+
+    fn guard(pages: &'a GuardedPage) -> Self {
+        Self {
+            ptr: pages.guard().cast(),
+            _lifetime: std::marker::PhantomData,
+        }
+    }
+
+    fn tail(pages: &'a GuardedPage, len: usize) -> io::Result<Self> {
+        Ok(Self {
+            ptr: pages.tail(len)?.cast(),
+            _lifetime: std::marker::PhantomData,
+        })
+    }
+
+    fn page(pages: &'a GuardedPage, offset: usize) -> io::Result<Self> {
+        if offset > pages.page_size.saturating_sub(size_of::<T>())
+            || size_of::<T>() > pages.page_size
+        {
+            return Err(io::Error::other("output exceeds page size"));
+        }
+        Ok(Self {
+            ptr: pages.ptr().wrapping_byte_add(offset).cast(),
+            _lifetime: std::marker::PhantomData,
+        })
+    }
+}
+
+fn getcpu(cpu: &Output<'_, u32>, node: &Output<'_, u32>, cache: usize) -> libc::c_long {
+    // SAFETY: the outputs are live or controlled fault addresses. Linux ignores cache.
+    unsafe { libc::syscall(libc::SYS_getcpu, cpu.ptr, node.ptr, cache) }
+}
+
+fn rr_interval(pid: libc::pid_t, slice: &Output<'_, libc::timespec>) -> libc::c_long {
+    // SAFETY: slice is backed by a live value or a controlled test address.
+    unsafe { libc::syscall(libc::SYS_sched_rr_get_interval, pid, slice.ptr) }
+}
+
+fn raw_times(output: &Output<'_, libc::tms>) -> libc::c_long {
+    // SAFETY: output is backed by a live value or a controlled test address.
+    unsafe { libc::syscall(libc::SYS_times, output.ptr) }
+}
 fn answer(result: libc::c_long) -> Result<libc::c_long, i32> {
     result
         .os_result()
         .map_err(|error| error.raw_os_error().unwrap_or(libc::EIO))
-}
-
-/// One writable output page followed by an inaccessible guard page.
-fn output_pages() -> ProbeResult<(Mapping, usize)> {
-    let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.os_result()?)
-        .map_err(io::Error::other)?;
-    let pages = Mapping::new(2 * page, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1)?;
-    unsafe { libc::mprotect(pages.ptr.byte_add(page), page, libc::PROT_NONE) }.os_result()?;
-    Ok((pages, page))
 }
 
 pub(super) fn cpu() -> ProbeResult<Vec<u8>> {
@@ -29,18 +85,18 @@ pub(super) fn cpu() -> ProbeResult<Vec<u8>> {
     for (with_cpu, with_node) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut cpu = u32::MAX;
         let mut node = u32::MAX;
-        let cpu_ptr = if with_cpu {
-            &raw mut cpu
+        let cpu_output = if with_cpu {
+            Output::value(&mut cpu)
         } else {
-            std::ptr::null_mut()
+            Output::NULL
         };
-        let node_ptr = if with_node {
-            &raw mut node
+        let node_output = if with_node {
+            Output::value(&mut node)
         } else {
-            std::ptr::null_mut()
+            Output::NULL
         };
         // Linux ignores the obsolete third argument, even when it is not a valid pointer.
-        unsafe { libc::syscall(libc::SYS_getcpu, cpu_ptr, node_ptr, usize::MAX) }.os_result()?;
+        getcpu(&cpu_output, &node_output, usize::MAX).os_result()?;
         if (with_cpu && !allowed.is_set(cpu as usize).map_err(io::Error::from)?)
             || (with_node && node == u32::MAX)
         {
@@ -57,43 +113,29 @@ pub(super) fn cpu() -> ProbeResult<Vec<u8>> {
         ));
     }
 
-    let (pages, page) = output_pages()?;
+    let mut pages = GuardedPage::new()?;
     let mut errors = Vec::new();
-    for address in [
-        1,
-        usize::MAX,
-        pages.ptr.addr() + page,
-        pages.ptr.addr() + page - 2,
+    for fault in [
+        Output::LOW,
+        Output::HIGH,
+        Output::guard(&pages),
+        Output::tail(&pages, 2)?,
     ] {
         let mut cpu = u32::MAX;
         let mut node = u32::MAX;
-        let result = unsafe { libc::syscall(libc::SYS_getcpu, address, &raw mut node, 0usize) };
+        let result = getcpu(&fault, &Output::value(&mut node), 0);
         errors.push((answer(result), false, node != u32::MAX));
-        let result = unsafe { libc::syscall(libc::SYS_getcpu, &raw mut cpu, address, 0usize) };
+        let result = getcpu(&Output::value(&mut cpu), &fault, 0);
         errors.push((answer(result), cpu != u32::MAX, false));
     }
-    unsafe { libc::mprotect(pages.ptr, page, libc::PROT_READ) }.os_result()?;
+    pages.read_only()?;
     errors.push((
-        answer(unsafe {
-            libc::syscall(
-                libc::SYS_getcpu,
-                pages.ptr,
-                std::ptr::null_mut::<u32>(),
-                0usize,
-            )
-        }),
+        answer(getcpu(&Output::page(&pages, 0)?, &Output::NULL, 0)),
         false,
         false,
     ));
     errors.push((
-        answer(unsafe {
-            libc::syscall(
-                libc::SYS_getcpu,
-                std::ptr::null_mut::<u32>(),
-                pages.ptr,
-                0usize,
-            )
-        }),
+        answer(getcpu(&Output::NULL, &Output::page(&pages, 0)?, 0)),
         false,
         false,
     ));
@@ -108,7 +150,7 @@ fn interval(pid: libc::pid_t) -> ProbeResult<()> {
         tv_sec: -1,
         tv_nsec: -1,
     };
-    unsafe { libc::syscall(libc::SYS_sched_rr_get_interval, pid, &raw mut slice) }.os_result()?;
+    rr_interval(pid, &Output::value(&mut slice)).os_result()?;
     if slice.tv_sec < 0 || !(0..1_000_000_000).contains(&slice.tv_nsec) {
         return Err(ProbeError::broken(
             "sched_rr_get_interval returned an invalid timespec",
@@ -158,26 +200,20 @@ pub(super) fn priority() -> ProbeResult<Vec<u8>> {
         tv_nsec: -1,
     };
     for pid in [-1, i32::MAX] {
-        errors.push(answer(unsafe {
-            libc::syscall(libc::SYS_sched_rr_get_interval, pid, &raw mut slice)
-        }));
+        errors.push(answer(rr_interval(pid, &Output::value(&mut slice))));
     }
-    let (pages, page) = output_pages()?;
-    for address in [
-        0,
-        1,
-        usize::MAX,
-        pages.ptr.addr() + page,
-        pages.ptr.addr() + page - std::mem::size_of::<libc::timespec>() + 1,
+    let mut pages = GuardedPage::new()?;
+    for fault in [
+        Output::NULL,
+        Output::LOW,
+        Output::HIGH,
+        Output::guard(&pages),
+        Output::tail(&pages, size_of::<libc::timespec>() - 1)?,
     ] {
-        errors.push(answer(unsafe {
-            libc::syscall(libc::SYS_sched_rr_get_interval, 0, address)
-        }));
+        errors.push(answer(rr_interval(0, &fault)));
     }
-    unsafe { libc::mprotect(pages.ptr, page, libc::PROT_READ) }.os_result()?;
-    errors.push(answer(unsafe {
-        libc::syscall(libc::SYS_sched_rr_get_interval, 0, pages.ptr)
-    }));
+    pages.read_only()?;
+    errors.push(answer(rr_interval(0, &Output::page(&pages, 0)?)));
     Ok(
         format!("priority ranges {ranges:?}; main/thread intervals valid; query errors {errors:?}")
             .into_bytes(),
@@ -197,7 +233,7 @@ impl Accounting {
             tms_cutime: -1,
             tms_cstime: -1,
         };
-        let elapsed = unsafe { libc::syscall(libc::SYS_times, &raw mut output) }.os_result()?;
+        let elapsed = raw_times(&Output::value(&mut output)).os_result()?;
         let cpu = [
             output.tms_utime,
             output.tms_stime,
@@ -313,28 +349,23 @@ pub(super) fn times() -> ProbeResult<Vec<u8>> {
 
     child_accounting(hz)?;
     let before = Accounting::read()?;
-    let elapsed =
-        unsafe { libc::syscall(libc::SYS_times, std::ptr::null_mut::<libc::tms>()) }.os_result()?;
+    let elapsed = raw_times(&Output::NULL).os_result()?;
     if !(before.elapsed..=Accounting::read()?.elapsed).contains(&elapsed) {
         return Err(ProbeError::broken(
             "times(NULL) returned an inconsistent elapsed time",
         ));
     }
 
-    let (pages, page) = output_pages()?;
+    let mut pages = GuardedPage::new()?;
     let mut errors = Vec::new();
-    for address in [1, usize::MAX, pages.ptr.addr() + page] {
-        errors.push(answer(unsafe { libc::syscall(libc::SYS_times, address) }).map(|_| ()));
+    for fault in [Output::LOW, Output::HIGH, Output::guard(&pages)] {
+        errors.push(answer(raw_times(&fault)).map(|_| ()));
     }
     let word = size_of::<libc::clock_t>();
     let mut writes = Vec::new();
     for words in 1..=4 {
-        let output = unsafe {
-            pages
-                .ptr
-                .byte_add(page - words * word)
-                .cast::<libc::clock_t>()
-        };
+        let output = pages.tail(words * word)?.cast::<libc::clock_t>();
+        // SAFETY: the aligned range is contained within the writable page.
         unsafe { output.write_bytes(0xff, words) };
         let result = if words == 4 {
             // glibc's times wrapper does not translate syscall errors into errno.
@@ -348,16 +379,18 @@ pub(super) fn times() -> ProbeResult<Vec<u8>> {
             }
             Ok(())
         } else {
-            answer(unsafe { libc::syscall(libc::SYS_times, output) }).map(|_| ())
+            answer(raw_times(&Output::tail(&pages, words * word)?)).map(|_| ())
         };
         let changed: Vec<_> = (0..words)
             .map(|i| unsafe { output.add(i).read() } != -1)
             .collect();
         writes.push((result, changed));
     }
-    let output = unsafe { pages.ptr.byte_add(1).cast::<libc::tms>() };
-    unsafe { libc::syscall(libc::SYS_times, output) }.os_result()?;
-    let output = unsafe { output.read_unaligned() };
+    let output = Output::page(&pages, 1)?;
+    let pointer = output.ptr;
+    raw_times(&output).os_result()?;
+    // SAFETY: the kernel initialized this range; it need not be aligned.
+    let output = unsafe { pointer.read_unaligned() };
     if [
         output.tms_utime,
         output.tms_stime,
@@ -371,10 +404,12 @@ pub(super) fn times() -> ProbeResult<Vec<u8>> {
             "times did not initialize an unaligned output",
         ));
     }
-    unsafe { pages.ptr.write_bytes(0xff, size_of::<libc::tms>()) };
-    unsafe { libc::mprotect(pages.ptr, page, libc::PROT_READ) }.os_result()?;
-    errors.push(answer(unsafe { libc::syscall(libc::SYS_times, pages.ptr) }).map(|_| ()));
-    if unsafe { std::slice::from_raw_parts(pages.ptr.cast::<u8>(), size_of::<libc::tms>()) }
+    // SAFETY: the live page is writable and can hold a tms.
+    unsafe { pages.ptr().write_bytes(0xff, size_of::<libc::tms>()) };
+    pages.read_only()?;
+    errors.push(answer(raw_times(&Output::page(&pages, 0)?)).map(|_| ()));
+    // SAFETY: the page remains readable, and the checked range was initialized.
+    if unsafe { std::slice::from_raw_parts(pages.ptr().cast::<u8>(), size_of::<libc::tms>()) }
         .iter()
         .any(|&byte| byte != 0xff)
     {

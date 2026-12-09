@@ -3,9 +3,10 @@
 
 //! An outside sentinel shares the launcher's group, never the test runner's.
 
-use super::super::{Probe, ProbeReply};
+use super::super::{Probe, ProbeReply, sys::ioprio};
 use super::{OsResult, ProbeError, ProbeResult, ProcProbe};
 use nix::sys::signal::{SigSet, Signal};
+use nix::unistd::{getpgrp, getpid, getuid};
 use std::io::{self, Write};
 use std::process::{Command, Stdio};
 
@@ -14,7 +15,7 @@ fn priority() -> io::Result<libc::c_long> {
 }
 
 fn io_priority() -> io::Result<libc::c_long> {
-    unsafe { libc::syscall(libc::SYS_ioprio_get, 1, 0) }.os_result()
+    ioprio::get(1, 0)
 }
 
 fn block_signal() -> io::Result<()> {
@@ -32,7 +33,7 @@ fn pending() -> io::Result<bool> {
 pub(super) fn guard(target: ProcProbe) -> ProbeResult {
     // SandboxContext gives this disposable native worker its own group. Do not
     // run the potentially leaking operation if it could reach the test runner.
-    if unsafe { libc::getpgrp() } != unsafe { libc::getpid() } {
+    if getpgrp() != getpid() {
         return Err(ProbeError::broken(
             "group sentinel is not its own group leader",
         ));
@@ -113,17 +114,15 @@ pub(super) fn io_target(user: bool) -> ProbeResult {
     // Linux 6.12 resolves USER/0 literally, unlike the current-user query.
     // Use the mapped UID for user-wide updates, and both group selectors.
     let (which, selectors) = if user {
-        (3, vec![unsafe { libc::getuid() }.cast_signed()])
+        (3, vec![getuid().as_raw().cast_signed()])
     } else {
-        (2, vec![0, unsafe { libc::getpgrp() }])
+        (2, vec![0, getpgrp().as_raw()])
     };
     for who in selectors {
         for priority in [(2 << 13) | 4, 3 << 13] {
-            unsafe { libc::syscall(libc::SYS_ioprio_set, which, who, priority) }
-                .os_result()
-                .map_err(|error| {
-                    ProbeError::broken(&format!("ioprio_set({which}, {who}, {priority}): {error}"))
-                })?;
+            ioprio::set(which, who, priority).map_err(|error| {
+                ProbeError::broken(&format!("ioprio_set({which}, {who}, {priority}): {error}"))
+            })?;
             if io_priority()? != libc::c_long::from(priority) {
                 return Err(ProbeError::broken(
                     "I/O priority selector did not change its sender",

@@ -3,8 +3,7 @@
 
 //! Bounded futex state transitions, using the native kernel as the reference.
 
-use super::{OsResult, ProbeError, ProbeResult};
-use crate::selftest::probe::proc::Mapping;
+use super::{GuardedPage, OsResult, ProbeError, ProbeResult};
 use std::io;
 use std::sync::atomic::AtomicU32;
 use std::time::{Duration, Instant};
@@ -306,17 +305,10 @@ fn vector_errors(
             [waiters.as_ptr().addr(), 0, 0, 0, 0, 0],
         ));
     }
-    let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.os_result()?)
-        .map_err(io::Error::other)?;
-    let mapping = Mapping::new(2 * page, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1)?;
-    unsafe { libc::mprotect(mapping.ptr.byte_add(page), page, libc::PROT_NONE) }.os_result()?;
-    let edge = unsafe {
-        mapping
-            .ptr
-            .byte_add(page - std::mem::size_of::<Waiter>())
-            .cast::<Waiter>()
-    };
+    let mapping = GuardedPage::new()?;
+    let edge = mapping.tail(size_of::<Waiter>())?.cast::<Waiter>();
     for flags in [0, 2] {
+        // SAFETY: edge is aligned and names a writable Waiter-sized range.
         unsafe {
             edge.write(Waiter {
                 address: pointer as u64,

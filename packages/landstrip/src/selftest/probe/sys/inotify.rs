@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::proc::Mapping;
-use super::{CPath, OsResult, Probe, ProbeError, ProbeResult, SysCheck, SysProbe};
+use super::{CPath, GuardedPage, OsResult, Probe, ProbeError, ProbeResult, SysCheck, SysProbe};
+use nix::poll::{PollFd, PollFlags, poll};
 use nix::sys::inotify::{InitFlags, Inotify};
+use nix::sys::wait::{WaitStatus, waitpid};
+use nix::unistd::Pid;
+use std::ffi::CStr;
 use std::fs::{self, File};
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, FromRawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::symlink;
 use std::os::unix::process::CommandExt;
@@ -34,23 +37,17 @@ impl Watcher {
     }
 
     fn add(&self, path: &Path, mask: u32) -> ProbeResult<i32> {
-        let path = path.c_path()?;
-        Ok(unsafe { libc::inotify_add_watch(self.fd(), path.as_ptr(), mask) }.os_result()?)
+        Ok(add_watch(self.fd(), &path.c_path()?, mask)?)
     }
 
     fn remove(&self, watch: i32) -> ProbeResult<()> {
-        unsafe { libc::inotify_rm_watch(self.fd(), watch) }.os_result()?;
-        Ok(())
+        Ok(remove_watch(self.fd(), watch)?)
     }
 
     fn events(&mut self) -> ProbeResult<Vec<Event>> {
-        let mut poll = libc::pollfd {
-            fd: self.fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        if unsafe { libc::poll(&raw mut poll, 1, 2000) }.os_result()? != 1
-            || poll.revents != libc::POLLIN
+        let mut fds = [PollFd::new(self.0.as_fd(), PollFlags::POLLIN)];
+        if poll(&mut fds, 2000_u16).map_err(io::Error::from)? != 1
+            || fds[0].revents() != Some(PollFlags::POLLIN)
         {
             return Err(ProbeError::broken("inotify did not become readable"));
         }
@@ -99,6 +96,53 @@ impl Watcher {
             )),
         }
     }
+}
+
+// Accept raw descriptor numbers here so the error probes can pass invalid ones.
+fn add_watch(fd: i32, path: &CStr, mask: u32) -> io::Result<i32> {
+    // SAFETY: path points to a live, NUL-terminated string.
+    unsafe { libc::inotify_add_watch(fd, path.as_ptr(), mask) }.os_result()
+}
+
+fn remove_watch(fd: i32, watch: i32) -> io::Result<()> {
+    // SAFETY: inotify_rm_watch takes integers only and validates them in the kernel.
+    unsafe { libc::inotify_rm_watch(fd, watch) }
+        .os_result()
+        .map(|_| ())
+}
+
+fn faulting_paths(watcher: &Watcher) -> ProbeResult<()> {
+    let fd = watcher.fd();
+    for pointer in [std::ptr::null(), std::ptr::without_provenance(1)] {
+        // SAFETY: the raw syscall checks user addresses and neither libc nor Rust
+        // dereferences the pointer. The probe expects the kernel to reject it.
+        let result = unsafe { libc::inotify_add_watch(fd, pointer, libc::IN_CREATE) };
+        expect_errno(result.os_result(), libc::EFAULT)?;
+    }
+    let pages = GuardedPage::new()?;
+    let data = b"abcdef";
+    let tail = pages.tail(data.len())?.cast::<u8>();
+    // SAFETY: tail has room for data. The kernel stops reading at the guard page.
+    let result = unsafe {
+        std::ptr::copy_nonoverlapping(data.as_ptr(), tail, data.len());
+        libc::inotify_add_watch(fd, tail.cast(), libc::IN_CREATE)
+    };
+    expect_errno(result.os_result(), libc::EFAULT)
+}
+
+fn fd_flags(fd: i32, command: FlagQuery) -> io::Result<i32> {
+    let command = match command {
+        FlagQuery::Status => libc::F_GETFL,
+        FlagQuery::Descriptor => libc::F_GETFD,
+    };
+    // SAFETY: both commands take no extra argument and validate the descriptor.
+    unsafe { libc::fcntl(fd, command) }.os_result()
+}
+
+#[derive(Clone, Copy)]
+enum FlagQuery {
+    Status,
+    Descriptor,
 }
 
 pub(super) fn run(check: SysCheck, dir: &Path) -> ProbeResult<Vec<u8>> {
@@ -202,14 +246,11 @@ fn paths(dir: &Path) -> ProbeResult<()> {
     let mut watcher = Watcher::new(libc::IN_CLOEXEC)?;
     let cpath = link.c_path()?;
     expect_errno(
-        unsafe {
-            libc::inotify_add_watch(
-                watcher.fd(),
-                cpath.as_ptr(),
-                libc::IN_CREATE | libc::IN_ONLYDIR | libc::IN_DONT_FOLLOW,
-            )
-        }
-        .into(),
+        add_watch(
+            watcher.fd(),
+            &cpath,
+            libc::IN_CREATE | libc::IN_ONLYDIR | libc::IN_DONT_FOLLOW,
+        ),
         libc::ENOTDIR,
     )?;
     let followed = watcher.add(&link, libc::IN_CREATE | libc::IN_ONLYDIR)?;
@@ -240,77 +281,117 @@ fn paths(dir: &Path) -> ProbeResult<()> {
 fn io(dir: &Path) -> ProbeResult<()> {
     let mut watcher = Watcher::new(libc::IN_CLOEXEC | libc::IN_NONBLOCK)?;
     watcher.empty()?;
-    let flags = unsafe { libc::fcntl(watcher.fd(), libc::F_GETFL) }.os_result()?;
-    let descriptor_flags = unsafe { libc::fcntl(watcher.fd(), libc::F_GETFD) }.os_result()?;
+    let flags = fd_flags(watcher.fd(), FlagQuery::Status)?;
+    let descriptor_flags = fd_flags(watcher.fd(), FlagQuery::Descriptor)?;
     if flags & libc::O_NONBLOCK == 0 || descriptor_flags & libc::FD_CLOEXEC == 0 {
         return Err(ProbeError::broken("inotify_init1 lost descriptor flags"));
     }
     let watch = watcher.add(dir, libc::IN_CREATE)?;
-    let fd = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) }.os_result()?;
-    let epoll = unsafe { File::from_raw_fd(fd) };
-    let mut event = libc::epoll_event {
-        events: libc::EPOLLIN.cast_unsigned(),
-        u64: 42,
-    };
-    unsafe {
-        libc::epoll_ctl(
-            epoll.as_raw_fd(),
-            libc::EPOLL_CTL_ADD,
-            watcher.fd(),
-            &raw mut event,
-        )
-    }
-    .os_result()?;
+    let mut epoll = PollEvent::watch(&watcher)?;
     fs::write(dir.join("readable"), b"")?;
-    if unsafe { libc::epoll_wait(epoll.as_raw_fd(), &raw mut event, 1, 2000) }.os_result()? != 1
-        || event.events != libc::EPOLLIN.cast_unsigned()
-        || event.u64 != 42
+    epoll.expect_readable()?;
+    if queued_bytes(&watcher)?
+        <= i32::try_from(size_of::<libc::inotify_event>()).map_err(io::Error::other)?
     {
-        return Err(ProbeError::broken("inotify epoll readiness was lost"));
-    }
-    let mut available: libc::c_int = 0;
-    unsafe { libc::ioctl(watcher.fd(), libc::FIONREAD, &raw mut available) }.os_result()?;
-    if available <= i32::try_from(size_of::<libc::inotify_event>()).map_err(io::Error::other)? {
         return Err(ProbeError::broken(
             "FIONREAD did not count the inotify event",
         ));
     }
-    let mut short = [0_u8; 1];
     expect_errno(
-        unsafe {
-            libc::syscall(
-                libc::SYS_read,
-                watcher.fd(),
-                short.as_mut_ptr(),
-                short.len(),
-            )
-        },
+        nix::unistd::read(watcher.0.as_fd(), &mut [0_u8; 1]).map_err(io::Error::from),
         libc::EINVAL,
     )?;
     watcher.expect(&[(watch, libc::IN_CREATE, b"readable")])?;
     watcher.empty()
 }
 
-fn expect_errno(result: libc::c_long, expected: i32) -> ProbeResult<()> {
-    let error = std::io::Error::last_os_error();
-    if result != -1 || error.raw_os_error() != Some(expected) {
-        return Err(ProbeError::broken(&format!(
-            "inotify result {result}, error {error}; expected errno {expected}"
-        )));
+struct PollEvent {
+    epoll: OwnedFd,
+    event: libc::epoll_event,
+}
+
+impl PollEvent {
+    fn watch(watcher: &Watcher) -> io::Result<Self> {
+        // SAFETY: epoll_create1 takes flags only and returns a new descriptor.
+        let fd = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) }.os_result()?;
+        // SAFETY: the successful call transfers ownership of fd to the caller.
+        let epoll = unsafe { OwnedFd::from_raw_fd(fd) };
+        let mut event = libc::epoll_event {
+            events: libc::EPOLLIN.cast_unsigned(),
+            u64: 42,
+        };
+        // SAFETY: event points to a live epoll_event and both descriptors are held.
+        unsafe {
+            libc::epoll_ctl(
+                epoll.as_raw_fd(),
+                libc::EPOLL_CTL_ADD,
+                watcher.fd(),
+                &raw mut event,
+            )
+        }
+        .os_result()?;
+        Ok(Self { epoll, event })
     }
-    Ok(())
+
+    fn expect_readable(&mut self) -> ProbeResult<()> {
+        // SAFETY: event has space for the one event requested.
+        let count =
+            unsafe { libc::epoll_wait(self.epoll.as_raw_fd(), &raw mut self.event, 1, 2000) }
+                .os_result()?;
+        if count != 1 || self.event.events != libc::EPOLLIN.cast_unsigned() || self.event.u64 != 42
+        {
+            return Err(ProbeError::broken("inotify epoll readiness was lost"));
+        }
+        Ok(())
+    }
+}
+
+fn queued_bytes(watcher: &Watcher) -> io::Result<i32> {
+    let mut available: libc::c_int = 0;
+    // SAFETY: FIONREAD writes one integer to the live output pointer.
+    unsafe { libc::ioctl(watcher.fd(), libc::FIONREAD, &raw mut available) }.os_result()?;
+    Ok(available)
+}
+
+fn expect_errno<T: std::fmt::Debug>(result: io::Result<T>, expected: i32) -> ProbeResult<()> {
+    match result {
+        Err(error) if error.raw_os_error() == Some(expected) => Ok(()),
+        result => Err(ProbeError::broken(&format!(
+            "inotify result {result:?}; expected errno {expected}"
+        ))),
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn legacy_init() -> io::Result<OwnedFd> {
+    // SAFETY: the legacy inotify_init takes no arguments.
+    let fd = unsafe { libc::syscall(libc::SYS_inotify_init) }.os_result()?;
+    let fd = i32::try_from(fd).map_err(io::Error::other)?;
+    // SAFETY: the successful call returns a newly owned descriptor.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+fn descriptor_limit() -> io::Result<libc::rlim_t> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: limit points to a live rlimit that can hold the kernel output.
+    unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) }.os_result()?;
+    Ok(limit.rlim_cur)
 }
 
 fn errors(dir: &Path) -> ProbeResult<()> {
-    expect_errno(unsafe { libc::inotify_init1(1) }.into(), libc::EINVAL)?;
+    let invalid = InitFlags::from_bits_retain(1);
+    expect_errno(
+        Inotify::init(invalid).map_err(io::Error::from),
+        libc::EINVAL,
+    )?;
     #[cfg(target_arch = "x86_64")]
     {
-        let fd = unsafe { libc::syscall(libc::SYS_inotify_init) }.os_result()?;
-        let file = unsafe { File::from_raw_fd(i32::try_from(fd).map_err(io::Error::other)?) };
-        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) }.os_result()? != 0
-            || unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) }.os_result()?
-                & libc::O_NONBLOCK
-                != 0
+        let file = legacy_init()?;
+        if fd_flags(file.as_raw_fd(), FlagQuery::Descriptor)? != 0
+            || fd_flags(file.as_raw_fd(), FlagQuery::Status)? & libc::O_NONBLOCK != 0
         {
             return Err(ProbeError::broken(
                 "legacy inotify_init set unexpected flags",
@@ -320,91 +401,42 @@ fn errors(dir: &Path) -> ProbeResult<()> {
     let watcher = Watcher::new(libc::IN_CLOEXEC)?;
     let path = dir.c_path()?;
     let fd = watcher.fd();
-    expect_errno(
-        unsafe { libc::inotify_add_watch(-1, path.as_ptr(), libc::IN_CREATE) }.into(),
-        libc::EBADF,
-    )?;
-    expect_errno(unsafe { libc::inotify_rm_watch(-1, 1) }.into(), libc::EBADF)?;
+    expect_errno(add_watch(-1, &path, libc::IN_CREATE), libc::EBADF)?;
+    expect_errno(remove_watch(-1, 1), libc::EBADF)?;
     let ordinary = File::open(dir)?;
     expect_errno(
-        unsafe { libc::inotify_add_watch(ordinary.as_raw_fd(), path.as_ptr(), libc::IN_CREATE) }
-            .into(),
+        add_watch(ordinary.as_raw_fd(), &path, libc::IN_CREATE),
         libc::EINVAL,
     )?;
+    expect_errno(remove_watch(ordinary.as_raw_fd(), 1), libc::EINVAL)?;
+    faulting_paths(&watcher)?;
+    expect_errno(add_watch(fd, &path, 0), libc::EINVAL)?;
     expect_errno(
-        unsafe { libc::inotify_rm_watch(ordinary.as_raw_fd(), 1) }.into(),
-        libc::EINVAL,
-    )?;
-    expect_errno(
-        unsafe { libc::inotify_add_watch(fd, std::ptr::null(), libc::IN_CREATE) }.into(),
-        libc::EFAULT,
-    )?;
-    expect_errno(
-        unsafe { libc::inotify_add_watch(fd, std::ptr::without_provenance(1), libc::IN_CREATE) }
-            .into(),
-        libc::EFAULT,
-    )?;
-    let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.os_result()?)
-        .map_err(io::Error::other)?;
-    let pages = Mapping::new(2 * page, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1)?;
-    unsafe { libc::mprotect(pages.ptr.byte_add(page), page, libc::PROT_NONE) }.os_result()?;
-    let tail = unsafe { pages.ptr.byte_add(page - 6).cast::<u8>() };
-    unsafe { std::ptr::copy_nonoverlapping(b"abcdef".as_ptr(), tail, 6) };
-    expect_errno(
-        unsafe { libc::inotify_add_watch(fd, tail.cast(), libc::IN_CREATE) }.into(),
-        libc::EFAULT,
-    )?;
-    expect_errno(
-        unsafe { libc::inotify_add_watch(fd, path.as_ptr(), 0) }.into(),
-        libc::EINVAL,
-    )?;
-    expect_errno(
-        unsafe {
-            libc::inotify_add_watch(
-                fd,
-                path.as_ptr(),
-                libc::IN_CREATE | libc::IN_MASK_ADD | libc::IN_MASK_CREATE,
-            )
-        }
-        .into(),
+        add_watch(
+            fd,
+            &path,
+            libc::IN_CREATE | libc::IN_MASK_ADD | libc::IN_MASK_CREATE,
+        ),
         libc::EINVAL,
     )?;
     let missing = dir.join("missing").c_path()?;
-    expect_errno(
-        unsafe { libc::inotify_add_watch(fd, missing.as_ptr(), libc::IN_CREATE) }.into(),
-        libc::ENOENT,
-    )?;
+    expect_errno(add_watch(fd, &missing, libc::IN_CREATE), libc::ENOENT)?;
     watcher.add(dir, libc::IN_CREATE)?;
     expect_errno(
-        unsafe {
-            libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_CREATE | libc::IN_MASK_CREATE)
-        }
-        .into(),
+        add_watch(fd, &path, libc::IN_CREATE | libc::IN_MASK_CREATE),
         libc::EEXIST,
     )?;
-    expect_errno(
-        unsafe { libc::inotify_rm_watch(fd, -1) }.into(),
-        libc::EINVAL,
-    )?;
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) }.os_result()?;
-    let hidden = i32::try_from(limit.rlim_cur).map_err(io::Error::other)?;
-    expect_errno(
-        unsafe { libc::inotify_add_watch(hidden, path.as_ptr(), libc::IN_CREATE) }.into(),
-        libc::EBADF,
-    )?;
-    expect_errno(
-        unsafe { libc::inotify_rm_watch(hidden, 1) }.into(),
-        libc::EBADF,
-    )
+    expect_errno(remove_watch(fd, -1), libc::EINVAL)?;
+    let limit = descriptor_limit()?;
+    let hidden = i32::try_from(limit).map_err(io::Error::other)?;
+    expect_errno(add_watch(hidden, &path, libc::IN_CREATE), libc::EBADF)?;
+    expect_errno(remove_watch(hidden, 1), libc::EBADF)
 }
 
 fn fork(dir: &Path) -> ProbeResult<()> {
     let mut watcher = Watcher::new(libc::IN_CLOEXEC)?;
     let original = watcher.add(dir, libc::IN_CREATE)?;
+    // SAFETY: the probe runs in a single-threaded worker process.
     let child = unsafe { libc::fork() }.os_result()?;
     if child == 0 {
         let result = (|| -> ProbeResult<()> {
@@ -413,11 +445,12 @@ fn fork(dir: &Path) -> ProbeResult<()> {
             fs::write(dir.join("forked"), b"")?;
             Ok(())
         })();
+        // SAFETY: only the forked child exits here; it does not unwind inherited state.
         unsafe { libc::_exit(i32::from(result.is_err())) }
     }
-    let mut status = 0;
-    unsafe { libc::waitpid(child, &raw mut status, 0) }.os_result()?;
-    if !libc::WIFEXITED(status) || libc::WEXITSTATUS(status) != 0 {
+    if waitpid(Pid::from_raw(child), None).map_err(io::Error::from)?
+        != WaitStatus::Exited(Pid::from_raw(child), 0)
+    {
         return Err(ProbeError::broken(
             "child could not modify the inherited inotify watch",
         ));
@@ -460,17 +493,16 @@ fn exec(dir: &Path) -> ProbeResult<Vec<u8>> {
 }
 
 pub(super) fn after_exec(keep: i32, closed: i32, watch: i32, dir: &Path) -> ProbeResult<Vec<u8>> {
-    unsafe { libc::fcntl(keep, libc::F_GETFD) }.os_result()?;
+    fd_flags(keep, FlagQuery::Descriptor)?;
     let label = fs::read_link(Path::new("/proc/self/fd").join(keep.to_string()))?;
     if label != Path::new("anon_inode:inotify") {
         return Err(ProbeError::broken(
             "exec probe did not inherit an inotify descriptor",
         ));
     }
-    expect_errno(
-        unsafe { libc::fcntl(closed, libc::F_GETFD) }.into(),
-        libc::EBADF,
-    )?;
+    expect_errno(fd_flags(closed, FlagQuery::Descriptor), libc::EBADF)?;
+    // SAFETY: the descriptor survived exec and was verified as inotify above.
+    // No Rust owner in this process has taken it yet.
     let mut watcher = Watcher(unsafe { Inotify::from_raw_fd(keep) });
     fs::write(dir.join("after-exec"), b"")?;
     watcher.expect(&[(watch, libc::IN_CREATE, b"after-exec")])?;

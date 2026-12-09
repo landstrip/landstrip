@@ -27,18 +27,23 @@ const fn kernel_list(shared: bool) -> bool {
     shared || cfg!(not(target_env = "musl"))
 }
 
-fn query(tid: i32) -> ProbeResult<(usize, usize)> {
-    let mut head = 0usize;
-    let mut length = 0usize;
+fn robust_list(tid: i32, head: &mut usize, length: &mut usize) -> io::Result<libc::c_long> {
+    // SAFETY: both outputs refer to writable kernel-sized words.
     unsafe {
         libc::syscall(
             libc::SYS_get_robust_list,
             tid,
-            &raw mut head,
-            &raw mut length,
+            std::ptr::from_mut(head),
+            std::ptr::from_mut(length),
         )
     }
-    .os_result()?;
+    .os_result()
+}
+
+fn query(tid: i32) -> ProbeResult<(usize, usize)> {
+    let mut head = 0;
+    let mut length = 0;
+    robust_list(tid, &mut head, &mut length)?;
     Ok((head, length))
 }
 
@@ -93,23 +98,13 @@ fn registration() -> ProbeResult<Vec<Result<libc::c_long, i32>>> {
         });
     }
     for tid in [-1, i32::MAX] {
-        let mut head = 0usize;
-        let mut length = 0usize;
-        let result = unsafe {
-            libc::syscall(
-                libc::SYS_get_robust_list,
-                tid,
-                &raw mut head,
-                &raw mut length,
-            )
-        };
         results.push(
-            result
-                .os_result()
+            robust_list(tid, &mut 0, &mut 0)
                 .map_err(|error| error.raw_os_error().unwrap_or(libc::EIO)),
         );
     }
     for (head, length) in [(0usize, 0usize), (1, 0), (0, 1)] {
+        // SAFETY: these are controlled fault addresses, not Rust references.
         let result = unsafe { libc::syscall(libc::SYS_get_robust_list, 0, head, length) };
         results.push(
             result

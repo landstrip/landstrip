@@ -3,8 +3,7 @@
 
 //! Supplementary groups and output buffers, compared with the host by `compat`.
 
-use super::super::proc::Mapping;
-use super::{OsResult, ProbeError, ProbeResult};
+use super::{GuardedPage, OsResult, ProbeError, ProbeResult};
 use std::io;
 
 fn query(size: u64, address: usize) -> Result<libc::c_long, i32> {
@@ -93,7 +92,7 @@ pub(super) fn run() -> ProbeResult<Vec<u8>> {
     let count = u32::try_from(groups.len()).map_err(io::Error::other)?;
     identity(&groups)?;
     let mut buffer = vec![libc::gid_t::MAX; groups.len() + 2];
-    let address = unsafe { buffer.as_mut_ptr().add(1) }.addr();
+    let address = buffer[1..].as_mut_ptr().addr();
     for size in [
         u64::from(count),
         u64::from(count) + 1,
@@ -143,22 +142,16 @@ pub(super) fn run() -> ProbeResult<Vec<u8>> {
         errors.push(query(size, usize::MAX));
     }
 
-    let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.os_result()?)
-        .map_err(io::Error::other)?;
-    let pages = Mapping::new(2 * page, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1)?;
-    unsafe { libc::mprotect(pages.ptr.byte_add(page), page, libc::PROT_NONE) }.os_result()?;
-    for address in [0, 1, usize::MAX, pages.ptr.addr() + page] {
+    let mut pages = GuardedPage::new()?;
+    for address in [0, 1, usize::MAX, pages.guard().addr()] {
         errors.push(query(u64::from(count).max(1), address));
     }
-    let width = std::mem::size_of::<libc::gid_t>();
-    let prefix = groups.len().min(page / width).saturating_sub(1);
-    let partial = unsafe {
-        pages
-            .ptr
-            .byte_add(page - prefix * width)
-            .cast::<libc::gid_t>()
-    };
+    let width = size_of::<libc::gid_t>();
+    let prefix = groups.len().min(pages.page_size / width).saturating_sub(1);
+    let partial = pages.tail(prefix * width)?.cast::<libc::gid_t>();
     let partial_result = query(u64::from(count).max(1), partial.addr());
+    // SAFETY: the aligned partial range is initialized (mmap zeroes the page)
+    // and excludes the guard page.
     let written = unsafe { std::slice::from_raw_parts(partial, prefix) };
     if written != &groups[..prefix] {
         return Err(ProbeError::broken(
@@ -166,7 +159,7 @@ pub(super) fn run() -> ProbeResult<Vec<u8>> {
         ));
     }
     errors.push(partial_result);
-    unsafe { libc::mprotect(pages.ptr, page, libc::PROT_READ) }.os_result()?;
-    errors.push(query(u64::from(count).max(1), pages.ptr.addr()));
+    pages.read_only()?;
+    errors.push(query(u64::from(count).max(1), pages.ptr().addr()));
     Ok(format!("{count} groups; namespace and thread IDs consistent; bounded writes; query errors {errors:?}").into_bytes())
 }

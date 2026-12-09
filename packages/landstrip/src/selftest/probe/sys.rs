@@ -21,14 +21,58 @@ mod exec;
 mod futex;
 mod groups;
 mod inotify;
-mod ioprio;
+pub(super) mod ioprio;
 mod membarrier;
 mod memory;
 mod names;
 mod robust;
 mod scheduler;
-
 mod timers;
+
+/// An anonymous page followed by an inaccessible page for partial-copy probes.
+/// Access to the page contents is through raw pointers, never Rust references.
+struct GuardedPage {
+    mapping: Mapping,
+    page_size: usize,
+}
+
+impl GuardedPage {
+    fn new() -> io::Result<Self> {
+        // SAFETY: sysconf takes a selector only.
+        let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.os_result()?;
+        let page_size = usize::try_from(size).map_err(io::Error::other)?;
+        let length = page_size
+            .checked_mul(2)
+            .ok_or_else(|| io::Error::other("page size overflow"))?;
+        let mapping = Mapping::new(length, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1)?;
+        let pages = Self { mapping, page_size };
+        // SAFETY: the second page is aligned and belongs to this mapping.
+        unsafe { libc::mprotect(pages.guard(), page_size, libc::PROT_NONE) }.os_result()?;
+        Ok(pages)
+    }
+
+    const fn ptr(&self) -> *mut libc::c_void {
+        self.mapping.ptr
+    }
+
+    fn guard(&self) -> *mut libc::c_void {
+        self.ptr().wrapping_byte_add(self.page_size)
+    }
+
+    fn tail(&self, len: usize) -> io::Result<*mut libc::c_void> {
+        let start = self
+            .page_size
+            .checked_sub(len)
+            .ok_or_else(|| io::Error::other("buffer exceeds page size"))?;
+        Ok(self.ptr().wrapping_byte_add(start))
+    }
+
+    fn read_only(&mut self) -> io::Result<()> {
+        // SAFETY: the first page is aligned and belongs to this mapping.
+        unsafe { libc::mprotect(self.ptr(), self.page_size, libc::PROT_READ) }.os_result()?;
+        Ok(())
+    }
+}
 
 #[allow(clippy::unsafe_derive_deserialize)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Display, VariantArray)]

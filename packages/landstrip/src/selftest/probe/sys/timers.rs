@@ -131,16 +131,18 @@ fn with_timer(
 }
 
 fn arm(id: i32, flags: i32, timer: &libc::itimerspec) -> io::Result<()> {
-    unsafe {
-        libc::syscall(
-            libc::SYS_timer_settime,
-            id,
-            flags,
-            timer,
-            std::ptr::null_mut::<libc::itimerspec>(),
-        )
-    }
-    .os_result()?;
+    set_timer(id, flags, timer, None)
+}
+
+fn set_timer(
+    id: i32,
+    flags: i32,
+    timer: &libc::itimerspec,
+    previous: Option<&mut libc::itimerspec>,
+) -> io::Result<()> {
+    let previous = previous.map_or(std::ptr::null_mut(), std::ptr::from_mut);
+    // SAFETY: timer is readable and previous is either null or writable.
+    unsafe { libc::syscall(libc::SYS_timer_settime, id, flags, timer, previous) }.os_result()?;
     Ok(())
 }
 
@@ -206,18 +208,9 @@ pub(super) fn posix_state() -> ProbeResult<Vec<u8>> {
         {
             return Err(ProbeError::broken("SI_TIMER or sigval was lost"));
         }
-        let mut old: libc::itimerspec = unsafe { std::mem::zeroed() };
         let zero = spec(Duration::ZERO, Duration::ZERO);
-        unsafe {
-            libc::syscall(
-                libc::SYS_timer_settime,
-                id,
-                0,
-                &raw const zero,
-                &raw mut old,
-            )
-        }
-        .os_result()?;
+        let mut old = zero;
+        set_timer(id, 0, &zero, Some(&mut old))?;
         if old.it_interval.tv_nsec != 10_000_000 || remaining(id)?.it_value.tv_nsec != 0 {
             return Err(ProbeError::broken(
                 "timer_settime lost the old state or cancellation",
