@@ -8,9 +8,10 @@ use super::machine::{Require, ScenarioMachine};
 use super::probe::{NetProbe, Probe, ProbeOutcome};
 use super::state::{NetworkMode, SandboxState};
 use hegel::{TestCase, generators as gs};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::time::Duration;
 
@@ -40,69 +41,13 @@ impl Network {
     }
 
     #[rule]
-    #[allow(clippy::too_many_lines)]
     fn tcp_mediation(&mut self, _tc: TestCase) {
         let proxy_listener = TcpListener::bind("127.0.0.1:0").require("bind proxy listener");
         let other_listener = TcpListener::bind("127.0.0.1:0").require("bind other listener");
         let proxy_addr = proxy_listener.local_addr().require("proxy addr");
         let other_addr = other_listener.local_addr().require("other addr");
-
-        let deny_pol = vec![json!({
-            "filesystem": { "allowRead": ["/"] },
-            "network": {}
-        })];
-        assert_eq!(
-            self.state.probe(&deny_pol, NetProbe::TcpBind),
-            ProbeOutcome::Denied,
-            "TCP bind should fail under default network policy"
-        );
-
+        Self::tcp_denied(&self.state, &other_listener);
         let conn_other = Probe::from(NetProbe::TcpConnect { addr: other_addr });
-        let mut deny_conn_spec =
-            RunSpec::worker(&self.state.root, &deny_pol, &conn_other, &self.state.ctx);
-        deny_conn_spec.responder = ResponderMode::ObserveFd;
-        let deny_conn_res = self.state.ctx.execute(&deny_conn_spec);
-        assert_eq!(
-            ProbeOutcome::try_from(&deny_conn_res).require("deny tcp connect"),
-            ProbeOutcome::Denied,
-            "TCP connect must fail under DenyAll"
-        );
-        if cfg!(target_os = "linux") {
-            assert!(
-                deny_conn_res
-                    .traps
-                    .iter()
-                    .any(|t| { t.get("kind") == Some("network") }),
-                "expected NETWORK_DENIED monitor on Linux TCP denial: traps={:?}",
-                deny_conn_res.traps
-            );
-            assert_eq!(&deny_conn_res.stderr, "");
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let fastopen = Probe::from(NetProbe::TcpFastOpen { addr: other_addr });
-            let mut spec = RunSpec::worker(&self.state.root, &deny_pol, &fastopen, &self.state.ctx);
-            spec.responder = ResponderMode::ObserveFd;
-            let res = self.state.ctx.execute(&spec);
-            assert_eq!(
-                ProbeOutcome::try_from(&res).require("tcp fastopen"),
-                ProbeOutcome::Denied,
-                "TCP Fast Open send must fail under DenyAll"
-            );
-            assert!(
-                res.traps.iter().any(|t| t.get("kind") == Some("network")),
-                "expected NETWORK_DENIED monitor on TCP Fast Open denial: traps={:?}",
-                res.traps
-            );
-            assert_eq!(&res.stderr, "");
-            other_listener
-                .set_nonblocking(true)
-                .require("nonblocking listener");
-            assert!(
-                other_listener.accept().is_err(),
-                "refused TCP Fast Open must not reach the host listener"
-            );
-        }
 
         let proxy_pol = vec![json!({
             "filesystem": { "allowRead": ["/"] },
@@ -196,9 +141,8 @@ impl Network {
     }
 
     #[rule]
-    #[allow(clippy::too_many_lines)]
     fn unix_and_abstract_socket(&mut self, _tc: TestCase) {
-        use std::os::unix::net::{UnixDatagram, UnixListener};
+        use std::os::unix::net::UnixListener;
 
         let sock_dir = self.state.root.join("writable/s");
         let _ = std::fs::create_dir_all(&sock_dir);
@@ -270,68 +214,9 @@ impl Network {
             "Unix bind must succeed inside an allowed Unix socket path"
         );
 
-        let dgram_path = sock_dir.join("d.sock");
-        let _ = std::fs::remove_file(&dgram_path);
-        let dgram = UnixDatagram::bind(&dgram_path).require("bind dgram");
-        dgram.set_nonblocking(true).require("nonblocking dgram");
-        let sendto = Probe::from(NetProbe::UnixSendTo {
-            path: dgram_path.clone(),
-        });
-        let mut dgram_deny = RunSpec::worker(&self.state.root, &deny_pol, &sendto, &self.state.ctx);
-        dgram_deny.responder = ResponderMode::ObserveFd;
-        assert_eq!(
-            ProbeOutcome::try_from(&self.state.ctx.execute(&dgram_deny))
-                .require("deny unix sendto"),
-            ProbeOutcome::Denied,
-            "Unix datagram sendto must fail without allowUnixSockets"
-        );
-        let mut buf = [0_u8; 7];
-        assert!(
-            dgram.recv(&mut buf).is_err(),
-            "refused Unix datagram must not reach the host socket"
-        );
-        let dgram_pol = vec![json!({
-            "filesystem": {
-                "allowRead": ["/"],
-                "allowWrite": [self.state.abs_path("writable")]
-            },
-            "network": {
-                "allowUnixSockets": [dgram_path]
-            }
-        })];
-        assert_eq!(
-            self.state.probe(&dgram_pol, sendto),
-            ProbeOutcome::Allowed,
-            "Unix datagram sendto must succeed when listed in allowUnixSockets"
-        );
-        assert_eq!(dgram.recv(&mut buf).ok(), Some(7));
-        assert_eq!(&buf, b"unix-dg");
-
+        Self::unix_datagram(&self.state, &sock_dir, &deny_pol);
         #[cfg(target_os = "linux")]
-        {
-            use std::os::linux::net::SocketAddrExt;
-            use std::os::unix::net::SocketAddr;
-
-            let abs_name = format!(
-                "ls-abs-{}-{}",
-                std::process::id(),
-                SandboxContext::next_id()
-            );
-            let addr = SocketAddr::from_abstract_name(abs_name.as_bytes()).require("abstract addr");
-            let _abs_listener = UnixListener::bind_addr(&addr).require("bind abstract");
-            let unrestricted_unix = vec![json!({
-                "filesystem": { "allowRead": ["/"] },
-                "network": { "allowAllUnixSockets": true }
-            })];
-            assert_eq!(
-                self.state.probe(
-                    &unrestricted_unix,
-                    NetProbe::AbstractConnect { name: abs_name }
-                ),
-                ProbeOutcome::Denied,
-                "host abstract Unix socket must stay unreachable inside sandbox"
-            );
-        }
+        Self::abstract_socket_unreachable(&self.state);
     }
 
     #[cfg(target_os = "linux")]
@@ -403,9 +288,136 @@ impl Network {
         NetworkMode::AllowAll,
     ];
 
+    /// Unix datagrams reach a host socket only when its path is allowed.
+    fn unix_datagram(state: &SandboxState, sock_dir: &Path, deny_pol: &[Value]) {
+        use std::os::unix::net::UnixDatagram;
+
+        let dgram_path = sock_dir.join("d.sock");
+        let _ = std::fs::remove_file(&dgram_path);
+        let dgram = UnixDatagram::bind(&dgram_path).require("bind dgram");
+        dgram.set_nonblocking(true).require("nonblocking dgram");
+        let sendto = Probe::from(NetProbe::UnixSendTo {
+            path: dgram_path.clone(),
+        });
+        let mut dgram_deny = RunSpec::worker(&state.root, deny_pol, &sendto, &state.ctx);
+        dgram_deny.responder = ResponderMode::ObserveFd;
+        assert_eq!(
+            ProbeOutcome::try_from(&state.ctx.execute(&dgram_deny)).require("deny unix sendto"),
+            ProbeOutcome::Denied,
+            "Unix datagram sendto must fail without allowUnixSockets"
+        );
+        let mut buf = [0_u8; 7];
+        assert!(
+            dgram.recv(&mut buf).is_err(),
+            "refused Unix datagram must not reach the host socket"
+        );
+        let dgram_pol = vec![json!({
+            "filesystem": {
+                "allowRead": ["/"],
+                "allowWrite": [state.abs_path("writable")]
+            },
+            "network": {
+                "allowUnixSockets": [dgram_path]
+            }
+        })];
+        assert_eq!(
+            state.probe(&dgram_pol, sendto),
+            ProbeOutcome::Allowed,
+            "Unix datagram sendto must succeed when listed in allowUnixSockets"
+        );
+        assert_eq!(dgram.recv(&mut buf).ok(), Some(7));
+        assert_eq!(&buf, b"unix-dg");
+    }
+
+    /// A host abstract Unix socket stays unreachable from the sandbox.
     #[cfg(target_os = "linux")]
-    #[allow(clippy::too_many_lines)]
-    fn verify_dbus_proxy_if_available(state: &SandboxState, rt_dir: &std::path::Path) {
+    fn abstract_socket_unreachable(state: &SandboxState) {
+        use std::os::linux::net::SocketAddrExt;
+        use std::os::unix::net::{SocketAddr, UnixListener};
+
+        let abs_name = format!(
+            "ls-abs-{}-{}",
+            std::process::id(),
+            SandboxContext::next_id()
+        );
+        let addr = SocketAddr::from_abstract_name(abs_name.as_bytes()).require("abstract addr");
+        let _abs_listener = UnixListener::bind_addr(&addr).require("bind abstract");
+        let unrestricted_unix = vec![json!({
+            "filesystem": { "allowRead": ["/"] },
+            "network": { "allowAllUnixSockets": true }
+        })];
+        assert_eq!(
+            state.probe(
+                &unrestricted_unix,
+                NetProbe::AbstractConnect { name: abs_name }
+            ),
+            ProbeOutcome::Denied,
+            "host abstract Unix socket must stay unreachable inside sandbox"
+        );
+    }
+
+    /// TCP bind, connect and Fast Open fail under the default network policy.
+    fn tcp_denied(state: &SandboxState, other_listener: &TcpListener) {
+        let other_addr = other_listener.local_addr().require("other addr");
+        let deny_pol = vec![json!({
+            "filesystem": { "allowRead": ["/"] },
+            "network": {}
+        })];
+        assert_eq!(
+            state.probe(&deny_pol, NetProbe::TcpBind),
+            ProbeOutcome::Denied,
+            "TCP bind should fail under default network policy"
+        );
+
+        let conn_other = Probe::from(NetProbe::TcpConnect { addr: other_addr });
+        let mut deny_conn_spec = RunSpec::worker(&state.root, &deny_pol, &conn_other, &state.ctx);
+        deny_conn_spec.responder = ResponderMode::ObserveFd;
+        let deny_conn_res = state.ctx.execute(&deny_conn_spec);
+        assert_eq!(
+            ProbeOutcome::try_from(&deny_conn_res).require("deny tcp connect"),
+            ProbeOutcome::Denied,
+            "TCP connect must fail under DenyAll"
+        );
+        if cfg!(target_os = "linux") {
+            assert!(
+                deny_conn_res
+                    .traps
+                    .iter()
+                    .any(|t| { t.get("kind") == Some("network") }),
+                "expected NETWORK_DENIED monitor on Linux TCP denial: traps={:?}",
+                deny_conn_res.traps
+            );
+            assert_eq!(&deny_conn_res.stderr, "");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let fastopen = Probe::from(NetProbe::TcpFastOpen { addr: other_addr });
+            let mut spec = RunSpec::worker(&state.root, &deny_pol, &fastopen, &state.ctx);
+            spec.responder = ResponderMode::ObserveFd;
+            let res = state.ctx.execute(&spec);
+            assert_eq!(
+                ProbeOutcome::try_from(&res).require("tcp fastopen"),
+                ProbeOutcome::Denied,
+                "TCP Fast Open send must fail under DenyAll"
+            );
+            assert!(
+                res.traps.iter().any(|t| t.get("kind") == Some("network")),
+                "expected NETWORK_DENIED monitor on TCP Fast Open denial: traps={:?}",
+                res.traps
+            );
+            assert_eq!(&res.stderr, "");
+            other_listener
+                .set_nonblocking(true)
+                .require("nonblocking listener");
+            assert!(
+                other_listener.accept().is_err(),
+                "refused TCP Fast Open must not reach the host listener"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn verify_dbus_proxy_if_available(state: &SandboxState, rt_dir: &Path) {
         let Some(dbus_daemon) = which::which("dbus-daemon").ok() else {
             return;
         };
@@ -415,28 +427,10 @@ impl Network {
         if which::which("xdg-dbus-proxy").is_err() {
             return;
         }
-        let services = rt_dir.join("services");
-        let _ = std::fs::create_dir_all(&services);
-        let _ = std::fs::write(
-            services.join("org.freedesktop.secrets.service"),
-            "[D-BUS Service]\nName=org.freedesktop.secrets\nExec=/bin/true\n",
-        );
         let marker = rt_dir.join("systemd-activated");
-        let _ = std::fs::write(
-            services.join("org.freedesktop.systemd1.service"),
-            format!(
-                "[D-BUS Service]\nName=org.freedesktop.systemd1\nExec=/usr/bin/touch {}\n",
-                marker.display()
-            ),
-        );
         let bus_path = rt_dir.join("bus");
         let conf_path = rt_dir.join("dbus.conf");
-        let conf = format!(
-            "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN\" \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n<busconfig>\n  <type>session</type>\n  <listen>unix:path={}</listen>\n  <servicedir>{}</servicedir>\n  <policy context=\"default\">\n    <allow send_destination=\"*\" eavesdrop=\"true\"/>\n    <allow eavesdrop=\"true\"/>\n    <allow own=\"*\"/>\n  </policy>\n</busconfig>\n",
-            bus_path.display(),
-            services.display()
-        );
-        let _ = std::fs::write(&conf_path, conf);
+        Self::write_dbus_config(rt_dir, &marker, &bus_path, &conf_path);
         let Ok(mut daemon) = std::process::Command::new(dbus_daemon)
             .arg(format!("--config-file={}", conf_path.display()))
             .args(["--nofork", "--nopidfile"])
@@ -510,5 +504,28 @@ impl Network {
         }
         let _ = daemon.kill();
         let _ = daemon.wait();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn write_dbus_config(rt_dir: &Path, marker: &Path, bus_path: &Path, conf_path: &Path) {
+        let services = rt_dir.join("services");
+        let _ = std::fs::create_dir_all(&services);
+        let _ = std::fs::write(
+            services.join("org.freedesktop.secrets.service"),
+            "[D-BUS Service]\nName=org.freedesktop.secrets\nExec=/bin/true\n",
+        );
+        let _ = std::fs::write(
+            services.join("org.freedesktop.systemd1.service"),
+            format!(
+                "[D-BUS Service]\nName=org.freedesktop.systemd1\nExec=/usr/bin/touch {}\n",
+                marker.display()
+            ),
+        );
+        let conf = format!(
+            "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n<busconfig>\n  <type>session</type>\n  <listen>unix:path={}</listen>\n  <servicedir>{}</servicedir>\n  <policy context=\"default\">\n    <allow send_destination=\"*\" eavesdrop=\"true\"/>\n    <allow eavesdrop=\"true\"/>\n    <allow own=\"*\"/>\n  </policy>\n</busconfig>\n",
+            bus_path.display(),
+            services.display()
+        );
+        let _ = std::fs::write(conf_path, conf);
     }
 }
