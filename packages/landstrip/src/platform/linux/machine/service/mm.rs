@@ -559,6 +559,64 @@ impl AddressSpace {
     }
 }
 
+/// A guest `mmap` at a chosen address that the host kernel backs.
+struct HostMapping {
+    address: u64,
+    length: u64,
+    prot: u32,
+    flags: u64,
+    fd: u64,
+    offset: u64,
+    anonymous: bool,
+}
+
+impl HostMapping {
+    fn install(&self, memory: &GuestMemory) -> std::result::Result<(), Errno> {
+        #[cfg(target_arch = "x86_64")]
+        let placement_mask = u64::from(MAP_FIXED | MAP_FIXED_NOREPLACE | MAP_32BIT);
+        #[cfg(target_arch = "aarch64")]
+        let placement_mask = u64::from(MAP_FIXED | MAP_FIXED_NOREPLACE);
+
+        let flags = self.flags;
+        let unsupported = u64::from((libc::MAP_GROWSDOWN | libc::MAP_HUGETLB).cast_unsigned());
+        if GuestReg(flags).as_u32() & MAP_TYPE == MAP_SHARED_VALIDATE
+            && ((flags >> 32) != 0 || flags & unsupported != 0)
+        {
+            return Err(Errno::EOPNOTSUPP);
+        }
+        let (host_fd, file_offset) = if self.anonymous {
+            (-1, 0)
+        } else {
+            let Some(descriptor) = GuestFd::from_reg(self.fd).valid() else {
+                return Err(Errno::EBADF);
+            };
+            let Ok(off) = libc::off_t::try_from(self.offset) else {
+                return Err(Errno::EINVAL);
+            };
+            (descriptor, off)
+        };
+        let host_prot = Process::host_prot(self.prot);
+        let host_flags = GuestReg(flags & !placement_mask).as_i32();
+        memory.map_host(
+            self.address,
+            self.length,
+            host_prot,
+            host_flags,
+            host_fd,
+            file_offset,
+        )
+    }
+}
+
+/// An existing guest mapping and the length `mremap` resizes it to.
+#[derive(Clone, Copy)]
+struct Remap {
+    old_addr: u64,
+    old_len: u64,
+    new_len: u64,
+    meta: MappingMeta,
+}
+
 impl Process {
     const fn host_prot(prot: u32) -> i32 {
         let rwx = prot & PROT_RWX;
@@ -603,7 +661,16 @@ impl Process {
         if anonymous && !is_shared {
             return self.install_anon_mmap(&mut space, memory, address, length, prot, hprot);
         }
-        Self::install_host_mmap(memory, address, length, prot, flags, fd, offset, anonymous)?;
+        HostMapping {
+            address,
+            length,
+            prot,
+            flags,
+            fd,
+            offset,
+            anonymous,
+        }
+        .install(memory)?;
         if self.machine.protect_pages(address, length, prot).is_err() {
             let _ = memory.restore_anonymous(address, length);
             return Err(Errno::ENOMEM);
@@ -725,44 +792,6 @@ impl Process {
             .ok_or(Errno::ENOMEM)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn install_host_mmap(
-        memory: &GuestMemory,
-        address: u64,
-        length: u64,
-        prot: u32,
-        flags: u64,
-        fd: u64,
-        offset: u64,
-        anonymous: bool,
-    ) -> std::result::Result<(), Errno> {
-        #[cfg(target_arch = "x86_64")]
-        let placement_mask = u64::from(MAP_FIXED | MAP_FIXED_NOREPLACE | MAP_32BIT);
-        #[cfg(target_arch = "aarch64")]
-        let placement_mask = u64::from(MAP_FIXED | MAP_FIXED_NOREPLACE);
-
-        let unsupported = u64::from((libc::MAP_GROWSDOWN | libc::MAP_HUGETLB).cast_unsigned());
-        if GuestReg(flags).as_u32() & MAP_TYPE == MAP_SHARED_VALIDATE
-            && ((flags >> 32) != 0 || flags & unsupported != 0)
-        {
-            return Err(Errno::EOPNOTSUPP);
-        }
-        let (host_fd, file_offset) = if anonymous {
-            (-1, 0)
-        } else {
-            let Some(descriptor) = GuestFd::from_reg(fd).valid() else {
-                return Err(Errno::EBADF);
-            };
-            let Ok(off) = libc::off_t::try_from(offset) else {
-                return Err(Errno::EINVAL);
-            };
-            (descriptor, off)
-        };
-        let host_prot = Self::host_prot(prot);
-        let host_flags = GuestReg(flags & !placement_mask).as_i32();
-        memory.map_host(address, length, host_prot, host_flags, host_fd, file_offset)
-    }
-
     pub(super) fn munmap(&self, registers: &Regs, memory: &GuestMemory) -> Result<u64, Errno> {
         let [address, size, ..] = registers.arguments();
         if !address.is_multiple_of(PAGE_BYTES) || size == 0 {
@@ -784,19 +813,22 @@ impl Process {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let removed = space.take_overlapping(start, end);
         for (seg_start, seg_end, meta) in removed {
-            let seg_len = seg_end - seg_start;
-            if meta.needs_host_restore() {
-                let _ = memory.restore_anonymous(seg_start, seg_len);
-            } else {
-                if Self::host_prot(meta.prot) != (libc::PROT_READ | libc::PROT_WRITE) {
-                    let _ =
-                        memory.protect_host(seg_start, seg_len, libc::PROT_READ | libc::PROT_WRITE);
-                }
-                let _ = memory.discard(seg_start, seg_len);
-            }
+            Self::release_host(memory, seg_start, seg_end - seg_start, meta);
         }
         let _ = self.machine.protect_pages(start, unmap_len, 0);
         Ok(0)
+    }
+
+    /// Returns an unmapped guest range to the zeroed read-write host state.
+    fn release_host(memory: &GuestMemory, start: u64, length: u64, meta: MappingMeta) {
+        if meta.needs_host_restore() {
+            let _ = memory.restore_anonymous(start, length);
+            return;
+        }
+        if Self::host_prot(meta.prot) != (libc::PROT_READ | libc::PROT_WRITE) {
+            let _ = memory.protect_host(start, length, libc::PROT_READ | libc::PROT_WRITE);
+        }
+        let _ = memory.discard(start, length);
     }
 
     pub(super) fn mremap(&self, registers: &Regs, memory: &GuestMemory) -> Result<u64, Errno> {
@@ -827,9 +859,13 @@ impl Process {
             return Err(Errno::EINVAL);
         }
         if flags & u64::from(MREMAP_FIXED) != 0 {
-            return self.mremap_fixed(
-                &mut space, memory, old_addr, old_len, new_addr, new_len, meta, dont_unmap,
-            );
+            let remap = Remap {
+                old_addr,
+                old_len,
+                new_len,
+                meta,
+            };
+            return self.mremap_fixed(&mut space, memory, remap, new_addr, dont_unmap);
         }
         if dont_unmap {
             if !space.allows_as_growth(0, 0, new_len) {
@@ -856,21 +892,29 @@ impl Process {
             space.insert_range(dest, dest + new_len, meta);
             return Ok(dest);
         }
-        self.mremap_resize(&mut space, memory, old_addr, old_len, new_len, flags, meta)
+        let remap = Remap {
+            old_addr,
+            old_len,
+            new_len,
+            meta,
+        };
+        self.mremap_resize(&mut space, memory, remap, flags)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn mremap_fixed(
         &self,
         space: &mut AddressSpace,
         memory: &GuestMemory,
-        old_addr: u64,
-        old_len: u64,
+        remap: Remap,
         new_addr: u64,
-        new_len: u64,
-        meta: MappingMeta,
         dont_unmap: bool,
     ) -> Result<u64, Errno> {
+        let Remap {
+            old_addr,
+            old_len,
+            new_len,
+            meta,
+        } = remap;
         let old_end = old_addr + old_len;
         let new_end = new_addr.checked_add(new_len).ok_or(Errno::EINVAL)?;
         if !new_addr.is_multiple_of(PAGE_BYTES)
@@ -920,17 +964,19 @@ impl Process {
         Ok(new_addr)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn mremap_resize(
         &self,
         space: &mut AddressSpace,
         memory: &GuestMemory,
-        old_addr: u64,
-        old_len: u64,
-        new_len: u64,
+        remap: Remap,
         flags: u64,
-        meta: MappingMeta,
     ) -> Result<u64, Errno> {
+        let Remap {
+            old_addr,
+            old_len,
+            new_len,
+            meta,
+        } = remap;
         let old_end = old_addr + old_len;
         if new_len == old_len {
             return Ok(old_addr);
@@ -939,18 +985,7 @@ impl Process {
             let tail_start = old_addr + new_len;
             let tail_len = old_len - new_len;
             space.remove_range(tail_start, old_end);
-            if meta.needs_host_restore() {
-                let _ = memory.restore_anonymous(tail_start, tail_len);
-            } else {
-                if Self::host_prot(meta.prot) != (libc::PROT_READ | libc::PROT_WRITE) {
-                    let _ = memory.protect_host(
-                        tail_start,
-                        tail_len,
-                        libc::PROT_READ | libc::PROT_WRITE,
-                    );
-                }
-                let _ = memory.discard(tail_start, tail_len);
-            }
+            Self::release_host(memory, tail_start, tail_len, meta);
             let _ = self.machine.protect_pages(tail_start, tail_len, 0);
             return Ok(old_addr);
         }
