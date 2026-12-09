@@ -159,20 +159,20 @@ impl SandboxBackend for Sandbox {
             ForkResult::Child(child) => {
                 drop(reader);
                 drop(supervisor);
-                let code = Self::run_child(
-                    child,
+                let code = PayloadChild {
                     writer,
                     cwd_fd,
-                    &target_cwd,
+                    target_cwd: &target_cwd,
                     cwd,
-                    &path,
-                    &loaded,
+                    path: &path,
+                    loaded: &loaded,
                     policy,
                     monitor_socket,
                     inherited,
                     cancellation,
-                    vm_reaper,
-                )
+                    reaper: vm_reaper,
+                }
+                .run(child)
                 .unwrap_or(127);
                 unsafe { libc::_exit(code) }
             }
@@ -198,22 +198,37 @@ impl SandboxBackend for Sandbox {
     }
 }
 
-impl Sandbox {
-    #[allow(clippy::too_many_arguments)]
-    fn run_child(
-        child: super::namespace::NamespaceChild,
-        writer: UnixStream,
-        cwd_fd: OwnedFd,
-        target_cwd: &Path,
-        cwd: &Path,
-        path: &Path,
-        loaded: &payload::LoadedProgram,
-        policy: &AccessPolicy,
-        monitor_socket: Option<&mut Socket>,
-        inherited: &[RawFd],
-        cancellation: cancel::PendingClient,
-        reaper: Option<OwnedFd>,
-    ) -> Result<i32> {
+/// State the forked payload process takes over from `execute`.
+struct PayloadChild<'a> {
+    /// Reports a launch failure back to the parent.
+    writer: UnixStream,
+    cwd_fd: OwnedFd,
+    target_cwd: &'a Path,
+    cwd: &'a Path,
+    path: &'a Path,
+    loaded: &'a payload::LoadedProgram,
+    policy: &'a AccessPolicy,
+    monitor_socket: Option<&'a mut Socket>,
+    inherited: &'a [RawFd],
+    cancellation: cancel::PendingClient,
+    reaper: Option<OwnedFd>,
+}
+
+impl PayloadChild<'_> {
+    fn run(self, child: super::namespace::NamespaceChild) -> Result<i32> {
+        let Self {
+            writer,
+            cwd_fd,
+            target_cwd,
+            cwd,
+            path,
+            loaded,
+            policy,
+            monitor_socket,
+            inherited,
+            cancellation,
+            reaper,
+        } = self;
         fds::GuestFd::init_limits(inherited)?;
         let cancellation = cancellation.relocate_above()?;
         let reaper = reaper.map(reaper::Reaper::adopt).transpose()?;
@@ -240,16 +255,17 @@ impl Sandbox {
             .and_then(|()| {
                 drop(cwd_fd);
                 let active_cwd = std::env::current_dir().unwrap_or_else(|_| cwd.to_path_buf());
-                Self::run(
+                BrokerLaunch {
                     loaded,
-                    path.as_os_str(),
-                    policy::Policy::new(policy, &active_cwd, exe_path),
+                    execfn: path.as_os_str(),
+                    policy: policy::Policy::new(policy, &active_cwd, exe_path),
                     monitor_socket,
                     inherited,
                     error_pipe,
                     cancellation,
                     reaper,
-                )
+                }
+                .run()
             });
         if let Err(error) = &outcome
             && let Err(send_error) = send_error(writer.get(), error)
@@ -259,18 +275,32 @@ impl Sandbox {
         }
         outcome
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
-    fn run(
-        loaded: &payload::LoadedProgram,
-        execfn: &OsStr,
-        policy: policy::Policy,
-        mut monitor_socket: Option<&mut Socket>,
-        inherited: &[RawFd],
-        error_pipe: Option<fds::BrokerHandle<UnixStream>>,
-        cancellation: cancel::Client,
-        reaper: Option<reaper::Reaper>,
-    ) -> Result<i32> {
+/// The initial guest image and the descriptors the broker serves it with.
+struct BrokerLaunch<'a> {
+    loaded: &'a payload::LoadedProgram,
+    execfn: &'a OsStr,
+    policy: policy::Policy,
+    monitor_socket: Option<&'a mut Socket>,
+    inherited: &'a [RawFd],
+    error_pipe: Option<fds::BrokerHandle<UnixStream>>,
+    cancellation: cancel::Client,
+    reaper: Option<reaper::Reaper>,
+}
+
+impl BrokerLaunch<'_> {
+    fn run(self) -> Result<i32> {
+        let Self {
+            loaded,
+            execfn,
+            policy,
+            mut monitor_socket,
+            inherited,
+            error_pipe,
+            cancellation,
+            reaper,
+        } = self;
         let restart_image = handoff::RestartImage::pin()?;
         if let Some(fd) = monitor_socket.as_mut() {
             fd.hide(fds::GuestFd::broker_base())?;
@@ -285,7 +315,7 @@ impl Sandbox {
             let _range = fds::Range::reserve(inherited)?;
             let mqueue = service::MqueueNamespace::probe();
             let memory = GuestMemory::new(RAM_SIZE)?;
-            let (machine, vcpu) = vm::Machine::create(memory).map_err(Self::kvm_error)?;
+            let (machine, vcpu) = vm::Machine::create(memory).map_err(Sandbox::kvm_error)?;
             (machine, vcpu, mqueue)
         };
         let launch = loaded.payload.load(&machine.memory)?;
@@ -318,7 +348,9 @@ impl Sandbox {
         )?;
         broker.run()
     }
+}
 
+impl Sandbox {
     fn namespace_error(error: anyhow::Error) -> anyhow::Error {
         Error::sandbox_setup(error.into_boxed_dyn_error()).into()
     }
