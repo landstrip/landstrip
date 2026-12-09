@@ -239,59 +239,39 @@ impl FsProbe {
 
     #[cfg(target_os = "linux")]
     fn xattr(path: &Path, op: XattrOp) -> ProbeResult<Vec<u8>> {
-        use std::os::fd::AsRawFd;
-        const NAME: &std::ffi::CStr = c"user.landstrip-test";
-        let c_path = path.c_path()?;
+        use xattr::FileExt;
+        const NAME: &str = "user.landstrip-test";
         match op {
             XattrOp::List | XattrOp::LList | XattrOp::FList => {
                 let file;
-                let (nr, target) = match op {
-                    XattrOp::List => (libc::SYS_listxattr, c_path.as_ptr().addr()),
-                    XattrOp::LList => (libc::SYS_llistxattr, c_path.as_ptr().addr()),
-                    _ => {
-                        file = File::open(path)?;
-                        let fd = usize::try_from(file.as_raw_fd()).map_err(io::Error::other)?;
-                        (libc::SYS_flistxattr, fd)
-                    }
+                let c_path;
+                let target = if matches!(op, XattrOp::FList) {
+                    file = File::open(path)?;
+                    XattrList::Fd(&file)
+                } else {
+                    c_path = path.c_path()?;
+                    XattrList::Path(&c_path, matches!(op, XattrOp::List))
                 };
                 let mut names = [0_u8; 256];
-                let len = unsafe { libc::syscall(nr, target, std::ptr::null_mut::<u8>(), 0_usize) }
-                    .os_result()
-                    .map_err(ProbeError::Denied)?;
-                let filled = unsafe { libc::syscall(nr, target, names.as_mut_ptr(), names.len()) }
-                    .os_result()
-                    .map_err(ProbeError::Denied)?;
+                let len = target.read(&mut []).map_err(ProbeError::Denied)?;
+                let filled = target.read(&mut names).map_err(ProbeError::Denied)?;
                 if filled != len {
                     return Err(ProbeError::broken("xattr list size changed between calls"));
                 }
-                let filled = usize::try_from(filled).map_err(io::Error::other)?;
                 let found = names
                     .get(..filled)
                     .unwrap_or_default()
                     .split(|byte| *byte == 0)
-                    .any(|name| name == NAME.to_bytes());
+                    .any(|name| name == NAME.as_bytes());
                 Ok(if found { "found" } else { "absent" }.into())
             }
             XattrOp::Set => {
-                let value = b"updated";
-                unsafe {
-                    libc::setxattr(
-                        c_path.as_ptr(),
-                        NAME.as_ptr(),
-                        value.as_ptr().cast(),
-                        value.len(),
-                        0,
-                    )
-                }
-                .os_result()
-                .map_err(ProbeError::Denied)?;
+                xattr::set_deref(path, NAME, b"updated").map_err(ProbeError::Denied)?;
                 Ok(Vec::new())
             }
             XattrOp::FRemove => {
                 let file = File::open(path)?;
-                unsafe { libc::fremovexattr(file.as_raw_fd(), NAME.as_ptr()) }
-                    .os_result()
-                    .map_err(ProbeError::Denied)?;
+                file.remove_xattr(NAME).map_err(ProbeError::Denied)?;
                 Ok(Vec::new())
             }
         }
@@ -299,38 +279,13 @@ impl FsProbe {
 
     #[cfg(target_os = "linux")]
     fn openat2(root: &Path) -> ProbeResult {
+        use crate::platform::linux::path_resolution::openat2;
+        use linux_raw_sys::general::{
+            RESOLVE_BENEATH, RESOLVE_IN_ROOT, RESOLVE_NO_SYMLINKS, open_how,
+        };
+        use nix::fcntl::{OFlag, open};
+        use nix::sys::stat::Mode;
         use std::os::fd::AsRawFd;
-
-        #[repr(C)]
-        struct OpenHow {
-            flags: u64,
-            mode: u64,
-            resolve: u64,
-        }
-
-        impl OpenHow {
-            const RESOLVE_NO_SYMLINKS: u64 = 0x04;
-            const RESOLVE_BENEATH: u64 = 0x08;
-            const RESOLVE_IN_ROOT: u64 = 0x10;
-
-            fn open(dir: &File, path: &std::ffi::CStr, resolve: u64) -> io::Result<i64> {
-                let how = Self {
-                    flags: libc::O_RDONLY.cast_unsigned().into(),
-                    mode: 0,
-                    resolve,
-                };
-                unsafe {
-                    libc::syscall(
-                        libc::SYS_openat2,
-                        dir.as_raw_fd(),
-                        path.as_ptr(),
-                        &raw const how,
-                        std::mem::size_of::<Self>(),
-                    )
-                }
-                .os_result()
-            }
-        }
 
         let link = root.join("oa2_link");
         fs::write(root.join("oa2_target.txt"), b"openat2-ok")?;
@@ -338,81 +293,66 @@ impl FsProbe {
         std::os::unix::fs::symlink("oa2_target.txt", &link)?;
         let dir = File::open(root)?;
 
-        let expect_errno = |result: io::Result<i64>, errno: i32, what: &str| match result {
-            Err(error) if error.raw_os_error() == Some(errno) => Ok(()),
+        let probe = |path, resolve: u32| {
+            let how = open_how {
+                flags: 0,
+                mode: 0,
+                resolve: u64::from(resolve),
+            };
+            openat2(dir.as_raw_fd(), path, &how)
+        };
+        let expect_errno = |result, errno: i32, what: &str| match result {
+            Err(error) if error == syscalls::Errno::new(errno) => Ok(()),
             _ => Err(ProbeError::broken(what)),
         };
         expect_errno(
-            OpenHow::open(&dir, c"oa2_link", OpenHow::RESOLVE_NO_SYMLINKS),
+            probe(c"oa2_link", RESOLVE_NO_SYMLINKS),
             libc::ELOOP,
             "RESOLVE_NO_SYMLINKS did not fail with ELOOP",
         )?;
         expect_errno(
-            OpenHow::open(&dir, c"../open/readme.txt", OpenHow::RESOLVE_BENEATH),
+            probe(c"../open/readme.txt", RESOLVE_BENEATH),
             libc::EXDEV,
             "RESOLVE_BENEATH did not fail with EXDEV",
         )?;
-        let in_root = OpenHow::open(&dir, c"/oa2_target.txt", OpenHow::RESOLVE_IN_ROOT)?;
-        if let Ok(fd) = i32::try_from(in_root) {
-            unsafe { libc::close(fd) };
-        }
-        let c_link = link.c_path()?;
-        let opath =
-            unsafe { libc::open(c_link.as_ptr(), libc::O_PATH | libc::O_NOFOLLOW) }.os_result()?;
-        unsafe { libc::close(opath) };
+        drop(
+            probe(c"/oa2_target.txt", RESOLVE_IN_ROOT)
+                .map_err(|errno| io::Error::from_raw_os_error(errno.into_raw()))?,
+        );
+        open(&link, OFlag::O_PATH | OFlag::O_NOFOLLOW, Mode::empty()).map_err(io::Error::from)?;
         Ok(())
     }
 
     #[cfg(target_os = "linux")]
     fn io_surface(dir: &Path) -> ProbeResult {
-        use std::os::fd::AsRawFd;
+        use nix::fcntl::{FcntlArg, SealFlag, fcntl};
+        use nix::sys::memfd::{MFdFlags, memfd_create};
         let file = OpenOptions::new()
             .create(true)
             .read(true)
             .write(true)
             .truncate(true)
             .open(dir.join("io_vec.bin"))?;
-        let fd = file.as_raw_fd();
-        let (head, tail) = (*b"hello-", *b"world!");
-        let out_iov = [
-            libc::iovec {
-                iov_base: head.as_ptr().cast_mut().cast(),
-                iov_len: head.len(),
-            },
-            libc::iovec {
-                iov_base: tail.as_ptr().cast_mut().cast(),
-                iov_len: tail.len(),
-            },
-        ];
-        if unsafe { libc::pwritev2(fd, out_iov.as_ptr(), 2, 0, 0) }.os_result()? != 12 {
+        if pwritev2_at_start(&file, [b"hello-", b"world!"])? != 12 {
             return Err(ProbeError::broken("pwritev2 short write"));
         }
         let mut read_buf = [0_u8; 12];
-        let in_iov = [libc::iovec {
-            iov_base: read_buf.as_mut_ptr().cast(),
-            iov_len: read_buf.len(),
-        }];
-        let read = unsafe { libc::preadv2(fd, in_iov.as_ptr(), 1, 0, 0) }.os_result()?;
+        let read = preadv2_at_start(&file, &mut read_buf)?;
         if read != 12 || &read_buf != b"hello-world!" {
             return Err(ProbeError::broken("preadv2 returned wrong data"));
         }
-        unsafe { libc::fsync(fd) }.os_result()?;
-        unsafe { libc::fdatasync(fd) }.os_result()?;
-        let memfd = unsafe {
-            libc::memfd_create(
-                c"selftest-mfd".as_ptr(),
-                libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
-            )
-        }
-        .os_result()?;
-        let written = unsafe { libc::write(memfd, b"seal-test".as_ptr().cast(), 9) }.os_result();
-        let sealed =
-            unsafe { libc::fcntl(memfd, libc::F_ADD_SEALS, libc::F_SEAL_WRITE) }.os_result();
-        unsafe { libc::close(memfd) };
-        if written? != 9 {
+        file.sync_all()?;
+        file.sync_data()?;
+        let fd = memfd_create(
+            c"selftest-mfd",
+            MFdFlags::MFD_CLOEXEC | MFdFlags::MFD_ALLOW_SEALING,
+        )
+        .map_err(io::Error::from)?;
+        let mut memfd = File::from(fd);
+        if memfd.write(b"seal-test")? != 9 {
             return Err(ProbeError::broken("memfd short write"));
         }
-        sealed?;
+        fcntl(&memfd, FcntlArg::F_ADD_SEALS(SealFlag::F_SEAL_WRITE)).map_err(io::Error::from)?;
         Ok(())
     }
 
@@ -431,4 +371,57 @@ impl FsProbe {
         }
         Ok(format!("open={}", open.join(",")).into_bytes())
     }
+}
+
+#[cfg(target_os = "linux")]
+enum XattrList<'a> {
+    Path(&'a std::ffi::CStr, bool),
+    Fd(&'a File),
+}
+
+#[cfg(target_os = "linux")]
+impl XattrList<'_> {
+    fn read(&self, buffer: &mut [u8]) -> io::Result<usize> {
+        use std::os::fd::AsRawFd;
+
+        let len = buffer.len();
+        let output = if len == 0 {
+            std::ptr::null_mut()
+        } else {
+            buffer.as_mut_ptr()
+        };
+        // SAFETY: the target is either a live file descriptor or a NUL-terminated
+        // path, and the output is writable for len bytes (null for a size query).
+        let result = unsafe {
+            match *self {
+                Self::Path(path, true) => libc::listxattr(path.as_ptr(), output.cast(), len),
+                Self::Path(path, false) => libc::llistxattr(path.as_ptr(), output.cast(), len),
+                Self::Fd(file) => libc::flistxattr(file.as_raw_fd(), output.cast(), len),
+            }
+        };
+        usize::try_from(result.os_result()?).map_err(io::Error::other)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn pwritev2_at_start(file: &File, buffers: [&[u8]; 2]) -> io::Result<libc::ssize_t> {
+    use std::io::IoSlice;
+    use std::os::fd::AsRawFd;
+
+    let vectors = buffers.map(IoSlice::new);
+    // SAFETY: IoSlice is ABI-compatible with iovec; both buffers live through
+    // the syscall and pwritev2 does not modify them.
+    unsafe { libc::pwritev2(file.as_raw_fd(), vectors.as_ptr().cast(), 2, 0, 0) }.os_result()
+}
+
+#[cfg(target_os = "linux")]
+fn preadv2_at_start(file: &File, buffer: &mut [u8]) -> io::Result<libc::ssize_t> {
+    use std::os::fd::AsRawFd;
+
+    let vector = libc::iovec {
+        iov_base: buffer.as_mut_ptr().cast(),
+        iov_len: buffer.len(),
+    };
+    // SAFETY: one live iovec describes the exclusively borrowed writable buffer.
+    unsafe { libc::preadv2(file.as_raw_fd(), &raw const vector, 1, 0, 0) }.os_result()
 }

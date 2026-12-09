@@ -4,6 +4,7 @@
 pub(crate) mod container;
 pub(crate) mod machine;
 mod namespace;
+pub(crate) mod path_resolution;
 mod signals;
 
 use crate::policy::AccessPolicy;

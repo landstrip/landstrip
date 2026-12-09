@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::super::path_resolution::openat2;
 use super::error::{BrokerError, SysResult};
+use linux_raw_sys::general::open_how;
 use nix::errno::Errno;
 use nix::fcntl::AtFlags;
 use nix::sys::stat::{fstat, fstatat};
@@ -12,7 +14,6 @@ use std::io::Write;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::ptr;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ProcPath {
@@ -240,18 +241,12 @@ impl OpenHow {
     pub(crate) const SIZE: usize = 24;
 
     pub(super) fn openat2(&self, dirfd: RawFd, path: &CStr) -> SysResult<OwnedFd> {
-        let rc = unsafe {
-            libc::syscall(
-                libc::SYS_openat2,
-                dirfd,
-                path.as_ptr(),
-                ptr::addr_of!(*self),
-                Self::SIZE,
-            )
+        let how = open_how {
+            flags: self.flags,
+            mode: self.mode,
+            resolve: self.resolve,
         };
-        let fd = Errno::result(rc)?;
-        let fd = RawFd::try_from(fd).map_err(|_| BrokerError::syscall(libc::EMFILE))?;
-        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+        openat2(dirfd, path, &how).map_err(|errno| BrokerError::syscall(errno.into_raw()))
     }
 
     fn validate(&self) -> SysResult<()> {
