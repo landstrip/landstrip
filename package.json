@@ -3,14 +3,14 @@
   "version": "0.22.14",
   "private": true,
   "description": "Monorepo for Landstrip sandbox and extensions",
-  "license": "Apache-2.0 AND LGPL-2.1-or-later",
   "homepage": "https://github.com/landstrip/landstrip#readme",
+  "bugs": {
+    "url": "https://github.com/landstrip/landstrip/issues"
+  },
+  "license": "Apache-2.0 AND LGPL-2.1-or-later",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/landstrip/landstrip.git"
-  },
-  "bugs": {
-    "url": "https://github.com/landstrip/landstrip/issues"
   },
   "workspaces": [
     "packages/*"

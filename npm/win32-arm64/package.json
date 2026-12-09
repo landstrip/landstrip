@@ -2,20 +2,20 @@
   "name": "@landstrip/landstrip-win32-arm64",
   "version": "0.22.14",
   "description": "Windows arm64 binary for landstrip",
-  "license": "LGPL-2.1-or-later",
   "homepage": "https://github.com/landstrip/landstrip#readme",
+  "license": "LGPL-2.1-or-later",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/landstrip/landstrip.git"
   },
+  "files": [
+    "bin/landstrip.exe"
+  ],
   "os": [
     "win32"
   ],
   "cpu": [
     "arm64"
-  ],
-  "files": [
-    "bin/landstrip.exe"
   ],
   "publishConfig": {
     "access": "public"

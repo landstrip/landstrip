@@ -4,15 +4,15 @@
 
 Do not adopt rustix as Landstrip's **single** syscall layer. Keep nix for
 libc-coordinated process and signal operations, and keep the explicit guest ABI
-boundary. Consider migrations of individual host operations separately.
-This evaluation does not introduce another syscall dependency.
+boundary. Consider migrations of individual host operations separately. This
+evaluation does not introduce another syscall dependency.
 
 ## Evidence
 
-The rustix 1.1.6 sources served by GitHits at commit `4a563ad6` describe
-safe, descriptor-owning wrappers, typed flags, and `Result`-based errors.
-Its raw Linux backend supports both Landstrip Linux architectures. These
-properties suit filesystem, descriptor, mount, and socket operations.
+The rustix 1.1.6 sources served by GitHits at commit `4a563ad6` describe safe,
+descriptor-owning wrappers, typed flags, and `Result`-based errors. Its raw
+Linux backend supports both Landstrip Linux architectures. These properties suit
+filesystem, descriptor, mount, and socket operations.
 
 However, rustix explicitly lists `fork`, `clone`, `clone3`, `sigaction`,
 `sigaltstack`, and `sigprocmask` among operations outside its normal API because

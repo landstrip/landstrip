@@ -2,20 +2,20 @@
   "name": "@landstrip/landstrip-linux-x64",
   "version": "0.22.14",
   "description": "Linux x64 binary for landstrip",
-  "license": "LGPL-2.1-or-later",
   "homepage": "https://github.com/landstrip/landstrip#readme",
+  "license": "LGPL-2.1-or-later",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/landstrip/landstrip.git"
   },
+  "files": [
+    "bin/landstrip"
+  ],
   "os": [
     "linux"
   ],
   "cpu": [
     "x64"
-  ],
-  "files": [
-    "bin/landstrip"
   ],
   "publishConfig": {
     "access": "public"

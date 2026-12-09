@@ -2,15 +2,21 @@
   "name": "@landstrip/landstrip-api",
   "version": "0.22.14",
   "description": "TypeScript APIs for the Landstrip sandbox",
-  "license": "Apache-2.0",
   "homepage": "https://github.com/landstrip/landstrip#readme",
+  "bugs": {
+    "url": "https://github.com/landstrip/landstrip/issues"
+  },
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/landstrip/landstrip.git"
   },
-  "bugs": {
-    "url": "https://github.com/landstrip/landstrip/issues"
-  },
+  "files": [
+    "lib",
+    "varlink",
+    "README.md",
+    "LICENSE"
+  ],
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
   "exports": {
@@ -31,19 +37,13 @@
       "default": "./lib/proxy.js"
     }
   },
-  "files": [
-    "lib",
-    "varlink",
-    "README.md",
-    "LICENSE"
-  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "dependencies": {
     "@landstrip/landstrip": "0.22.14",
     "ipaddr.js": "^2.5.0",
     "picomatch": "^4.0.7"
-  },
-  "publishConfig": {
-    "access": "public"
   },
   "engines": {
     "node": ">=18"

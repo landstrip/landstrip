@@ -280,7 +280,7 @@ function resolveWriteRoots(writeRoots, baseDirectory) {
     roots.add(canonicalizePath(root, baseDirectory));
   };
   for (const selector of writeRoots) {
-    const raw = isRecord(selector) ? selector.literal ?? selector.glob : selector;
+    const raw = isRecord(selector) ? (selector.literal ?? selector.glob) : selector;
     const lexical = expandPath(raw, baseDirectory);
     const { isGlob } = resolveSelectorForMatch(selector, baseDirectory);
     if (!isGlob) {
@@ -348,7 +348,7 @@ function resolveWriteDenyPatterns(patterns, baseDirectory, writeRoots = [], opti
   const baseRoot = canonicalizePath(baseDirectory);
   let roots;
   for (const pattern of patterns ?? []) {
-    const raw = isRecord(pattern) ? pattern.literal ?? pattern.glob : pattern;
+    const raw = isRecord(pattern) ? (pattern.literal ?? pattern.glob) : pattern;
     if (isAbsolute(expandHomePath(raw))) continue;
     roots ??= resolveWriteRoots(writeRoots, baseDirectory);
     const { isGlob } = resolveSelectorForMatch(pattern, baseDirectory);
@@ -356,7 +356,10 @@ function resolveWriteDenyPatterns(patterns, baseDirectory, writeRoots = [], opti
     for (const root of roots) {
       if (anchorRootName) {
         const rootName = normalizePathForComparison(basename(root));
-        if (rootName && (isGlob ? globToRegExp(relativePattern).test(rootName) : relativePattern === rootName)) {
+        if (
+          rootName &&
+          (isGlob ? globToRegExp(relativePattern).test(rootName) : relativePattern === rootName)
+        ) {
           resolved.push({ literal: canonicalizePath(root, baseDirectory) });
         }
       }
@@ -384,12 +387,21 @@ function resolveFilesystemPolicy(filesystem, baseDirectory) {
     resolved.allowWrite = resolveFilesystemPatterns(filesystem.allowWrite, baseDirectory);
   }
   if (filesystem.denyWrite !== undefined) {
-    resolved.denyWrite = resolveWriteDenyPatterns(filesystem.denyWrite, baseDirectory, filesystem.allowWrite, {
-      anchorRootName: false,
-    });
+    resolved.denyWrite = resolveWriteDenyPatterns(
+      filesystem.denyWrite,
+      baseDirectory,
+      filesystem.allowWrite,
+      {
+        anchorRootName: false,
+      },
+    );
   }
   if (filesystem.denyWriteAlways !== undefined) {
-    resolved.denyWriteAlways = resolveWriteDenyPatterns(filesystem.denyWriteAlways, baseDirectory, filesystem.allowWrite);
+    resolved.denyWriteAlways = resolveWriteDenyPatterns(
+      filesystem.denyWriteAlways,
+      baseDirectory,
+      filesystem.allowWrite,
+    );
   }
   return resolved;
 }
@@ -414,9 +426,7 @@ function buildLandstripPolicy(options) {
         : [],
     };
     const httpProxyPort =
-      options.httpProxyPort !== undefined
-        ? options.httpProxyPort
-        : options.network.httpProxyPort;
+      options.httpProxyPort !== undefined ? options.httpProxyPort : options.network.httpProxyPort;
     if (httpProxyPort !== null && httpProxyPort !== undefined) {
       net.httpProxyPort = httpProxyPort;
     }
@@ -430,10 +440,7 @@ function buildLandstripPolicy(options) {
     policy.network = net;
   }
   if (options.filesystem) {
-    policy.filesystem = resolveFilesystemPolicy(
-      options.filesystem,
-      options.baseDirectory,
-    );
+    policy.filesystem = resolveFilesystemPolicy(options.filesystem, options.baseDirectory);
   }
   if (options.macos) {
     policy.macos = {
@@ -662,11 +669,7 @@ function parseSandboxConfig(value) {
       ['allowTrustd', 'allowMachLookup', 'allowAppleEvents', 'allowPty', 'logTag'],
       'macos.',
     );
-    validateBooleanFields(
-      value.macos,
-      ['allowTrustd', 'allowAppleEvents', 'allowPty'],
-      'macos.',
-    );
+    validateBooleanFields(value.macos, ['allowTrustd', 'allowAppleEvents', 'allowPty'], 'macos.');
     validateStringArrayFields(value.macos, ['allowMachLookup'], 'macos.');
     config.macos = {};
     if (value.macos.allowTrustd !== undefined) {
@@ -732,7 +735,8 @@ function deepMergeSandboxConfig(base, overrides) {
     network: {
       allowNetwork: network?.allowNetwork ?? base.network?.allowNetwork ?? false,
       allowLocalBinding: network?.allowLocalBinding ?? base.network?.allowLocalBinding ?? false,
-      allowAllUnixSockets: network?.allowAllUnixSockets ?? base.network?.allowAllUnixSockets ?? false,
+      allowAllUnixSockets:
+        network?.allowAllUnixSockets ?? base.network?.allowAllUnixSockets ?? false,
       allowUnixSockets: mergeArray(base.network?.allowUnixSockets, network?.allowUnixSockets),
       allowedDomains: mergeArray(base.network?.allowedDomains, network?.allowedDomains),
       deniedDomains: mergeArray(base.network?.deniedDomains, network?.deniedDomains),
@@ -776,8 +780,7 @@ function deepMergeSandboxConfig(base, overrides) {
       appContainerMode: windows?.appContainerMode ?? base.windows?.appContainerMode ?? 'standard',
       allowLoopback: windows?.allowLoopback ?? base.windows?.allowLoopback ?? false,
     };
-    const allowAdditiveGrants =
-      windows?.allowAdditiveGrants ?? base.windows?.allowAdditiveGrants;
+    const allowAdditiveGrants = windows?.allowAdditiveGrants ?? base.windows?.allowAdditiveGrants;
     if (allowAdditiveGrants !== undefined) {
       result.windows.allowAdditiveGrants = allowAdditiveGrants;
     }
@@ -785,7 +788,6 @@ function deepMergeSandboxConfig(base, overrides) {
 
   return result;
 }
-
 
 function normalizePathForComparison(filePath) {
   const normalized = normalizePathSeparators(filePath);
@@ -845,7 +847,12 @@ function matchesPathPattern(filePath, patterns, baseDirectory = process.cwd()) {
 }
 
 // Relative write denies apply at the policy base and every effective write root.
-function matchesWriteDenyPattern(filePath, patterns, baseDirectory = process.cwd(), writeRoots = []) {
+function matchesWriteDenyPattern(
+  filePath,
+  patterns,
+  baseDirectory = process.cwd(),
+  writeRoots = [],
+) {
   return matchesPathPattern(
     filePath,
     resolveWriteDenyPatterns(patterns, baseDirectory, writeRoots),
@@ -949,7 +956,8 @@ function scopedGlobCarveout(filePath, scope, denyPattern, baseDirectory) {
     candidate = denyNorm;
   } else if (pathUnderNormalized(scopeCmp, denyBaseCmp)) {
     const denyBaseNorm = globBase(denyNorm);
-    const suffix = denyBaseNorm === '/' ? denyNorm.slice(1) : denyNorm.slice(denyBaseNorm.length + 1);
+    const suffix =
+      denyBaseNorm === '/' ? denyNorm.slice(1) : denyNorm.slice(denyBaseNorm.length + 1);
     if (suffix.startsWith('**/')) {
       candidate = `${scopeNorm}/${suffix}`;
     }
@@ -960,27 +968,20 @@ function scopedGlobCarveout(filePath, scope, denyPattern, baseDirectory) {
   return candidate;
 }
 
-function isPathReadAllowed(
-  filePath,
-  allowRead,
-  denyRead,
-  baseDirectory = process.cwd(),
-  options,
-) {
+function isPathReadAllowed(filePath, allowRead, denyRead, baseDirectory = process.cwd(), options) {
   const allowPatterns = Array.isArray(allowRead) ? allowRead : [];
   const denyPatterns = Array.isArray(denyRead) ? denyRead : [];
-  if (options && options.requireAllowMatch && !matchesPathPattern(filePath, allowPatterns, baseDirectory)) {
+  if (
+    options &&
+    options.requireAllowMatch &&
+    !matchesPathPattern(filePath, allowPatterns, baseDirectory)
+  ) {
     return false;
   }
   return allowCarvesOutDeny(filePath, allowPatterns, denyPatterns, baseDirectory);
 }
 
-function isPathWriteAllowed(
-  filePath,
-  allowWrite,
-  denyWrite,
-  baseDirectory = process.cwd(),
-) {
+function isPathWriteAllowed(filePath, allowWrite, denyWrite, baseDirectory = process.cwd()) {
   const allowPatterns = Array.isArray(allowWrite) ? allowWrite : [];
   if (allowPatterns.length === 0 || !matchesPathPattern(filePath, allowPatterns, baseDirectory)) {
     return false;
@@ -991,12 +992,7 @@ function isPathWriteAllowed(
   return allowCarvesOutDeny(filePath, allowPatterns, resolvedDeny, baseDirectory);
 }
 
-function shouldPromptForWrite(
-  filePath,
-  allowWrite,
-  denyWrite,
-  baseDirectory = process.cwd(),
-) {
+function shouldPromptForWrite(filePath, allowWrite, denyWrite, baseDirectory = process.cwd()) {
   return !isPathWriteAllowed(filePath, allowWrite, denyWrite, baseDirectory);
 }
 
@@ -1051,7 +1047,9 @@ function readGrantScopesFor(
   const existingAllow = Array.isArray(allowRead) ? allowRead : [];
   const denyPatterns = Array.isArray(denyRead) ? denyRead : [];
   const withScope = [...existingAllow, scope];
-  if (isPathReadAllowed(filePath, withScope, denyPatterns, baseDirectory, { requireAllowMatch: true })) {
+  if (
+    isPathReadAllowed(filePath, withScope, denyPatterns, baseDirectory, { requireAllowMatch: true })
+  ) {
     return [scope];
   }
 
@@ -1086,15 +1084,23 @@ function evaluateReadAccess(filePath, filesystem = {}, options) {
     : [];
   const requireAllowMatch = options?.requireAllowMatch ?? false;
 
-  if (filesystem.denyReadAlways && matchesPathPattern(filePath, filesystem.denyReadAlways, baseDirectory)) {
+  if (
+    filesystem.denyReadAlways &&
+    matchesPathPattern(filePath, filesystem.denyReadAlways, baseDirectory)
+  ) {
     return 'deny';
   }
 
-  const effectiveAllowRead = allowReadOverrides.length > 0
-    ? mergeArray(filesystem.allowRead ?? [], allowReadOverrides)
-    : (filesystem.allowRead ?? []);
+  const effectiveAllowRead =
+    allowReadOverrides.length > 0
+      ? mergeArray(filesystem.allowRead ?? [], allowReadOverrides)
+      : (filesystem.allowRead ?? []);
 
-  if (isPathReadAllowed(filePath, effectiveAllowRead, filesystem.denyRead ?? [], baseDirectory, { requireAllowMatch })) {
+  if (
+    isPathReadAllowed(filePath, effectiveAllowRead, filesystem.denyRead ?? [], baseDirectory, {
+      requireAllowMatch,
+    })
+  ) {
     return 'allow';
   }
 
@@ -1107,15 +1113,26 @@ function evaluateWriteAccess(filePath, filesystem = {}, options) {
     ? options.allowWriteOverrides
     : [];
 
-  const effectiveAllowWrite = allowWriteOverrides.length > 0
-    ? mergeArray(filesystem.allowWrite ?? [], allowWriteOverrides)
-    : (filesystem.allowWrite ?? []);
+  const effectiveAllowWrite =
+    allowWriteOverrides.length > 0
+      ? mergeArray(filesystem.allowWrite ?? [], allowWriteOverrides)
+      : (filesystem.allowWrite ?? []);
 
-  if (filesystem.denyWriteAlways && matchesWriteDenyPattern(filePath, filesystem.denyWriteAlways, baseDirectory, effectiveAllowWrite)) {
+  if (
+    filesystem.denyWriteAlways &&
+    matchesWriteDenyPattern(
+      filePath,
+      filesystem.denyWriteAlways,
+      baseDirectory,
+      effectiveAllowWrite,
+    )
+  ) {
     return 'deny';
   }
 
-  if (isPathWriteAllowed(filePath, effectiveAllowWrite, filesystem.denyWrite ?? [], baseDirectory)) {
+  if (
+    isPathWriteAllowed(filePath, effectiveAllowWrite, filesystem.denyWrite ?? [], baseDirectory)
+  ) {
     return 'allow';
   }
 
@@ -1126,9 +1143,10 @@ function isDomainAllowed(domain, network = {}, allowedDomainsOverrides) {
   if (network.allowNetwork) return true;
   const denied = network.deniedDomains ?? [];
   if (domainMatchesAny(domain, denied)) return false;
-  const effectiveAllowed = Array.isArray(allowedDomainsOverrides) && allowedDomainsOverrides.length > 0
-    ? mergeArray(network.allowedDomains ?? [], allowedDomainsOverrides)
-    : (network.allowedDomains ?? []);
+  const effectiveAllowed =
+    Array.isArray(allowedDomainsOverrides) && allowedDomainsOverrides.length > 0
+      ? mergeArray(network.allowedDomains ?? [], allowedDomainsOverrides)
+      : (network.allowedDomains ?? []);
   return domainMatchesAny(domain, effectiveAllowed);
 }
 
@@ -1137,13 +1155,13 @@ function evaluateDomainAccess(domain, network = {}, options) {
   const overrides = options?.allowedDomainsOverrides;
   const denied = network.deniedDomains ?? [];
   if (domainMatchesAny(domain, denied)) return 'deny';
-  const effectiveAllowed = Array.isArray(overrides) && overrides.length > 0
-    ? mergeArray(network.allowedDomains ?? [], overrides)
-    : (network.allowedDomains ?? []);
+  const effectiveAllowed =
+    Array.isArray(overrides) && overrides.length > 0
+      ? mergeArray(network.allowedDomains ?? [], overrides)
+      : (network.allowedDomains ?? []);
   if (domainMatchesAny(domain, effectiveAllowed)) return 'allow';
   return 'ask';
 }
-
 
 function isPathLike(value) {
   if (typeof value !== 'string') return false;
@@ -1296,7 +1314,6 @@ function extractNativeWriteDeniedPath(output, cwd = process.cwd(), command) {
   );
   if (match) return normalizePathMatch(match[1], cwd);
 
-
   match = output.match(
     new RegExp(
       String.raw`^[a-zA-Z0-9_-]+: couldn't open temporary file ((?:[a-zA-Z]:[\\/]|\\\\|/)[^:\r\n]*?): ${denial}$`,
@@ -1440,7 +1457,8 @@ function extractSeatbeltMessages(logOutput) {
 function parseSeatbeltDenials(logOutput, options) {
   if (typeof logOutput !== 'string' || logOutput.length === 0) return [];
   const cwd = typeof options?.cwd === 'string' ? options.cwd : process.cwd();
-  const logTag = typeof options?.logTag === 'string' && options.logTag.length > 0 ? options.logTag : undefined;
+  const logTag =
+    typeof options?.logTag === 'string' && options.logTag.length > 0 ? options.logTag : undefined;
   const messages = extractSeatbeltMessages(logOutput);
   const results = [];
   const seen = new Set();

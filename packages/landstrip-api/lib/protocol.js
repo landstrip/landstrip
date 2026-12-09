@@ -14,12 +14,19 @@ class VarlinkError extends Error {
 
 /** Decode exactly one final Varlink reply, as emitted by a CLI command. */
 function parseCommandReply(output) {
-  if (typeof output !== 'string' || !output.endsWith('\0') || output.indexOf('\0') !== output.length - 1) {
+  if (
+    typeof output !== 'string' ||
+    !output.endsWith('\0') ||
+    output.indexOf('\0') !== output.length - 1
+  ) {
     throw new TypeError('Expected exactly one NUL-terminated Varlink reply');
   }
   const reply = JSON.parse(output.slice(0, -1));
   const object = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
-  if (!object(reply) || Object.keys(reply).some((key) => !['parameters', 'error', 'continues'].includes(key))) {
+  if (
+    !object(reply) ||
+    Object.keys(reply).some((key) => !['parameters', 'error', 'continues'].includes(key))
+  ) {
     throw new TypeError('Invalid Varlink reply');
   }
   if ('continues' in reply && reply.continues !== false) {
@@ -30,7 +37,10 @@ function parseCommandReply(output) {
     throw new TypeError('Varlink parameters must be an object');
   }
   if ('error' in reply) {
-    if (typeof reply.error !== 'string' || !/^[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z][A-Za-z0-9_-]*)+$/.test(reply.error)) {
+    if (
+      typeof reply.error !== 'string' ||
+      !/^[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z][A-Za-z0-9_-]*)+$/.test(reply.error)
+    ) {
       throw new TypeError('Invalid Varlink error name');
     }
     throw new VarlinkError(reply.error, parameters);

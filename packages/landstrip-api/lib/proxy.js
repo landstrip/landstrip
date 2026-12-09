@@ -103,7 +103,11 @@ function normalizeTokenReplacements(replaceTokens, label) {
   }
   const map = new Map();
   for (const [placeholder, secret] of Object.entries(replaceTokens)) {
-    if (typeof placeholder !== 'string' || placeholder.length === 0 || /[\r\n\u0000]/.test(placeholder)) {
+    if (
+      typeof placeholder !== 'string' ||
+      placeholder.length === 0 ||
+      /[\r\n\u0000]/.test(placeholder)
+    ) {
       throw new TypeError(`${label} placeholder must be a non-empty single-line string`);
     }
     if (typeof secret !== 'string' || /[\r\n\u0000]/.test(secret)) {
@@ -249,7 +253,10 @@ function formatHostHeader(host, port, protocol) {
 function headersContainToken(headers, token) {
   for (const value of Object.values(headers)) {
     if (typeof value === 'string' && value.includes(token)) return true;
-    if (Array.isArray(value) && value.some((item) => typeof item === 'string' && item.includes(token))) {
+    if (
+      Array.isArray(value) &&
+      value.some((item) => typeof item === 'string' && item.includes(token))
+    ) {
       return true;
     }
   }
@@ -520,7 +527,12 @@ function startFilterProxy(options) {
         denyHttpRequest(clientResponse, 400, 'Bad Request');
         return;
       }
-      if (url.protocol === 'http:' && !url.username && !url.password && isLoopbackGatewayTarget(url)) {
+      if (
+        url.protocol === 'http:' &&
+        !url.username &&
+        !url.password &&
+        isLoopbackGatewayTarget(url)
+      ) {
         gatewayMatch = matchGatewayRoute(url.pathname);
       }
     }
@@ -584,7 +596,10 @@ function startFilterProxy(options) {
       }
     }
     for (const placeholder of allPlaceholders) {
-      if (!allowedTokens.has(placeholder) && headersContainToken(clientRequest.headers, placeholder)) {
+      if (
+        !allowedTokens.has(placeholder) &&
+        headersContainToken(clientRequest.headers, placeholder)
+      ) {
         denyHttpRequest(clientResponse, 403, 'Forbidden');
         return;
       }
@@ -802,7 +817,8 @@ function createProxyUrl(port, token, host = '127.0.0.1') {
 function createProxyEnvironment(port, options) {
   const token = typeof options?.token === 'string' ? options.token : null;
   const host = typeof options?.host === 'string' ? options.host : '127.0.0.1';
-  const baseEnv = options?.baseEnv && typeof options.baseEnv === 'object' ? options.baseEnv : undefined;
+  const baseEnv =
+    options?.baseEnv && typeof options.baseEnv === 'object' ? options.baseEnv : undefined;
 
   const result = baseEnv ? { ...baseEnv } : {};
   if (!port || typeof port !== 'number' || port <= 0) {
