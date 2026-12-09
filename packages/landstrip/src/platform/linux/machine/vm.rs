@@ -22,11 +22,13 @@ pub(super) use aarch64::{Machine, Regs, VcpuState};
 #[cfg(target_arch = "x86_64")]
 pub(super) use x86_64::{Machine, Regs, VcpuState};
 
+use super::ErrnoExt;
 use super::fds::BrokerHandle;
 use anyhow::{Context, Result, bail};
 use kvm_ioctls::{Kvm, VcpuFd, VmFd};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use syscalls::Errno;
 
 /// Mapped guest virtual address space (64 GiB, leaving a 4 KiB mapped page
 /// above `STACK_TOP` so wide SIMD or stack-top reads never cross unmapped end).
@@ -98,7 +100,7 @@ impl VcpuPool {
                     None
                 }
             })
-            .map_err(|_| std::io::Error::from_raw_os_error(libc::EAGAIN))
+            .map_err(|_| Errno::EAGAIN.into_io())
             .context("allocate a guest vCPU ID")
     }
 
@@ -112,9 +114,6 @@ impl VcpuPool {
 }
 
 impl Machine {
-    pub(super) fn is_available() -> bool {
-        Self::open_kvm().is_ok()
-    }
     pub(super) fn probe() -> Result<()> {
         Self::open_kvm()?
             .create_vm()

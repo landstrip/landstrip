@@ -3,6 +3,7 @@
 
 //! Descriptor and state transfer across a native broker exec.
 
+use super::ErrnoExt;
 use super::fds::{BrokerFd, BrokerHandle, GuestFd};
 use anyhow::{Context, Result, ensure};
 use goblin::elf::dynamic::{DT_RPATH, DT_RUNPATH, dyn64};
@@ -104,9 +105,7 @@ impl RestartImage {
             )
         }
         .err()
-        .map_or_else(io::Error::last_os_error, |errno| {
-            io::Error::from_raw_os_error(errno.into_raw())
-        });
+        .map_or_else(io::Error::last_os_error, syscalls::Errno::into_io);
         Err(err).context("re-execute the KVM broker")
     }
 }

@@ -35,6 +35,7 @@ mod robust;
 pub(crate) mod service;
 pub(crate) mod vm;
 
+use super::errno::ErrnoExt;
 use super::namespace::{self, ForkResult, Launch};
 use super::signals::ForwardSignals;
 use crate::error::Error;
@@ -58,29 +59,6 @@ const RAM_SIZE: usize = vm::ADDRESS_SPACE_SIZE;
 
 fn send_error(mut stream: &UnixStream, error: &anyhow::Error) -> io::Result<()> {
     stream.write_all(Trap::from(error).to_string().as_bytes())
-}
-
-pub(crate) trait ErrnoExt {
-    fn negated(self) -> u64;
-    fn from_io(error: &std::io::Error, fallback: syscalls::Errno) -> syscalls::Errno;
-    fn last_os(fallback: syscalls::Errno) -> syscalls::Errno;
-}
-
-impl ErrnoExt for syscalls::Errno {
-    fn negated(self) -> u64 {
-        u64::from(self.into_raw().unsigned_abs()).wrapping_neg()
-    }
-
-    fn from_io(error: &std::io::Error, fallback: syscalls::Errno) -> syscalls::Errno {
-        error
-            .raw_os_error()
-            .filter(|&code| code > 0)
-            .map_or(fallback, syscalls::Errno::new)
-    }
-
-    fn last_os(fallback: syscalls::Errno) -> syscalls::Errno {
-        Self::from_io(&std::io::Error::last_os_error(), fallback)
-    }
 }
 
 pub(super) struct Sandbox;
@@ -108,9 +86,6 @@ impl Sandbox {
         })())
     }
 
-    pub(super) fn is_available() -> bool {
-        vm::Machine::is_available()
-    }
     pub(super) fn probe() -> Result<()> {
         vm::Machine::probe()
     }
