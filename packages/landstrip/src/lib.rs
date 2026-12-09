@@ -18,6 +18,7 @@ pub(crate) mod outcome;
 pub(crate) mod paths;
 pub(crate) mod platform;
 pub(crate) mod policy;
+#[cfg(feature = "selftest")]
 pub(crate) mod selftest;
 pub(crate) mod trap;
 #[cfg(unix)]

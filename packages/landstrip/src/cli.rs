@@ -101,10 +101,11 @@ fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
             let report = platform::doctor()?;
             Ok(CommandOutcome::report(report.ok, report)?)
         }
-        #[cfg(linux_supported)]
+        #[cfg(all(feature = "selftest", linux_supported))]
         Command::Selftest(args) => Ok(args.run(backend)?),
-        #[cfg(not(linux_supported))]
+        #[cfg(all(feature = "selftest", not(linux_supported)))]
         Command::Selftest(args) => Ok(args.run()?),
+        #[cfg(feature = "selftest")]
         Command::SelftestWorker(args) => Ok(args.run()),
         #[cfg(target_os = "windows")]
         Command::Windows(command) => {

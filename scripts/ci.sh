@@ -62,6 +62,9 @@ binary_name=landstrip
   printf '==> cargo clippy\n'
   $CARGO clippy --all-targets
 
+  printf '==> cargo clippy --no-default-features\n'
+  $CARGO clippy --all-targets --no-default-features
+
   printf '==> cargo fmt --check\n'
   $CARGO fmt --check
 )

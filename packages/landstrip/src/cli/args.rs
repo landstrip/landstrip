@@ -9,6 +9,7 @@ use crate::platform::LinuxBackend;
 use crate::platform::{RESTRICTED_USER_RUNNER, WindowsCommand};
 use crate::policy::AccessPolicy;
 use crate::policy::settings::{PolicyFormat, Settings};
+#[cfg(feature = "selftest")]
 use crate::selftest::{SelftestArgs, WorkerArgs};
 #[cfg(unix)]
 use crate::trap_fd::TrapFd;
@@ -46,7 +47,9 @@ pub(super) enum Command {
     Check(PolicyRequest),
     Resolve(PolicyRequest),
     Doctor,
+    #[cfg(feature = "selftest")]
     Selftest(SelftestArgs),
+    #[cfg(feature = "selftest")]
     SelftestWorker(WorkerArgs),
     #[cfg(target_os = "windows")]
     Windows(WindowsCommand),
@@ -152,7 +155,9 @@ enum CliCommand {
     /// Verify sandbox health and report supported/available capabilities.
     Doctor(DoctorArgs),
     /// Run the randomized model-based self-test against this executable.
+    #[cfg(feature = "selftest")]
     Selftest(SelftestArgs),
+    #[cfg(feature = "selftest")]
     #[command(name = WorkerArgs::SUBCOMMAND, hide = true)]
     SelftestWorker(WorkerArgs),
     #[cfg(target_os = "windows")]
@@ -167,8 +172,11 @@ impl CliCommand {
             Self::Run(args) => args.backend.backend,
             Self::Check(args) => args.backend.backend,
             Self::Doctor(args) => args.backend.backend,
+            #[cfg(feature = "selftest")]
             Self::Selftest(args) => args.backend.backend,
-            Self::Resolve(_) | Self::SelftestWorker(_) => None,
+            Self::Resolve(_) => None,
+            #[cfg(feature = "selftest")]
+            Self::SelftestWorker(_) => None,
         }
     }
 }
@@ -338,10 +346,13 @@ impl TryFrom<CliCommand> for Command {
             CliCommand::Check(args) => Self::Check(args.request),
             CliCommand::Resolve(request) => Self::Resolve(request),
             CliCommand::Doctor(_) => Self::Doctor,
+            #[cfg(feature = "selftest")]
             CliCommand::Selftest(args) => {
                 args.validate()?;
+                #[cfg(feature = "selftest")]
                 Self::Selftest(args)
             }
+            #[cfg(feature = "selftest")]
             CliCommand::SelftestWorker(args) => Self::SelftestWorker(args),
             #[cfg(target_os = "windows")]
             CliCommand::Windows(args) => Self::Windows(args.into()),

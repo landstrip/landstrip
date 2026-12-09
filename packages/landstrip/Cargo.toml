@@ -11,6 +11,10 @@ readme = "README.md"
 rust-version = "1.95"
 version = "0.22.14"
 
+[features]
+default = ["selftest"]
+selftest = ["dep:hegeltest"]
+
 [build-dependencies]
 cfg_aliases = "0.2.1"
 
@@ -21,7 +25,7 @@ dirs = "7.0.0"
 env_logger = "0.11.10"
 getrandom = "0.4"
 globset = "0.4.21"
-hegeltest = "0.54"
+hegeltest = { version = "0.54", optional = true }
 hex = "0.4"
 libc = "0.2"
 log = "0.4.30"

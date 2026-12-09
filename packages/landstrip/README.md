@@ -11,6 +11,10 @@ Windows. Run `landstrip --help` for the command list.
 make all
 ```
 
+Source builds enable the `selftest` feature by default. To build without the
+`landstrip selftest` command or its Hegel dependency, run
+`cargo build --no-default-features`. Release packages omit this feature.
+
 ## License
 
 Licensed under [LGPL-2.1-or-later](LICENSE).
