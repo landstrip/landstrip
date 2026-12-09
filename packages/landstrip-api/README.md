@@ -1,8 +1,9 @@
 # @landstrip/landstrip-api
 
-TypeScript APIs for Landstrip. Requires Node.js ≥18 and depends on
-[`@landstrip/landstrip`](../landstrip-cli/README.md) to install the executable
-for Linux, macOS, and Windows (x64/arm64).
+Use this library to start and monitor Landstrip from a Node.js program. The
+library does not enforce the sandbox; the native `landstrip` process does. This
+package requires Node.js 18 or newer and installs the binary through
+[`@landstrip/landstrip`](../landstrip-cli/README.md).
 
 ## Install
 
@@ -12,17 +13,11 @@ npm install --save-dev @landstrip/landstrip-api
 
 ## Usage
 
-```sh
-npx landstrip run -p policy.json -- cargo test
-npx landstrip check -p policy.json
-npx landstrip doctor
-```
+Use `binaryPath()` to locate the installed binary. The call throws if it cannot
+locate the binary. `packageName()` returns the platform package name without
+looking up the binary.
 
-See [usage](../../README.md#usage) for a policy example and
-[landstrip(1)](../landstrip/man/man1/landstrip.1) for policy rules and platform
-limits.
-
-## Node.js API
+Save a [policy file](../../README.md#usage), then pass it to the command:
 
 ```js
 const { execFileSync } = require('node:child_process');
@@ -35,45 +30,45 @@ execFileSync(
 );
 ```
 
-- `.`: binary lookup and policy/monitor types ([declarations](lib/index.d.ts)).
-- `./proxy`: authenticated filtering proxies ([declarations](lib/proxy.d.ts)).
-- `./shared`: policy/config helpers and Seatbelt parsing
-  ([declarations](lib/shared.d.ts)).
-- `./monitor`: Varlink framing and monitor service helpers
-  ([declarations](lib/monitor.d.ts)).
+## Policy and command replies
 
-- `binaryPath(platform?, arch?)` resolves an official installed binary or
-  throws; `packageName(platform?, arch?)` returns its package name.
-- `startFilterProxy` gates proxied domains and supports `allowedMethods`,
-  host-scoped `headerRules` (`replaceTokens`, `upgradeHttps`), and loopback
-  `upstreams` gateways so guests never need raw upstream credentials.
-- `writeLandstripPolicyFile(policy, prefix?)` writes a temporary policy file and
-  returns `{ dir, path }`. Remove `dir` with
-  `rmSync(dir, { recursive: true, force: true })` after use; failed cleanup
-  reports both errors and `dir` in an `AggregateError`.
-- `parseSandboxConfig` and `deepMergeSandboxConfig` validate and merge
-  `SandboxConfigFile` layers, including `macos.logTag` (forwarded by
-  `buildLandstripPolicy`) and `linux.backend` (`'container'` by default, or
-  `'machine'`, passed as `--backend` to `landstrip run`).
-- `parseCommandReply` decodes one NUL-terminated Sandbox reply and throws
-  `VarlinkError` for a named failure, preserving its structured parameters.
-- `MonitorDecoder` incrementally decodes `Report`, `Ask`, and `Fail` calls,
-  rejecting malformed UTF-8/JSON, oversized frames, and truncated EOF.
-- `isQuestion` narrows an event to a pending question; write
-  `decisionReply(event.question, 'allow' | 'deny')` to answer it. IDs are
-  decimal strings and must be copied unchanged. Close the socket on decoder
-  errors; the broker fails closed.
-- `createMonitorPair()` returns two caller-owned connected Unix sockets in a
-  private directory, avoiding a TCP listener race. Pass one endpoint to the
-  child as fd 3 with `run --socket 3`; destroy the parent's copy after spawn and
-  destroy the responder endpoint during cleanup.
+[`/shared`](lib/shared.d.ts) has helpers for building policies, reading and
+merging extension configuration, and parsing macOS sandbox profiles.
+`writeLandstripPolicyFile()` returns `{ dir, path }`; remove `dir` when the
+child exits. `linux.backend` selects `container` (default) or `machine` for
+callers that pass it to `landstrip run --backend`.
 
-The [Varlink interfaces](varlink) define the wire contract. Monitor failures
-carry named Sandbox errors; denied accesses are separate typed events, not
-exceptions. The former stanza protocol and `--trap` option are removed.
+`parseCommandReply()` reads one NUL-terminated Varlink reply from `check`,
+`resolve`, or `doctor`. A named failure throws `VarlinkError` with the reply's
+parameters. The child program's output is not a Varlink reply.
 
-See [landstrip(1)](../landstrip/man/man1/landstrip.1) for `--socket` transport,
-`macos.logTag` constraints, and platform enforcement details.
+## Monitoring a run
+
+[`/monitor`](lib/monitor.d.ts) reads calls from `run --socket`.
+`createMonitorPair()` returns two connected Unix sockets. Pass one to the child
+as fd 3 with `run --socket 3`. Close the parent's copy of that endpoint after
+spawning, and close the other endpoint when done.
+
+Pass data from the parent's socket to `MonitorDecoder.push()`. For each returned
+event, use `isQuestion(event)` to see if it needs a reply. Write
+`decisionReply(event.question, 'allow')` or
+`decisionReply(event.question, 'deny')` to the socket. Copy the decimal ID
+unchanged. Close the socket on a decoding error; a broken connection does not
+grant access. Denied accesses are events, not exceptions.
+
+See the [Varlink interfaces](varlink) for message fields and
+[landstrip(1)](../landstrip/man/man1/landstrip.1) for when each platform sends
+notifications or asks for permission. The [root declarations](lib/index.d.ts)
+list the binary lookup functions and exported types.
+
+## Network proxy
+
+[`/proxy`](lib/proxy.d.ts) starts a separate local HTTP proxy with
+`startFilterProxy()`. The caller decides which destination domains to allow and
+can require proxy authentication. It can also restrict HTTP methods, replace
+header tokens for named hosts, or forward local URL paths to configured servers.
+The proxy checks only traffic sent through it. Use the sandbox policy to block
+direct network access.
 
 ## Development
 

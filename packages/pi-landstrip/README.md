@@ -1,7 +1,7 @@
 # pi-landstrip
 
-OS-level sandboxing for Bash and process-backed agents in Pi ≥0.82.0 (Node.js
-≥22.19.0).
+This extension runs Pi shell commands and subagent processes under Landstrip. It
+requires Pi 0.82.0 or newer and Node.js 22.19.0 or newer.
 
 ## Install
 
@@ -9,62 +9,65 @@ OS-level sandboxing for Bash and process-backed agents in Pi ≥0.82.0 (Node.js
 pi install npm:pi-landstrip
 ```
 
-Unusable sandboxing fails closed; `--no-sandbox` or `enabled: false` permits
-unsandboxed execution.
+If the sandbox is enabled but cannot start, the extension refuses to run the
+command. Starting Pi with `--no-sandbox` or setting `enabled: false` lets
+commands run without Landstrip.
 
 ## Usage
 
-| Command / Key                            | Action                                                                       |
-| ---------------------------------------- | ---------------------------------------------------------------------------- |
-| `/landstrip-sandbox`                     | Open sandbox panes (`Overview`, `Policy`, `Help`)                            |
-| `/landstrip-sandbox on\|off`             | Enable or disable OS sandbox isolation                                       |
-| `/landstrip-subagents`                   | Open agent panes (`Tasks`, `Log`, `Subagent`, `Primary`, `Settings`, `Help`) |
-| `/landstrip-subagents tasks <id>`        | Open logs for a task ID or unique prefix                                     |
-| `/landstrip-subagents tasks cancel <id>` | Cancel a running or queued task                                              |
-| `/landstrip-subagents agents [@name]`    | List agents or switch the active primary agent                               |
-| `Ctrl+Shift+A`                           | Cycle primary agents while idle                                              |
-| `S` / `Enter`                            | Steer a worker from `Tasks` (`S`) or active task logs (`Enter`)              |
+- `/landstrip-sandbox` shows the sandbox status and policy. Add `on` or `off` to
+  turn sandboxing on or off.
+- `/landstrip-subagents` opens the subagent and task panes.
+- `/landstrip-subagents tasks <id>` opens a task log. Use a task ID or unique
+  prefix. Add `cancel` before the ID to cancel the task.
+- `/landstrip-subagents agents` lists agents. Add `@name` to switch the primary
+  agent. `Ctrl+Shift+A` cycles primary agents while idle.
+- Press `S` in `Tasks` or `Enter` in an active task log to send a message to the
+  worker.
 
 ## Permissions and configuration
 
-With sandboxing enabled, Bash (`bash`, `!`, `!!`) and worker processes are
-OS-isolated. Primary file tools run in trusted Pi and preflight paths against
-the sandbox filesystem policy. Tool approval never overrides hard sandbox
-denials.
+With sandboxing enabled, Bash (`bash`, `!`, `!!`) and worker processes run in an
+OS sandbox. The primary agent's file tools run outside it: the extension checks
+their paths against the policy before letting them run. Approving a tool call
+does not override a sandbox rule that forbids approval.
 
-Configuration loads in order, appending to list fields and overriding scalar
-fields:
+The extension reads configuration in this order. Later files add to lists and
+replace values such as booleans and strings:
 
 1. Bundled [`sandbox.json`](sandbox.json)
 2. `~/.pi/agent/sandbox.json`
 3. `.pi/sandbox.json` (in trusted projects)
 
-Persistent approvals write to the global or project file. Shell reads default to
-`"host"`, while workers always use `"policy"` reads. Set `"policy"` to restrict
-shell reads to `allowRead`:
+The extension saves persistent approvals to the global or project file. On Linux
+and macOS, shell reads default to `"host"`: ordinary `denyRead` rules do not
+restrict shell reads, but `denyReadAlways` still does. Workers and Windows shell
+commands use policy-based reads. To apply ordinary read rules to the shell on
+Linux or macOS, set:
 
 ```json
 { "shell": { "readAccess": "policy" } }
 ```
 
-On Linux, `linux.backend` selects `"container"` (default) or `"machine"` (KVM).
-Remove `"auto"` from existing configurations to use the default.
+On Linux, set `linux.backend` to `"machine"` to use KVM instead of the default
+`"container"` mode. This requires access to `/dev/kvm`. Remove an old `"auto"`
+setting to use the default.
 
-Worker boundaries:
+Worker startup and file access:
 
-- Startup files remain readable despite bundled `denyRead` defaults. User
-  `denyRead` rules matching startup files prompt before launch (reusing
-  `allowRead` and session grants); declining or matching `denyReadAlways` aborts
-  startup.
-- `denyReadAlways` also applies to `"host"` shell reads, and `denyWriteAlways`
-  rejects writes without prompting.
-- Private workers protect parent auth and lock roots with `denyReadAlways` and
-  `denyWrite` (unsupported on Windows).
-- External skills, prompts, and themes may need directory grants; resolved-file
-  grants do not cover parent directories.
+- Workers can read startup files covered only by the bundled `denyRead` rules.
+  If your `denyRead` rules cover a startup file and it is not already allowed,
+  the extension asks before launch. Refusing the request or matching
+  `denyReadAlways` stops startup.
+- `denyWriteAlways` blocks writes without asking.
+- Private workers deny access to the parent's auth and lock directories with
+  `denyReadAlways` and `denyWrite`. Private workers are not supported on
+  Windows.
+- An external skill, prompt, or theme may need a grant for its directory as well
+  as the file. A file grant does not grant access to its parent directory.
 
-See [landstrip(1)](../landstrip/man/man1/landstrip.1) for policy rules, native
-Varlink monitoring over `--socket`, and platform limits.
+See [landstrip(1)](../landstrip/man/man1/landstrip.1) for the policy rules and
+platform limits.
 
 ## Subagents
 
@@ -81,39 +84,45 @@ in trusted projects:
 `maxSubagents` accepts `0`–`16`. Agent definitions can override model, prompt,
 mode, options, and permissions.
 
-| Tool    | Option / Action                         | Description                                                                         |
-| ------- | --------------------------------------- | ----------------------------------------------------------------------------------- |
-| `task`  | `model`                                 | Override `provider/model[:level]` for the run (must exist and have auth configured) |
-| `task`  | `background: true`                      | Run asynchronously without blocking the turn                                        |
-| `task`  | `include_context: true`                 | Forward parent conversation context                                                 |
-| `task`  | `worktree: true`                        | Run in an isolated detached Git worktree                                            |
-| `task`  | `task_id`                               | Resume a saved task (keeps stored `model` and rechecks auth; rejects a new `model`) |
-| `tasks` | `list` / `inspect` / `steer` / `cancel` | Inspect or control active and saved tasks                                           |
+The `task` tool takes these options:
 
-Valid thinking levels for `model` are `off`, `minimal`, `low`, `medium`, `high`,
-`xhigh`, and `max`. When omitted, resolution checks
-`modelThinkingLevels[provider/model]` and `defaultThinkingLevel` in
-`~/.pi/agent/settings.json`, falling back to `medium`.
+- `model`: use `provider/model[:level]` for this run. The model must be known to
+  Pi and its provider must have credentials configured.
+- `background: true`: return without waiting for the worker to finish.
+- `include_context: true`: pass the parent conversation to the worker.
+- `worktree: true`: run in a separate, detached Git worktree. This does not
+  replace the OS sandbox.
+- `task_id`: resume a saved task. The worker keeps its saved model, rechecks
+  provider credentials, and rejects a new `model` option.
+
+Use `tasks` to `list`, `inspect`, `steer`, or `cancel` tasks.
+
+The `model` thinking level can be `off`, `minimal`, `low`, `medium`, `high`,
+`xhigh`, or `max`. When omitted, Pi checks `modelThinkingLevels[provider/model]`
+and `defaultThinkingLevel` in `~/.pi/agent/settings.json`, then uses `medium`.
 
 ### Worker environment and authentication
 
-Workers start `--offline`; install resources and refresh model catalogs in the
-parent first. Provider endpoints still require network permission.
+Workers start with `--offline`, so install resources and refresh model catalogs
+in the parent first. This flag does not block model requests. The worker still
+needs network permission for the provider endpoint.
 
 Workers inherit only runtime paths, locale, certificate paths, and supported Pi
-settings. The parent refreshes selected-provider credentials and sends them—with
-selected Bedrock, Vertex, or Azure settings—over a private Unix pipe rather than
-arguments or environment variables (unsupported on Windows; configure tool
-logins separately). Ambient AWS profiles need an explicit region for non-ARN
-Bedrock models; custom credential-chain environment paths are unsupported, and
-provider credential files require filesystem grants.
+settings. The parent refreshes the selected provider's credentials and passes
+them and any selected Bedrock, Vertex, or Azure settings over a private Unix
+pipe. They are not passed as arguments or environment variables. This transfer
+is not supported on Windows; configure tool logins separately.
+
+For Bedrock models named without an ARN, ambient AWS profiles need an explicit
+region. Custom credential-chain environment paths are not supported. Grant
+access to any provider credential files the worker needs to read.
 
 ## Extension API
 
 [`pi-landstrip/api`](api.ts) exports `createLandstrip`. `prepareProcess()`
-returns `undefined` when no runtime is active; dispose prepared processes
-separately from the discovery handle. Generic `spawn()` returns a
-`ChildProcess`, while RPC workers use piped streams.
+returns `undefined` if the sandbox runtime is not active. Dispose prepared
+processes separately from the handle returned by `createLandstrip`. `spawn()`
+returns a `ChildProcess`; RPC workers use pipes.
 
 ## Development
 

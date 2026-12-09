@@ -1,9 +1,9 @@
-.Dd December 7, 2026
+.Dd December 9, 2026
 .Dt LANDSTRIP 1
 .Os
 .Sh NAME
 .Nm landstrip
-.Nd run commands inside an OS-level sandbox
+.Nd run a command with restricted file and network access
 .Sh SYNOPSIS
 .Nm
 .Op Fl -debug
@@ -24,27 +24,36 @@
 .Op Ar options
 .Sh DESCRIPTION
 .Nm
-sandboxes programs using JSON or YAML policies in a supported subset of the
-Anthropic Sandbox Runtime format.
-Execute commands under the merged policy with the
-.Cm run
-subcommand.
+runs commands in an OS sandbox on Linux, macOS, and Windows.
+Each run uses its own policy; Landstrip does not save it for the next run.
+Policy files are JSON or YAML and use fields from Anthropic Sandbox Runtime
+with Landstrip extensions.
+What can be enforced depends on the platform.
+.Pp
+Use
+.Cm check
+to validate a policy and
+.Cm doctor
+to check the host before running a command.
 Use
 .Nm Ar command Fl -help
 for command help.
 .Sh COMMANDS
 .Bl -tag -width "windows prepare-appcontainer"
 .It Cm run
-Execute a sandboxed program under the merged policy.
+Run a program under the policy for this invocation.
 .It Cm check
-Check parsing, paths, executable policy, and platform support.
+Read and resolve the policy and check whether the platform can enforce it.
+Do not start the program.
 .It Cm resolve
-Return the normalized merged policy in a Varlink reply.
+Return the merged policy with paths resolved, without checking platform
+support.
 .It Cm doctor
-Report sandbox health, the selected Linux backend, and supported/available
-capabilities.
+Check whether the sandbox can run on this host.
+Report the selected Linux backend and which features are available.
 .It Cm selftest Oo Fl -seed Ar seed Oc Oo Fl -cases Ar n Oc Oo Fl -reproduce Ar blob Oc Op Ar scenario ...
-Run the randomized model-based self-test against this executable.
+Test the installed executable with generated inputs.
+Available only in builds with the selftest feature, not in release packages.
 Scenarios are
 .Cm policy ,
 .Cm broker ,
@@ -57,22 +66,24 @@ and
 all available scenarios run when none is given.
 The
 .Cm compat
-scenario runs system calls the policy does not concern inside and outside the
-sandbox and reports every one that behaves differently.
-The report prints the seed first and replay commands (including a shrunk
+scenario compares system calls inside and outside the sandbox where the
+policy should not affect their behavior.
+The report prints the seed and commands to rerun each failure.
+Use
 .Fl -reproduce
-blob when available) for each failure.
+with a saved counterexample and one scenario.
 Exits 0 when every scenario passes and 1 otherwise.
 .It Cm windows install
-Install restricted-user isolation; elevation must use the requesting Windows
-account, not another administrator's credentials.
-After upgrading from a release with restricted-user installation version 2,
-stop older Landstrip processes and reinstall to remove stale firewall permits.
+Install isolation under separate Windows accounts.
+Elevate as the requesting user, not as a different administrator.
+When upgrading from restricted-user installation version 2, stop older
+Landstrip processes and reinstall to remove leftover firewall rules.
 .It Cm windows prepare-appcontainer
-Prepare null-device and root directory lookup access for standard AppContainer
-and LPAC; requires elevation and verifies both modes.
+Grant the access needed to open the null device and look up root directories
+in standard and limited AppContainer mode.
+Requires elevation and checks both modes.
 .It Cm windows status
-Report the active implementation and its health.
+Report which Windows sandbox is active and whether it can run.
 .It Cm windows uninstall
 Remove restricted-user isolation and return to AppContainer.
 .El
@@ -83,11 +94,14 @@ Remove restricted-user isolation and return to AppContainer.
 Enable debug logging.
 .It Fl -backend Ar container|machine
 Linux only.
-Select the sandbox backend:
-.Va container
-(default; Landlock and seccomp-notify), or
-.Va machine
-(KVM).
+Choose
+.Cm container
+(the default) or
+.Cm machine
+(requires access to
+.Pa /dev/kvm ) .
+See
+.Sx Platform limits .
 .It Fl V , Fl -version
 Print the version.
 .It Fl h , Fl -help
@@ -101,346 +115,353 @@ and
 .Cm resolve :
 .Bl -tag -width Ds
 .It Fl p Ar file , Fl -policy Ar file
-Read a policy; repeat to merge files.
+Read a policy file.
+Repeat to merge files in command-line order.
 Use
 .Sq -
-for stdin with
+for standard input and specify
 .Fl -policy-format .
 .It Fl -policy-format Ar format
-Select
-.Va json
+Read policy as
+.Cm json
 or
-.Va yaml .
+.Cm yaml .
 .It Fl -cwd Ar dir
-Set the working directory for policy resolution and execution
-(defaults to the current working directory).
-On Unix, relative executable paths and relative or empty
+Run the program and resolve relative policy paths from this directory.
+The default is the caller's working directory.
+On Unix, this directory is also used to look up relative program paths and
+relative or empty
 .Ev PATH
-entries also use this directory when locating executable policy.
-Paths passed to
+entries.
+Policy file names passed to
 .Fl -policy
-remain relative to the caller's working directory.
+are still relative to the caller's directory.
 .It Fl -tool Ar program
-Include the resolved executable's policy when validating or resolving.
+Include the policy attached to this program when running
+.Cm check
+or
+.Cm resolve .
 .El
 .Ss Run descriptors
-Unix (Linux/macOS) only; supplied descriptors must be open, distinct, and
-numbered 3 or higher.
+Linux and macOS only.
+Use open file descriptors numbered 3 or higher.
 .Bl -tag -width Ds
 .It Fl -socket Ar FD|PATH
-Use an inherited connected stream socket or an absolute Unix domain stream
-socket path; not repeatable.
-Regular files and pipes are rejected.
-For a path, the host connects to an existing listener before sandbox setup.
-The sandboxed program never inherits the monitor transport.
-On Linux the stream carries bidirectional Varlink monitor calls and replies.
-macOS reports only setup/launch failures and closes it on successful exec.
+Use an open, connected stream socket or the absolute path to a listening
+Unix stream socket.
+With a path, Landstrip connects before setting up the sandbox.
+Use this option at most once.
+The sandboxed program does not inherit the socket.
+On Linux the caller can receive denial reports and answer permission requests.
+On macOS the socket reports setup and launch failures only and closes when
+execution starts.
 See
 .Sx OUTPUT .
 .It Fl -inherit Ar FD[,FD...]
-Preserve a comma-separated descriptor list across exec; repeat to append.
-Duplicates and overlap with
-.Fl -socket
-are rejected.
-Inherited descriptors bypass pathname/network policy for their resources.
-Other descriptors except stdin, stdout, and stderr are closed before exec.
+Pass these open file descriptors to the program.
+Repeat to add more descriptors.
+Do not list the same descriptor twice or list the monitor socket.
+The program can use the resources behind these descriptors regardless of the
+sandbox's path and network rules.
+Landstrip closes all other descriptors except stdin, stdout, and stderr.
 .El
 .Ss Windows installation
 For
 .Cm windows install :
 .Bl -tag -width Ds
 .It Fl -restricted-accounts Ar count
-Set the restricted-network account pool size.
+Set the number of accounts for runs with restricted network access.
 .It Fl -unrestricted-accounts Ar count
-Set the unrestricted-network account pool size.
+Set the number of accounts for runs with unrestricted network access.
 .It Fl -proxy-port-range Ar low-high
-Set the loopback port range restricted-user sandboxes may reach.
+Set the range from which a restricted-user policy can allow loopback TCP ports.
 .El
 .Sh POLICY
-Policies and their filesystem sections must be objects.
-When multiple policy documents are given, sections merge recursively, list
-entries are appended without duplicates, and later documents override non-list
-fields; executable policy is merged last.
-Hard-denial roots
-.Pq Va denyReadAlways No and Va denyWriteAlways
-accumulate across documents, including newline-string lists;
-empty/null values cannot clear earlier roots.
+A policy and its
+.Va filesystem
+section must be objects.
+When Landstrip reads several policy files, it merges nested objects, appends
+list entries without duplicates, and takes other values from the last file
+that sets them.
+It merges any policy attached to the program last.
+Entries in
+.Va denyReadAlways
+and
+.Va denyWriteAlways
+accumulate, even when written as newline-separated strings.
+An empty or null value does not remove earlier entries.
 .Pp
-Example fields, subject to the platform limits below:
+The following policy for Linux and macOS allows writes in the working directory
+except to files named
+.Pa .env .
+It leaves direct TCP and UDP access blocked.
 .Bd -literal -offset indent
 {
   "filesystem": {
-    "allowWrite": ["."], "denyWrite": ["**/.env"],
-    "denyWriteAlways": ["~/vault/secrets"],
-    "denyRead": ["~/.ssh"], "allowRead": ["~/.ssh/config"],
-    "denyReadAlways": ["~/.config/agent/auth.json"]
+    "allowWrite": ["."],
+    "denyWrite": [{"glob": "**/.env"}]
   },
-  "network": {
-    "allowNetwork": false, "allowLocalBinding": false,
-    "httpProxyPort": 8080, "socksProxyPort": 8081,
-    "allowUnixSockets": [], "allowAllUnixSockets": false,
-    "supervisorSockets": null
-  },
-  "macos": {
-    "allowTrustd": false, "allowMachLookup": [],
-    "allowAppleEvents": false, "allowPty": false,
-    "logTag": "agent-session-42"
-  },
-  "windows": { "appContainerMode": "lpac", "allowLoopback": false,
-               "allowAdditiveGrants": false }
+  "network": { "allowNetwork": false }
 }
 .Ed
 .Pp
-Relative paths resolve against
-.Fl -cwd
-(default: current working directory);
+Relative paths start at
+.Fl -cwd ;
 .Sq ~
 expands to the user's home directory.
-Relative
+.Pp
+Landstrip also checks relative
 .Va denyWrite
 and
 .Va denyWriteAlways
-entries additionally anchor at every
-.Va allowWrite
-root that is a directory, so the write deny list covers all granted write
-scopes, not only the policy base.
-Relative
+patterns within every directory granted by
+.Va allowWrite .
+A relative
 .Va denyWriteAlways
-entries also match each granted root's own name, protecting exact-file grants
-and directory roots that match the deny selector.
-Path entries accept bare strings, explicit literal selectors
-.Pq Dq literal ,
-or explicit glob selectors
-.Pq Dq glob .
-Path globs follow the platform path syntax: a single
-.Va *
-or
-.Va \&?
-never spans a path separator, a double asterisk followed by a separator also
-matches zero directories
-.Po so
+pattern also checks the name of each granted file or directory itself.
+.Pp
+A path entry is a string, a
+.Dq literal
+selector, or a
+.Dq glob
+selector.
+In a glob,
+.Sq *
+and
+.Sq \&?
+do not match a path separator.
+.Sq **/
+also matches zero directories, so
 .Dq **/.env
-covers the granted root itself
-.Pc ,
-and Windows matching is case-insensitive.
-Resolved glob patterns, including canonical aliases, must not exceed 4096
-UTF-8 bytes.
-Write-deny anchoring must not produce more than 65536 selectors; policies
-exceeding either limit are rejected before execution.
+matches the file in the starting directory as well as in subdirectories.
+Windows path matching ignores case.
+Landstrip rejects a policy if a resolved glob or any of its canonical aliases
+exceeds 4096 UTF-8 bytes, or if expanding write denials against the allowed
+paths produces more than 65536 selectors.
 .Ss Filesystem
-Writes default to denied.
+Writes are denied unless allowed.
 .Va allowWrite
-grants roots and adds exceptions to
-.Va denyWrite ,
-with the most specific rule winning;
+and
+.Va denyWrite
+use the most specific matching rule.
 .Va denyWriteAlways
-cannot be overridden by grants or broker approval.
-Reads default to unrestricted on Linux/macOS and require explicit
+cannot be overridden by an allow rule or a permission reply.
+.Pp
+Linux and macOS allow reads by default.
+Windows requires explicit
 .Va allowRead
-grants on Windows.
+grants; see the restricted-user exception under
+.Sx Platform limits .
 .Va allowRead
-adds exceptions to
+can make an exception to
 .Va denyRead ,
-but never
+but not to
 .Va denyReadAlways .
-A write root nested inside a
-.Va denyRead
-root stays writable, because
-.Va denyRead
-removes read access only.
-Protected roots and descendants stay denied across moves, hard links,
-canonical symlink aliases, and broker approval.
-Denied roots and descendants also cannot be removed.
-Linux/macOS enforce concrete and glob read/write denials at access time;
-Windows enforces only concrete non-root paths existing at startup and rejects
-nonempty
+A read denial does not revoke a write grant to the same path or a path below
+it.
+.Pp
+A move, hard link, or symlink does not remove a hard denial, and a denied path
+or its descendants cannot be removed.
+Linux and macOS check both literal and glob denials at access time.
+Windows accepts only literal denials for paths that exist at startup and
+are not filesystem roots.
+It rejects nonempty
 .Va denyReadAlways
 and
 .Va denyWriteAlways .
 .Ss Network
-Direct TCP/UDP is denied by default.
-Linux/macOS proxy ports permit loopback TCP to those ports without starting
-a proxy.
+Direct TCP and UDP access is denied by default.
+On Linux and macOS,
+.Va httpProxyPort
+and
+.Va socksProxyPort
+allow loopback TCP connections to those ports.
+Landstrip does not start a proxy.
 .Va allowLocalBinding
-permits host-local TCP/UDP binding and connections, not remote UDP.
+allows local TCP and UDP binds and connections, not remote UDP.
 .Va allowUnixSockets
-permits listed pathname sockets and
+allows the listed Unix socket paths;
 .Va allowAllUnixSockets
-permits all pathname Unix sockets, independently of
-.Va allowNetwork .
-Windows supports neither local binding nor Unix socket policy.
-AppContainer rejects per-port TCP policy; the separate
-.Va windows.allowLoopback
-opt-in exempts the container from loopback isolation without a port limit.
-Restricted-user mode allows loopback TCP only to the proxy ports declared for
-the current run, even inside the installed proxy port range.
+allows all Unix socket paths except those reserved for service managers on
+Linux.
 .Va allowNetwork
-permits general IP networking without relaxing Unix socket, filesystem, or
-escape-prevention rules.
+allows IP networking but does not change the filesystem or Unix socket rules.
 .Pp
-Linux keeps service manager sockets denied even under
-.Va allowAllUnixSockets :
-approving one would start a process outside the sandbox.
-The default set is discovered from
+Windows does not support local binding or Unix socket policy.
+AppContainer does not support per-port TCP rules.
+.Va windows.allowLoopback
+lets the command reach local loopback services on any port.
+In restricted-user mode, loopback TCP is limited to the proxy ports in the
+run's policy, which must be inside the range set at installation.
+.Pp
+On Linux, commands cannot connect directly to service manager sockets because
+those services can start processes outside the sandbox.
+Landstrip finds the default socket paths using
 .Ev DBUS_SYSTEM_BUS_ADDRESS ,
 .Ev DBUS_SESSION_BUS_ADDRESS ,
 and
 .Ev XDG_RUNTIME_DIR ,
-falling back to
+with fallback paths under
 .Pa /run/dbus/system_bus_socket ,
 .Pa /run/systemd ,
 and
 .Pa /run/user/<uid> .
-When
-.Xr xdg-dbus-proxy 1
-is installed, discovered user session bus
-.Fn connect
-requests approved interactively or listed in
-.Va allowUnixSockets
-are routed through a filtered proxy exposing only
-.Li org.freedesktop.secrets .
 .Va supervisorSockets
-replaces that set, so a policy naming its own service manager is not also
-restricted to this host's sockets.
-.Ss Platform enforcement
+replaces this set.
+If
+.Xr xdg-dbus-proxy 1
+is installed, a user session bus connection listed in
+.Va allowUnixSockets
+or approved through the monitor goes through a proxy that exposes only
+.Li org.freedesktop.secrets .
+.Ss Platform limits
 .Bl -tag -width Windows
 .It Linux
-Commands run in new user, PID, and mount namespaces with a private procfs and
-a PID-1 reaper that forwards termination signals and reaps all descendants
-on exit.
-On x86-64 and AArch64, the
-.Va machine
-backend runs each process unprivileged in a kernel-less KVM guest of the host
-architecture
-.Pq requires read-write access to Pa /dev/kvm ,
-with guest threads sharing memory across multiple vCPUs, while the
-.Va container
-backend enforces policy in-kernel with Landlock and a seccomp-notify broker.
-It requires Landlock ABI 6 or newer (upstream Linux 6.12 or later).
-Both backends mediate filesystem and network system calls, report denials and
-interactive
+Both modes need user, PID, and mount namespaces.
+Both check file and network system calls, block
+.Li io_uring ,
+and can ask the caller about a denied operation on
 .Fl -socket
-queries, and block service-manager sockets and io_uring.
-In the container backend, brokered blocking opens of a FIFO for reading
-or writing alone fail with
-.Er EOPNOTSUPP ;
-nonblocking and read-write FIFO opens are unaffected.
-A brokered nonexclusive create can return
+without restarting the command.
+.Pp
+.Cm container
+runs the command as a host Linux process in new namespaces.
+It uses Landlock and seccomp notifications to enforce policy and requires
+Landlock ABI 6 or newer (upstream Linux 6.12 or later).
+A blocking open of a FIFO for just reading or just writing fails with
+.Er EOPNOTSUPP
+if Landstrip has to handle the open.
+A nonblocking or read-write open does not have this restriction.
+Creating a file without
+.Dv O_EXCL
+can return
 .Er EAGAIN
-if another task creates the entry during resolution; the caller can retry.
-In the machine backend, process-style
+if another task creates it during the check.
+Retry the open in that case.
+.Pp
+.Cm machine
+runs the program in a KVM guest without a guest kernel.
+Landstrip handles its Linux system calls on the host.
+This mode runs on x86-64 and AArch64 and needs read and write access to
+.Pa /dev/kvm .
+For
 .Fn clone
-supports only
+calls that start a new process, only
 .Dv SIGCHLD
-as the exit signal.
+is supported as the exit signal.
 .It macOS
-Seatbelt fixes the profile at startup.
-.Va macos.allowTrustd ,
+Seatbelt applies the policy at startup.
+The caller cannot approve an operation after launch.
+.Va macos.allowTrustd
+allows access to the trust service,
 .Va macos.allowMachLookup
-(exact service names or
-.Sq *
-prefix wildcards),
-.Va macos.allowAppleEvents ,
-and
+allows lookups by exact Mach service name or by prefix ending in
+.Sq * ,
+.Va macos.allowAppleEvents
+allows Apple events, and
 .Va macos.allowPty
-grant the corresponding IPC or pseudo-terminal access.
-The optional
+allows pseudo-terminals.
 .Va macos.logTag
-string tags Seatbelt denial logs for correlation.
-It must be nonempty and contain no double quote, backslash, ASCII control
-character (0x00-0x1f), or DEL (0x7f).
-The JSON section remains
-.Va macos ,
-not
-.Va darwin .
+labels Seatbelt denial logs.
+It must not be empty or contain a double quote, backslash, ASCII control
+character (0x00 to 0x1f), or DEL (0x7f).
 .Dv AF_ROUTE
-sockets remain available for route/interface discovery.
+sockets are available for route and interface discovery.
 .It Windows
-Uses AppContainer
-.Pq Va lpac No default or Va standard
-or restricted users with Windows Filtering Platform.
-.Va windows.allowLoopback
-exposes local loopback services in AppContainer mode.
-Restricted-user accounts reach loopback only for the proxy ports their policy
-declares, all of which must lie inside the installed proxy port range.
-A restricted-user account keeps its own
-.Sq Users
-rights, so
-.Va allowRead
-and
-.Va allowWrite
-permits are additive rather than an allowlist.
-Landstrip refuses such a policy unless
-.Va windows.allowAdditiveGrants
-is set.
+Landstrip uses AppContainer unless restricted-user mode is installed.
+.Va windows.appContainerMode
+chooses
+.Cm lpac
+(the default) or
+.Cm standard .
 If AppContainer cannot open
 .Pa NUL ,
 run
 .Cm landstrip windows prepare-appcontainer
-from an interactive session after reboot to grant non-inheritable null-device
-and root lookup access to AppContainer package SIDs.
+from an interactive session after reboot.
+.Pp
+Restricted-user mode runs the command under a separate Windows account and
+uses Windows Filtering Platform rules for network access.
+The account retains its Windows
+.Sq Users
+group rights.
+.Va allowRead
+and
+.Va allowWrite
+add access but do not limit it to the listed paths.
+Landstrip refuses to run in restricted-user mode unless
+.Va windows.allowAdditiveGrants
+is true.
 .El
 .Sh OUTPUT
-Policy, doctor, and Windows management commands write one NUL-terminated
-UTF-8 JSON Varlink reply to stdout, including when stdout is a terminal.
+.Cm check ,
+.Cm resolve ,
+.Cm doctor ,
+and the Windows management commands write one Varlink reply to stdout,
+even on a terminal.
+The reply is UTF-8 JSON followed by a NUL byte.
 Successful replies contain
-.Va parameters ;
-failures contain a qualified
+.Va parameters .
+Errors have an
 .Va error
-name and typed
+name and
 .Va parameters
 from the
 .Li io.github.landstrip.Sandbox
 interface.
-System errors identify their operating-system origin and code.
-Help, version, self-test progress, and command-line usage diagnostics remain
-plain text.
-The program's stdout and stderr are not re-encoded.
-.Pp
-Runtime monitoring uses the
+System errors include the operating system and error code.
+Help, version, selftest progress, and command-line usage errors are plain text.
+Landstrip does not re-encode the sandboxed program's stdout or stderr.
+.Ss Monitor socket
+The socket uses the
 .Li io.github.landstrip.Monitor
 interface.
-Each call is NUL-terminated JSON:
-.Bl -tag -width "Report"
+Each message is UTF-8 JSON followed by a NUL byte.
+.Bl -tag -width Report
 .It Cm Report
-A one-way denial notification with filesystem or network access details and
-process identity.
+A denied file or network operation, including the process that attempted it.
+Do not reply.
 .It Cm Ask
-A denial requiring approval, with a nonzero decimal u64 string
-.Va id .
-Reply with the unchanged id and a verdict, for example:
+A request to allow or deny an operation.
+Reply with the same
+.Va id
+(a nonzero unsigned 64-bit integer written as a decimal string) and a verdict:
 .Bd -literal -offset indent
 {"parameters":{"id":"42","verdict":"deny"}}
 .Ed
-Append a NUL byte; the verdict is either
+Use
 .Dq allow
 or
-.Dq deny .
+.Dq deny
+and append a NUL byte.
 .It Cm Fail
-A one-way sandbox failure carrying the named Sandbox error and its parameters.
+A sandbox error, with the Sandbox error name and parameters.
+Do not reply.
 .El
 .Pp
 With
 .Fl -socket ,
-monitor calls go only to that socket; otherwise terminal reports and failures
-go to stderr.
-Only a connected monitor can receive approval requests.
-Malformed replies, mismatched IDs, disconnects, and incomplete frames never
-approve access.
-Replies must fit within 4096 bytes including the NUL terminator; the API
-monitor decoder accepts calls up to 1 MiB excluding the terminator.
-Hard denials cannot be approved.
+monitor messages go only to the socket.
+Without it, reports and errors go to stderr and Landstrip does not ask for
+permission.
+Wrong IDs, malformed or incomplete replies, and disconnects do not grant
+access.
+A reply may be at most 4096 bytes including the NUL byte.
+The Node.js monitor decoder accepts calls of up to 1 MiB before the NUL byte.
+Rules that forbid approval cannot be overridden by a reply.
 .Pp
-Responder decisions are cached per operation and target for the run.
-Denied questions follow normal Report delivery: writes, explicit read denials,
-and network denials are immediate; unlisted reads are deferred until nonzero
-exit.
-Explicit read denials are reported even when the program exits zero.
+Landstrip remembers each answer for the same operation and target until the
+run ends.
+It reports write and network denials and reads blocked by explicit deny rules
+as they occur, even if the command later exits with status 0.
+It reports denied reads of unlisted paths only if the command exits nonzero.
 .Sh EXIT STATUS
-Program execution returns the program's status after terminating and reaping
-any remaining Linux sandbox descendants.
-Other failures, including invalid policies and unhealthy reports, return 1;
-usage errors return 2.
+.Cm run
+returns the program's exit status.
+On Linux, Landstrip first terminates and reaps any remaining sandbox
+processes.
+Landstrip errors, including invalid policies or a failed host check, return 1.
+Command-line usage errors return 2.
 .Sh EXAMPLES
 .Bd -literal -offset indent
 landstrip run -p policy.json -- cargo test

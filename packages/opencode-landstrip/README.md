@@ -1,6 +1,7 @@
 # opencode-landstrip
 
-OS-level sandboxing for AI commands in OpenCode ≥2.0.18.
+This plugin runs OpenCode's `bash` tool under Landstrip. It requires OpenCode
+2.0.18 or newer. It does not sandbox commands you type into OpenCode's shell.
 
 ## Install
 
@@ -9,31 +10,31 @@ opencode plugin install opencode-landstrip          # project
 opencode plugin install opencode-landstrip --global # global
 ```
 
-Installation registers both the server and TUI plugins. Unusable sandboxing
-fails closed; `enabled: false` permits unsandboxed Bash.
+Installation registers the server and terminal UI plugins. If the sandbox cannot
+start, the plugin refuses to run `bash`. Setting `enabled: false` lets `bash`
+run without Landstrip.
 
 ## Usage
 
-| Command / Key | Action                                            |
-| ------------- | ------------------------------------------------- |
-| `/landstrip`  | Open the sandbox inspector pane                   |
-| `Enter`       | Toggle sandbox isolation in the inspector pane    |
-| `Esc`         | Close the inspector pane or cancel a confirmation |
+- `/landstrip` opens the sandbox pane.
+- `Enter` in the pane turns sandboxing on or off.
+- `Esc` closes the pane or cancels a confirmation.
 
 ## Permissions and configuration
 
-Only AI `bash` is OS-isolated; the OpenCode plugin API cannot replace user shell
-commands. Tool approval never overrides hard sandbox denials, and interactive
-requests without a live presenter remain denied.
+Approving a tool call does not override a sandbox rule that forbids approval. If
+no permission prompt can be shown, the request is denied.
 
-Unlisted network domains are denied without prompting. To permit one, add it to
-`network.allowedDomains` in the sandbox configuration.
+By default, the plugin blocks direct network access. The proxy refuses unlisted
+domains without asking. Add a domain to `network.allowedDomains` to permit proxy
+requests to it.
 
-On Windows AppContainer, the proxy requires an explicit `windows.allowLoopback`
-opt-in, which exposes all local loopback services, not just the proxy.
+On Windows in AppContainer mode, the proxy needs `windows.allowLoopback: true`.
+This gives the command access to other local loopback services too, not just the
+proxy.
 
-Configuration loads in order, appending to list fields and overriding scalar
-fields:
+The plugin reads configuration in this order. Later files add to lists and
+replace values such as booleans and strings:
 
 1. Bundled [`sandbox.json`](sandbox.json)
 2. `$XDG_CONFIG_HOME/opencode/sandbox.json` (or
@@ -42,13 +43,16 @@ fields:
 3. `.opencode/sandbox.json`
 4. Plugin options
 
-Persistent approvals write to the active global or project file. Defaults allow
-project writes, deny sensitive-file writes, and block direct networking. On
-Linux, `linux.backend` selects `"container"` (default) or `"machine"` (KVM).
-Remove `"auto"` from existing configurations to use the default.
+The plugin saves persistent approvals to the active global or project file. The
+bundled rules allow writes in the project, with exceptions for files such as
+`.env` and private keys.
 
-See [landstrip(1)](../landstrip/man/man1/landstrip.1) for policy rules, native
-Varlink monitoring over `--socket`, and platform limits.
+On Linux, set `linux.backend` to `"machine"` to use KVM instead of the default
+`"container"` mode. This requires access to `/dev/kvm`. Remove an old `"auto"`
+setting to use the default.
+
+See [landstrip(1)](../landstrip/man/man1/landstrip.1) for the policy rules and
+platform limits.
 
 ## Development
 

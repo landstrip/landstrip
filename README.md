@@ -60,20 +60,22 @@ npx landstrip check -p policy.json
 npx landstrip doctor
 ```
 
-Administrative commands return NUL-framed Varlink replies. Runtime monitoring
-uses `io.github.landstrip.Monitor` over `run --socket FD|PATH`; the sandboxed
-program's stdout and stderr remain unchanged.
+`run` leaves the command's stdout and stderr alone. `check` and `doctor` write
+Varlink replies: JSON followed by a NUL byte. On Linux, a caller can use
+`run --socket FD|PATH` to receive denials and answer permission requests while
+the command is running.
 
-See [landstrip(1)](packages/landstrip/man/man1/landstrip.1) for CLI options,
-policy rules, platform limits, and the Varlink contract. For TypeScript APIs,
-install [`@landstrip/landstrip-api`](packages/landstrip-api/README.md).
+See [landstrip(1)](packages/landstrip/man/man1/landstrip.1) for policy rules,
+platform limits, and the socket protocol.
 
 ## Packages
 
-| Directory                                                    | Contents        | License           |
-| ------------------------------------------------------------ | --------------- | ----------------- |
-| [`packages/landstrip`](packages/landstrip)                   | binary          | LGPL-2.1-or-later |
-| [`packages/landstrip-cli`](packages/landstrip-cli)           | CLI             | Apache-2.0        |
-| [`packages/landstrip-api`](packages/landstrip-api)           | Node.js API     | Apache-2.0        |
-| [`packages/opencode-landstrip`](packages/opencode-landstrip) | OpenCode plugin | Apache-2.0        |
-| [`packages/pi-landstrip`](packages/pi-landstrip)             | Pi extension    | Apache-2.0        |
+- [`landstrip`](packages/landstrip): native sandbox and man page
+  (LGPL-2.1-or-later).
+- [`@landstrip/landstrip`](packages/landstrip-cli): npm command-line installer
+  (Apache-2.0).
+- [`@landstrip/landstrip-api`](packages/landstrip-api): Node.js library
+  (Apache-2.0).
+- [`opencode-landstrip`](packages/opencode-landstrip): OpenCode plugin
+  (Apache-2.0).
+- [`pi-landstrip`](packages/pi-landstrip): Pi extension (Apache-2.0).

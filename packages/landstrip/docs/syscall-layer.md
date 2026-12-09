@@ -2,58 +2,54 @@
 
 ## Decision
 
-Do not adopt rustix as Landstrip's **single** syscall layer. Keep nix for
-libc-coordinated process and signal operations, and keep the explicit guest ABI
-boundary. Consider migrations of individual host operations separately. This
-evaluation does not introduce another syscall dependency.
+Do not replace Landstrip's Linux syscall layer with rustix. Keep nix for process
+and signal calls that must cooperate with libc. Consider rustix for individual
+groups of host calls. The KVM backend still has to implement the Linux syscall
+interface seen by the guest. This evaluation adds no dependency.
 
-## Evidence
+## What rustix can replace
 
-The rustix 1.1.6 sources served by GitHits at commit `4a563ad6` describe safe,
-descriptor-owning wrappers, typed flags, and `Result`-based errors. Its raw
-Linux backend supports both Landstrip Linux architectures. These properties suit
-filesystem, descriptor, mount, and socket operations.
+rustix 1.1.6 has wrappers for host filesystem, descriptor, mount, and socket
+operations. Its raw Linux backend supports Landstrip's Linux architectures,
+x86-64 and AArch64. The wrappers can own file descriptors and check flags
+without taking over process creation or signal handling.
 
-However, rustix explicitly lists `fork`, `clone`, `clone3`, `sigaction`,
-`sigaltstack`, and `sigprocmask` among operations outside its normal API because
-they interact with libc internals. Its experimental `runtime` module is hidden,
-unstable, and warns that some operations cannot coexist with libc. That module
-is not an acceptable replacement in a Rust standard-library process.
+rustix leaves `fork`, `clone`, `clone3`, `sigaction`, `sigaltstack`, and
+`sigprocmask` out of its normal API because they interact with libc. The hidden
+`runtime` module is unstable, and some of its calls cannot coexist with libc. Do
+not use it to replace libc-aware calls in a program that uses Rust's standard
+library.
 
-Local requirements include:
+## What stays
 
-- `platform/linux/namespace.rs`: namespace creation with `clone` and an explicit
-  child execution contract.
-- `platform/linux/signals.rs`: blocking and restoring the libc signal mask while
-  forwarding signals through signalfd.
-- The machine broker: guest registers, guest-memory validation, kernel signal
-  frames, and raw syscall return encoding. A safe host wrapper does not replace
-  these guest ABI obligations.
-- The selftest probes: deliberately malformed syscall arguments and faulting
-  memory. Replacing these with wrappers that reject inputs before the kernel
-  would change what the tests exercise.
+- `src/platform/linux/namespace.rs` uses `clone` to create the namespaces. The
+  code that runs in the child must still meet the restrictions after `clone`.
+- `src/platform/linux/signals.rs` preserves the calling thread's signal mask
+  while forwarding signals through signalfd.
+- The KVM backend reads guest registers, checks guest memory, lays out signal
+  frames, and returns results using the guest's Linux ABI. Wrappers for host
+  syscalls do not do any of that work.
+- Selftests pass bad syscall arguments and faulting addresses to the kernel.
+  Wrappers that reject those arguments first would test the wrapper instead.
 
-There are 16 direct `libc::syscall` call sites in `src/platform/linux` at this
-review, not the original task's crate-wide estimate of 77. They include seccomp,
-mount operations, pidfds, `openat2`, namespace creation, and capabilities.
-Eliminating that spelling alone is not evidence that the underlying unsafe
-contracts have disappeared.
+At the time of this review, `src/platform/linux` had 16 direct `libc::syscall`
+calls, including seccomp, mount, pidfd, `openat2`, namespace, and capability
+operations. Counting only calls spelled `libc::syscall` does not measure how
+much unsafe code a replacement removes.
 
-## Acceptance criteria for a narrower migration
+## Requirements for a narrower change
 
-1. Replace an entire host-operation family, rather than adding conversions
-   between nix, rustix, and syscalls errno types at every call site.
-2. Preserve descriptor ownership, unknown flag rejection, kernel errno values,
-   and the distinction between host pointers and guest addresses.
-3. Retain libc-aware signal and process operations. Do not use rustix's hidden
-   runtime APIs to claim complete coverage.
-4. Measure removed unsafe blocks and conversion code; do not count merely
-   relocated unsafe code as a reduction.
-5. Pass both Linux backend selftests and the existing cross-target checks.
+1. Replace a group of related host calls together. Do not scatter conversions
+   between nix errors, rustix errors, and raw errno across that group.
+2. Preserve descriptor ownership, rejection of unknown flags, and kernel errno
+   values. Keep host pointers distinct from guest addresses.
+3. Keep the existing libc-aware process and signal calls. Do not use the hidden
+   rustix runtime API.
+4. Review the unsafe code and conversions removed, not just moved.
+5. Run both Linux backend selftests and the existing cross-target checks.
 
-Sources: rustix [overview], [libc exclusions], and [runtime source]. The source
-inspection establishes API constraints; no rustix migration or runtime benchmark
-was performed.
+Sources: rustix 1.1.6 [overview], [libc exclusions], and [runtime source]
+(commit `4a563ad6`). This was a source review, not a port or a benchmark.
 
 [overview]: https://docs.rs/crate/rustix/1.1.6
 [libc exclusions]:

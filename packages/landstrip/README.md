@@ -1,9 +1,13 @@
 # landstrip
 
-This package builds the `landstrip` binary that the CLI and the Node.js API run,
-and ships its [man page](man/man1/landstrip.1). The binary enforces the policy
-with KVM or Landlock/seccomp on Linux, Seatbelt on macOS, and AppContainer on
-Windows. Run `landstrip --help` for the command list.
+This directory builds `landstrip`, the program that runs a command under a
+filesystem and network policy. The npm CLI and Node.js API use this binary. See
+[landstrip(1)](man/man1/landstrip.1) for policy rules and options.
+
+Run `landstrip doctor` to check whether the sandbox can run on this host. On
+Linux, use `landstrip doctor --backend machine` to check the optional KVM mode,
+which needs read and write access to `/dev/kvm`. The default mode needs Landlock
+ABI 6 or newer (upstream Linux 6.12 or later).
 
 ## Build
 
@@ -11,9 +15,12 @@ Windows. Run `landstrip --help` for the command list.
 make all
 ```
 
-Source builds enable the `selftest` feature by default. To build without the
-`landstrip selftest` command or its Hegel dependency, run
-`cargo build --no-default-features`. Release packages omit this feature.
+Source builds include `landstrip selftest`. Release packages omit it and its
+Hegel dependency. To omit both in a source build:
+
+```sh
+cargo build --no-default-features
+```
 
 ## License
 
