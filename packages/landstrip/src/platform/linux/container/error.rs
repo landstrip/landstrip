@@ -48,6 +48,12 @@ impl From<Errno> for BrokerError {
     }
 }
 
+impl From<syscalls::Errno> for BrokerError {
+    fn from(errno: syscalls::Errno) -> Self {
+        Self::syscall(errno.into_raw())
+    }
+}
+
 impl From<io::Error> for BrokerError {
     fn from(error: io::Error) -> Self {
         Self::SystemCall {

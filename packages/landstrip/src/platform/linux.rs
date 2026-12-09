@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 pub(crate) mod container;
+mod dbus;
 mod errno;
 pub(crate) mod machine;
 mod namespace;

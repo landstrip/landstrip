@@ -1946,7 +1946,7 @@ impl Process {
             .connect(descriptor, std::os::fd::AsFd::as_fd(upstream))
         {
             Ok(()) => 0,
-            Err(errno) => Errno::new(errno).negated(),
+            Err(errno) => errno.negated(),
         }
     }
 

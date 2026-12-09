@@ -5,44 +5,26 @@
 //! `org.freedesktop.secrets` without exposing `org.freedesktop.systemd1` or
 //! other unsandboxed session services.
 
+use super::super::dbus::{self, InodeKey, Invocation, LaunchFds, Proxy as SharedProxy, StartError};
+use super::ErrnoExt;
 use super::fds::{BrokerFd, GuestFd};
-use super::policy::ResolveFlags;
-use linux_raw_sys::general::open_how;
-use nix::errno::Errno;
 use nix::fcntl::OFlag;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::signal::{self, SigSet, SigmaskHow};
-use nix::sys::stat::fstat;
-use nix::unistd::{UnlinkatFlags, mkdtemp, pipe2, read, unlinkat};
+use nix::unistd::{pipe2, read};
 use serde::{Deserialize, Serialize};
 use socket2::{SockAddr, SockRef};
-use std::collections::{HashMap, hash_map::Entry};
-use std::ffi::{CString, OsStr};
-use std::fs;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::collections::HashMap;
+use std::ffi::CString;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
+use syscalls::Errno;
 
-const STARTUP_TIMEOUT_MS: u16 = 5_000;
-
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
-struct InodeKey {
-    dev: u64,
-    ino: u64,
-}
-
-impl InodeKey {
-    fn from_fd(fd: BorrowedFd<'_>) -> Result<Self, i32> {
-        let stat = fstat(fd).map_err(|errno| errno as i32)?;
-        Ok(Self {
-            dev: stat.st_dev,
-            ino: stat.st_ino,
-        })
-    }
-}
+type Proxy = SharedProxy<BrokerFd, libc::pid_t>;
 
 pub(crate) struct DbusProxies {
     binary: Option<PathBuf>,
@@ -66,7 +48,7 @@ impl ExecProxies {
                     Proxy {
                         socket: super::handoff::Inherited::adopt(socket, floor)?,
                         keepalive: super::handoff::Inherited::adopt(keepalive, floor)?,
-                        pid,
+                        process: pid,
                     },
                 ))
             })
@@ -118,7 +100,7 @@ impl DbusProxies {
                     key.ino,
                     inherited.keep(proxy.socket.as_fd())?,
                     inherited.keep(proxy.keepalive.as_fd())?,
-                    proxy.pid,
+                    proxy.process,
                 ))
             })
             .collect::<anyhow::Result<_>>()?;
@@ -132,9 +114,9 @@ impl DbusProxies {
         self.binary.is_some()
     }
 
-    pub(crate) fn connect(&self, guest_sock: RawFd, upstream: BorrowedFd<'_>) -> Result<(), i32> {
-        let binary = self.binary.as_deref().ok_or(libc::EACCES)?;
-        let key = InodeKey::from_fd(upstream)?;
+    pub(crate) fn connect(&self, guest_sock: RawFd, upstream: BorrowedFd<'_>) -> Result<(), Errno> {
+        let binary = self.binary.as_deref().ok_or(Errno::EACCES)?;
+        let key = InodeKey::try_from(upstream)?;
 
         for attempt in 0..2 {
             let (proc_path, expected_pid) = {
@@ -142,20 +124,19 @@ impl DbusProxies {
                     .instances
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if instances.get(&key).is_some_and(|proxy| !proxy.is_alive()) {
-                    instances.remove(&key);
-                }
-                let proxy = match instances.entry(key) {
-                    Entry::Occupied(entry) => entry.into_mut(),
-                    Entry::Vacant(entry) => entry.insert(Proxy::start(binary, upstream)?),
-                };
+                let proxy = dbus::get_or_start(
+                    &mut instances,
+                    key,
+                    |proxy| proxy.is_alive(),
+                    || Proxy::launch(binary, upstream),
+                )?;
                 (
                     PathBuf::from(format!("/proc/self/fd/{}", proxy.socket.as_raw_fd())),
-                    proxy.pid,
+                    proxy.process,
                 )
             };
 
-            let addr = SockAddr::unix(proc_path).map_err(|_| libc::EINVAL)?;
+            let addr = SockAddr::unix(proc_path).map_err(|_| Errno::EINVAL)?;
             let scope = NonblockScope::enter(guest_sock)?;
             let mut retry_dead_proxy = false;
             for step in 0..200 {
@@ -167,17 +148,17 @@ impl DbusProxies {
                             unsafe {
                                 libc::shutdown(scope.fd, libc::SHUT_RDWR);
                             }
-                            return Err(libc::EACCES);
+                            return Err(Errno::EACCES);
                         }
                         return Ok(());
                     }
                     Err(error) => {
-                        let errno = error.raw_os_error().unwrap_or(libc::EIO);
-                        if errno == libc::EAGAIN && !scope.was_nonblocking && step < 199 {
+                        let errno = Errno::from_io(&error, Errno::EIO);
+                        if errno == Errno::EAGAIN && !scope.was_nonblocking && step < 199 {
                             thread::sleep(Duration::from_millis(5));
                             continue;
                         }
-                        if errno == libc::ECONNREFUSED && attempt == 0 {
+                        if errno == Errno::ECONNREFUSED && attempt == 0 {
                             retry_dead_proxy = true;
                             break;
                         }
@@ -195,9 +176,9 @@ impl DbusProxies {
                     continue;
                 }
             }
-            return Err(libc::ECONNREFUSED);
+            return Err(Errno::ECONNREFUSED);
         }
-        Err(libc::ECONNREFUSED)
+        Err(Errno::ECONNREFUSED)
     }
 }
 
@@ -208,16 +189,16 @@ struct NonblockScope {
 }
 
 impl NonblockScope {
-    fn enter(fd: RawFd) -> Result<Self, i32> {
+    fn enter(fd: RawFd) -> Result<Self, Errno> {
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
         if flags < 0 {
-            return Err(libc::EBADF);
+            return Err(Errno::EBADF);
         }
         let was_nonblocking = (flags & libc::O_NONBLOCK) != 0;
         if !was_nonblocking
             && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
         {
-            return Err(libc::EBADF);
+            return Err(Errno::EBADF);
         }
         Ok(Self {
             fd,
@@ -233,12 +214,6 @@ impl Drop for NonblockScope {
             let _ = unsafe { libc::fcntl(self.fd, libc::F_SETFL, self.original_flags) };
         }
     }
-}
-
-struct Proxy {
-    socket: BrokerFd,
-    keepalive: BrokerFd,
-    pid: i32,
 }
 
 impl Proxy {
@@ -260,59 +235,31 @@ impl Proxy {
         rc == 0 && cred.pid == expected_pid
     }
 
-    fn start(binary: &Path, upstream: BorrowedFd<'_>) -> Result<Self, i32> {
-        let dir = TempDir::new()?;
-        let (keepalive, sync_fd) = {
-            let _fd_lock = GuestFd::read_fd_table();
-            let (read_fd, write_fd) = pipe2(OFlag::O_CLOEXEC).map_err(|_| libc::EACCES)?;
-            let keepalive = GuestFd::relocate_above(read_fd).map_err(|_| libc::EACCES)?;
-            let sync_fd = GuestFd::relocate_above(write_fd).map_err(|_| libc::EACCES)?;
-            (keepalive, sync_fd)
-        };
-        let upstream_fd =
-            GuestFd::duplicate_above(upstream.as_raw_fd()).map_err(|_| libc::EACCES)?;
-
-        let binary_c = TempDir::c_path(binary)?;
-        let upstream_arg = CString::new(format!(
-            "unix:path=/proc/self/fd/{}",
-            upstream_fd.as_raw_fd()
-        ))
-        .map_err(|_| libc::EACCES)?;
-        let bus_arg = CString::new(format!("/proc/self/fd/{}/bus", dir.fd.as_raw_fd()))
-            .map_err(|_| libc::EACCES)?;
-        let fd_arg =
-            CString::new(format!("--fd={}", sync_fd.as_raw_fd())).map_err(|_| libc::EACCES)?;
-        let filter_arg = c"--filter";
-        let talk_arg = c"--talk=org.freedesktop.secrets";
-
-        let retained = [
-            upstream_fd.as_raw_fd(),
-            dir.fd.as_raw_fd(),
-            sync_fd.as_raw_fd(),
-        ];
-
-        let pid = Self::spawn_detached(
-            &binary_c,
-            &[
-                binary_c.as_c_str(),
-                upstream_arg.as_c_str(),
-                bus_arg.as_c_str(),
-                fd_arg.as_c_str(),
-                filter_arg,
-                talk_arg,
-            ],
-            &retained,
-        )?;
-
-        drop(sync_fd);
-        drop(upstream_fd);
-
-        Self::wait_ready(keepalive.as_fd())?;
-        let socket = dir.open_and_unlink_bus()?;
-        Ok(Self {
-            socket,
-            keepalive,
-            pid,
+    fn launch(binary: &Path, upstream: BorrowedFd<'_>) -> Result<Self, Errno> {
+        Self::start(
+            binary,
+            |path| {
+                let _fd_lock = GuestFd::read_fd_table();
+                let directory =
+                    GuestFd::relocate_above(dbus::open_dir(path)?).map_err(|_| Errno::EACCES)?;
+                let (keepalive, sync) = pipe2(OFlag::O_CLOEXEC).map_err(Errno::from_nix)?;
+                Ok(LaunchFds {
+                    directory,
+                    upstream: GuestFd::duplicate_above(upstream.as_raw_fd())
+                        .map_err(|_| Errno::EACCES)?,
+                    sync: GuestFd::relocate_above(sync).map_err(|_| Errno::EACCES)?,
+                    keepalive: GuestFd::relocate_above(keepalive).map_err(|_| Errno::EACCES)?,
+                })
+            },
+            Self::spawn_detached,
+            |dir| {
+                let _fd_lock = GuestFd::read_fd_table();
+                GuestFd::relocate_above(dbus::open_bus(dir)?).map_err(|_| Errno::EACCES)
+            },
+        )
+        .map_err(|error| match error {
+            StartError::Setup(_) => Errno::EACCES,
+            StartError::Readiness(errno) => errno,
         })
     }
 
@@ -330,24 +277,30 @@ impl Proxy {
         }
     }
 
-    fn spawn_detached(
-        binary: &CString,
-        args: &[&std::ffi::CStr],
-        retained: &[RawFd; 3],
-    ) -> Result<i32, i32> {
-        let mut ptrs: Vec<*const libc::c_char> = args.iter().map(|arg| arg.as_ptr()).collect();
+    fn spawn_detached(invocation: &Invocation<'_>) -> Result<libc::pid_t, Errno> {
+        let binary =
+            CString::new(invocation.binary.as_os_str().as_bytes()).map_err(|_| Errno::EINVAL)?;
+        let args = invocation
+            .args()
+            .map(CString::new)
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| Errno::EACCES)?;
+        let mut ptrs: Vec<_> = std::iter::once(binary.as_ptr())
+            .chain(args.iter().map(|arg| arg.as_ptr()))
+            .collect();
         ptrs.push(std::ptr::null());
         let (pid_reader, pid_writer) = {
             let _fd_lock = GuestFd::read_fd_table();
-            let (pid_r, pid_w) = pipe2(OFlag::O_CLOEXEC).map_err(|_| libc::EACCES)?;
-            let pid_reader = GuestFd::relocate_above(pid_r).map_err(|_| libc::EACCES)?;
-            let pid_writer = GuestFd::relocate_above(pid_w).map_err(|_| libc::EACCES)?;
+            let (pid_r, pid_w) = pipe2(OFlag::O_CLOEXEC).map_err(|_| Errno::EACCES)?;
+            let pid_reader = GuestFd::relocate_above(pid_r).map_err(|_| Errno::EACCES)?;
+            let pid_writer = GuestFd::relocate_above(pid_w).map_err(|_| Errno::EACCES)?;
             (pid_reader, pid_writer)
         };
 
         let middle = unsafe { libc::fork() };
         if middle < 0 {
-            return Err(libc::EACCES);
+            return Err(Errno::EACCES);
         }
         if middle == 0 {
             let grandchild = unsafe { libc::fork() };
@@ -374,21 +327,8 @@ impl Proxy {
                     }
                 }
             }
-            let _ = unsafe {
-                syscalls::syscall!(
-                    syscalls::Sysno::close_range,
-                    3_usize,
-                    u32::MAX as usize,
-                    libc::CLOSE_RANGE_CLOEXEC as usize
-                )
-            };
-            for &fd in retained {
-                let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-                if flags < 0
-                    || unsafe { libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) } < 0
-                {
-                    unsafe { libc::_exit(1) };
-                }
+            if dbus::retain_only(&invocation.retained).is_err() {
+                unsafe { libc::_exit(1) };
             }
             unsafe {
                 libc::execv(binary.as_ptr(), ptrs.as_ptr());
@@ -403,146 +343,17 @@ impl Proxy {
             if waited == middle {
                 break;
             }
-            if waited < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-                return Err(libc::EACCES);
+            if waited < 0 && Errno::last_os(Errno::EIO) != Errno::EINTR {
+                return Err(Errno::EACCES);
             }
         }
         if !(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0) {
-            return Err(libc::EACCES);
+            return Err(Errno::EACCES);
         }
         let mut pid_bytes = [0u8; 4];
         match read(pid_reader.as_fd(), &mut pid_bytes) {
             Ok(4) => Ok(i32::from_ne_bytes(pid_bytes)),
-            _ => Err(libc::EACCES),
-        }
-    }
-
-    fn wait_ready(fd: BorrowedFd<'_>) -> Result<(), i32> {
-        let mut poll_fds = [PollFd::new(fd, PollFlags::POLLIN)];
-        loop {
-            match poll(&mut poll_fds, STARTUP_TIMEOUT_MS) {
-                Ok(0) => {
-                    log::warn!("xdg-dbus-proxy startup timed out");
-                    return Err(libc::EACCES);
-                }
-                Ok(_) => break,
-                Err(Errno::EINTR) => {}
-                Err(errno) => return Err(errno as i32),
-            }
-        }
-        let mut ready = [0_u8; 1];
-        loop {
-            match read(fd, &mut ready) {
-                Ok(1) => return Ok(()),
-                Ok(_) => {
-                    log::warn!("xdg-dbus-proxy exited before signaling readiness");
-                    return Err(libc::EACCES);
-                }
-                Err(Errno::EINTR) => {}
-                Err(errno) => return Err(errno as i32),
-            }
-        }
-    }
-}
-
-struct TempDir {
-    path: Option<PathBuf>,
-    fd: BrokerFd,
-}
-
-impl TempDir {
-    fn c_path(path: &Path) -> Result<CString, i32> {
-        CString::new(OsStr::as_bytes(path.as_os_str())).map_err(|_| libc::EINVAL)
-    }
-
-    fn new() -> Result<Self, i32> {
-        let path = mkdtemp("/tmp/landstrip-dbus-XXXXXX").map_err(|_| libc::EACCES)?;
-        let cpath = match Self::c_path(&path) {
-            Ok(cpath) => cpath,
-            Err(errno) => {
-                let _ = fs::remove_dir_all(&path);
-                return Err(errno);
-            }
-        };
-        let fd = {
-            let _fd_lock = GuestFd::read_fd_table();
-            let raw = unsafe {
-                libc::open(
-                    cpath.as_ptr(),
-                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                )
-            };
-            if raw < 0 {
-                let _ = fs::remove_dir_all(&path);
-                return Err(libc::EACCES);
-            }
-            let owned = unsafe { OwnedFd::from_raw_fd(raw) };
-            let Ok(fd) = GuestFd::relocate_above(owned) else {
-                let _ = fs::remove_dir_all(&path);
-                return Err(libc::EACCES);
-            };
-            fd
-        };
-        let guard = Self {
-            path: Some(path),
-            fd,
-        };
-        let stat = fstat(guard.fd.as_fd()).map_err(|_| libc::EACCES)?;
-        let euid = unsafe { libc::geteuid() };
-        if (stat.st_mode & libc::S_IFMT) != libc::S_IFDIR
-            || stat.st_uid != euid
-            || (stat.st_mode & 0o777) != 0o700
-        {
-            return Err(libc::EACCES);
-        }
-        Ok(guard)
-    }
-
-    fn open_and_unlink_bus(mut self) -> Result<BrokerFd, i32> {
-        let how = open_how {
-            flags: u64::from((libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC).cast_unsigned()),
-            mode: 0,
-            resolve: (ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV)
-                .bits(),
-        };
-        let name = c"bus";
-        let socket = {
-            let _fd_lock = GuestFd::read_fd_table();
-            let raw = unsafe {
-                syscalls::syscall!(
-                    syscalls::Sysno::openat2,
-                    self.fd.as_raw_fd().cast_unsigned() as usize,
-                    name.as_ptr().expose_provenance(),
-                    (&raw const how).expose_provenance(),
-                    std::mem::size_of::<open_how>()
-                )
-            }
-            .ok()
-            .and_then(|fd| RawFd::try_from(fd).ok())
-            .ok_or(libc::EACCES)?;
-            let socket = unsafe { OwnedFd::from_raw_fd(raw) };
-            GuestFd::relocate_above(socket).map_err(|_| libc::EACCES)?
-        };
-        let stat = fstat(socket.as_fd()).map_err(|_| libc::EACCES)?;
-        let euid = unsafe { libc::geteuid() };
-        if (stat.st_mode & libc::S_IFMT) != libc::S_IFSOCK
-            || stat.st_uid != euid
-            || stat.st_nlink != 1
-        {
-            return Err(libc::EACCES);
-        }
-        let _ = unlinkat(self.fd.as_fd(), "bus", UnlinkatFlags::NoRemoveDir);
-        if let Some(path) = self.path.take() {
-            let _ = fs::remove_dir(&path);
-        }
-        Ok(socket)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        if let Some(path) = self.path.take() {
-            let _ = fs::remove_dir_all(&path);
+            _ => Err(Errno::EACCES),
         }
     }
 }
