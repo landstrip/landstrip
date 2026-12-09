@@ -7,14 +7,14 @@ use super::{
     AccessPolicy, Carveouts, DenialScope, DenialTier, DeniedLink, DeniedLinks, DenyRuleSet,
     IpBindAccess, NetworkAccess, ReadAccess, UnixSocketAccess,
 };
-use crate::config::{
-    PathSelector, SandboxDarwin, SandboxFilesystem, SandboxNetwork, SelectorMode, SelectorPath,
-    Settings,
-};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use crate::error::PathIo;
 use crate::error::{Error, PolicyViolation, Result};
 use crate::paths::{GlobPattern, NormalizePatterns, NormalizeRoots, OverridesDeny, PathExt};
+use crate::policy::settings::{
+    PathSelector, SandboxDarwin, SandboxFilesystem, SandboxNetwork, SelectorMode, SelectorPath,
+    Settings,
+};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::env;

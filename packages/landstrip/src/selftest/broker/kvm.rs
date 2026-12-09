@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use crate::config::{PathSelector, SandboxFilesystem, SandboxNetwork, Settings};
 use crate::platform::linux::machine::fds::{
     BrokerBitmap, DEFAULT_RESERVE_FLOOR, HIGH_SPAN, LOW_LIMIT,
 };
@@ -19,6 +18,7 @@ use crate::platform::linux::machine::service::mm::{
 use crate::platform::linux::machine::vm::{
     MAPPING_CEILING, PAGE_BYTES, RESERVED_END, USER_ADDRESS_BYTES,
 };
+use crate::policy::settings::{PathSelector, SandboxFilesystem, SandboxNetwork, Settings};
 use crate::selftest::context::SandboxContext;
 use crate::selftest::machine::Require;
 use crate::selftest::state::robust_remove;

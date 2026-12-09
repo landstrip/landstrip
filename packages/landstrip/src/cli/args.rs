@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use crate::config::{PolicyFormat, Settings};
 #[allow(unused_imports)]
 use crate::error::Error;
 #[cfg(all(
@@ -12,6 +11,7 @@ use crate::platform::LinuxBackend;
 #[cfg(target_os = "windows")]
 use crate::platform::{RESTRICTED_USER_RUNNER, WindowsCommand};
 use crate::policy::AccessPolicy;
+use crate::policy::settings::{PolicyFormat, Settings};
 use crate::selftest::{SelftestArgs, WorkerArgs};
 #[cfg(unix)]
 use crate::trap_fd::TrapFd;

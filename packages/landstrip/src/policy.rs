@@ -19,7 +19,8 @@
 //! at every write root that is a directory, so the deny list follows the
 //! granted write scopes.
 
-pub(crate) mod resolver;
+pub(crate) mod lowering;
+pub(crate) mod settings;
 
 #[cfg(all(
     target_os = "linux",
@@ -27,10 +28,10 @@ pub(crate) mod resolver;
 ))]
 pub(crate) mod exec_state;
 
-use crate::config::{AppContainerMode, SandboxDarwin};
 #[cfg(target_os = "linux")]
 use crate::paths::NormalizeRoots;
 use crate::paths::{GlobPattern, OverridesDeny, PathExt};
+use crate::policy::settings::{AppContainerMode, SandboxDarwin};
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")

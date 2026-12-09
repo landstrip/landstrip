@@ -2,11 +2,11 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::{AppContainerProfile, LookupRoots, ProcThreadAttributeList};
-use crate::config::AppContainerMode;
 use crate::outcome::WindowsStatusReport;
 use crate::platform::windows::null_device;
 use crate::platform::windows::process::{BreakawayError, SandboxJob, SpawnedProcess};
 use crate::platform::windows::win32::{OwnedSecurityDescriptor, ToWideNul};
+use crate::policy::settings::AppContainerMode;
 use anyhow::{Context, Result, anyhow, bail};
 use std::io;
 use std::mem;

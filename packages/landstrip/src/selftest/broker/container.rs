@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use crate::config::{SandboxNetwork, Settings};
 use crate::platform::linux::container::error::BrokerError;
 use crate::platform::linux::container::network::{
     NetBroker, SockAddrFamily, SocketInfo, SocketKind, TargetSocket, USER_MMSGHDR_BYTES,
@@ -10,6 +9,7 @@ use crate::platform::linux::container::process::{MissingTarget, TargetFilesystem
 use crate::platform::linux::container::procfs::{OpenHow, ProcFd, ProcPath};
 use crate::platform::linux::container::supervise::{Denial, Denials, QuerySubject, SyscallClass};
 use crate::policy::DenialReason;
+use crate::policy::settings::{SandboxNetwork, Settings};
 use crate::selftest::context::{SandboxContext, TrapRecord};
 use crate::selftest::machine::Require;
 use crate::selftest::state::robust_remove;

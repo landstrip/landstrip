@@ -4,10 +4,6 @@
 use super::context::{SandboxContext, TrapRecord};
 use super::machine::{Require, ScenarioMachine};
 use super::state::robust_remove;
-use crate::config::{
-    AppContainerMode, PathSelector, PolicyFormat, SandboxDarwin, SandboxFilesystem, SandboxNetwork,
-    SandboxWindows, SelectorMode, SelectorPath, Settings,
-};
 use crate::error::{Error, PolicyViolation};
 use crate::paths::{GlobPattern, NormalizePatterns, NormalizeRoots, OverridesDeny, PathExt};
 #[cfg(target_os = "linux")]
@@ -17,6 +13,10 @@ use crate::policy::SupervisorSocketSet;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 use crate::policy::exec_state::Rules;
+use crate::policy::settings::{
+    AppContainerMode, PathSelector, PolicyFormat, SandboxDarwin, SandboxFilesystem, SandboxNetwork,
+    SandboxWindows, SelectorMode, SelectorPath, Settings,
+};
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
