@@ -354,26 +354,8 @@ fn build_exec_policy(
         write_denied_links: DeniedLinks::new(raw_links),
         read_access,
         read_denials: draw_exec_denial_scope(tc),
-        read_symlinks: draw_exec_paths(tc),
         network_access,
         supervisor_sockets,
-        macos: SandboxDarwin {
-            allow_trustd: tc.draw(gs::booleans()),
-            allow_mach_lookup: tc
-                .draw(gs::vecs(gs::from_regex(r"com\.svc\.[a-z]{2,5}")).max_size(3)),
-            allow_apple_events: tc.draw(gs::booleans()),
-            allow_pty: tc.draw(gs::booleans()),
-            log_tag: tc
-                .draw(gs::booleans())
-                .then(|| tc.draw(gs::from_regex(r"[a-z0-9_-]{1,8}"))),
-        },
-        app_container_mode: if tc.draw(gs::booleans()) {
-            AppContainerMode::Lpac
-        } else {
-            AppContainerMode::Standard
-        },
-        allow_windows_loopback: tc.draw(gs::booleans()),
-        allow_windows_additive_grants: tc.draw(gs::booleans()),
     }
 }
 
@@ -503,7 +485,6 @@ fn check_supervisor_socket_mediation(tc: &TestCase) {
         write_denied_links: DeniedLinks::default(),
         read_access: ReadAccess::Unrestricted,
         read_denials: DenialScope::default(),
-        read_symlinks: Vec::new(),
         network_access: NetworkAccess::Unrestricted { unix_socket_access },
         supervisor_sockets: SupervisorSocketSet {
             all: vec![sys_sock.clone(), bus_allowed.clone(), bus_blocked.clone()],
@@ -519,10 +500,6 @@ fn check_supervisor_socket_mediation(tc: &TestCase) {
                 },
             ],
         },
-        macos: SandboxDarwin::default(),
-        app_container_mode: AppContainerMode::Lpac,
-        allow_windows_loopback: false,
-        allow_windows_additive_grants: false,
     };
 
     assert_eq!(

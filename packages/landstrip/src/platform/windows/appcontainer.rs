@@ -97,9 +97,9 @@ pub(crate) fn execute(
     args: &[OsString],
 ) -> Result<i32> {
     validate_policy(policy)?;
-    let moniker = appcontainer_moniker(tool, policy, policy.allow_windows_loopback);
-    let profile = AppContainerProfile::new(&moniker, !policy.allow_windows_loopback)?;
-    let loopback = if policy.allow_windows_loopback {
+    let moniker = appcontainer_moniker(tool, policy, policy.windows.allow_loopback);
+    let profile = AppContainerProfile::new(&moniker, !policy.windows.allow_loopback)?;
+    let loopback = if policy.windows.allow_loopback {
         log::warn!("windows: AppContainer loopback exemption permits all local loopback services");
         Some(LoopbackExemption::new(&moniker, profile.sid())?)
     } else {
@@ -113,7 +113,7 @@ pub(crate) fn execute(
         tool,
         args,
         policy.network_access.is_unrestricted(),
-        policy.app_container_mode,
+        policy.windows.app_container_mode,
     );
 
     // The tool has exited, so release the container's access to policy roots

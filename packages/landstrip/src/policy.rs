@@ -19,19 +19,21 @@
 //! at every write root that is a directory, so the deny list follows the
 //! granted write scopes.
 
-pub(crate) mod lowering;
-pub(crate) mod settings;
-
 #[cfg(linux_supported)]
 pub(crate) mod exec_state;
+mod lowering;
+pub(crate) mod settings;
 
 #[cfg(target_os = "linux")]
 use crate::paths::NormalizeRoots;
 use crate::paths::{GlobPattern, OverridesDeny, PathExt};
-use crate::policy::settings::{AppContainerMode, SandboxDarwin};
 #[cfg(linux_supported)]
 use nix::sys::stat::fstat;
 use serde::Serialize;
+#[cfg(target_os = "macos")]
+use settings::SandboxDarwin;
+#[cfg(target_os = "windows")]
+use settings::SandboxWindows;
 #[cfg(target_os = "linux")]
 use std::env;
 #[cfg(target_os = "linux")]
@@ -56,19 +58,24 @@ pub(crate) struct AccessPolicy {
     pub(crate) write_denied_links: DeniedLinks,
     pub(crate) read_access: ReadAccess,
     pub(crate) read_denials: DenialScope,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub(crate) read_symlinks: Vec<PathBuf>,
     pub(crate) network_access: NetworkAccess,
     #[cfg(target_os = "linux")]
     pub(crate) supervisor_sockets: SupervisorSocketSet,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub(crate) macos: SandboxDarwin,
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-    pub(crate) app_container_mode: AppContainerMode,
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-    pub(crate) allow_windows_loopback: bool,
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-    pub(crate) allow_windows_additive_grants: bool,
+    #[cfg(target_os = "macos")]
+    pub(crate) macos: MacosPolicy,
+    #[cfg(target_os = "windows")]
+    pub(crate) windows: SandboxWindows,
+}
+
+/// Seatbelt rules that only the macOS sandbox lowers.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MacosPolicy {
+    /// Symlinks under readable roots whose own metadata stays readable.
+    pub(crate) read_symlinks: Vec<PathBuf>,
+    #[serde(flatten)]
+    pub(crate) seatbelt: SandboxDarwin,
 }
 
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq, Serialize)]
@@ -82,12 +89,12 @@ pub(crate) struct Carveouts {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DenialScope {
     pub(crate) roots: Vec<PathBuf>,
-    #[cfg_attr(target_os = "windows", allow(dead_code))]
+    #[cfg(not(target_os = "windows"))]
     pub(crate) patterns: Vec<GlobPattern>,
     pub(crate) carveouts: Carveouts,
-    #[cfg_attr(target_os = "windows", allow(dead_code))]
+    #[cfg(not(target_os = "windows"))]
     pub(crate) always_roots: Vec<PathBuf>,
-    #[cfg_attr(target_os = "windows", allow(dead_code))]
+    #[cfg(not(target_os = "windows"))]
     pub(crate) always_patterns: Vec<GlobPattern>,
 }
 
@@ -124,12 +131,12 @@ impl DenialScope {
 }
 
 impl Carveouts {
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg(any(linux_supported, target_os = "macos"))]
     pub(crate) fn has_patterns(&self) -> bool {
         !self.patterns.is_empty()
     }
 
-    #[cfg_attr(not(linux_supported), allow(dead_code))]
+    #[cfg(linux_supported)]
     pub(crate) fn matches_pattern(&self, path: &Path) -> bool {
         self.patterns
             .iter()
@@ -194,7 +201,6 @@ impl DeniedLinks {
         Self(links)
     }
 
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn iter(&self) -> impl Iterator<Item = &DeniedLink> {
         self.0.iter()
     }
@@ -689,7 +695,6 @@ impl<'a> DenyRuleSet<'a> {
         }
     }
 
-    #[cfg_attr(not(linux_supported), allow(dead_code))]
     pub(crate) fn with_carveouts(
         roots: &'a [PathBuf],
         patterns: &'a [GlobPattern],
@@ -728,7 +733,7 @@ impl<'a> DenyRuleSet<'a> {
         })
     }
 
-    #[cfg_attr(not(linux_supported), allow(dead_code))]
+    #[cfg(linux_supported)]
     pub(crate) fn has_denied_under(self, dir: &Path) -> bool {
         let root_denied = self
             .roots

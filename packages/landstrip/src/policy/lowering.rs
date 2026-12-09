@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+#[cfg(target_os = "macos")]
+use super::MacosPolicy;
 #[cfg(target_os = "linux")]
 use super::SupervisorSocketSet;
+use super::settings::{
+    PathSelector, SandboxDarwin, SandboxFilesystem, SandboxNetwork, SelectorMode, SelectorPath,
+    Settings,
+};
 use super::{
     AccessPolicy, Carveouts, DenialScope, DenialTier, DeniedLink, DeniedLinks, DenyRuleSet,
     IpBindAccess, NetworkAccess, ReadAccess, UnixSocketAccess,
@@ -11,10 +17,6 @@ use super::{
 use crate::error::PathIo;
 use crate::error::{Error, PolicyViolation, Result};
 use crate::paths::{GlobPattern, NormalizePatterns, NormalizeRoots, OverridesDeny, PathExt};
-use crate::policy::settings::{
-    PathSelector, SandboxDarwin, SandboxFilesystem, SandboxNetwork, SelectorMode, SelectorPath,
-    Settings,
-};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::env;
@@ -41,20 +43,27 @@ impl Settings {
             self.network.supervisor_sockets.as_deref(),
             &unix_socket_paths,
         )?;
+        // A policy file is portable, so reject invalid macOS settings on
+        // every host rather than only where Seatbelt lowers them.
+        let seatbelt = self.macos.normalize()?;
+        #[cfg(not(target_os = "macos"))]
+        drop(seatbelt);
         Ok(AccessPolicy {
             write_roots: write.roots,
             write_denials: write.denials,
             write_denied_links: write.denied_links,
             read_access: read.access,
             read_denials: read.denials,
-            read_symlinks: read.symlinks,
             network_access: PolicyResolver::lower_network_policy(&self.network, unix_socket_paths)?,
             #[cfg(target_os = "linux")]
             supervisor_sockets,
-            macos: self.macos.normalize()?,
-            app_container_mode: self.windows.app_container_mode,
-            allow_windows_loopback: self.windows.allow_loopback,
-            allow_windows_additive_grants: self.windows.allow_additive_grants,
+            #[cfg(target_os = "macos")]
+            macos: MacosPolicy {
+                read_symlinks: read.symlinks,
+                seatbelt,
+            },
+            #[cfg(target_os = "windows")]
+            windows: self.windows.clone(),
         })
     }
 }
@@ -68,11 +77,13 @@ struct ResolvedWritePolicy {
 struct ResolvedReadPolicy {
     access: ReadAccess,
     denials: DenialScope,
+    #[cfg(target_os = "macos")]
     symlinks: Vec<PathBuf>,
 }
 
 struct LoweredReadAccess {
     access: ReadAccess,
+    #[cfg(target_os = "macos")]
     symlinks: Vec<PathBuf>,
 }
 
@@ -326,6 +337,7 @@ impl LoweredReadAccess {
         if read_deny.is_empty() && !has_dynamic_patterns && !has_windows_allow_roots {
             Ok(Self {
                 access: ReadAccess::Unrestricted,
+                #[cfg(target_os = "macos")]
                 symlinks: Vec::new(),
             })
         } else if (has_dynamic_patterns && read_deny.is_empty())
@@ -336,6 +348,7 @@ impl LoweredReadAccess {
         {
             Ok(Self {
                 access: ReadAccess::AllowRoots(vec![fs_root]),
+                #[cfg(target_os = "macos")]
                 symlinks: Vec::new(),
             })
         } else {
@@ -361,7 +374,6 @@ impl LoweredReadAccess {
         carve_denials.normalize_roots();
 
         let mut roots = Vec::new();
-        let mut symlinks = Vec::new();
         for allow in read_allow {
             let nested_denials: Vec<PathBuf> = carve_denials
                 .iter()
@@ -373,14 +385,11 @@ impl LoweredReadAccess {
             } else {
                 let scan = RootScan::scan(allow, &nested_denials)?;
                 roots.extend(scan.roots);
-                symlinks.extend(scan.symlinks);
             }
         }
         roots.normalize_roots();
-        symlinks.normalize_roots();
         Ok(Self {
             access: ReadAccess::AllowRoots(roots),
-            symlinks,
         })
     }
 
@@ -407,7 +416,6 @@ impl LoweredReadAccess {
                 denied_roots,
                 allow_roots,
             },
-            symlinks: Vec::new(),
         })
     }
 
@@ -445,6 +453,7 @@ impl LoweredReadAccess {
         })
     }
 }
+
 impl SandboxDarwin {
     fn normalize(&self) -> Result<Self> {
         let mut allow_mach_lookup = Vec::with_capacity(self.allow_mach_lookup.len());
@@ -543,9 +552,12 @@ impl PolicyResolver {
             roots: allow,
             denials: DenialScope {
                 roots: denied_roots,
+                #[cfg(not(target_os = "windows"))]
                 patterns: resolved_deny.patterns,
                 carveouts,
+                #[cfg(not(target_os = "windows"))]
                 always_roots: resolved_always.concrete,
+                #[cfg(not(target_os = "windows"))]
                 always_patterns: resolved_always.patterns,
             },
             denied_links,
@@ -610,11 +622,15 @@ impl PolicyResolver {
             access: lowered.access,
             denials: DenialScope {
                 roots: denied_roots,
+                #[cfg(not(target_os = "windows"))]
                 patterns: resolved_deny.patterns,
                 carveouts,
+                #[cfg(not(target_os = "windows"))]
                 always_roots: resolved_always.concrete,
+                #[cfg(not(target_os = "windows"))]
                 always_patterns: resolved_always.patterns,
             },
+            #[cfg(target_os = "macos")]
             symlinks: lowered.symlinks,
         })
     }
@@ -853,6 +869,7 @@ const MAX_TRAVERSAL_DEPTH: u32 = 40;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 struct RootScan {
     roots: Vec<PathBuf>,
+    #[cfg(target_os = "macos")]
     symlinks: Vec<PathBuf>,
 }
 
@@ -860,6 +877,7 @@ struct RootScan {
 impl RootScan {
     fn scan(root: &Path, denied: &[PathBuf]) -> Result<Self> {
         let mut results = Vec::new();
+        #[cfg(target_os = "macos")]
         let mut symlinks = Vec::new();
         let mut stack = vec![(root.to_path_buf(), true, 0u32)];
 
@@ -887,6 +905,7 @@ impl RootScan {
             let file_type = metadata.file_type();
 
             if file_type.is_symlink() && !is_explicit {
+                #[cfg(target_os = "macos")]
                 symlinks.push(current.clean_lexically());
                 continue;
             }
@@ -920,6 +939,7 @@ impl RootScan {
 
         Ok(Self {
             roots: results,
+            #[cfg(target_os = "macos")]
             symlinks,
         })
     }

@@ -163,12 +163,12 @@ impl GlobPattern {
         path.ancestors().any(|ancestor| self.matches_path(ancestor))
     }
 
-    #[cfg_attr(not(linux_supported), allow(dead_code))]
+    #[cfg(linux_supported)]
     pub(crate) fn matches_under(&self, root: &Path) -> bool {
         self.has_unexcused_under(root, |_| true)
     }
 
-    #[cfg_attr(not(linux_supported), allow(dead_code))]
+    #[cfg(linux_supported)]
     pub(crate) fn has_unexcused_under(
         &self,
         root: &Path,

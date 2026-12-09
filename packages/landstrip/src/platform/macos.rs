@@ -118,6 +118,7 @@ impl ProfileBuilder {
     fn render(policy: &AccessPolicy) -> std::result::Result<String, fmt::Error> {
         let message = policy
             .macos
+            .seatbelt
             .log_tag
             .as_ref()
             .map_or_else(String::new, |tag| format!(" (with message \"{tag}\")"));
@@ -129,7 +130,7 @@ impl ProfileBuilder {
         writeln!(builder.sb, "(deny default{})", builder.message)?;
 
         builder.process_rules()?;
-        builder.mach_rules(&policy.macos)?;
+        builder.mach_rules(&policy.macos.seatbelt)?;
         builder.write_rules(policy)?;
         builder.read_rules(policy)?;
         builder.network_rules(&policy.network_access)?;
@@ -336,7 +337,7 @@ impl ProfileBuilder {
             let escaped = escape_sbpl_regex_literal(&regex);
             writeln!(self.sb, "(allow file-write* (regex #\"{escaped}\"))")?;
         }
-        if policy.macos.allow_pty {
+        if policy.macos.seatbelt.allow_pty {
             writeln!(self.sb, "(allow pseudo-tty)")?;
             writeln!(
                 self.sb,
@@ -442,13 +443,13 @@ impl ProfileBuilder {
                     let escaped = escape_sbpl_regex_literal(&regex);
                     writeln!(self.sb, "(allow file-read* (regex #\"{escaped}\"))")?;
                 }
-                if policy.macos.allow_pty {
+                if policy.macos.seatbelt.allow_pty {
                     writeln!(
                         self.sb,
                         "(allow file-read* (literal \"/dev/ptmx\") (regex #\"^/dev/ttys\"))"
                     )?;
                 }
-                self.symlink_metadata_rules(&policy.read_symlinks)?;
+                self.symlink_metadata_rules(&policy.macos.read_symlinks)?;
             }
         }
         self.soft_denial_rules("file-read*", &policy.read_denials)?;

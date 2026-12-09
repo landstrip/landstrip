@@ -8,9 +8,8 @@
 //! does not identify its literal base. A restart must not lower policy again.
 
 use super::{
-    AccessPolicy, AppContainerMode, Carveouts, DenialScope, DenialTier, DeniedLink, DeniedLinks,
-    GlobPattern, IpBindAccess, NetworkAccess, ReadAccess, SandboxDarwin, SessionBus,
-    SupervisorSocketSet, UnixSocketAccess,
+    AccessPolicy, Carveouts, DenialScope, DenialTier, DeniedLink, DeniedLinks, GlobPattern,
+    IpBindAccess, NetworkAccess, ReadAccess, SessionBus, SupervisorSocketSet, UnixSocketAccess,
 };
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -24,15 +23,10 @@ pub(crate) struct Rules {
     write_denied_links: Vec<(OsString, bool)>,
     read_access: SavedRead,
     read_denials: Denials,
-    read_symlinks: Vec<OsString>,
     network: Network,
     supervisor_paths: Vec<OsString>,
     system_sockets: Vec<OsString>,
     session_buses: Vec<(OsString, bool)>,
-    macos: SandboxDarwin,
-    app_container_mode: AppContainerMode,
-    allow_windows_loopback: bool,
-    allow_windows_additive_grants: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -194,7 +188,6 @@ impl Rules {
                 },
             },
             read_denials: Denials::save(&policy.read_denials),
-            read_symlinks: save_paths(&policy.read_symlinks),
             network: Network::save(&policy.network_access),
             supervisor_paths: save_paths(&sockets.all),
             system_sockets: save_paths(&sockets.system),
@@ -203,10 +196,6 @@ impl Rules {
                 .iter()
                 .map(|bus| (bus.path.as_os_str().to_owned(), bus.allowed))
                 .collect(),
-            macos: policy.macos.clone(),
-            app_container_mode: policy.app_container_mode,
-            allow_windows_loopback: policy.allow_windows_loopback,
-            allow_windows_additive_grants: policy.allow_windows_additive_grants,
         }
     }
 
@@ -241,7 +230,6 @@ impl Rules {
                 },
             },
             read_denials: self.read_denials.restore()?,
-            read_symlinks: load_paths(self.read_symlinks),
             network_access: self.network.restore(),
             supervisor_sockets: SupervisorSocketSet {
                 all: load_paths(self.supervisor_paths),
@@ -255,10 +243,6 @@ impl Rules {
                     })
                     .collect(),
             },
-            macos: self.macos,
-            app_container_mode: self.app_container_mode,
-            allow_windows_loopback: self.allow_windows_loopback,
-            allow_windows_additive_grants: self.allow_windows_additive_grants,
         })
     }
 }

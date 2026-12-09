@@ -372,7 +372,7 @@ impl Installation {
         &self,
         policy: &AccessPolicy,
     ) -> crate::error::Result<NetworkMode> {
-        if !policy.allow_windows_additive_grants {
+        if !policy.windows.allow_additive_grants {
             return Err(LandstripError::sandbox_setup(
                 "restricted-user isolation cannot enforce allowRead/allowWrite allowlists; \
                  set windows.allowAdditiveGrants to accept additive grants or uninstall it \
@@ -400,7 +400,7 @@ impl Installation {
     }
 
     fn validate_restricted_network(&self, policy: &AccessPolicy) -> crate::error::Result<()> {
-        if policy.allow_windows_loopback {
+        if policy.windows.allow_loopback {
             return Err(LandstripError::sandbox_setup(
                 "windows.allowLoopback is not supported by restricted-user isolation",
             ));

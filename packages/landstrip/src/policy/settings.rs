@@ -179,7 +179,7 @@ pub(crate) enum AppContainerMode {
     Standard,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct SandboxWindows {
     pub(crate) app_container_mode: AppContainerMode,
