@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-//! Separate file descriptor for landstrip trap response blocks.
+//! Owned monitor stream with bounded writes and broker descriptor isolation.
 
-#[cfg(linux_supported)]
-use crate::trap::Trap;
+use super::monitor::{Call, Monitor};
 use std::io;
 #[cfg(linux_supported)]
 use std::os::fd::FromRawFd;
@@ -20,13 +19,13 @@ const SOCKET_WRITE_TIMEOUT: Duration = Duration::from_millis(100);
 const MAX_REPLY_BYTES: usize = 4096;
 
 #[derive(Debug)]
-pub(crate) struct TrapFd {
+pub(crate) struct Socket {
     fd: std::mem::ManuallyDrop<OwnedFd>,
     #[cfg(linux_supported)]
     broker_registered: bool,
 }
 
-impl From<OwnedFd> for TrapFd {
+impl From<OwnedFd> for Socket {
     fn from(fd: OwnedFd) -> Self {
         Self {
             fd: std::mem::ManuallyDrop::new(fd),
@@ -37,7 +36,7 @@ impl From<OwnedFd> for TrapFd {
 }
 
 #[cfg(linux_supported)]
-impl From<crate::platform::linux::machine::fds::BrokerFd> for TrapFd {
+impl From<crate::platform::linux::machine::fds::BrokerFd> for Socket {
     fn from(fd: crate::platform::linux::machine::fds::BrokerFd) -> Self {
         Self {
             fd: std::mem::ManuallyDrop::new(fd.into_unregistered_owned()),
@@ -46,7 +45,7 @@ impl From<crate::platform::linux::machine::fds::BrokerFd> for TrapFd {
     }
 }
 
-impl Drop for TrapFd {
+impl Drop for Socket {
     fn drop(&mut self) {
         #[cfg(linux_supported)]
         let raw = self.fd.as_raw_fd();
@@ -60,19 +59,19 @@ impl Drop for TrapFd {
     }
 }
 
-impl AsFd for TrapFd {
+impl AsFd for Socket {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.fd.as_fd()
     }
 }
 
-impl AsRawFd for TrapFd {
+impl AsRawFd for Socket {
     fn as_raw_fd(&self) -> RawFd {
         self.fd.as_raw_fd()
     }
 }
 
-impl TrapFd {
+impl Socket {
     /// Moves the descriptor above `base`, out of the numbers a payload
     /// allocates.
     #[cfg(linux_supported)]
@@ -154,57 +153,34 @@ impl TrapFd {
         }
     }
 
-    #[cfg(linux_supported)]
-    pub(crate) fn write(&self, trap: &Trap) -> io::Result<()> {
-        self.write_stanza(&trap.to_string())
+    pub(crate) fn write_record(&self, record: &str) -> io::Result<()> {
+        let result = self.write_socket(record.as_bytes());
+        if result.is_err() {
+            // A partial frame must never be followed by another message.
+            unsafe { libc::shutdown(self.as_raw_fd(), libc::SHUT_RDWR) };
+        }
+        result
     }
 
-    pub(crate) fn write_stanza(&self, stanza: &str) -> io::Result<()> {
-        self.write_all(stanza.as_bytes())
-    }
-
-    /// Reads the answer stanza a responder writes back, up to the blank line.
-    ///
-    /// Only the bytes of one stanza are taken, so answers that arrive together
-    /// stay in the socket for the next query.
+    /// Consume exactly one bounded NUL-terminated frame, preserving any
+    /// coalesced next reply in the socket and partial reads in `buffer`.
     #[cfg(linux_supported)]
-    pub(crate) fn read_stanza(
-        stanza: &mut Vec<u8>,
+    pub(crate) fn read_frame(
+        buffer: &mut Vec<u8>,
         mut read_byte: impl FnMut() -> io::Result<u8>,
     ) -> io::Result<String> {
-        for _ in stanza.len()..MAX_REPLY_BYTES {
+        for _ in buffer.len()..MAX_REPLY_BYTES {
             let byte = read_byte()?;
-            if byte == b'\n' {
-                if stanza.last() == Some(&b'\r') {
-                    stanza.pop();
-                }
-                if stanza.is_empty() {
-                    continue;
-                }
-                if stanza.last() == Some(&b'\n') {
-                    return String::from_utf8(std::mem::take(stanza)).map_err(|_| {
-                        io::Error::new(io::ErrorKind::InvalidData, "reply is not UTF-8")
-                    });
-                }
+            if byte == 0 {
+                return String::from_utf8(std::mem::take(buffer))
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error));
             }
-            stanza.push(byte);
+            buffer.push(byte);
         }
         Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "reply has no stanza break",
+            "monitor reply exceeds the frame limit",
         ))
-    }
-
-    fn write_all(&self, line: &[u8]) -> io::Result<()> {
-        if self.is_stream_socket() {
-            let result = self.write_socket(line);
-            if result.is_err() {
-                unsafe { libc::shutdown(self.as_raw_fd(), libc::SHUT_RDWR) };
-            }
-            return result;
-        }
-
-        self.write_nonblocking(line)
     }
 
     fn write_socket(&self, mut line: &[u8]) -> io::Result<()> {
@@ -214,7 +190,7 @@ impl TrapFd {
             if started.elapsed() >= SOCKET_WRITE_TIMEOUT {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    "trap socket write timed out",
+                    "monitor socket write timed out",
                 ));
             }
             let written = unsafe {
@@ -233,7 +209,7 @@ impl TrapFd {
             if written == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::WriteZero,
-                    "trap socket accepted no data",
+                    "monitor socket accepted no data",
                 ));
             }
 
@@ -253,7 +229,7 @@ impl TrapFd {
             let Some(remaining) = SOCKET_WRITE_TIMEOUT.checked_sub(started.elapsed()) else {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    "trap socket write timed out",
+                    "monitor socket write timed out",
                 ));
             };
             let timeout =
@@ -270,13 +246,13 @@ impl TrapFd {
                 }
                 return Err(io::Error::new(
                     io::ErrorKind::BrokenPipe,
-                    "trap socket closed while writing",
+                    "monitor socket closed while writing",
                 ));
             }
             if ready == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    "trap socket write timed out",
+                    "monitor socket write timed out",
                 ));
             }
 
@@ -286,101 +262,10 @@ impl TrapFd {
             }
         }
     }
+}
 
-    fn write_nonblocking(&self, line: &[u8]) -> io::Result<()> {
-        let fd = self.as_raw_fd();
-        if line.len() > libc::PIPE_BUF {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "trap record exceeds PIPE_BUF",
-            ));
-        }
-
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        if flags < 0 {
-            return Err(io::Error::last_os_error());
-        }
-
-        let restore_flags = flags & libc::O_NONBLOCK == 0;
-        if restore_flags && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-
-        let write_result = self.write_without_sigpipe(line).and_then(|written| {
-            if written == line.len() {
-                Ok(())
-            } else {
-                Err(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    format!("trap fd wrote {written} of {} bytes", line.len()),
-                ))
-            }
-        });
-
-        let restore_result =
-            if restore_flags && unsafe { libc::fcntl(fd, libc::F_SETFL, flags) } < 0 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(())
-            };
-
-        write_result.and(restore_result)
-    }
-
-    fn write_without_sigpipe(&self, line: &[u8]) -> io::Result<usize> {
-        let fd = self.as_raw_fd();
-        unsafe {
-            let mut sigpipe = std::mem::zeroed::<libc::sigset_t>();
-            if libc::sigemptyset(&raw mut sigpipe) != 0
-                || libc::sigaddset(&raw mut sigpipe, libc::SIGPIPE) != 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-
-            let mut old_mask = std::mem::zeroed::<libc::sigset_t>();
-            let mask_result =
-                libc::pthread_sigmask(libc::SIG_BLOCK, &raw const sigpipe, &raw mut old_mask);
-            if mask_result != 0 {
-                return Err(io::Error::from_raw_os_error(mask_result));
-            }
-
-            let write_result = (|| {
-                let mut pending = std::mem::zeroed::<libc::sigset_t>();
-                if libc::sigpending(&raw mut pending) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                let was_pending = libc::sigismember(&raw const pending, libc::SIGPIPE) == 1;
-                let result = loop {
-                    let written = libc::write(fd, line.as_ptr().cast(), line.len());
-                    if written >= 0 {
-                        break usize::try_from(written).map_err(io::Error::other);
-                    }
-                    let error = io::Error::last_os_error();
-                    if error.kind() != io::ErrorKind::Interrupted {
-                        break Err(error);
-                    }
-                };
-                if matches!(&result, Err(error) if error.raw_os_error() == Some(libc::EPIPE))
-                    && !was_pending
-                {
-                    let mut pending = std::mem::zeroed::<libc::sigset_t>();
-                    if libc::sigpending(&raw mut pending) == 0
-                        && libc::sigismember(&raw const pending, libc::SIGPIPE) == 1
-                    {
-                        let mut signal = 0;
-                        libc::sigwait(&raw const sigpipe, &raw mut signal);
-                    }
-                }
-                result
-            })();
-
-            let restore_result =
-                libc::pthread_sigmask(libc::SIG_SETMASK, &raw const old_mask, std::ptr::null_mut());
-            if restore_result != 0 && write_result.is_ok() {
-                return Err(io::Error::from_raw_os_error(restore_result));
-            }
-            write_result
-        }
+impl Monitor for Socket {
+    fn send(&self, call: &Call) -> io::Result<()> {
+        self.write_record(&call.encode()?)
     }
 }

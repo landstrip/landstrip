@@ -9,10 +9,10 @@ use crate::platform::LinuxBackend;
 use crate::platform::{RESTRICTED_USER_RUNNER, WindowsCommand};
 use crate::policy::AccessPolicy;
 use crate::policy::settings::{PolicyFormat, Settings};
+#[cfg(unix)]
+use crate::protocol::socket::Socket;
 #[cfg(feature = "selftest")]
 use crate::selftest::{SelftestArgs, WorkerArgs};
-#[cfg(unix)]
-use crate::trap_fd::TrapFd;
 use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::{Args, Parser, Subcommand, error::ErrorKind};
 use std::env;
@@ -64,7 +64,7 @@ pub(super) struct RunCommand {
     pub(super) policy: PolicyInput,
     pub(super) cwd: PathBuf,
     #[cfg(unix)]
-    pub(super) trap_fd: Option<TrapFd>,
+    pub(super) monitor_socket: Option<Socket>,
     #[cfg(unix)]
     pub(super) inherited_fds: Vec<OwnedFd>,
     pub(super) tool: OsString,
@@ -174,9 +174,9 @@ impl CliCommand {
             Self::Doctor(args) => args.backend.backend,
             #[cfg(feature = "selftest")]
             Self::Selftest(args) => args.backend.backend,
-            Self::Resolve(_) => None,
             #[cfg(feature = "selftest")]
             Self::SelftestWorker(_) => None,
+            Self::Resolve(_) => None,
         }
     }
 }
@@ -200,9 +200,9 @@ struct RunArgs {
     cwd: PathBuf,
 
     #[cfg(unix)]
-    /// Write traps to an open file descriptor or Unix domain socket path.
-    #[arg(long = "trap", value_name = "FD|PATH")]
-    trap: Option<TrapTarget>,
+    /// Connect to a Varlink monitor over an inherited stream socket or Unix path.
+    #[arg(long = "socket", value_name = "FD|PATH")]
+    monitor: Option<SocketTarget>,
 
     #[cfg(unix)]
     /// Preserve open descriptors across sandbox exec (grants access to those resources).
@@ -349,7 +349,6 @@ impl TryFrom<CliCommand> for Command {
             #[cfg(feature = "selftest")]
             CliCommand::Selftest(args) => {
                 args.validate()?;
-                #[cfg(feature = "selftest")]
                 Self::Selftest(args)
             }
             #[cfg(feature = "selftest")]
@@ -373,28 +372,28 @@ impl TryFrom<RunArgs> for RunCommand {
                     message: "--inherit must not contain duplicate descriptors".to_owned(),
                 });
             }
-            if let Some(TrapTarget::Fd(fd)) = args.trap
+            if let Some(SocketTarget::Fd(fd)) = args.monitor
                 && fds.contains(&fd)
             {
                 return Err(Error::Usage {
-                    message: "--inherit must not include --trap".to_owned(),
+                    message: "--inherit must not include --socket".to_owned(),
                 });
             }
             fds.into_iter()
                 .map(|fd| {
                     // SAFETY: parse_fd validated this inherited descriptor. The
-                    // CLI owns it; duplicate and trap checks ensure unique ownership.
+                    // CLI owns it; duplicate and monitor checks ensure unique ownership.
                     unsafe { OwnedFd::from_raw_fd(fd) }
                 })
                 .collect()
         };
         #[cfg(unix)]
-        let trap_fd = args.trap.map(TrapFd::try_from).transpose()?;
+        let monitor_socket = args.monitor.map(Socket::try_from).transpose()?;
         Ok(Self {
             policy: args.policy,
             cwd: args.cwd,
             #[cfg(unix)]
-            trap_fd,
+            monitor_socket,
             #[cfg(unix)]
             inherited_fds,
             tool: args.tool,
@@ -455,36 +454,42 @@ fn parse_policy_path(path: &str) -> Result<PathBuf, String> {
 
 #[cfg(unix)]
 #[derive(Clone, Debug)]
-enum TrapTarget {
+enum SocketTarget {
     Fd(i32),
-    Socket(PathBuf),
+    Path(PathBuf),
 }
 
 #[cfg(unix)]
-impl FromStr for TrapTarget {
+impl FromStr for SocketTarget {
     type Err = String;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         if value.starts_with('/') {
-            return Ok(Self::Socket(PathBuf::from(value)));
+            return Ok(Self::Path(PathBuf::from(value)));
         }
         parse_fd(value).map(Self::Fd)
     }
 }
 
 #[cfg(unix)]
-impl TryFrom<TrapTarget> for TrapFd {
+impl TryFrom<SocketTarget> for Socket {
     type Error = Error;
 
-    fn try_from(target: TrapTarget) -> Result<Self, Self::Error> {
+    fn try_from(target: SocketTarget) -> Result<Self, Self::Error> {
         match target {
-            TrapTarget::Fd(fd) => {
+            SocketTarget::Fd(fd) => {
                 // SAFETY: parse_fd established that the inherited descriptor is open,
-                // and `--trap` transfers its ownership to this process.
-                Ok(Self::from(unsafe { OwnedFd::from_raw_fd(fd) }))
+                // and --socket transfers unique ownership to this process.
+                let socket = Self::from(unsafe { OwnedFd::from_raw_fd(fd) });
+                if !socket.is_stream_socket() {
+                    return Err(Error::Usage {
+                        message: "--socket requires a stream socket".to_owned(),
+                    });
+                }
+                Ok(socket)
             }
-            TrapTarget::Socket(path) => Self::connect(&path).map_err(|error| Error::Usage {
-                message: format!("trap socket {}: {error}", path.display()),
+            SocketTarget::Path(path) => Self::connect(&path).map_err(|error| Error::Usage {
+                message: format!("monitor socket {}: {error}", path.display()),
             }),
         }
     }

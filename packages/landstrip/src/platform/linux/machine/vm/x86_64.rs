@@ -161,6 +161,14 @@ impl Regs {
         self.raw.rax = value;
     }
 
+    pub(crate) fn set_syscall_result(&mut self, result: std::result::Result<u64, syscalls::Errno>) {
+        use super::super::ErrnoExt;
+        self.set_result(match result {
+            Ok(value) => value,
+            Err(errno) => errno.negated(),
+        });
+    }
+
     pub(crate) const fn stack_pointer(&self) -> u64 {
         self.raw.rsp
     }

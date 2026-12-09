@@ -35,9 +35,9 @@ use self::probe::Probe;
 #[cfg(target_os = "linux")]
 use self::process::Process;
 use crate::error::Error;
-use crate::outcome::CommandOutcome;
 #[cfg(linux_supported)]
 use crate::platform::LinuxBackend;
+use crate::protocol::outcome::CommandOutcome;
 use clap::ValueEnum;
 use clap::builder::PossibleValue;
 use std::fmt;

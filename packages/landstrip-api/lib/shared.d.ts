@@ -3,16 +3,12 @@
 import type {
   DoctorReport,
   FeatureCapabilities,
-  LandstripControlResponse,
   LandstripDarwinPolicy,
   LandstripFilesystemPolicy,
-  LandstripFilesystemTrap,
   LandstripLinuxBackend,
   LandstripNetworkPolicy,
-  LandstripNetworkTrap,
   LandstripPathSelector,
   LandstripPolicy,
-  LandstripTrap,
   LandstripWindowsPolicy,
   SandboxConfig,
   SandboxConfigFile,
@@ -33,13 +29,17 @@ import type {
   ShellReadAccess,
 } from './index.js';
 
-export type LandstripDenialTrap =
-  | LandstripFilesystemTrap
-  | LandstripNetworkTrap;
-export type LandstripQueryTrap = LandstripDenialTrap & {
-  state: 'query';
-  query_id: string;
-};
+/** A named Varlink failure with its structured parameters intact. */
+export class VarlinkError extends Error {
+  readonly error: string;
+  readonly parameters: Record<string, unknown>;
+  constructor(error: string, parameters: Record<string, unknown>);
+}
+
+/** Parse one NUL-terminated command reply; throw VarlinkError on failure. */
+export function parseCommandReply(output: string): Record<string, unknown>;
+
+export * from './monitor.js';
 
 export type {
   DoctorReport,
@@ -102,31 +102,6 @@ export function domainMatchesPattern(domain: string, pattern: string): boolean;
 export function domainMatchesAny(domain: string, patterns: string[]): boolean;
 
 export function allowsAllDomains(allowedDomains: string[]): boolean;
-
-export function decodeLandstripTrap(value: unknown): LandstripTrap | null;
-
-export function parseTrapStanza(stanza: string): LandstripTrap | null;
-
-export function parseLandstripTraps(output: string): LandstripTrap[];
-
-export function serializeTrapStanza(trap: LandstripTrap): string;
-
-export function isFilesystemTrap(
-  trap: LandstripTrap,
-): trap is LandstripFilesystemTrap;
-
-export function isDenialTrap(trap: LandstripTrap): trap is LandstripDenialTrap;
-
-export function isQueryTrap(trap: LandstripTrap): trap is LandstripQueryTrap;
-
-export function formatLandstripTrap(trap: LandstripTrap): string;
-
-export function formatLandstripTraps(traps: LandstripTrap[]): string;
-
-export function controlResponseStanza(
-  queryId: string,
-  action: LandstripControlResponse['action'],
-): string;
 
 export interface BuildLandstripPolicyOptions {
   filesystem?: LandstripFilesystemPolicy | undefined;
@@ -286,7 +261,7 @@ export function evaluateDomainAccess(
 
 export function normalizeBlockedPath(filePath: string, cwd?: string): string;
 
-export function extractTrapBlockedPath(
+export function extractMonitorBlockedPath(
   trapOutput: string,
   cwd?: string,
   operation?: 'read' | 'write',

@@ -5,7 +5,7 @@ use crate::platform::linux::machine::fds::{
     BrokerBitmap, DEFAULT_RESERVE_FLOOR, HIGH_SPAN, LOW_LIMIT,
 };
 use crate::platform::linux::machine::memory::{GuestMemory, HostCString};
-use crate::platform::linux::machine::network::{Info, Kind, UnixTarget};
+use crate::platform::linux::machine::network::{Info, Kind};
 use crate::platform::linux::machine::payload::{
     INTERPRETER_FLOOR, Image, MACHINE, PAYLOAD_BASE, SHEBANG_LIMIT, Shebang,
 };
@@ -18,6 +18,8 @@ use crate::platform::linux::machine::service::mm::{
 use crate::platform::linux::machine::vm::{
     MAPPING_CEILING, PAGE_BYTES, RESERVED_END, USER_ADDRESS_BYTES,
 };
+use crate::platform::linux::path_resolution::SymlinkMode;
+use crate::platform::linux::sockaddr::UnixTarget;
 use crate::policy::settings::{PathSelector, SandboxFilesystem, SandboxNetwork, Settings};
 use crate::selftest::context::SandboxContext;
 use crate::selftest::machine::Require;
@@ -650,7 +652,7 @@ pub fn check_policy_and_dangling_symlinks(tc: &TestCase) {
             Path::new("abs_link"),
             ResolveFlags::BENEATH,
         ),
-        Err(libc::EXDEV)
+        Err(Errno::EXDEV)
     );
     assert_eq!(
         ProbeOpen::creation_target(
@@ -658,7 +660,7 @@ pub fn check_policy_and_dangling_symlinks(tc: &TestCase) {
             Path::new("loop_a"),
             ResolveFlags::empty(),
         ),
-        Err(libc::ELOOP)
+        Err(Errno::ELOOP)
     );
 
     let deny_sel = PathSelector::Literal {
@@ -689,7 +691,7 @@ pub fn check_policy_and_dangling_symlinks(tc: &TestCase) {
                 DirBase::from_opt(None),
                 &secret_dir.join(&leaf),
                 Access::Write,
-                true,
+                SymlinkMode::Follow,
                 Missing::Kernel,
             )
             .is_none()
@@ -698,13 +700,13 @@ pub fn check_policy_and_dangling_symlinks(tc: &TestCase) {
         DirBase::Pinned(root_fd.as_fd()),
         Path::new("via_link"),
         libc::O_WRONLY | libc::O_CREAT,
-        true,
+        SymlinkMode::Follow,
         ResolveFlags::empty(),
         Missing::Rules,
     );
     assert!(!create_denials.is_empty());
     assert_eq!(create_denials[0].path, secret_dir.join(&leaf));
-    assert_eq!(create_denials[0].queryable, !hard_deny);
+    assert_eq!(create_denials[0].query.can_query(), !hard_deny);
 }
 
 fn encode_sockaddr_v4(ip: Ipv4Addr, port: u16) -> Vec<u8> {
@@ -775,8 +777,8 @@ pub fn check_network_endpoints(tc: &TestCase) {
             0
         ))))
     );
-    assert_eq!(Kind::Tcp.endpoint(&raw4[..8]), Err(libc::EINVAL));
-    assert_eq!(Kind::Unix.endpoint(&raw4), Err(libc::EAFNOSUPPORT));
+    assert_eq!(Kind::Tcp.endpoint(&raw4[..8]), Err(Errno::EINVAL));
+    assert_eq!(Kind::Unix.endpoint(&raw4), Err(Errno::EAFNOSUPPORT));
 
     let sun_prefix = libc::sa_family_t::try_from(libc::AF_UNIX)
         .require("af_unix")
@@ -814,7 +816,7 @@ pub fn check_network_endpoints(tc: &TestCase) {
         if unrestricted || allow_local_binding {
             Ok(())
         } else {
-            Err(libc::EAFNOSUPPORT)
+            Err(Errno::EAFNOSUPPORT)
         }
     );
     let (sock_a, _sock_b) = UnixStream::pair().require("unix stream pair");

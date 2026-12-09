@@ -3,18 +3,22 @@
 
 use crate::platform::linux::container::error::BrokerError;
 use crate::platform::linux::container::network::{
-    NetBroker, SockAddrFamily, SocketInfo, SocketKind, TargetSocket, USER_MMSGHDR_BYTES,
+    NetBroker, SocketInfo, SocketKind, TargetSocket, USER_MMSGHDR_BYTES, ip_endpoint,
 };
 use crate::platform::linux::container::process::{MissingTarget, TargetFilesystem, TargetProcess};
 use crate::platform::linux::container::procfs::{OpenHow, ProcFd, ProcPath};
-use crate::platform::linux::container::supervise::{Denial, Denials, QuerySubject, SyscallClass};
+use crate::platform::linux::container::supervise::{Denials, SyscallClass};
+use crate::platform::linux::denial::{Denial, QueryPermission, QuerySubject};
+use crate::platform::linux::path_resolution::SymlinkMode;
 use crate::policy::DenialReason;
 use crate::policy::settings::{SandboxNetwork, Settings};
-use crate::selftest::context::{SandboxContext, TrapRecord};
+use crate::protocol::monitor::{
+    FilesystemDenial, FilesystemOperation, NetworkOperation, ProcessContext, ReplyAction,
+};
+use crate::protocol::socket::Socket;
+use crate::selftest::context::{MonitorRecord, SandboxContext};
 use crate::selftest::machine::Require;
 use crate::selftest::state::robust_remove;
-use crate::trap::{FilesystemDenial, NetworkOperation, ProcessContext, ReplyAction, TrapOperation};
-use crate::trap_fd::TrapFd;
 use hegel::{TestCase, generators as gs};
 use nix::sys::signal::Signal;
 use nix::sys::wait::WaitStatus;
@@ -28,6 +32,7 @@ use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::ptr;
+use syscalls::Errno;
 
 const PAGE: usize = 4096;
 
@@ -126,9 +131,9 @@ fn draw_sample_denial(tc: &TestCase) -> Denial {
     match slot {
         0..=3 => Denial::Filesystem(FilesystemDenial {
             operation: if slot.is_multiple_of(2) {
-                TrapOperation::Read
+                FilesystemOperation::Read
             } else {
-                TrapOperation::Write
+                FilesystemOperation::Write
             },
             path: PathBuf::from(if slot < 2 { "/work/a" } else { "/work/b" }),
             requested_path: PathBuf::from(if slot < 2 { "/work/a" } else { "/work/b" }),
@@ -155,9 +160,9 @@ struct DenialsModel<'a> {
 }
 
 impl<'a> DenialsModel<'a> {
-    fn new(trap_fd: &'a TrapFd) -> Self {
+    fn new(monitor_socket: &'a Socket) -> Self {
         Self {
-            sut: Denials::new(Some(trap_fd)),
+            sut: Denials::new(Some(monitor_socket)),
             query_enabled: true,
             next_query_id: 1,
             decisions: HashMap::new(),
@@ -166,7 +171,21 @@ impl<'a> DenialsModel<'a> {
     }
 
     fn verify_chain(&mut self, items: Vec<(Denial, bool)>) {
-        let actual = self.sut.evaluate_chain(items.clone());
+        let actual = self.sut.evaluate_chain(
+            items
+                .iter()
+                .map(|(denial, ask)| {
+                    (
+                        denial.clone(),
+                        if *ask {
+                            QueryPermission::Ask
+                        } else {
+                            QueryPermission::Final
+                        },
+                    )
+                })
+                .collect(),
+        );
         let mut iter = items.into_iter();
         while let Some((denial, allow_query)) = iter.next() {
             let subject = denial.subject();
@@ -188,7 +207,12 @@ impl<'a> DenialsModel<'a> {
                         assert_eq!(decision.query_id, expected_id);
                         assert_eq!(decision.subject, subject);
                         assert_eq!(decision.denial, denial);
-                        assert_eq!(decision.followup, expected_followup);
+                        assert_eq!(
+                            decision
+                                .followup
+                                .map(|(denial, query)| (denial, query.can_query())),
+                            expected_followup
+                        );
                         return;
                     }
                     None => {}
@@ -250,8 +274,8 @@ impl DenialsModel<'_> {
 
     #[invariant]
     fn query_state_matches(&self, _tc: TestCase) {
-        assert_eq!(self.sut.can_query(true), self.query_enabled);
-        assert!(!self.sut.can_query(false));
+        assert_eq!(self.sut.can_query(QueryPermission::Ask), self.query_enabled);
+        assert!(!self.sut.can_query(QueryPermission::Final));
         assert_eq!(self.sut.control_fd().is_some(), self.query_enabled);
     }
 }
@@ -300,7 +324,9 @@ pub fn check_procfs_paths_and_open_how(tc: &TestCase) {
         dirty[OpenHow::SIZE + zero_pad - 1] = 1;
         assert!(matches!(
             OpenHow::try_from(dirty.as_slice()),
-            Err(BrokerError::SystemCall { errno: libc::E2BIG })
+            Err(BrokerError::SystemCall {
+                errno: Errno::E2BIG
+            })
         ));
     }
     let short_len = tc.draw(
@@ -318,7 +344,7 @@ pub fn check_procfs_paths_and_open_how(tc: &TestCase) {
     assert!(matches!(
         OpenHow::try_from(invalid_mode.as_slice()),
         Err(BrokerError::SystemCall {
-            errno: libc::EINVAL
+            errno: Errno::EINVAL
         })
     ));
 }
@@ -376,7 +402,7 @@ pub fn check_procfs_fd_labels(tc: &TestCase) {
     let ext_fd = ProcFd::open_path(&ext_file, libc::O_RDONLY | libc::O_CLOEXEC).require("open ext");
     assert_eq!(
         ProcFd::new(ext_fd.as_fd()).label_under_root_opt(&root.0),
-        Err(BrokerError::syscall(libc::EXDEV))
+        Err(BrokerError::syscall(Errno::EXDEV))
     );
 }
 
@@ -415,11 +441,11 @@ pub fn check_remote_memory_reads(tc: &TestCase) {
     let empty_addr = arena.write_at(0, &[0]);
     assert_eq!(
         me.read_nonempty_path(empty_addr),
-        Err(BrokerError::syscall(libc::ENOENT))
+        Err(BrokerError::syscall(Errno::ENOENT))
     );
     assert_eq!(
         me.read_bytes(addr as u64, 65_537),
-        Err(BrokerError::syscall(libc::E2BIG))
+        Err(BrokerError::syscall(Errno::E2BIG))
     );
 
     let mut over_xattr = vec![b'a'; 256];
@@ -427,7 +453,7 @@ pub fn check_remote_memory_reads(tc: &TestCase) {
     let xattr_addr = arena.write_at(16, &over_xattr);
     assert_eq!(
         me.read_xattr_name(xattr_addr as u64),
-        Err(BrokerError::syscall(libc::ERANGE))
+        Err(BrokerError::syscall(Errno::ERANGE))
     );
 }
 
@@ -461,7 +487,7 @@ pub fn check_scoped_path_resolution(tc: &TestCase) {
         .resolve(
             b_fd.as_raw_fd(),
             Path::new(&format!("../{leaf_name}")),
-            true,
+            SymlinkMode::Follow,
             MissingTarget::Disallow,
             0,
         )
@@ -472,7 +498,7 @@ pub fn check_scoped_path_resolution(tc: &TestCase) {
         .resolve(
             libc::AT_FDCWD,
             Path::new("/a/abs_link"),
-            true,
+            SymlinkMode::Follow,
             MissingTarget::Disallow,
             0,
         )
@@ -483,18 +509,18 @@ pub fn check_scoped_path_resolution(tc: &TestCase) {
         tfs.resolve(
             b_fd.as_raw_fd(),
             Path::new("up_link"),
-            true,
+            SymlinkMode::Follow,
             MissingTarget::Disallow,
             0x08,
         )
         .err(),
-        Some(BrokerError::syscall(libc::EXDEV))
+        Some(BrokerError::syscall(Errno::EXDEV))
     );
     let clamped = tfs
         .resolve(
             b_fd.as_raw_fd(),
             Path::new("../../../../.."),
-            true,
+            SymlinkMode::Follow,
             MissingTarget::Disallow,
             0x10,
         )
@@ -504,18 +530,18 @@ pub fn check_scoped_path_resolution(tc: &TestCase) {
         tfs.resolve(
             libc::AT_FDCWD,
             Path::new("/a/loop1"),
-            true,
+            SymlinkMode::Follow,
             MissingTarget::Disallow,
             0,
         )
         .err(),
-        Some(BrokerError::syscall(libc::ELOOP))
+        Some(BrokerError::syscall(Errno::ELOOP))
     );
     let missing_file = tfs
         .resolve(
             b_fd.as_raw_fd(),
             Path::new(&missing_name),
-            true,
+            SymlinkMode::Follow,
             MissingTarget::File,
             0,
         )
@@ -526,7 +552,7 @@ pub fn check_scoped_path_resolution(tc: &TestCase) {
         .resolve(
             b_fd.as_raw_fd(),
             Path::new(&format!("{missing_name}/")),
-            true,
+            SymlinkMode::Follow,
             MissingTarget::File,
             0,
         )
@@ -584,16 +610,16 @@ pub fn check_network_mediation(tc: &TestCase) {
     let extra = tc.draw(gs::integers::<usize>().min_value(0).max_value(16));
     let raw_v4 = raw_sockaddr_v4(ip4, port, extra);
     assert_eq!(
-        SockAddrFamily::parse_ip(&raw_v4, libc::AF_INET),
+        ip_endpoint(&raw_v4, libc::AF_INET),
         Ok(SocketAddr::from((Ipv4Addr::from(ip4), port)))
     );
     assert_eq!(
-        SockAddrFamily::parse_ip(&raw_v4, libc::AF_INET6),
+        ip_endpoint(&raw_v4, libc::AF_INET6),
         Err(BrokerError::AddressFamilyNotSupported)
     );
     let raw_v6 = raw_sockaddr_v6(ip6, port, extra);
     assert_eq!(
-        SockAddrFamily::parse_ip(&raw_v6, libc::AF_INET6),
+        ip_endpoint(&raw_v6, libc::AF_INET6),
         Ok(SocketAddr::from((Ipv6Addr::from(ip6), port)))
     );
 }
@@ -608,11 +634,6 @@ pub fn check_unix_socket_mediation(tc: &TestCase) {
     let mut sun_abs = sun_prefix.to_vec();
     sun_abs.push(0);
     sun_abs.extend_from_slice(&abstract_bytes);
-    assert_eq!(
-        SockAddrFamily::parse_abstract_name(&sun_abs),
-        Some(abstract_bytes)
-    );
-    assert_eq!(SockAddrFamily::parse_unix_path(&sun_abs), None);
 
     let (stream, _peer) = UnixStream::pair().require("unix pair");
     let sock_fd = OwnedFd::from(stream);
@@ -622,6 +643,8 @@ pub fn check_unix_socket_mediation(tc: &TestCase) {
         addr: sun_abs,
         info: sock_info,
     };
+    assert_eq!(target_sock.abstract_name(), Some(abstract_bytes.as_slice()));
+    assert_eq!(target_sock.unix_path(), None);
     let rewritten_target = PathBuf::from(&path_str);
     target_sock
         .rewrite_unix_path(&rewritten_target)
@@ -671,15 +694,15 @@ pub fn check_supervise_laws(tc: TestCase) {
     let use_signal = !exit_zero && tc.draw(gs::booleans());
     let nonzero_code = tc.draw(gs::integers::<i32>().min_value(1).max_value(125));
     let (stream, mut peer) = UnixStream::pair().require("trap stream pair");
-    let trap_fd = TrapFd::from(OwnedFd::from(stream));
-    let mut denials = Denials::new(Some(&trap_fd));
+    let monitor_socket = Socket::from(OwnedFd::from(stream));
+    let mut denials = Denials::new(Some(&monitor_socket));
     let process = ProcessContext {
         pid: 99,
         exe: None,
         cwd: None,
     };
     let soft_miss = Denial::Filesystem(FilesystemDenial {
-        operation: TrapOperation::Read,
+        operation: FilesystemOperation::Read,
         path: PathBuf::from("/etc/optional"),
         requested_path: PathBuf::from("/etc/optional"),
         syscall: "openat",
@@ -690,7 +713,7 @@ pub fn check_supervise_laws(tc: TestCase) {
     denials.record(soft_miss.clone());
     denials.record(soft_miss);
     denials.record(Denial::Filesystem(FilesystemDenial {
-        operation: TrapOperation::Read,
+        operation: FilesystemOperation::Read,
         path: PathBuf::from("/etc/shadow"),
         requested_path: PathBuf::from("/etc/shadow"),
         syscall: "openat",
@@ -711,7 +734,7 @@ pub fn check_supervise_laws(tc: TestCase) {
         WaitStatus::Exited(Pid::from_raw(99), nonzero_code)
     };
     let code = denials.emit(status);
-    drop(trap_fd);
+    drop(monitor_socket);
     assert_eq!(
         code,
         if exit_zero {
@@ -724,11 +747,11 @@ pub fn check_supervise_laws(tc: TestCase) {
     );
     let mut raw = String::new();
     peer.read_to_string(&mut raw).require("read trap socket");
-    let records = TrapRecord::parse_stream(&raw);
+    let records = MonitorRecord::parse_stream(&raw);
     assert_eq!(records.len(), if exit_zero { 2 } else { 3 });
 
     let (sm_stream, _sm_peer) = UnixStream::pair().require("sm trap pair");
-    let sm_trap_fd = TrapFd::from(OwnedFd::from(sm_stream));
+    let sm_trap_fd = Socket::from(OwnedFd::from(sm_stream));
     hegel::stateful::machine(DenialsModel::new(&sm_trap_fd))
         .steps(16)
         .run(tc);

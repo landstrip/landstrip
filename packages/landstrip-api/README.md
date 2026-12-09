@@ -35,11 +35,12 @@ execFileSync(
 );
 ```
 
-| Subpath    | Declarations                         | Highlights                                                                                  |
-| ---------- | ------------------------------------ | ------------------------------------------------------------------------------------------- |
-| `.`        | [`lib/index.d.ts`](lib/index.d.ts)   | `binaryPath`, `packageName`, `LandstripPolicy`, `LandstripTrap`, `LandstripControlResponse` |
-| `./proxy`  | [`lib/proxy.d.ts`](lib/proxy.d.ts)   | `startFilterProxy`, `createProxyCredentials`, `createProxyUrl`, `createProxyEnvironment`    |
-| `./shared` | [`lib/shared.d.ts`](lib/shared.d.ts) | Policy builders, config parser/merger, path/domain evaluators, trap and Seatbelt codecs     |
+- `.`: binary lookup and policy/monitor types ([declarations](lib/index.d.ts)).
+- `./proxy`: authenticated filtering proxies ([declarations](lib/proxy.d.ts)).
+- `./shared`: policy/config helpers and Seatbelt parsing
+  ([declarations](lib/shared.d.ts)).
+- `./monitor`: Varlink framing and monitor service helpers
+  ([declarations](lib/monitor.d.ts)).
 
 - `binaryPath(platform?, arch?)` resolves an official installed binary or
   throws; `packageName(platform?, arch?)` returns its package name.
@@ -54,11 +55,24 @@ execFileSync(
   `SandboxConfigFile` layers, including `macos.logTag` (forwarded by
   `buildLandstripPolicy`) and `linux.backend` (`'container'` by default, or
   `'machine'`, passed as `--backend` to `landstrip run`).
-- `decodeLandstripTrap`, `parseTrapStanza`, `serializeTrapStanza`,
-  `isQueryTrap`, and `controlResponseStanza(queryId, action)` handle `--trap`
-  stanzas; missing or unknown denial states normalize to `'info'`.
+- `parseCommandReply` decodes one NUL-terminated Sandbox reply and throws
+  `VarlinkError` for a named failure, preserving its structured parameters.
+- `MonitorDecoder` incrementally decodes `Report`, `Ask`, and `Fail` calls,
+  rejecting malformed UTF-8/JSON, oversized frames, and truncated EOF.
+- `isQuestion` narrows an event to a pending question; write
+  `decisionReply(event.question, 'allow' | 'deny')` to answer it. IDs are
+  decimal strings and must be copied unchanged. Close the socket on decoder
+  errors; the broker fails closed.
+- `createMonitorPair()` returns two caller-owned connected Unix sockets in a
+  private directory, avoiding a TCP listener race. Pass one endpoint to the
+  child as fd 3 with `run --socket 3`; destroy the parent's copy after spawn and
+  destroy the responder endpoint during cleanup.
 
-See [landstrip(1)](../landstrip/man/man1/landstrip.1) for `--trap` transport,
+The [Varlink interfaces](varlink) define the wire contract. Monitor failures
+carry named Sandbox errors; denied accesses are separate typed events, not
+exceptions. The former stanza protocol and `--trap` option are removed.
+
+See [landstrip(1)](../landstrip/man/man1/landstrip.1) for `--socket` transport,
 `macos.logTag` constraints, and platform enforcement details.
 
 ## Development

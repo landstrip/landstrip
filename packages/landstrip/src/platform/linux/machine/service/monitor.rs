@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::super::super::denial::{Approvals, Denial, QuerySubject};
+use super::super::super::path_resolution::SymlinkMode;
 use super::super::ErrnoExt;
 use super::super::cancel::Client;
 use super::super::fds::{BrokerFd, GuestFd};
@@ -8,9 +10,10 @@ use super::super::memory::HostCString;
 use super::super::policy::{self, Access, DirBase, Missing, Policy, ResolveFlags};
 use super::super::vm::Regs;
 use super::{AT_EMPTY_PATH, SyscallArgs, WORD_SIZE};
-use crate::policy::DenialReason;
-use crate::trap::{FilesystemDenial, NetworkOperation, Reply, ReplyAction, Trap, TrapOperation};
-use crate::trap_fd::TrapFd;
+use crate::protocol::monitor::{
+    Call, FilesystemDenial, Monitor, NetworkOperation, Reply, ReplyAction,
+};
+use crate::protocol::socket::Socket;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -21,57 +24,12 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use syscalls::{Errno, Sysno};
 
-use std::collections::HashMap;
-use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
-
-#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
-enum QuerySubject {
-    FilesystemRead(Vec<u8>),
-    FilesystemWrite(Vec<u8>),
-    NetworkConnect(String),
-    NetworkBind(String),
-}
-
-impl QuerySubject {
-    fn filesystem(operation: TrapOperation, path: &Path) -> Self {
-        let raw = path.as_os_str().as_bytes().to_vec();
-        match operation {
-            TrapOperation::Read => Self::FilesystemRead(raw),
-            TrapOperation::Write => Self::FilesystemWrite(raw),
-        }
-    }
-
-    fn network(operation: NetworkOperation, target: &str) -> Self {
-        match operation {
-            NetworkOperation::Connect => Self::NetworkConnect(target.to_owned()),
-            NetworkOperation::Bind => Self::NetworkBind(target.to_owned()),
-        }
-    }
-}
-
-#[derive(Clone, Default, Deserialize, Serialize)]
-#[serde(from = "Vec<(QuerySubject, bool)>", into = "Vec<(QuerySubject, bool)>")]
-struct QueryDecisions(HashMap<QuerySubject, bool>);
-
-impl From<Vec<(QuerySubject, bool)>> for QueryDecisions {
-    fn from(entries: Vec<(QuerySubject, bool)>) -> Self {
-        Self(entries.into_iter().collect())
-    }
-}
-
-impl From<QueryDecisions> for Vec<(QuerySubject, bool)> {
-    fn from(decisions: QueryDecisions) -> Self {
-        decisions.0.into_iter().collect()
-    }
-}
-
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct QueryState {
     queryable: bool,
     next_query_seq: u32,
     reply_buffer: Vec<u8>,
-    decisions: QueryDecisions,
+    approvals: Approvals,
 }
 
 impl QueryState {
@@ -89,6 +47,15 @@ pub(super) enum QueryOutcome {
     Cancelled,
 }
 
+impl From<ReplyAction> for QueryOutcome {
+    fn from(action: ReplyAction) -> Self {
+        match action {
+            ReplyAction::Allow => Self::Allowed,
+            ReplyAction::Deny => Self::Denied,
+        }
+    }
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub(super) struct PendingDenials {
     seen: HashSet<String>,
@@ -102,7 +69,7 @@ pub(super) struct PendingDenials {
 /// explains the failure. Only the process the payload started reports those, so
 /// a process the payload forks hands its own to it over [`Channel`].
 pub(super) struct Denials {
-    trap: Option<TrapFd>,
+    monitor: Option<Socket>,
     channel: Channel,
     seen: Mutex<HashSet<String>>,
     pending: Mutex<PendingDenials>,
@@ -117,10 +84,10 @@ impl Denials {
     fn read_reply_byte(&self, fd: RawFd) -> io::Result<u8> {
         loop {
             if self.cancelled.load(Ordering::Acquire) {
-                return Err(io::Error::from_raw_os_error(libc::ECANCELED));
+                return Err(Errno::ECANCELED.into_io());
             }
             let mut byte = 0u8;
-            let result = Client::invoke(
+            match Client::invoke(
                 Sysno::read,
                 &[
                     i64::from(fd).cast_unsigned(),
@@ -130,18 +97,18 @@ impl Denials {
                     0,
                     0,
                 ],
-            );
-            match result.cast_signed() {
-                1 => return Ok(byte),
-                0 => return Err(io::ErrorKind::UnexpectedEof.into()),
-                value if value == -i64::from(libc::EINTR) => {}
-                value if value == -i64::from(libc::EAGAIN) => {
+            ) {
+                Ok(1) => return Ok(byte),
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(_) => return Err(Errno::EIO.into_io()),
+                Err(Errno::EINTR) => {}
+                Err(Errno::EAGAIN) => {
                     let mut poll = libc::pollfd {
                         fd,
                         events: libc::POLLIN,
                         revents: 0,
                     };
-                    let result = Client::invoke(
+                    if let Err(errno) = Client::invoke(
                         Sysno::ppoll,
                         &[
                             (&raw mut poll).expose_provenance() as u64,
@@ -151,18 +118,12 @@ impl Denials {
                             WORD_SIZE,
                             0,
                         ],
-                    );
-                    if result.cast_signed() < 0 && result != Errno::EINTR.negated() {
-                        return Err(io::Error::from_raw_os_error(
-                            i32::try_from(-result.cast_signed()).unwrap_or(libc::EIO),
-                        ));
+                    ) && errno != Errno::EINTR
+                    {
+                        return Err(errno.into_io());
                     }
                 }
-                value => {
-                    return Err(io::Error::from_raw_os_error(
-                        i32::try_from(-value).unwrap_or(libc::EIO),
-                    ));
-                }
+                Err(errno) => return Err(errno.into_io()),
             }
         }
     }
@@ -181,11 +142,11 @@ impl Denials {
         self.channel.keep(inherit)
     }
 
-    pub(super) fn keep_trap(
+    pub(super) fn keep_monitor(
         &self,
         inherit: &mut super::super::handoff::Inherited,
     ) -> Result<Option<RawFd>> {
-        self.trap
+        self.monitor
             .as_ref()
             .map(|fd| inherit.keep(fd.as_fd()))
             .transpose()
@@ -231,10 +192,10 @@ impl Denials {
         *self.root.get_mut() = root;
     }
 
-    pub(super) fn new(trap: Option<TrapFd>, channel: Channel) -> Self {
-        let queryable = trap.as_ref().is_some_and(TrapFd::is_stream_socket);
+    pub(super) fn new(monitor: Option<Socket>, channel: Channel) -> Self {
+        let queryable = monitor.as_ref().is_some_and(Socket::is_stream_socket);
         Self {
-            trap,
+            monitor,
             channel,
             seen: Mutex::new(HashSet::new()),
             pending: Mutex::new(PendingDenials::default()),
@@ -242,7 +203,7 @@ impl Denials {
                 queryable,
                 next_query_seq: 1,
                 reply_buffer: Vec::new(),
-                decisions: QueryDecisions::default(),
+                approvals: Approvals::default(),
             }),
             root: AtomicBool::new(true),
             flushed: AtomicBool::new(false),
@@ -258,12 +219,12 @@ impl Denials {
     }
 
     pub(super) fn child_clone(&self, query_state: QueryState) -> Result<Self> {
-        let trap = self
-            .trap
+        let monitor = self
+            .monitor
             .as_ref()
             .map(|fd| fd.clone_above(GuestFd::broker_base()))
             .transpose()
-            .context("duplicate trap descriptor for child")?;
+            .context("duplicate monitor descriptor for child")?;
         let channel = self.channel.clone_above()?;
         let seen = self
             .seen
@@ -271,7 +232,7 @@ impl Denials {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         Ok(Self {
-            trap,
+            monitor,
             channel,
             seen: Mutex::new(seen),
             pending: Mutex::new(PendingDenials::default()),
@@ -283,12 +244,12 @@ impl Denials {
     }
 
     pub(super) fn can_query(&self) -> bool {
-        self.trap.is_some() && self.query_snapshot().queryable
+        self.monitor.is_some() && self.query_snapshot().queryable
     }
 
     pub(super) fn release_forked_fds(&self) {
-        if let Some(trap) = &self.trap {
-            trap.close_for_forked_parent();
+        if let Some(monitor) = &self.monitor {
+            monitor.close_for_forked_parent();
         }
         self.channel.release_forked_fds();
     }
@@ -306,38 +267,37 @@ impl Denials {
             }
         };
         if inserted {
-            Trap::emit_record(record, self.trap.as_ref());
+            Call::emit_record(record, self.monitor.as_ref());
         }
     }
 
-    fn report(&self, trap: &Trap) {
-        self.emit_unique(&trap.to_string());
+    fn report(&self, monitor: &Call) {
+        match monitor.encode() {
+            Ok(record) => self.emit_unique(&record),
+            Err(error) => log::error!("encode monitor report: {error}"),
+        }
     }
 
-    /// Hands a refused access to a responder that answers on the trap
+    /// Hands a refused access to a responder that answers on the monitor
     /// descriptor, and reports what happened.
-    fn query(&self, denial: &FilesystemDenial) -> QueryOutcome {
-        let Some(trap_fd) = self.trap.as_ref() else {
+    fn query(&self, denial: &Denial) -> QueryOutcome {
+        let Some(monitor_socket) = self.monitor.as_ref() else {
             return QueryOutcome::Denied;
         };
-        let subject = QuerySubject::filesystem(denial.operation, &denial.path);
+        let subject = denial.subject();
         let mut state = self
             .query
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(&allowed) = state.decisions.0.get(&subject) {
-            return if allowed {
-                QueryOutcome::Allowed
-            } else {
-                QueryOutcome::Denied
-            };
+        if let Some(action) = state.approvals.get(&subject) {
+            return action.into();
         }
         if !state.queryable {
             return QueryOutcome::Denied;
         }
         let query_id = state.allocate_query_id();
-        let trap = denial.to_trap(Some(query_id));
-        self.ask(trap_fd, &mut state, subject, query_id, &trap)
+        let monitor = denial.to_call(Some(query_id));
+        self.ask(monitor_socket, &mut state, subject, query_id, &monitor)
     }
 
     /// Hands a refused network operation to the responder, and reports what
@@ -348,71 +308,50 @@ impl Denials {
         operation: NetworkOperation,
         target: &str,
     ) -> QueryOutcome {
-        let Some(trap_fd) = self.trap.as_ref() else {
-            return QueryOutcome::Denied;
-        };
-        let subject = QuerySubject::network(operation, target);
-        let mut state = self
-            .query
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(&allowed) = state.decisions.0.get(&subject) {
-            return if allowed {
-                QueryOutcome::Allowed
-            } else {
-                QueryOutcome::Denied
-            };
-        }
-        if !state.queryable {
-            return QueryOutcome::Denied;
-        }
-        let query_id = state.allocate_query_id();
-        let trap = Trap::network(
+        self.query(&Denial::Network(
             operation,
             target.to_owned(),
             policy.process_context(),
-            Some(query_id),
-        );
-        self.ask(trap_fd, &mut state, subject, query_id, &trap)
+        ))
     }
 
     /// Puts a query to the responder and reads the answer that belongs to it.
     fn ask(
         &self,
-        trap_fd: &TrapFd,
+        monitor_socket: &Socket,
         state: &mut QueryState,
         subject: QuerySubject,
         query_id: u64,
-        trap: &Trap,
+        monitor: &Call,
     ) -> QueryOutcome {
-        // Forked payload processes share the trap descriptor, so the write and
+        // Forked payload processes share the monitor descriptor, so the write and
         // the read of one query must not interleave with another process's: a
         // concurrent query can tear a reply line or consume its answer. The
         // record lock is not inherited across `fork`, so a child can never
         // deadlock on a query its parent has in flight.
-        let _exclusive = match TrapLock::acquire(trap_fd.as_fd(), &self.cancelled) {
+        let _exclusive = match MonitorLock::acquire(monitor_socket.as_fd(), &self.cancelled) {
             Ok(guard) => guard,
             Err(error) => {
                 if error.raw_os_error() == Some(libc::ECANCELED) {
                     return QueryOutcome::Cancelled;
                 }
-                log::debug!("kvm: cannot lock the trap descriptor: {error}");
+                log::debug!("kvm: cannot lock the monitor descriptor: {error}");
                 state.queryable = false;
                 return QueryOutcome::Denied;
             }
         };
-        if let Err(error) = trap_fd.write(trap) {
+        if let Err(error) = monitor_socket.send(monitor) {
             log::debug!("kvm: cannot query the responder: {error}");
             state.queryable = false;
             return QueryOutcome::Denied;
         }
-        // A process the payload forked shares the trap descriptor, so answers
+        // A process the payload forked shares the monitor descriptor, so answers
         // for its queries arrive here too.
         for _ in 0..MAX_ANSWERS {
-            let stanza = match TrapFd::read_stanza(&mut state.reply_buffer, || {
-                self.read_reply_byte(trap_fd.as_raw_fd())
+            let frame = match Socket::read_frame(&mut state.reply_buffer, || {
+                self.read_reply_byte(monitor_socket.as_raw_fd())
             }) {
-                Ok(stanza) => stanza,
+                Ok(frame) => frame,
                 Err(error) => {
                     if error.raw_os_error() == Some(libc::ECANCELED) {
                         return QueryOutcome::Cancelled;
@@ -422,19 +361,14 @@ impl Denials {
                     return QueryOutcome::Denied;
                 }
             };
-            match stanza.parse::<Reply>() {
+            match frame.parse::<Reply>() {
                 Ok(reply) if reply.query_id == query_id => {
-                    let allowed = matches!(reply.action, ReplyAction::Allow);
-                    state.decisions.0.insert(subject, allowed);
-                    return if allowed {
-                        QueryOutcome::Allowed
-                    } else {
-                        QueryOutcome::Denied
-                    };
+                    state.approvals.insert(subject, reply.action);
+                    return reply.action.into();
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    log::debug!("kvm: unusable responder answer {stanza:?}: {error}");
+                    log::debug!("kvm: unusable responder answer {frame:?}: {error}");
                     state.queryable = false;
                     return QueryOutcome::Denied;
                 }
@@ -445,9 +379,27 @@ impl Denials {
         QueryOutcome::Denied
     }
 
+    /// Reports a denial, or holds it back until the payload's failure can
+    /// be told when only that failure makes it worth telling.
+    fn record(&self, denial: Denial) {
+        let deferred = denial.explains_failure();
+        let monitor = denial.into_call(None);
+        if deferred {
+            self.defer(&monitor);
+        } else {
+            self.report(&monitor);
+        }
+    }
+
     /// Holds a denial back until the payload's failure can be told.
-    fn defer(&self, trap: &Trap) {
-        let record = trap.to_string();
+    fn defer(&self, monitor: &Call) {
+        let record = match monitor.encode() {
+            Ok(record) => record,
+            Err(error) => {
+                log::error!("encode deferred monitor report: {error}");
+                return;
+            }
+        };
         let already_emitted = self
             .seen
             .lock()
@@ -508,18 +460,18 @@ impl Denials {
     }
 }
 
-/// Serializes trap queries on a descriptor shared by forked payload
+/// Serializes monitor queries on a descriptor shared by forked payload
 /// processes. An fcntl record lock is held by the process, so fork cannot
 /// hand a held lock to a child that would deadlock on it.
-struct TrapLock<'fd>(BorrowedFd<'fd>);
+struct MonitorLock<'fd>(BorrowedFd<'fd>);
 
 #[allow(clippy::cast_possible_truncation)]
-impl<'fd> TrapLock<'fd> {
+impl<'fd> MonitorLock<'fd> {
     /// Takes the lock, retrying interruption unless exec retires the worker.
     fn acquire(fd: BorrowedFd<'fd>, cancelled: &AtomicBool) -> io::Result<Self> {
         loop {
             if cancelled.load(Ordering::Acquire) {
-                return Err(io::Error::from_raw_os_error(libc::ECANCELED));
+                return Err(Errno::ECANCELED.into_io());
             }
             let lock = libc::flock {
                 l_type: libc::F_WRLCK as libc::c_short,
@@ -528,7 +480,7 @@ impl<'fd> TrapLock<'fd> {
                 l_len: 0,
                 l_pid: 0,
             };
-            let locked = Client::invoke(
+            match Client::invoke(
                 Sysno::fcntl,
                 &[
                     i64::from(fd.as_raw_fd()).cast_unsigned(),
@@ -538,22 +490,17 @@ impl<'fd> TrapLock<'fd> {
                     0,
                     0,
                 ],
-            );
-            if locked == 0 {
-                return Ok(Self(fd));
-            }
-            let error = io::Error::from_raw_os_error(
-                i32::try_from(-locked.cast_signed()).unwrap_or(libc::EIO),
-            );
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(error);
+            ) {
+                Ok(_) => return Ok(Self(fd)),
+                Err(Errno::EINTR) => {}
+                Err(errno) => return Err(errno.into_io()),
             }
         }
     }
 }
 
 #[allow(clippy::cast_possible_truncation)]
-impl Drop for TrapLock<'_> {
+impl Drop for MonitorLock<'_> {
     fn drop(&mut self) {
         let unlock = libc::flock {
             l_type: libc::F_UNLCK as libc::c_short,
@@ -708,7 +655,7 @@ pub(super) enum Target<'a> {
     Path {
         dir: DirBase<'a>,
         path: &'a HostCString,
-        follow: bool,
+        follow: SymlinkMode,
         resolve: ResolveFlags,
         empty: Empty,
         missing: Missing,
@@ -727,7 +674,7 @@ pub(super) struct Request<'a> {
 }
 
 impl<'a> Request<'a> {
-    pub(super) const fn read(dir: DirBase<'a>, path: &'a HostCString, follow: bool) -> Self {
+    pub(super) const fn read(dir: DirBase<'a>, path: &'a HostCString, follow: SymlinkMode) -> Self {
         Self::path(dir, path, Access::Read, follow).missing(Missing::Kernel)
     }
 
@@ -739,7 +686,7 @@ impl<'a> Request<'a> {
         dir: DirBase<'a>,
         path: &'a HostCString,
         access: Access,
-        follow: bool,
+        follow: SymlinkMode,
     ) -> Self {
         Self::with(
             Target::Path {
@@ -769,15 +716,21 @@ impl<'a> Request<'a> {
         self
     }
 
-    pub(super) fn open_follows(flags: i32, path: &HostCString, resolve: ResolveFlags) -> bool {
+    pub(super) fn open_symlink_mode(
+        flags: i32,
+        path: &HostCString,
+        resolve: ResolveFlags,
+    ) -> SymlinkMode {
         const CREAT_EXCL: i32 = libc::O_CREAT | libc::O_EXCL;
         if resolve.has_no_symlinks() {
-            return false;
+            return SymlinkMode::NoFollow;
         }
         if path.as_bytes().is_some_and(|bytes| bytes.ends_with(b"/")) {
-            return true;
+            return SymlinkMode::Follow;
         }
-        flags & libc::O_NOFOLLOW == 0 && (flags & CREAT_EXCL) != CREAT_EXCL
+        SymlinkMode::from_follow(
+            flags & libc::O_NOFOLLOW == 0 && (flags & CREAT_EXCL) != CREAT_EXCL,
+        )
     }
 
     /// Describes what a path argument that names no path refers to.
@@ -844,11 +797,13 @@ impl<'a> Request<'a> {
     pub(super) fn xattr_path(syscall: Sysno, path: &'a HostCString) -> Self {
         let access = Self::xattr_access(syscall);
         let trailing_slash = path.as_bytes().is_some_and(|bytes| bytes.ends_with(b"/"));
-        let follow = trailing_slash
-            || !matches!(
-                syscall,
-                Sysno::lsetxattr | Sysno::lgetxattr | Sysno::llistxattr | Sysno::lremovexattr
-            );
+        let follow = SymlinkMode::from_follow(
+            trailing_slash
+                || !matches!(
+                    syscall,
+                    Sysno::lsetxattr | Sysno::lgetxattr | Sysno::llistxattr | Sysno::lremovexattr
+                ),
+        );
         let request = Self::path(DirBase::Cwd, path, access, follow);
         match access {
             Access::Read => request.missing(Missing::Kernel),
@@ -873,33 +828,24 @@ impl Denials {
         denial: policy::Denial,
         flags: Vec<&'static str>,
     ) -> Option<Errno> {
-        let record = FilesystemDenial {
-            operation: match denial.access {
-                Access::Read => TrapOperation::Read,
-                Access::Write => TrapOperation::Write,
-            },
+        let query = denial.query;
+        let denial = Denial::Filesystem(FilesystemDenial {
+            operation: denial.access.into(),
             path: denial.path,
             requested_path: denial.requested_path,
             syscall: syscall.name(),
             flags,
             reason: denial.reason,
             process: policy.process_context(),
-        };
-        if denial.queryable {
-            match self.query(&record) {
+        });
+        if query.can_query() {
+            match self.query(&denial) {
                 QueryOutcome::Allowed => return None,
                 QueryOutcome::Cancelled => return Some(policy::DENIED),
                 QueryOutcome::Denied => {}
             }
         }
-        let trap = record.into_trap(None);
-        let deferred = matches!(denial.access, Access::Read)
-            && matches!(denial.reason, DenialReason::AllowMiss);
-        if deferred {
-            self.defer(&trap);
-        } else {
-            self.report(&trap);
-        }
+        self.record(denial);
         Some(policy::DENIED)
     }
 
@@ -910,24 +856,17 @@ impl Denials {
         operation: NetworkOperation,
         target: String,
     ) {
-        let trap = Trap::network(operation, target, policy.process_context(), None);
-        self.report(&trap);
+        self.record(Denial::Network(operation, target, policy.process_context()));
     }
 
     pub(super) fn is_cached_allow(&self, access: Access, path: &std::path::Path) -> bool {
-        let operation = match access {
-            Access::Read => TrapOperation::Read,
-            Access::Write => TrapOperation::Write,
-        };
-        let subject = QuerySubject::filesystem(operation, path);
+        let subject = QuerySubject::filesystem(access.into(), path);
         self.query
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .decisions
-            .0
+            .approvals
             .get(&subject)
-            .copied()
-            .unwrap_or(false)
+            == Some(ReplyAction::Allow)
     }
 
     /// An unnamed temporary file inherits its directory's approval only
@@ -941,7 +880,7 @@ impl Denials {
         let Some(parent) = denial.path.parent() else {
             return false;
         };
-        if !denial.queryable || !self.is_cached_allow(denial.access, parent) {
+        if !denial.query.can_query() || !self.is_cached_allow(denial.access, parent) {
             return false;
         }
         let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
@@ -949,7 +888,13 @@ impl Denials {
             && flags & libc::O_TMPFILE == libc::O_TMPFILE
             && nix::sys::stat::fstat(fd).is_ok_and(|stat| stat.st_nlink == 0)
             && policy
-                .denial_at(DirBase::Cwd, parent, denial.access, true, Missing::Rules)
+                .denial_at(
+                    DirBase::Cwd,
+                    parent,
+                    denial.access,
+                    SymlinkMode::Follow,
+                    Missing::Rules,
+                )
                 .is_some_and(|parent_denial| parent_denial.reason == denial.reason)
     }
 

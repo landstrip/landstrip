@@ -12,10 +12,10 @@ mod win32;
 
 pub(crate) use restricted_user::run_worker;
 
+use super::{Sandbox, WindowsCommand};
 use crate::error::PolicyViolation;
-use crate::outcome::WindowsStatusReport;
-use crate::platform::WindowsCommand;
 use crate::policy::{AccessPolicy, ReadAccess};
+use crate::protocol::outcome::{DoctorReport, SandboxPlatform, WindowsStatusReport};
 use anyhow::Result;
 use process::SpawnedProcess;
 use std::ffi::{OsStr, OsString};
@@ -60,30 +60,39 @@ pub(crate) fn manage(command: &WindowsCommand) -> Result<WindowsStatusReport> {
     }
 }
 
-pub(crate) fn status() -> Result<WindowsStatusReport> {
+fn status() -> Result<WindowsStatusReport> {
     Ok(restricted_user::status()?.unwrap_or_else(appcontainer::status))
 }
 
-pub(crate) fn execute(
-    policy: &AccessPolicy,
-    cwd: &Path,
-    tool: &OsStr,
-    args: &[OsString],
-) -> Result<i32> {
-    validate_common_policy(policy)?;
-    if let Some(installation) = restricted_user::Installation::load_installed()? {
-        restricted_user::execute(&installation, policy, cwd, tool, args)
-    } else {
-        appcontainer::execute(policy, cwd, tool, args)
-    }
-}
+pub(crate) struct NativeSandbox;
 
-pub(crate) fn validate(policy: &AccessPolicy) -> crate::error::Result<()> {
-    validate_common_policy(policy)?;
-    if let Some(installation) = restricted_user::Installation::load_installed()? {
-        restricted_user::validate(&installation, policy)
-    } else {
-        appcontainer::validate_policy(policy)
+impl Sandbox for NativeSandbox {
+    fn validate(&self, policy: &AccessPolicy) -> crate::error::Result<()> {
+        validate_common_policy(policy)?;
+        if let Some(installation) = restricted_user::Installation::load_installed()? {
+            restricted_user::validate(&installation, policy)
+        } else {
+            appcontainer::validate_policy(policy)
+        }
+    }
+
+    fn doctor(&self) -> Result<DoctorReport> {
+        Ok(DoctorReport::new(SandboxPlatform::Windows, status()?.error))
+    }
+
+    fn execute(
+        &self,
+        policy: &AccessPolicy,
+        cwd: &Path,
+        tool: &OsStr,
+        args: &[OsString],
+    ) -> Result<i32> {
+        validate_common_policy(policy)?;
+        if let Some(installation) = restricted_user::Installation::load_installed()? {
+            restricted_user::execute(&installation, policy, cwd, tool, args)
+        } else {
+            appcontainer::execute(policy, cwd, tool, args)
+        }
     }
 }
 

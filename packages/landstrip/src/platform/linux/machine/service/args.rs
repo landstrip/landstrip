@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::super::super::path_resolution::SymlinkMode;
 use super::super::ErrnoExt;
 use super::super::abi::{
     CapUserHeader, Cmsghdr, FOwnerEx, FutexWaitv, Iovec, Mmsghdr, Msghdr, PollFd, Rlimit, SigInfo,
@@ -115,7 +116,7 @@ struct TranslatedArgs {
 }
 
 impl TranslatedArgs {
-    fn forward(self, syscall: Sysno) -> u64 {
+    fn forward(self, syscall: Sysno) -> Result<u64, Errno> {
         let Self { raw, owned } = self;
         let result = SyscallArgs::invoke(syscall, &raw);
         drop(owned);
@@ -135,7 +136,7 @@ impl SyscallArgs {
         Self(Self::raw(registers))
     }
 
-    pub(super) fn invoke(syscall: Sysno, arguments: &[u64; 6]) -> u64 {
+    pub(super) fn invoke(syscall: Sysno, arguments: &[u64; 6]) -> Result<u64, Errno> {
         Client::invoke(syscall, arguments)
     }
 
@@ -193,11 +194,11 @@ impl SyscallArgs {
         Ok(TranslatedArgs { raw: self.0, owned })
     }
 
-    fn forward(self, syscall: Sysno) -> u64 {
+    fn forward(self, syscall: Sysno) -> Result<u64, Errno> {
         Self::invoke(syscall, &self.0)
     }
 
-    pub(super) fn forward_raw(self, syscall: Sysno) -> u64 {
+    pub(super) fn forward_raw(self, syscall: Sysno) -> Result<u64, Errno> {
         self.forward(syscall)
     }
 
@@ -205,16 +206,12 @@ impl SyscallArgs {
         registers: &Regs,
         memory: &GuestMemory,
         specs: &[Arg<'_>],
-        call: impl FnOnce(&[u64; 6]) -> u64,
-    ) -> u64 {
-        match Self::from_regs(registers).translate(memory, specs) {
-            Ok(translated) => {
-                let result = call(&translated.raw);
-                drop(translated);
-                result
-            }
-            Err(errno) => errno.negated(),
-        }
+        call: impl FnOnce(&[u64; 6]) -> Result<u64, Errno>,
+    ) -> Result<u64, Errno> {
+        let translated = Self::from_regs(registers).translate(memory, specs)?;
+        let result = call(&translated.raw);
+        drop(translated);
+        result
     }
 
     pub(super) fn translate_and_forward(
@@ -222,11 +219,8 @@ impl SyscallArgs {
         memory: &GuestMemory,
         syscall: Sysno,
         specs: &[Arg<'_>],
-    ) -> u64 {
-        match self.translate(memory, specs) {
-            Ok(translated) => translated.forward(syscall),
-            Err(errno) => errno.negated(),
-        }
+    ) -> Result<u64, Errno> {
+        self.translate(memory, specs)?.forward(syscall)
     }
 
     pub(super) fn forward_translated(
@@ -234,17 +228,15 @@ impl SyscallArgs {
         memory: &GuestMemory,
         syscall: Sysno,
         specs: &[Arg<'_>],
-    ) -> u64 {
+    ) -> Result<u64, Errno> {
         Self::from_regs(registers).translate_and_forward(memory, syscall, specs)
     }
 
-    pub(super) fn prctl(registers: &Regs, memory: &GuestMemory) -> u64 {
+    pub(super) fn prctl(registers: &Regs, memory: &GuestMemory) -> Result<u64, Errno> {
         match GuestReg(registers.arguments()[0]).as_u32() {
             PR_SET_NAME if registers.arguments()[0] == u64::from(PR_SET_NAME) => {
                 let mut args = Self::raw(registers);
-                let Ok(comm) = memory.read_comm(args[1]) else {
-                    return Errno::EFAULT.negated();
-                };
+                let comm = memory.read_comm(args[1]).map_err(|_| Errno::EFAULT)?;
                 args[1] = comm.as_ptr().expose_provenance() as u64;
                 Self::invoke(Sysno::prctl, &args)
             }
@@ -256,11 +248,15 @@ impl SyscallArgs {
                     &[Arg::bytes(1, TASK_COMM_LEN)],
                 )
             }
-            _ => Errno::EINVAL.negated(),
+            _ => Err(Errno::EINVAL),
         }
     }
 
-    fn sched_affinity(syscall: Sysno, registers: &Regs, memory: &GuestMemory) -> u64 {
+    fn sched_affinity(
+        syscall: Sysno,
+        registers: &Regs,
+        memory: &GuestMemory,
+    ) -> Result<u64, Errno> {
         Self::forward_translated(
             registers,
             memory,
@@ -269,7 +265,7 @@ impl SyscallArgs {
         )
     }
 
-    fn getgroups(self, memory: &GuestMemory) -> u64 {
+    fn getgroups(self, memory: &GuestMemory) -> Result<u64, Errno> {
         // Nonpositive sizes never access the output buffer.
         if GuestReg(self.0[0]).as_i32() <= 0 {
             return self.forward(Sysno::getgroups);
@@ -277,10 +273,8 @@ impl SyscallArgs {
         // Only the calling thread can change its kernel credentials, and no
         // guest code runs between these calls. Translate the actual list, not
         // the caller's capacity, which may exceed the available guest memory.
-        let result = Self::invoke(Sysno::getgroups, &[0; 6]);
-        let Ok(count) = u32::try_from(result) else {
-            return result;
-        };
+        let result = Self::invoke(Sysno::getgroups, &[0; 6])?;
+        let count = u32::try_from(result).map_err(|_| Errno::EINVAL)?;
         self.translate_and_forward(
             memory,
             Sysno::getgroups,
@@ -300,7 +294,7 @@ impl SyscallArgs {
             .unwrap_or(word & (FUTEX_WORD_BYTES - 1))
     }
 
-    fn futex(registers: &Regs, memory: &GuestMemory) -> u64 {
+    fn futex(registers: &Regs, memory: &GuestMemory) -> Result<u64, Errno> {
         let mut arguments = Self::raw(registers);
         let command = GuestReg(arguments[1]).as_u32() & FUTEX_CMD_MASK.cast_unsigned();
         arguments[0] = Self::futex_word(memory, arguments[0]);
@@ -325,7 +319,7 @@ impl SyscallArgs {
     }
 
     /// `futex_wake`, `futex_wait`, `futex_waitv` and `futex_requeue`.
-    fn futex2(registers: &Regs, memory: &GuestMemory, syscall: Sysno) -> u64 {
+    fn futex2(registers: &Regs, memory: &GuestMemory, syscall: Sysno) -> Result<u64, Errno> {
         let mut arguments = Self::raw(registers);
         let timeout = match syscall {
             Sysno::futex_wait => Some(4),
@@ -363,8 +357,8 @@ impl SyscallArgs {
         memory: &GuestMemory,
         vector: u64,
         count: u64,
-        call: impl FnOnce(u64) -> u64,
-    ) -> u64 {
+        call: impl FnOnce(u64) -> Result<u64, Errno>,
+    ) -> Result<u64, Errno> {
         if vector == 0 || count == 0 || count > u64::from(FUTEX_WAITV_MAX) {
             // The kernel rejects these before reading the array.
             return call(u64::from(vector != 0));
@@ -384,7 +378,10 @@ impl SyscallArgs {
     }
 
     /// Calls `call` with a host copy of `prefix` that ends at an inaccessible page.
-    fn with_faulting_suffix(prefix: &[u8], call: impl FnOnce(u64) -> u64) -> u64 {
+    fn with_faulting_suffix(
+        prefix: &[u8],
+        call: impl FnOnce(u64) -> Result<u64, Errno>,
+    ) -> Result<u64, Errno> {
         let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096);
         let length = prefix.len().div_ceil(page) * page;
         let total = length + page;
@@ -400,7 +397,7 @@ impl SyscallArgs {
             )
         };
         if mapping == libc::MAP_FAILED {
-            return Errno::ENOMEM.negated();
+            return Err(Errno::ENOMEM);
         }
         // SAFETY: `length` and `length - prefix.len()` lie inside the mapping.
         let guard = unsafe { mapping.byte_add(length) };
@@ -410,7 +407,7 @@ impl SyscallArgs {
             unsafe { std::ptr::copy_nonoverlapping(prefix.as_ptr(), start, prefix.len()) };
             call(start.expose_provenance() as u64)
         } else {
-            Errno::ENOMEM.negated()
+            Err(Errno::ENOMEM)
         };
         // SAFETY: the mapping is no longer referenced.
         unsafe { libc::munmap(mapping, total) };
@@ -422,18 +419,15 @@ impl SyscallArgs {
         syscall: Sysno,
         registers: &Regs,
         memory: &GuestMemory,
-    ) -> u64 {
+    ) -> Result<u64, Errno> {
         let args = Self::raw(registers);
         if syscall == Sysno::statx {
-            let path = match HostCString::read(memory, args[1]) {
-                Ok(path) => path,
-                Err(errno) => return errno.negated(),
-            };
+            let path = HostCString::read(memory, args[1])?;
             let dirfd = GuestFd::from_reg(args[0]).policy_dirfd();
             if let Some(raw) = path.as_bytes()
                 && policy.is_broker_proc_fd(Some(dirfd), raw)
             {
-                return Errno::ENOENT.negated();
+                return Err(Errno::ENOENT);
             }
             return Self::forward_translated(
                 registers,
@@ -446,14 +440,11 @@ impl SyscallArgs {
                 ],
             );
         }
-        let path = match HostCString::read(memory, args[0]) {
-            Ok(path) => path,
-            Err(errno) => return errno.negated(),
-        };
+        let path = HostCString::read(memory, args[0])?;
         if let Some(raw) = path.as_bytes()
             && policy.is_broker_proc_fd(None, raw)
         {
-            return Errno::ENOENT.negated();
+            return Err(Errno::ENOENT);
         }
         Self::forward_translated(
             registers,
@@ -463,7 +454,11 @@ impl SyscallArgs {
         )
     }
 
-    fn splice_syscall(syscall: Sysno, registers: &Regs, memory: &GuestMemory) -> u64 {
+    fn splice_syscall(
+        syscall: Sysno,
+        registers: &Regs,
+        memory: &GuestMemory,
+    ) -> Result<u64, Errno> {
         match syscall {
             Sysno::sendfile => Self::forward_translated(
                 registers,
@@ -488,13 +483,13 @@ impl SyscallArgs {
         }
     }
 
-    fn memfd_create(registers: &Regs, memory: &GuestMemory) -> u64 {
+    fn memfd_create(registers: &Regs, memory: &GuestMemory) -> Result<u64, Errno> {
         let args = Self::raw(registers);
         let name = match HostCString::read(memory, args[0]) {
             Ok(path) if !path.is_null() => path,
-            Ok(_) => return Errno::EFAULT.negated(),
-            Err(Errno::ENAMETOOLONG) => return Errno::EINVAL.negated(),
-            Err(errno) => return errno.negated(),
+            Ok(_) => return Err(Errno::EFAULT),
+            Err(Errno::ENAMETOOLONG) => return Err(Errno::EINVAL),
+            Err(errno) => return Err(errno),
         };
         GuestFd::guard_created(Self::forward_translated(
             registers,
@@ -504,35 +499,39 @@ impl SyscallArgs {
         ))
     }
 
-    fn signal_syscall(syscall: Sysno, registers: &Regs) -> u64 {
+    fn signal_syscall(syscall: Sysno, registers: &Regs) -> Result<u64, Errno> {
         let targets_init = GuestReg(registers.arguments()[0]).as_i32() == 1
             || (syscall == Sysno::tgkill && GuestReg(registers.arguments()[1]).as_i32() == 1);
         if targets_init {
-            return Errno::EPERM.negated();
+            return Err(Errno::EPERM);
         }
         Self::invoke(syscall, &Self::raw(registers))
     }
 
-    pub(super) fn sigqueue_syscall(registers: &Regs, memory: &GuestMemory, syscall: Sysno) -> u64 {
+    pub(super) fn sigqueue_syscall(
+        registers: &Regs,
+        memory: &GuestMemory,
+        syscall: Sysno,
+    ) -> Result<u64, Errno> {
         let mut args = Self::raw(registers);
         let is_tg = syscall == Sysno::rt_tgsigqueueinfo;
         let targets_init =
             GuestReg(args[0]).as_i32() == 1 || (is_tg && GuestReg(args[1]).as_i32() == 1);
         if targets_init {
-            return Errno::EPERM.negated();
+            return Err(Errno::EPERM);
         }
         let info_idx = if is_tg { 3 } else { 2 };
-        let Ok(mut info) = memory.read_obj::<SigInfo>(args[info_idx]) else {
-            return Errno::EFAULT.negated();
-        };
+        let mut info = memory
+            .read_obj::<SigInfo>(args[info_idx])
+            .map_err(|_| Errno::EFAULT)?;
         args[info_idx] = (&raw mut info).expose_provenance() as u64;
         Self::invoke(syscall, &args)
     }
 
-    pub(super) fn fcntl(registers: &Regs, memory: &GuestMemory) -> u64 {
+    pub(super) fn fcntl(registers: &Regs, memory: &GuestMemory) -> Result<u64, Errno> {
         let guest_fd = GuestFd::from_reg(registers.arguments()[0]);
         if guest_fd.valid().is_none() {
-            return Errno::EBADF.negated();
+            return Err(Errno::EBADF);
         }
         match GuestReg(registers.arguments()[1]).as_u32() {
             F_DUPFD | F_DUPFD_CLOEXEC => {
@@ -541,9 +540,9 @@ impl SyscallArgs {
                     || u64::try_from(min_fd).map_or(true, |val| val >= GuestFd::soft_limit())
                 {
                     return if guest_fd.is_open() {
-                        Errno::EINVAL.negated()
+                        Err(Errno::EINVAL)
                     } else {
-                        Errno::EBADF.negated()
+                        Err(Errno::EBADF)
                     };
                 }
                 GuestFd::guard_created_from(
@@ -560,11 +559,11 @@ impl SyscallArgs {
                 )
             }
             F_SETOWN_EX => {
-                let Ok(owner) = memory.read_obj::<FOwnerEx>(registers.arguments()[2]) else {
-                    return Errno::EFAULT.negated();
-                };
+                let owner = memory
+                    .read_obj::<FOwnerEx>(registers.arguments()[2])
+                    .map_err(|_| Errno::EFAULT)?;
                 if owner.pid == 1 || owner.pid == -1 {
-                    return Errno::EPERM.negated();
+                    return Err(Errno::EPERM);
                 }
                 Self::forward_translated(
                     registers,
@@ -583,7 +582,7 @@ impl SyscallArgs {
             F_SETOWN => {
                 let target = GuestReg(registers.arguments()[2]).as_i32();
                 if target == 1 || target == -1 {
-                    return Errno::EPERM.negated();
+                    return Err(Errno::EPERM);
                 }
                 Self::forward_translated(registers, memory, Sysno::fcntl, &[Arg::fd(0)])
             }
@@ -593,9 +592,9 @@ impl SyscallArgs {
             }
             _ => {
                 if guest_fd.is_open() {
-                    Errno::EINVAL.negated()
+                    Err(Errno::EINVAL)
                 } else {
-                    Errno::EBADF.negated()
+                    Err(Errno::EBADF)
                 }
             }
         }
@@ -607,7 +606,7 @@ impl SyscallArgs {
         syscall: Sysno,
         registers: &Regs,
         memory: &GuestMemory,
-    ) -> Option<u64> {
+    ) -> Option<Result<u64, Errno>> {
         let raw = Self::from_regs(registers);
         if let Some(result) = raw
             .fs_or_io_syscall(&process.policy, registers, memory, syscall)
@@ -643,7 +642,7 @@ impl SyscallArgs {
             Sysno::pidfd_open => {
                 // The host resolves this PID in the broker's private PID namespace.
                 if GuestReg(raw.0[0]).as_i32() == 1 {
-                    return Some(Errno::EPERM.negated());
+                    return Some(Err(Errno::EPERM));
                 }
                 Some(GuestFd::guard_created(raw.forward(syscall)))
             }
@@ -685,7 +684,7 @@ impl SyscallArgs {
         registers: &Regs,
         memory: &GuestMemory,
         syscall: Sysno,
-    ) -> Option<u64> {
+    ) -> Option<Result<u64, Errno>> {
         match syscall {
             Sysno::inotify_rm_watch => {
                 Some(self.translate_and_forward(memory, syscall, &[Arg::fd(0)]))
@@ -726,12 +725,12 @@ impl SyscallArgs {
             Sysno::statfs => {
                 let path = match HostCString::read(memory, self.0[0]) {
                     Ok(path) => path,
-                    Err(errno) => return Some(errno.negated()),
+                    Err(errno) => return Some(Err(errno)),
                 };
                 if let Some(raw) = path.as_bytes()
                     && policy.is_broker_proc_fd(None, raw)
                 {
-                    return Some(Errno::ENOENT.negated());
+                    return Some(Err(Errno::ENOENT));
                 }
                 Some(self.translate_and_forward(
                     memory,
@@ -754,17 +753,21 @@ impl SyscallArgs {
             Sysno::chdir => {
                 let path = match HostCString::read(memory, self.0[0]) {
                     Ok(path) => path,
-                    Err(errno) => return Some(errno.negated()),
+                    Err(errno) => return Some(Err(errno)),
                 };
                 let _cwd = policy.write_cwd();
                 if let Some(raw) = path.as_bytes() {
                     if policy.is_broker_proc_fd_at(DirBase::Cwd, raw) {
-                        return Some(Errno::ENOENT.negated());
+                        return Some(Err(Errno::ENOENT));
                     }
                     if !raw.is_empty()
-                        && policy.has_forbidden_proc_target_at(DirBase::Cwd, path.as_path(), true)
+                        && policy.has_forbidden_proc_target_at(
+                            DirBase::Cwd,
+                            path.as_path(),
+                            SymlinkMode::Follow,
+                        )
                     {
-                        return Some(Errno::EACCES.negated());
+                        return Some(Err(Errno::EACCES));
                     }
                 }
                 Some(self.translate_and_forward(memory, syscall, &[Arg::copied_path(0, &path)]))
@@ -779,16 +782,18 @@ impl SyscallArgs {
         }
     }
 
-    fn fstatat_syscall(self, policy: &Policy, memory: &GuestMemory, syscall: Sysno) -> u64 {
-        let path = match HostCString::read(memory, self.0[1]) {
-            Ok(path) => path,
-            Err(errno) => return errno.negated(),
-        };
+    fn fstatat_syscall(
+        self,
+        policy: &Policy,
+        memory: &GuestMemory,
+        syscall: Sysno,
+    ) -> Result<u64, Errno> {
+        let path = HostCString::read(memory, self.0[1])?;
         let dirfd = GuestFd::from_reg(self.0[0]).policy_dirfd();
         if let Some(raw) = path.as_bytes()
             && policy.is_broker_proc_fd(Some(dirfd), raw)
         {
-            return Errno::ENOENT.negated();
+            return Err(Errno::ENOENT);
         }
         self.translate_and_forward(
             memory,
@@ -801,17 +806,13 @@ impl SyscallArgs {
         )
     }
 
-    fn getdents(self, memory: &GuestMemory, syscall: Sysno) -> u64 {
+    fn getdents(self, memory: &GuestMemory, syscall: Sysno) -> Result<u64, Errno> {
         let len = u64::from(GuestReg(self.0[2]).as_u32());
-        let Some(raw_fd) = GuestFd::from_reg(self.0[0]).valid() else {
-            return Errno::EBADF.negated();
-        };
+        let raw_fd = GuestFd::from_reg(self.0[0]).valid().ok_or(Errno::EBADF)?;
         if !Policy::is_proc_self_fd_dir(raw_fd) {
             return self.translate_and_forward(memory, syscall, &[Arg::fd(0), Arg::bytes(1, len)]);
         }
-        let Ok(cap) = usize::try_from(len) else {
-            return Errno::EINVAL.negated();
-        };
+        let cap = usize::try_from(len).map_err(|_| Errno::EINVAL)?;
         if cap == 0 || memory.address(self.0[1], len).is_err() {
             return self.translate_and_forward(memory, syscall, &[Arg::fd(0), Arg::bytes(1, len)]);
         }
@@ -830,14 +831,11 @@ impl SyscallArgs {
                     0,
                     0,
                 ],
-            );
-            let signed = GuestReg(rc).as_c_long();
-            if signed <= 0 {
-                return rc;
+            )?;
+            if rc == 0 {
+                return Ok(0);
             }
-            let Ok(read_bytes) = usize::try_from(signed) else {
-                return Errno::EIO.negated();
-            };
+            let read_bytes = usize::try_from(rc).map_err(|_| Errno::EIO)?;
             filtered.clear();
             let mut offset = 0usize;
             while offset + name_off < read_bytes {
@@ -869,9 +867,9 @@ impl SyscallArgs {
             }
             if !filtered.is_empty() {
                 if memory.write(self.0[1], &filtered).is_err() {
-                    return Errno::EFAULT.negated();
+                    return Err(Errno::EFAULT);
                 }
-                return u64::try_from(filtered.len()).unwrap_or(0);
+                return Ok(u64::try_from(filtered.len()).unwrap_or(0));
             }
         }
     }
@@ -882,7 +880,7 @@ impl SyscallArgs {
         registers: &Regs,
         memory: &GuestMemory,
         syscall: Sysno,
-    ) -> Option<u64> {
+    ) -> Option<Result<u64, Errno>> {
         let ptrace = &process.ptrace;
         let specs: &[Arg<'_>] = match syscall {
             Sysno::getrusage => &[Arg::bytes(1, RUSAGE_BYTES)],
@@ -951,36 +949,34 @@ impl SyscallArgs {
         Some(self.translate_and_forward(memory, syscall, specs))
     }
 
-    fn sched_setattr(mut self, memory: &GuestMemory) -> u64 {
+    fn sched_setattr(mut self, memory: &GuestMemory) -> Result<u64, Errno> {
         // The first version of Linux's sched_attr was 48 bytes. A zero size
         // selects that legacy layout. The kernel accepts up to one host page.
         const ATTR_V0_BYTES: u32 = 48;
         let pid = GuestReg(self.0[0]).as_i32();
         let guest = self.0[1];
         if pid < 0 || guest == 0 || GuestReg(self.0[2]).as_u32() != 0 {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         if pid == 1 {
-            return Errno::EPERM.negated();
+            return Err(Errno::EPERM);
         }
-        let Ok(mut size) = memory.read_obj::<u32>(guest) else {
-            return Errno::EFAULT.negated();
-        };
+        let mut size = memory.read_obj::<u32>(guest).map_err(|_| Errno::EFAULT)?;
         let length = match size {
             0 => ATTR_V0_BYTES,
             value => value,
         };
         let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         if page_size <= 0 {
-            return Errno::EIO.negated();
+            return Err(Errno::EIO);
         }
         let mut full_attr;
         let attr: &mut [u8] = if length < ATTR_V0_BYTES || i64::from(length) > page_size {
             size.as_mut_bytes()
         } else {
-            let Ok(buffer) = memory.read(guest, u64::from(length)) else {
-                return Errno::EFAULT.negated();
-            };
+            let buffer = memory
+                .read(guest, u64::from(length))
+                .map_err(|_| Errno::EFAULT)?;
             full_attr = buffer;
             // Pin the length checked above even if the guest changes its copy.
             full_attr[..4].copy_from_slice(size.as_bytes());
@@ -988,7 +984,7 @@ impl SyscallArgs {
         };
         self.0[1] = attr.as_mut_ptr().expose_provenance() as u64;
         let result = self.forward(Sysno::sched_setattr);
-        if result == Errno::E2BIG.negated() {
+        if result == Err(Errno::E2BIG) {
             // Linux reports its current structure size on E2BIG, even when
             // the user's size field was read-only.
             let _ = memory.write(guest, &attr[..4]);
@@ -996,39 +992,39 @@ impl SyscallArgs {
         result
     }
 
-    fn clock_adjustment(mut self, memory: &GuestMemory, syscall: Sysno) -> u64 {
+    fn clock_adjustment(mut self, memory: &GuestMemory, syscall: Sysno) -> Result<u64, Errno> {
         const TIMEX_LEN: usize = size_of::<libc::timex>();
         let index = usize::from(syscall == Sysno::clock_adjtime);
         let guest = self.0[index];
-        let Ok(mut timex) = memory.read_obj::<[u8; TIMEX_LEN]>(guest) else {
-            return Errno::EFAULT.negated();
-        };
+        let mut timex = memory
+            .read_obj::<[u8; TIMEX_LEN]>(guest)
+            .map_err(|_| Errno::EFAULT)?;
         // Use the same private copy for validation and the syscall so another
         // vCPU cannot turn a read into a host clock adjustment after the check.
         let mut mode = [0; 4];
         mode.copy_from_slice(&timex[..4]);
         if !matches!(u32::from_ne_bytes(mode), 0 | libc::ADJ_OFFSET_SS_READ) {
-            return Errno::EPERM.negated();
+            return Err(Errno::EPERM);
         }
         if index == 1 {
             const CLOCKFD: i32 = 3;
             let clock = GuestReg(self.0[0]).as_i32();
             if clock < 0 && clock & 7 == CLOCKFD {
                 // Do not resolve an encoded descriptor in the broker's table.
-                return Errno::EOPNOTSUPP.negated();
+                return Err(Errno::EOPNOTSUPP);
             }
         }
         self.0[index] = timex.as_mut_ptr().expose_provenance() as u64;
-        let result = self.forward(syscall);
-        if GuestReg(result).as_c_long() >= 0 && memory.write(guest, &timex).is_err() {
-            return Errno::EFAULT.negated();
+        let result = self.forward(syscall)?;
+        if memory.write(guest, &timex).is_err() {
+            return Err(Errno::EFAULT);
         }
-        result
+        Ok(result)
     }
 
-    fn signalfd(self, memory: &GuestMemory, syscall: Sysno) -> u64 {
+    fn signalfd(self, memory: &GuestMemory, syscall: Sysno) -> Result<u64, Errno> {
         if GuestFd::from_reg(self.0[0]).is_broker() {
-            return Errno::EBADF.negated();
+            return Err(Errno::EBADF);
         }
         GuestFd::guard_created(self.translate_and_forward(
             memory,
@@ -1037,33 +1033,31 @@ impl SyscallArgs {
         ))
     }
 
-    fn forward_fd_pair(mut self, memory: &GuestMemory, syscall: Sysno, index: usize) -> u64 {
+    fn forward_fd_pair(
+        mut self,
+        memory: &GuestMemory,
+        syscall: Sysno,
+        index: usize,
+    ) -> Result<u64, Errno> {
         let guest_ptr = self.0[index];
         if memory.address(guest_ptr, WORD_SIZE).is_err() {
-            return Errno::EFAULT.negated();
+            return Err(Errno::EFAULT);
         }
         let mut fds = [-1i32; 2];
         self.0[index] = (&raw mut fds).expose_provenance() as u64;
-        let result = self.forward(syscall);
-        if GuestReg(result).as_c_long() < 0 {
-            return result;
-        }
-        match GuestFd::guard_pair(fds) {
-            Ok(raw) => {
-                if memory.write(guest_ptr, &raw).is_err() {
-                    unsafe {
-                        libc::close(fds[0]);
-                        libc::close(fds[1]);
-                    }
-                    return Errno::EFAULT.negated();
-                }
-                result
+        let result = self.forward(syscall)?;
+        let raw = GuestFd::guard_pair(fds)?;
+        if memory.write(guest_ptr, &raw).is_err() {
+            unsafe {
+                libc::close(fds[0]);
+                libc::close(fds[1]);
             }
-            Err(errno) => errno.negated(),
+            return Err(Errno::EFAULT);
         }
+        Ok(result)
     }
 
-    fn getrlimit(self, memory: &GuestMemory) -> u64 {
+    fn getrlimit(self, memory: &GuestMemory) -> Result<u64, Errno> {
         let resource = i64::from(GuestReg(self.0[0]).as_u32());
         if resource == i64::from(libc::RLIMIT_NOFILE) {
             return Self::write_fd_limit(memory, self.0[1], GuestFd::limits());
@@ -1074,7 +1068,7 @@ impl SyscallArgs {
         self.translate_and_forward(memory, Sysno::getrlimit, &[Arg::bytes(1, RLIMIT64_BYTES)])
     }
 
-    fn setrlimit(self, memory: &GuestMemory) -> u64 {
+    fn setrlimit(self, memory: &GuestMemory) -> Result<u64, Errno> {
         let resource = i64::from(GuestReg(self.0[0]).as_u32());
         let is_nofile = resource == i64::from(libc::RLIMIT_NOFILE);
         let is_as = resource == i64::from(libc::RLIMIT_AS);
@@ -1085,35 +1079,34 @@ impl SyscallArgs {
                 &[Arg::bytes(1, RLIMIT64_BYTES)],
             );
         }
-        let Ok(Rlimit { cur, max }) = memory.read_obj(self.0[1]) else {
-            return Errno::EFAULT.negated();
-        };
-        let outcome = if is_nofile {
-            GuestFd::set_limits(cur, max)
+        let Rlimit { cur, max } = memory.read_obj(self.0[1]).map_err(|_| Errno::EFAULT)?;
+        if is_nofile {
+            GuestFd::set_limits(cur, max)?;
         } else {
-            GuestFd::set_as_limits(cur, max)
-        };
-        match outcome {
-            Ok(()) => 0,
-            Err(errno) => errno.negated(),
+            GuestFd::set_as_limits(cur, max)?;
         }
+        Ok(0)
     }
 
-    fn write_fd_limit(memory: &GuestMemory, address: u64, (cur, max): (u64, u64)) -> u64 {
+    fn write_fd_limit(
+        memory: &GuestMemory,
+        address: u64,
+        (cur, max): (u64, u64),
+    ) -> Result<u64, Errno> {
         if memory.write_obj(address, &Rlimit { cur, max }).is_ok() {
-            0
+            Ok(0)
         } else {
-            Errno::EFAULT.negated()
+            Err(Errno::EFAULT)
         }
     }
 
-    fn prlimit64(self, process: &Process, memory: &GuestMemory) -> u64 {
+    fn prlimit64(self, process: &Process, memory: &GuestMemory) -> Result<u64, Errno> {
         let pid = GuestReg(self.0[0]).as_i32();
         if pid < 0 {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         if pid == 1 {
-            return Errno::EPERM.negated();
+            return Err(Errno::EPERM);
         }
         let self_pid = i32::try_from(std::process::id()).unwrap_or(0);
         let is_self = pid == 0 || pid == self_pid || process.has_worker_tid(pid);
@@ -1137,24 +1130,22 @@ impl SyscallArgs {
         memory: &GuestMemory,
         new_ptr: u64,
         old_ptr: u64,
-    ) -> u64 {
+    ) -> Result<u64, Errno> {
         let new_limit = if new_ptr != 0 {
-            let Ok(Rlimit { cur, max }) = memory.read_obj(new_ptr) else {
-                return Errno::EFAULT.negated();
-            };
+            let Rlimit { cur, max } = memory.read_obj(new_ptr).map_err(|_| Errno::EFAULT)?;
             Some((cur, max))
         } else {
             None
         };
         if old_ptr != 0 && memory.address(old_ptr, RLIMIT64_BYTES).is_err() {
-            return Errno::EFAULT.negated();
+            return Err(Errno::EFAULT);
         }
         if !is_self {
             if unsafe { libc::kill(pid, 0) } < 0 {
-                return Errno::last_os(Errno::ESRCH).negated();
+                return Err(Errno::last_os(Errno::ESRCH));
             }
             if new_limit.is_some() {
-                return Errno::EPERM.negated();
+                return Err(Errno::EPERM);
             }
         }
         let old = if is_nofile {
@@ -1163,17 +1154,14 @@ impl SyscallArgs {
             GuestFd::as_limits()
         };
         if let Some((cur, max)) = new_limit {
-            let res = if is_nofile {
-                GuestFd::set_limits(cur, max)
+            if is_nofile {
+                GuestFd::set_limits(cur, max)?;
             } else {
-                GuestFd::set_as_limits(cur, max)
-            };
-            if let Err(errno) = res {
-                return errno.negated();
+                GuestFd::set_as_limits(cur, max)?;
             }
         }
         if old_ptr == 0 {
-            0
+            Ok(0)
         } else {
             Self::write_fd_limit(memory, old_ptr, old)
         }
@@ -1213,7 +1201,7 @@ impl SyscallArgs {
                 0,
             ],
         );
-        if rc != 0 {
+        if rc.is_err() {
             return None;
         }
         (info.signo == libc::SIGCHLD
@@ -1222,7 +1210,7 @@ impl SyscallArgs {
         .then_some(info.pid)
     }
 
-    fn wait4_syscall(mut self, ptrace: &PtraceTable, memory: &GuestMemory) -> u64 {
+    fn wait4_syscall(mut self, ptrace: &PtraceTable, memory: &GuestMemory) -> Result<u64, Errno> {
         const VALID_OPTIONS: i32 = libc::WNOHANG
             | libc::WUNTRACED
             | libc::WCONTINUED
@@ -1266,10 +1254,10 @@ impl SyscallArgs {
         self.0[1] = (&raw mut host_status).expose_provenance() as u64;
         self.0[2] = i64::from(effective_opts).cast_unsigned();
         self.0[3] = host_rusage;
-        let rc = self.forward(Sysno::wait4);
+        let rc = self.forward(Sysno::wait4)?;
         let child = GuestReg(rc).as_i32();
         if child <= 0 {
-            return rc;
+            return Ok(rc);
         }
         if libc::WIFEXITED(host_status) || libc::WIFSIGNALED(host_status) {
             ptrace.forget_tracee(child);
@@ -1279,12 +1267,12 @@ impl SyscallArgs {
                 .write(status_ptr, &host_status.to_ne_bytes())
                 .is_err()
         {
-            return Errno::EFAULT.negated();
+            return Err(Errno::EFAULT);
         }
-        rc
+        Ok(rc)
     }
 
-    fn waitid_syscall(mut self, ptrace: &PtraceTable, memory: &GuestMemory) -> u64 {
+    fn waitid_syscall(mut self, ptrace: &PtraceTable, memory: &GuestMemory) -> Result<u64, Errno> {
         const VALID_OPTIONS: i32 = libc::WNOHANG
             | libc::WEXITED
             | libc::WSTOPPED
@@ -1317,9 +1305,9 @@ impl SyscallArgs {
             )
         } else {
             self.translate_and_forward(memory, Sysno::waitid, &pointers)
-        };
-        if result != 0 || infop == 0 {
-            return result;
+        }?;
+        if infop == 0 {
+            return Ok(result);
         }
         if let Ok(info) = memory.read_obj::<SigInfo>(infop)
             && orig_options & libc::WNOWAIT == 0
@@ -1331,10 +1319,10 @@ impl SyscallArgs {
         {
             ptrace.forget_tracee(info.pid);
         }
-        0
+        Ok(0)
     }
 
-    fn setgroups(self, memory: &GuestMemory) -> u64 {
+    fn setgroups(self, memory: &GuestMemory) -> Result<u64, Errno> {
         let size = GuestReg(self.0[0]).as_i32();
         if size <= 0 || size > 65_536 {
             return Self::invoke(Sysno::setgroups, &[self.0[0], 0, 0, 0, 0, 0]);
@@ -1349,38 +1337,38 @@ impl SyscallArgs {
         )
     }
 
-    fn clock_settime(self, memory: &GuestMemory) -> u64 {
+    fn clock_settime(self, memory: &GuestMemory) -> Result<u64, Errno> {
         if memory.read_obj::<Timespec>(self.0[1]).is_err() {
-            return Errno::EFAULT.negated();
+            return Err(Errno::EFAULT);
         }
-        Errno::EPERM.negated()
+        Err(Errno::EPERM)
     }
 
-    fn settimeofday(self, memory: &GuestMemory) -> u64 {
+    fn settimeofday(self, memory: &GuestMemory) -> Result<u64, Errno> {
         if self.0[0] != 0
             && memory
                 .read_obj::<[u8; std::mem::size_of::<libc::timeval>()]>(self.0[0])
                 .is_err()
         {
-            return Errno::EFAULT.negated();
+            return Err(Errno::EFAULT);
         }
         if self.0[1] != 0
             && memory
                 .read_obj::<[u8; std::mem::size_of::<libc::timezone>()]>(self.0[1])
                 .is_err()
         {
-            return Errno::EFAULT.negated();
+            return Err(Errno::EFAULT);
         }
-        Errno::EPERM.negated()
+        Err(Errno::EPERM)
     }
 
-    fn kcmp(self, memory: &GuestMemory) -> u64 {
+    fn kcmp(self, memory: &GuestMemory) -> Result<u64, Errno> {
         const KCMP_FILE: u32 = 0;
         const KCMP_EPOLL_TFD: u32 = 7;
         let pid1 = GuestReg(self.0[0]).as_i32();
         let pid2 = GuestReg(self.0[1]).as_i32();
         if pid1 == 1 || pid2 == 1 {
-            return Errno::EPERM.negated();
+            return Err(Errno::EPERM);
         }
         let kind = GuestReg(self.0[2]).as_u32();
         if kind == KCMP_FILE {
@@ -1388,32 +1376,29 @@ impl SyscallArgs {
             if (pid1 == self_pid && GuestFd::from_reg(self.0[3]).valid().is_none())
                 || (pid2 == self_pid && GuestFd::from_reg(self.0[4]).valid().is_none())
             {
-                return Errno::EBADF.negated();
+                return Err(Errno::EBADF);
             }
         } else if kind == KCMP_EPOLL_TFD {
             let self_pid = i32::try_from(std::process::id()).unwrap_or(0);
             if pid1 == self_pid && GuestFd::from_reg(self.0[3]).valid().is_none() {
-                return Errno::EBADF.negated();
+                return Err(Errno::EBADF);
             }
             return self.translate_and_forward(memory, Sysno::kcmp, &[Arg::bytes(4, 12)]);
         }
         self.forward(Sysno::kcmp)
     }
 
-    fn get_mempolicy(mut self, memory: &GuestMemory) -> u64 {
-        let probe = Self::invoke(Sysno::get_mempolicy, &[0, 0, 0, 0, u64::MAX, 0]);
-        if probe == Errno::ENOSYS.negated() {
-            return probe;
+    fn get_mempolicy(mut self, memory: &GuestMemory) -> Result<u64, Errno> {
+        if Self::invoke(Sysno::get_mempolicy, &[0, 0, 0, 0, u64::MAX, 0]) == Err(Errno::ENOSYS) {
+            return Err(Errno::ENOSYS);
         }
         let maxnode = self.0[2];
         if maxnode > 65_536 {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         let mask_bytes = maxnode.saturating_sub(1).div_ceil(64) * WORD_SIZE;
         if self.0[4] & u64::from(MPOL_F_ADDR) != 0 {
-            let Ok(host_addr) = memory.address(self.0[3], 1) else {
-                return Errno::EFAULT.negated();
-            };
+            let host_addr = memory.address(self.0[3], 1).map_err(|_| Errno::EFAULT)?;
             self.0[3] = host_addr;
         }
         self.translate_and_forward(
@@ -1423,7 +1408,7 @@ impl SyscallArgs {
         )
     }
 
-    fn set_mempolicy(self, memory: &GuestMemory) -> u64 {
+    fn set_mempolicy(self, memory: &GuestMemory) -> Result<u64, Errno> {
         let maxnode = self.0[2];
         if maxnode > 65_536 {
             return Self::invoke(Sysno::set_mempolicy, &[self.0[0], 0, maxnode, 0, 0, 0]);
@@ -1432,9 +1417,9 @@ impl SyscallArgs {
         self.translate_and_forward(memory, Sysno::set_mempolicy, &[Arg::bytes(1, mask_bytes)])
     }
 
-    fn migrate_pages(self, memory: &GuestMemory) -> u64 {
+    fn migrate_pages(self, memory: &GuestMemory) -> Result<u64, Errno> {
         if GuestReg(self.0[0]).as_i32() == 1 {
-            return Errno::EPERM.negated();
+            return Err(Errno::EPERM);
         }
         let maxnode = self.0[1];
         if maxnode > 65_536 {
@@ -1448,17 +1433,16 @@ impl SyscallArgs {
         )
     }
 
-    fn move_pages(mut self, memory: &GuestMemory) -> u64 {
-        let probe = Self::invoke(Sysno::move_pages, &[0, 0, 0, 0, 0, u64::MAX]);
-        if probe == Errno::ENOSYS.negated() {
-            return probe;
+    fn move_pages(mut self, memory: &GuestMemory) -> Result<u64, Errno> {
+        if Self::invoke(Sysno::move_pages, &[0, 0, 0, 0, 0, u64::MAX]) == Err(Errno::ENOSYS) {
+            return Err(Errno::ENOSYS);
         }
         if GuestReg(self.0[0]).as_i32() == 1 {
-            return Errno::EPERM.negated();
+            return Err(Errno::EPERM);
         }
         let count = self.0[1];
         if count > 65_536 {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         if count == 0 || self.0[2] == 0 {
             self.0[2] = 0;
@@ -1466,9 +1450,9 @@ impl SyscallArgs {
             self.0[4] = 0;
             return self.forward(Sysno::move_pages);
         }
-        let Ok(mut host_pages) = memory.read_slice::<u64>(self.0[2], count) else {
-            return Errno::EFAULT.negated();
-        };
+        let mut host_pages = memory
+            .read_slice::<u64>(self.0[2], count)
+            .map_err(|_| Errno::EFAULT)?;
         for page in &mut host_pages {
             *page = memory.address(*page, 1).unwrap_or(1);
         }
@@ -1483,7 +1467,7 @@ impl SyscallArgs {
     }
 
     #[cfg(target_arch = "x86_64")]
-    fn sysfs_syscall(self, memory: &GuestMemory) -> u64 {
+    fn sysfs_syscall(self, memory: &GuestMemory) -> Result<u64, Errno> {
         match GuestReg(self.0[0]).as_i32() {
             1 => self.translate_and_forward(memory, Sysno::sysfs, &[Arg::cstr(1)]),
             2 => self.translate_and_forward(memory, Sysno::sysfs, &[Arg::bytes(2, 256)]),
@@ -1498,7 +1482,7 @@ impl SyscallArgs {
         registers: &Regs,
         memory: &GuestMemory,
         syscall: Sysno,
-    ) -> Option<u64> {
+    ) -> Option<Result<u64, Errno>> {
         match syscall {
             #[cfg(target_arch = "x86_64")]
             Sysno::poll => Some(self.poll_fds(thread, memory, syscall)),
@@ -1519,10 +1503,15 @@ impl SyscallArgs {
         }
     }
 
-    fn poll_fds(mut self, thread: &mut ThreadState, memory: &GuestMemory, syscall: Sysno) -> u64 {
+    fn poll_fds(
+        mut self,
+        thread: &mut ThreadState,
+        memory: &GuestMemory,
+        syscall: Sysno,
+    ) -> Result<u64, Errno> {
         let nfds = GuestReg(self.0[1]).as_u32();
         if u64::from(nfds) > GuestFd::soft_limit() {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         let guest_fds = self.0[0];
         let mut inline_fds = [PollFd::default(); 64];
@@ -1531,13 +1520,13 @@ impl SyscallArgs {
             &mut []
         } else if let Some(slice) = inline_fds.get_mut(..nfds as usize) {
             if memory.read_into(guest_fds, slice.as_mut_bytes()).is_err() {
-                return Errno::EFAULT.negated();
+                return Err(Errno::EFAULT);
             }
             slice
         } else {
-            let Ok(fds) = memory.read_slice(guest_fds, u64::from(nfds)) else {
-                return Errno::EFAULT.negated();
-            };
+            let fds = memory
+                .read_slice(guest_fds, u64::from(nfds))
+                .map_err(|_| Errno::EFAULT)?;
             heap_fds = fds;
             &mut heap_fds
         };
@@ -1555,7 +1544,7 @@ impl SyscallArgs {
                 && self.0[2] != 0
                 && memory.read_obj::<Timespec>(self.0[2]).is_err()
             {
-                return Errno::EFAULT.negated();
+                return Err(Errno::EFAULT);
             }
             self.0[2] = memory.translated_address(self.0[2], TIMESPEC_BYTES);
             self.0[3] = memory.translated_address(ss_ptr, ss_len);
@@ -1580,9 +1569,9 @@ impl SyscallArgs {
             thread.run_with_temp_mask(memory, ss_ptr, ss_len, || self.forward(syscall))
         } else {
             self.forward(syscall)
-        };
-        if GuestReg(result).as_c_long() < 0 || nfds == 0 {
-            return result;
+        }?;
+        if nfds == 0 {
+            return Ok(result);
         }
         let mut ready = GuestReg(result).as_c_long();
         for idx in invalid {
@@ -1592,16 +1581,21 @@ impl SyscallArgs {
         for (address, pollfd) in (guest_fds..).step_by(size_of::<PollFd>()).zip(&*host_fds) {
             let offset = address + offset_of!(PollFd, revents) as u64;
             if memory.write_obj(offset, &pollfd.revents).is_err() {
-                return Errno::EFAULT.negated();
+                return Err(Errno::EFAULT);
             }
         }
-        u64::try_from(ready).unwrap_or(0)
+        Ok(u64::try_from(ready).unwrap_or(0))
     }
 
-    fn select_fds(mut self, thread: &mut ThreadState, memory: &GuestMemory, syscall: Sysno) -> u64 {
+    fn select_fds(
+        mut self,
+        thread: &mut ThreadState,
+        memory: &GuestMemory,
+        syscall: Sysno,
+    ) -> Result<u64, Errno> {
         let n = GuestReg(self.0[0]).as_i32();
         if n < 0 {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         let cap = GuestFd::select_cap();
         let inspect_n = n.min(cap.saturating_add(4096));
@@ -1621,21 +1615,21 @@ impl SyscallArgs {
                     if self.0[idx] == 0 {
                         continue;
                     }
-                    let Ok(bytes) = memory.read(self.0[idx], inspect_bytes) else {
-                        return Errno::EFAULT.negated();
-                    };
+                    let bytes = memory
+                        .read(self.0[idx], inspect_bytes)
+                        .map_err(|_| Errno::EFAULT)?;
                     for &bfd in &broker_fds {
                         let byte_idx = (bfd / 8) as usize;
                         let mask = 1u8 << (bfd % 8);
                         if bytes.get(byte_idx).copied().unwrap_or(0) & mask != 0 {
-                            return Errno::EBADF.negated();
+                            return Err(Errno::EBADF);
                         }
                     }
                     for bit in cap..inspect_n {
                         let byte_idx = usize::try_from(bit / 8).unwrap_or(0);
                         let mask = 1u8 << (bit % 8);
                         if bytes.get(byte_idx).copied().unwrap_or(0) & mask != 0 {
-                            return Errno::EBADF.negated();
+                            return Err(Errno::EBADF);
                         }
                     }
                 }
@@ -1649,17 +1643,17 @@ impl SyscallArgs {
         } else {
             TIMEVAL_BYTES
         };
-        let Ok(mut translated) = self.translate(
-            memory,
-            &[
-                Arg::bytes(1, fd_bytes),
-                Arg::bytes(2, fd_bytes),
-                Arg::bytes(3, fd_bytes),
-                Arg::bytes(4, time_bytes),
-            ],
-        ) else {
-            return Errno::EFAULT.negated();
-        };
+        let mut translated = self
+            .translate(
+                memory,
+                &[
+                    Arg::bytes(1, fd_bytes),
+                    Arg::bytes(2, fd_bytes),
+                    Arg::bytes(3, fd_bytes),
+                    Arg::bytes(4, time_bytes),
+                ],
+            )
+            .map_err(|_| Errno::EFAULT)?;
         let host_pack: [u64; 2];
         let mut temp_ss = (0u64, 0u64);
         if syscall == Sysno::pselect6 && translated.raw[5] != 0 {
@@ -1678,7 +1672,7 @@ impl SyscallArgs {
         }
     }
 
-    fn net_syscall(self, memory: &GuestMemory, syscall: Sysno) -> Option<u64> {
+    fn net_syscall(self, memory: &GuestMemory, syscall: Sysno) -> Option<Result<u64, Errno>> {
         match syscall {
             Sysno::setsockopt => {
                 let optlen = u64::try_from(GuestReg(self.0[4]).as_i32().max(0)).unwrap_or(0);
@@ -1720,11 +1714,8 @@ impl SyscallArgs {
         specs: &[Arg<'_>],
         buf_idx: usize,
         len_idx: usize,
-    ) -> u64 {
-        let mut translated = match self.translate(memory, specs) {
-            Ok(args) => args,
-            Err(errno) => return errno.negated(),
-        };
+    ) -> Result<u64, Errno> {
+        let mut translated = self.translate(memory, specs)?;
         let guest_buf = translated.raw[buf_idx];
         let guest_len_ptr = translated.raw[len_idx];
         if guest_buf == 0 {
@@ -1748,11 +1739,10 @@ impl SyscallArgs {
             1
         };
         translated.raw[len_idx] = (&raw mut host_len).expose_provenance() as u64;
-        let result = translated.forward(syscall);
-        if GuestReg(result).as_c_long() >= 0
-            && memory
-                .write(guest_len_ptr, &host_len.to_le_bytes())
-                .is_err()
+        let result = translated.forward(syscall)?;
+        if memory
+            .write(guest_len_ptr, &host_len.to_le_bytes())
+            .is_err()
         {
             if matches!(syscall, Sysno::accept | Sysno::accept4)
                 && let Ok(new_fd) = RawFd::try_from(GuestReg(result).as_c_long())
@@ -1760,21 +1750,16 @@ impl SyscallArgs {
             {
                 unsafe { libc::close(new_fd) };
             }
-            return Errno::EFAULT.negated();
+            return Err(Errno::EFAULT);
         }
-        result
+        Ok(result)
     }
 
-    fn vectored_io(registers: &Regs, memory: &GuestMemory, syscall: Sysno) -> u64 {
+    fn vectored_io(registers: &Regs, memory: &GuestMemory, syscall: Sysno) -> Result<u64, Errno> {
         let args = registers.arguments();
-        let Some(fd) = GuestFd::from_reg(args[0]).valid() else {
-            return Errno::EBADF.negated();
-        };
+        let fd = GuestFd::from_reg(args[0]).valid().ok_or(Errno::EBADF)?;
         let count = usize::try_from(args[2]).unwrap_or(usize::MAX);
-        let vectors = match KernelMsghdr::decode_iovecs(memory, args[1], count) {
-            Ok(vectors) => vectors,
-            Err(errno) => return errno.negated(),
-        };
+        let vectors = KernelMsghdr::decode_iovecs(memory, args[1], count)?;
         let ptr = if vectors.is_empty() {
             0
         } else {
@@ -1797,7 +1782,11 @@ impl SyscallArgs {
 
     /// Duplicates a descriptor onto a chosen number, which must fit within
     /// `RLIMIT_NOFILE` and must not be owned by the broker.
-    pub(super) fn duplicate(registers: &Regs, memory: &GuestMemory, syscall: Sysno) -> u64 {
+    pub(super) fn duplicate(
+        registers: &Regs,
+        memory: &GuestMemory,
+        syscall: Sysno,
+    ) -> Result<u64, Errno> {
         let [old_reg, new_reg, flags_reg, ..] = registers.arguments();
         let old = GuestFd::from_reg(old_reg);
         let new = GuestFd::from_reg(new_reg);
@@ -1805,46 +1794,40 @@ impl SyscallArgs {
             GuestFd::wait_occupy_idle();
         }
         let _fd_lock = GuestFd::write_fd_table();
-        let Some(old_raw) = old.valid() else {
-            return Errno::EBADF.negated();
-        };
-        let Some(new_raw) = new.valid() else {
-            return Errno::EBADF.negated();
-        };
+        let old_raw = old.valid().ok_or(Errno::EBADF)?;
+        let new_raw = new.valid().ok_or(Errno::EBADF)?;
         if syscall == Sysno::dup3 {
             let flags = GuestReg(flags_reg).as_i32();
             if flags & !libc::O_CLOEXEC != 0 || old_raw == new_raw {
                 return if old.is_open() {
-                    Errno::EINVAL.negated()
+                    Err(Errno::EINVAL)
                 } else {
-                    Errno::EBADF.negated()
+                    Err(Errno::EBADF)
                 };
             }
         } else if old_raw == new_raw {
             return if old.is_open() {
-                u64::from(new_raw.cast_unsigned())
+                Ok(u64::from(new_raw.cast_unsigned()))
             } else {
-                Errno::EBADF.negated()
+                Err(Errno::EBADF)
             };
         }
         if !GuestFd::within_soft_limit(new_raw) {
-            return Errno::EBADF.negated();
+            return Err(Errno::EBADF);
         }
         let result =
-            Self::forward_translated(registers, memory, syscall, &[Arg::fd(0), Arg::fd(1)]);
-        if GuestReg(result).as_c_long() >= 0 {
-            GuestFd::note_guest_fd(new_raw);
-        }
-        result
+            Self::forward_translated(registers, memory, syscall, &[Arg::fd(0), Arg::fd(1)])?;
+        GuestFd::note_guest_fd(new_raw);
+        Ok(result)
     }
 
-    pub(super) fn close_range(registers: &Regs) -> u64 {
+    pub(super) fn close_range(registers: &Regs) -> Result<u64, Errno> {
         let first = GuestReg(registers.arguments()[0]).as_u32();
         let last = GuestReg(registers.arguments()[1]).as_u32();
         let flags = GuestReg(registers.arguments()[2]).as_u32();
         let valid_flags = libc::CLOSE_RANGE_UNSHARE | libc::CLOSE_RANGE_CLOEXEC;
         if first > last || flags & !valid_flags != 0 {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         let _fd_lock = GuestFd::write_fd_table();
         let kernel_flags = flags & !libc::CLOSE_RANGE_UNSHARE;
@@ -1852,7 +1835,7 @@ impl SyscallArgs {
         let mut cursor = first;
         for broker_fd in broker_fds {
             if cursor < broker_fd {
-                let rc = Self::invoke(
+                Self::invoke(
                     Sysno::close_range,
                     &[
                         u64::from(cursor),
@@ -1862,17 +1845,14 @@ impl SyscallArgs {
                         0,
                         0,
                     ],
-                );
-                if GuestReg(rc).as_c_long() < 0 {
-                    return rc;
-                }
+                )?;
             }
             let Some(next) = broker_fd.checked_add(1) else {
-                return 0;
+                return Ok(0);
             };
             cursor = next;
             if cursor > last {
-                return 0;
+                return Ok(0);
             }
         }
         Self::invoke(
@@ -1888,9 +1868,9 @@ impl SyscallArgs {
         )
     }
 
-    pub(super) fn ioctl(registers: &Regs, memory: &GuestMemory) -> u64 {
+    pub(super) fn ioctl(registers: &Regs, memory: &GuestMemory) -> Result<u64, Errno> {
         if !GuestFd::from_reg(registers.arguments()[0]).is_open() {
-            return Errno::EBADF.negated();
+            return Err(Errno::EBADF);
         }
         let cmd = GuestReg(registers.arguments()[1]).as_u32();
         if cmd == TIOCGPTPEER {
@@ -1912,7 +1892,7 @@ impl SyscallArgs {
             TIOCGPGRP | TIOCSPGRP | TIOCOUTQ | TIOCGSID | FIONREAD | FIONBIO | FIOASYNC
             | TIOCMGET | TIOCMBIS | TIOCMBIC | TIOCMSET | TIOCPKT | TIOCGPTN | TIOCSPTLCK
             | TIOCGPKT | TIOCGEXCL => 4,
-            _ => return Errno::ENOTTY.negated(),
+            _ => return Err(Errno::ENOTTY),
         };
         Self::forward_translated(
             registers,
@@ -1927,7 +1907,7 @@ impl SyscallArgs {
         syscall: Sysno,
         registers: &Regs,
         memory: &GuestMemory,
-    ) -> u64 {
+    ) -> Result<u64, Errno> {
         if GuestFd::from_reg(registers.arguments()[0])
             .valid()
             .is_none()
@@ -1936,7 +1916,7 @@ impl SyscallArgs {
                     .valid()
                     .is_none())
         {
-            return Errno::EBADF.negated();
+            return Err(Errno::EBADF);
         }
         let args = Self::raw(registers);
         let events_bytes = u64::try_from(GuestReg(args[2]).as_i32().max(0))
@@ -1997,7 +1977,7 @@ impl SyscallArgs {
                     Arg::bytes(3, ITIMERSPEC_BYTES),
                 ],
             ),
-            _ => Errno::ENOSYS.negated(),
+            _ => Err(Errno::ENOSYS),
         }
     }
 }
@@ -2105,7 +2085,7 @@ impl DecodedMsg {
         }
     }
 
-    pub(super) fn send_single(&mut self, fd: RawFd, flags: u64) -> u64 {
+    pub(super) fn send_single(&mut self, fd: RawFd, flags: u64) -> Result<u64, Errno> {
         self.bind_buffers();
         SyscallArgs::invoke(
             Sysno::sendmsg,
@@ -2471,14 +2451,9 @@ impl KernelMsghdr {
         Ok(())
     }
 
-    fn recv_single(args: SyscallArgs, memory: &GuestMemory) -> u64 {
-        let Some(fd) = GuestFd::from_reg(args.0[0]).valid() else {
-            return Errno::EBADF.negated();
-        };
-        let mut msg = match Self::decode(memory, args.0[1], false) {
-            Ok(decoded) => decoded,
-            Err(errno) => return errno.negated(),
-        };
+    fn recv_single(args: SyscallArgs, memory: &GuestMemory) -> Result<u64, Errno> {
+        let fd = GuestFd::from_reg(args.0[0]).valid().ok_or(Errno::EBADF)?;
+        let mut msg = Self::decode(memory, args.0[1], false)?;
         msg.bind_buffers();
         let result = SyscallArgs::invoke(
             Sysno::recvmsg,
@@ -2490,15 +2465,10 @@ impl KernelMsghdr {
                 0,
                 0,
             ],
-        );
-        if GuestReg(result).as_c_long() >= 0
-            && let Err(errno) =
-                msg.hdr
-                    .finish_recv(memory, args.0[1], msg.guest_control, &mut msg.control_buf)
-        {
-            return errno.negated();
-        }
-        result
+        )?;
+        msg.hdr
+            .finish_recv(memory, args.0[1], msg.guest_control, &mut msg.control_buf)?;
+        Ok(result)
     }
 
     pub(super) fn send_multi(
@@ -2507,7 +2477,7 @@ impl KernelMsghdr {
         flags: u64,
         memory: &GuestMemory,
         mut decoded: Vec<DecodedMsg>,
-    ) -> u64 {
+    ) -> Result<u64, Errno> {
         let mut items = Self::prepare_mmsg(&mut decoded);
         let host_mmsg = if items.is_empty() {
             memory.translated_address(base, 0)
@@ -2525,10 +2495,7 @@ impl KernelMsghdr {
                 0,
                 0,
             ],
-        );
-        if GuestReg(result).as_c_long() < 0 {
-            return result;
-        }
+        )?;
         let processed = usize::try_from(result).unwrap_or(0).min(items.len());
         let mut written = 0usize;
         for (index, item) in items.iter().enumerate().take(processed) {
@@ -2538,7 +2505,7 @@ impl KernelMsghdr {
                     .is_err()
                 {
                     if index == 0 {
-                        return Errno::EFAULT.negated();
+                        return Err(Errno::EFAULT);
                     }
                     break;
                 }
@@ -2546,17 +2513,12 @@ impl KernelMsghdr {
             }
         }
         drop(decoded);
-        u64::try_from(written).unwrap_or(0)
+        Ok(u64::try_from(written).unwrap_or(0))
     }
 
-    fn recv_multi(args: SyscallArgs, memory: &GuestMemory) -> u64 {
-        let Some(fd) = GuestFd::from_reg(args.0[0]).valid() else {
-            return Errno::EBADF.negated();
-        };
-        let mut decoded = match Self::decode_batch(memory, args.0[1], args.0[2], false) {
-            Ok(batch) => batch,
-            Err(errno) => return errno.negated(),
-        };
+    fn recv_multi(args: SyscallArgs, memory: &GuestMemory) -> Result<u64, Errno> {
+        let fd = GuestFd::from_reg(args.0[0]).valid().ok_or(Errno::EBADF)?;
+        let mut decoded = Self::decode_batch(memory, args.0[1], args.0[2], false)?;
         let timeout = memory.translated_address(args.0[4], TIMESPEC_BYTES);
         let mut items = Self::prepare_mmsg(&mut decoded);
         let host_mmsg = if items.is_empty() {
@@ -2575,10 +2537,7 @@ impl KernelMsghdr {
                 timeout,
                 0,
             ],
-        );
-        if GuestReg(result).as_c_long() < 0 {
-            return result;
-        }
+        )?;
         let processed = usize::try_from(result).unwrap_or(0).min(items.len());
         let mut written = 0usize;
         for (index, (item, msg)) in items
@@ -2597,13 +2556,13 @@ impl KernelMsghdr {
                     .is_ok();
                 if !hdr_ok || !recv_ok {
                     if index == 0 {
-                        return Errno::EFAULT.negated();
+                        return Err(Errno::EFAULT);
                     }
                     break;
                 }
                 written += 1;
             }
         }
-        u64::try_from(written).unwrap_or(0)
+        Ok(u64::try_from(written).unwrap_or(0))
     }
 }

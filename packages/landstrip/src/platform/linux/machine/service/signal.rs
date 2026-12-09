@@ -430,7 +430,7 @@ impl Process {
         thread: &mut ThreadState,
         registers: &Regs,
         memory: &GuestMemory,
-    ) -> u64 {
+    ) -> Result<u64, Errno> {
         let [new_ss_addr, old_ss_addr, ..] = registers.arguments();
         let on_stack = thread.altstack.contains(registers.stack_pointer());
         let old = if thread.altstack.flags & libc::SS_DISABLE != 0 {
@@ -441,24 +441,21 @@ impl Process {
             StackT::new(thread.altstack.sp, flags, thread.altstack.size)
         };
         if new_ss_addr != 0 {
-            let Ok(new) = memory.read_obj::<StackT>(new_ss_addr) else {
-                return Errno::EFAULT.negated();
-            };
+            let new = memory
+                .read_obj::<StackT>(new_ss_addr)
+                .map_err(|_| Errno::EFAULT)?;
             if on_stack {
-                return Errno::EPERM.negated();
+                return Err(Errno::EPERM);
             }
-            let parsed = match AltStack::parse(new.sp, new.flags, new.size) {
-                Ok(stack) => stack,
-                Err(errno) => return errno.negated(),
-            };
+            let parsed = AltStack::parse(new.sp, new.flags, new.size)?;
             if old_ss_addr != 0 && memory.write_obj(old_ss_addr, &old).is_err() {
-                return Errno::EFAULT.negated();
+                return Err(Errno::EFAULT);
             }
             thread.altstack = parsed;
         } else if old_ss_addr != 0 && memory.write_obj(old_ss_addr, &old).is_err() {
-            return Errno::EFAULT.negated();
+            return Err(Errno::EFAULT);
         }
-        0
+        Ok(0)
     }
 }
 
@@ -582,21 +579,26 @@ impl GuestSignals {
         }
     }
 
-    pub(super) fn rt_sigaction(&self, registers: &Regs, memory: &GuestMemory) -> u64 {
+    pub(super) fn rt_sigaction(
+        &self,
+        registers: &Regs,
+        memory: &GuestMemory,
+    ) -> std::result::Result<u64, Errno> {
         let sig = GuestReg(registers.arguments()[0]).as_i32();
         if !(1..=64).contains(&sig)
             || sig == libc::SIGKILL
             || sig == libc::SIGSTOP
             || registers.arguments()[3] != WORD_SIZE
         {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         let index = usize::try_from(sig - 1).unwrap_or(0);
         let new_action = if registers.arguments()[1] != 0 {
-            let Ok(action) = memory.read_obj::<SigAction>(registers.arguments()[1]) else {
-                return Errno::EFAULT.negated();
-            };
-            Some(action)
+            Some(
+                memory
+                    .read_obj::<SigAction>(registers.arguments()[1])
+                    .map_err(|_| Errno::EFAULT)?,
+            )
         } else {
             None
         };
@@ -611,7 +613,7 @@ impl GuestSignals {
                 .write_obj(registers.arguments()[2], &previous)
                 .is_err()
         {
-            return Errno::EFAULT.negated();
+            return Err(Errno::EFAULT);
         }
         if let Some(action) = new_action {
             actions[index] = action;
@@ -627,12 +629,15 @@ impl GuestSignals {
             }
             Self::install_host_disposition(sig, action.handler);
         }
-        0
+        Ok(0)
     }
 
-    pub(super) fn rt_sigprocmask(registers: &Regs, memory: &GuestMemory) -> u64 {
+    pub(super) fn rt_sigprocmask(
+        registers: &Regs,
+        memory: &GuestMemory,
+    ) -> std::result::Result<u64, Errno> {
         if registers.arguments()[3] != WORD_SIZE {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         SyscallArgs::forward_translated(
             registers,
@@ -646,14 +651,12 @@ impl GuestSignals {
         thread: &mut ThreadState,
         registers: &Regs,
         memory: &GuestMemory,
-    ) -> u64 {
+    ) -> std::result::Result<u64, Errno> {
         let args = registers.arguments();
         if args[1] != WORD_SIZE {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
-        let Ok(host_mask) = memory.read_obj::<u64>(args[0]) else {
-            return Errno::EFAULT.negated();
-        };
+        let host_mask = memory.read_obj::<u64>(args[0]).map_err(|_| Errno::EFAULT)?;
         thread.run_with_temp_mask(memory, args[0], args[1], || {
             SyscallArgs::invoke(
                 Sysno::rt_sigsuspend,
@@ -669,13 +672,16 @@ impl GuestSignals {
         })
     }
 
-    pub(super) fn rt_sigpending(registers: &Regs, memory: &GuestMemory) -> u64 {
+    pub(super) fn rt_sigpending(
+        registers: &Regs,
+        memory: &GuestMemory,
+    ) -> std::result::Result<u64, Errno> {
         let args = registers.arguments();
         if args[1] != WORD_SIZE {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         let mut host_pending = 0u64;
-        let rc = SyscallArgs::invoke(
+        SyscallArgs::invoke(
             Sysno::rt_sigpending,
             &[
                 (&raw mut host_pending).expose_provenance() as u64,
@@ -685,32 +691,30 @@ impl GuestSignals {
                 0,
                 0,
             ],
-        );
-        if GuestReg(rc).as_c_long() < 0 {
-            return rc;
-        }
+        )?;
         let queued = SIGNAL_QUEUE.pending_mask(ThreadState::current_tid()) & Self::thread_mask();
         let combined = host_pending | queued;
         if memory.write(args[0], &combined.to_le_bytes()).is_err() {
-            return Errno::EFAULT.negated();
+            return Err(Errno::EFAULT);
         }
-        0
+        Ok(0)
     }
 
-    pub(super) fn rt_sigtimedwait(registers: &Regs, memory: &GuestMemory) -> u64 {
+    pub(super) fn rt_sigtimedwait(
+        registers: &Regs,
+        memory: &GuestMemory,
+    ) -> std::result::Result<u64, Errno> {
         let [uthese, uinfo, uts, sigsetsize, ..] = registers.arguments();
         if sigsetsize != WORD_SIZE {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
-        let Ok(raw_mask) = memory.read_obj::<u64>(uthese) else {
-            return Errno::EFAULT.negated();
-        };
+        let raw_mask = memory.read_obj::<u64>(uthese).map_err(|_| Errno::EFAULT)?;
         let ts = if uts != 0 {
-            let Ok(ts) = memory.read_obj::<Timespec>(uts) else {
-                return Errno::EFAULT.negated();
-            };
+            let ts = memory
+                .read_obj::<Timespec>(uts)
+                .map_err(|_| Errno::EFAULT)?;
             if ts.sec < 0 || !(0..1_000_000_000).contains(&ts.nsec) {
-                return Errno::EINVAL.negated();
+                return Err(Errno::EINVAL);
             }
             Some(ts)
         } else {
@@ -720,7 +724,7 @@ impl GuestSignals {
             .as_ref()
             .map_or(0, |ts| std::ptr::from_ref(ts).expose_provenance() as u64);
         if uinfo != 0 && memory.address(uinfo, SIGINFO_BYTES).is_err() {
-            return Errno::EFAULT.negated();
+            return Err(Errno::EFAULT);
         }
         let uncatchable = (1u64 << (libc::SIGKILL - 1)) | (1u64 << (libc::SIGSTOP - 1));
         let these_mask = raw_mask & !uncatchable;
@@ -728,9 +732,9 @@ impl GuestSignals {
             SIGNAL_QUEUE.pop_deliverable(ThreadState::current_tid(), these_mask)
         {
             if uinfo != 0 && memory.write(uinfo, &info).is_err() {
-                return Errno::EFAULT.negated();
+                return Err(Errno::EFAULT);
             }
-            return u64::from(signo);
+            return Ok(u64::from(signo));
         }
         let mut out_info = [0u8; 128];
         let info_ptr = if uinfo != 0 {
@@ -748,11 +752,11 @@ impl GuestSignals {
                 0,
                 0,
             ],
-        );
-        if GuestReg(rc).as_c_long() >= 0 && uinfo != 0 && memory.write(uinfo, &out_info).is_err() {
-            return Errno::EFAULT.negated();
+        )?;
+        if uinfo != 0 && memory.write(uinfo, &out_info).is_err() {
+            return Err(Errno::EFAULT);
         }
-        rc
+        Ok(rc)
     }
 
     pub(super) fn rt_sigreturn(

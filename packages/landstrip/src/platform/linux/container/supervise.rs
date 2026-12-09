@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::super::denial::{Approvals, Denial, QueryPermission, QuerySubject};
 use super::super::signals::ForwardSignals;
 use super::dbus::DbusProxies;
 use super::error::{BrokerError, SysResult};
@@ -10,13 +11,11 @@ use super::network::NetBroker;
 use super::notify::{NotificationChannel, NotificationResponse, NotificationResult, QueryDecision};
 use super::process::TargetProcess;
 use crate::error::Error as LandstripError;
-use crate::policy::{AccessPolicy, DenialReason};
-use crate::trap::{
-    FilesystemDenial, NetworkOperation, ProcessContext, Reply, ReplyAction, Trap, TrapOperation,
-};
-use crate::trap_fd::TrapFd;
+use crate::policy::AccessPolicy;
+use crate::protocol::monitor::{Call, Monitor, Reply, ReplyAction};
+use crate::protocol::socket::Socket;
 use anyhow::Result;
-use nix::errno::Errno;
+use nix::errno::Errno as NixErrno;
 use nix::poll::{PollFd, PollFlags, poll};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::Pid;
@@ -25,102 +24,40 @@ use std::fs;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use syscalls::Errno;
 
 const POLL_MS: u16 = 100;
 const CONTROL_BUFFER_MAX: usize = 64 * 1024;
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(crate) enum QuerySubject {
-    FilesystemRead(PathBuf),
-    FilesystemWrite(PathBuf),
-    NetworkConnect(String),
-    NetworkBind(String),
-}
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(crate) enum Denial {
-    Filesystem(FilesystemDenial),
-    Network(NetworkOperation, String, ProcessContext),
-}
-
-impl Denial {
-    pub(crate) fn subject(&self) -> QuerySubject {
-        match self {
-            Self::Filesystem(denial) => match denial.operation {
-                TrapOperation::Read => QuerySubject::FilesystemRead(denial.path.clone()),
-                TrapOperation::Write => QuerySubject::FilesystemWrite(denial.path.clone()),
-            },
-            Self::Network(NetworkOperation::Connect, target, _) => {
-                QuerySubject::NetworkConnect(target.clone())
-            }
-            Self::Network(NetworkOperation::Bind, target, _) => {
-                QuerySubject::NetworkBind(target.clone())
-            }
-        }
-    }
-
-    fn report_on_success(&self) -> bool {
-        match self {
-            Self::Filesystem(denial) => {
-                denial.operation == TrapOperation::Write || denial.reason == DenialReason::DenyMatch
-            }
-            Self::Network(_, _, _) => true,
-        }
-    }
-
-    pub(super) fn to_trap(&self, query_id: Option<u64>) -> Trap {
-        match self {
-            Self::Filesystem(denial) => denial.to_trap(query_id),
-            Self::Network(operation, target, process) => {
-                Trap::network(*operation, target.clone(), process.clone(), query_id)
-            }
-        }
-    }
-
-    pub(super) fn into_trap(self, query_id: Option<u64>) -> Trap {
-        match self {
-            Self::Filesystem(denial) => denial.into_trap(query_id),
-            Self::Network(operation, target, process) => {
-                Trap::network(operation, target, process, query_id)
-            }
-        }
-    }
-}
-
-impl From<Denial> for Trap {
-    fn from(denial: Denial) -> Self {
-        denial.into_trap(None)
-    }
-}
-
 pub(crate) struct Denials<'a> {
-    trap_fd: Option<&'a TrapFd>,
+    monitor_socket: Option<&'a Socket>,
     query_enabled: bool,
     next_query_id: u64,
-    decisions: HashMap<QuerySubject, ReplyAction>,
+    approvals: Approvals,
     seen: HashSet<Denial>,
     pending: Vec<Denial>,
 }
 
 impl<'a> Denials<'a> {
-    pub(crate) fn new(trap_fd: Option<&'a TrapFd>) -> Self {
+    pub(crate) fn new(monitor_socket: Option<&'a Socket>) -> Self {
         Self {
-            trap_fd,
-            query_enabled: trap_fd.is_some_and(TrapFd::is_stream_socket),
+            monitor_socket,
+            query_enabled: monitor_socket.is_some_and(Socket::is_stream_socket),
             next_query_id: 1,
-            decisions: HashMap::new(),
+            approvals: Approvals::default(),
             seen: HashSet::new(),
             pending: Vec::new(),
         }
     }
 
-    pub(crate) fn can_query(&self, allow_query: bool) -> bool {
-        self.query_enabled && allow_query
+    pub(crate) fn can_query(&self, query: QueryPermission) -> bool {
+        self.query_enabled && query.can_query()
     }
 
     pub(crate) fn control_fd(&self) -> Option<BorrowedFd<'a>> {
-        self.trap_fd.filter(|_| self.query_enabled).map(AsFd::as_fd)
+        self.monitor_socket
+            .filter(|_| self.query_enabled)
+            .map(AsFd::as_fd)
     }
 
     pub(crate) fn disable_queries(&mut self) {
@@ -128,11 +65,12 @@ impl<'a> Denials<'a> {
     }
 
     pub(crate) fn cache_decision(&mut self, subject: QuerySubject, action: ReplyAction) {
-        self.decisions.insert(subject, action);
+        self.approvals.insert(subject, action);
     }
 
-    pub(super) fn write(&self, trap: &Trap) -> io::Result<()> {
-        self.trap_fd.map_or(Ok(()), |trap_fd| trap_fd.write(trap))
+    pub(super) fn write(&self, monitor: &Call) -> io::Result<()> {
+        self.monitor_socket
+            .map_or(Ok(()), |socket| socket.send(monitor))
     }
 
     pub(crate) fn record(&mut self, denial: Denial) {
@@ -144,22 +82,22 @@ impl<'a> Denials<'a> {
     pub(super) fn deny(
         &mut self,
         denial: Denial,
-        allow_query: bool,
+        query: QueryPermission,
         grant: Option<Grant>,
     ) -> SysResult<NotificationResult> {
-        self.deny_chain(vec![(denial, allow_query)], grant)
+        self.deny_chain(vec![(denial, query)], grant)
     }
 
     pub(super) fn deny_chain(
         &mut self,
-        items: Vec<(Denial, bool)>,
+        items: Vec<(Denial, QueryPermission)>,
         grant: Option<Grant>,
     ) -> SysResult<NotificationResult> {
         let mut iter = items.into_iter();
-        while let Some((denial, allow_query)) = iter.next() {
+        while let Some((denial, query)) = iter.next() {
             let subject = denial.subject();
-            if allow_query {
-                match self.decisions.get(&subject).copied() {
+            if query.can_query() {
+                match self.approvals.get(&subject) {
                     Some(ReplyAction::Allow) => continue,
                     Some(ReplyAction::Deny) => {
                         self.record(denial);
@@ -168,13 +106,13 @@ impl<'a> Denials<'a> {
                     None if self.query_enabled => {
                         let query_id = self.next_query_id;
                         self.next_query_id = query_id.checked_add(1).ok_or(Errno::EOVERFLOW)?;
-                        let trap = denial.to_trap(Some(query_id));
+                        let monitor = denial.to_call(Some(query_id));
                         return Ok(NotificationResult::Query(Box::new(QueryDecision {
                             query_id,
                             subject,
                             denial,
                             followup: iter.next(),
-                            trap,
+                            monitor,
                             grant,
                         })));
                     }
@@ -190,9 +128,10 @@ impl<'a> Denials<'a> {
         })
     }
 
+    #[cfg(feature = "selftest")]
     pub(crate) fn evaluate_chain(
         &mut self,
-        items: Vec<(Denial, bool)>,
+        items: Vec<(Denial, QueryPermission)>,
     ) -> SysResult<Option<Box<QueryDecision>>> {
         match self.deny_chain(items, None)? {
             NotificationResult::Continue | NotificationResult::Grant(_) => Ok(None),
@@ -207,13 +146,15 @@ impl<'a> Denials<'a> {
             _ => 1,
         };
         let Self {
-            trap_fd, pending, ..
+            monitor_socket,
+            pending,
+            ..
         } = self;
         for denial in pending
             .into_iter()
-            .filter(|denial| code != 0 || denial.report_on_success())
+            .filter(|denial| code != 0 || !denial.explains_failure())
         {
-            Trap::from(denial).emit_with_fd(trap_fd);
+            Call::from(denial).emit_with_fd(monitor_socket);
         }
         code
     }
@@ -343,7 +284,7 @@ struct PendingQuery {
     request: libc::seccomp_notif,
     subject: QuerySubject,
     denial: Denial,
-    followup: Option<(Denial, bool)>,
+    followup: Option<(Denial, QueryPermission)>,
     grant: Option<Grant>,
 }
 
@@ -358,7 +299,7 @@ pub(super) struct Supervisor<'a> {
     denials: Denials<'a>,
     pending_queries: HashMap<u64, PendingQuery>,
     read_queue: VecDeque<u8>,
-    stanza_buffer: Vec<u8>,
+    frame_buffer: Vec<u8>,
     dbus_proxies: DbusProxies,
     abstract_sockets: HashSet<Vec<u8>>,
 }
@@ -369,7 +310,7 @@ impl<'a> Supervisor<'a> {
         child: Pid,
         notify_fd: BorrowedFd<'a>,
         notify_filesystem: bool,
-        trap_fd: Option<&'a TrapFd>,
+        monitor_socket: Option<&'a Socket>,
         mount_namespace: NamespaceId,
         signals: &'a mut ForwardSignals,
     ) -> Self {
@@ -381,10 +322,10 @@ impl<'a> Supervisor<'a> {
             notify_filesystem,
             mount_namespace,
             signals,
-            denials: Denials::new(trap_fd),
+            denials: Denials::new(monitor_socket),
             pending_queries: HashMap::new(),
             read_queue: VecDeque::new(),
-            stanza_buffer: Vec::new(),
+            frame_buffer: Vec::new(),
             dbus_proxies: DbusProxies::new(),
             abstract_sockets: HashSet::new(),
         }
@@ -453,12 +394,12 @@ impl<'a> Supervisor<'a> {
             }
             HandleResult::Pending(decision) => {
                 let decision = *decision;
-                if let Err(error) = self.denials.write(&decision.trap) {
-                    log::debug!("trap query write failed: {error}");
+                if let Err(error) = self.denials.write(&decision.monitor) {
+                    log::debug!("monitor query write failed: {error}");
                     self.denials.record(decision.denial);
                     self.disconnect_control();
                     self.notify
-                        .respond(NotificationResponse::error(request.id, libc::EACCES))?;
+                        .respond(NotificationResponse::error(request.id, Errno::EACCES))?;
                 } else {
                     self.pending_queries.insert(
                         decision.query_id,
@@ -490,7 +431,7 @@ impl<'a> Supervisor<'a> {
             match waitpid(self.child, options) {
                 Ok(WaitStatus::StillAlive) => return Ok(None),
                 Ok(status) => return Ok(Some(status)),
-                Err(Errno::EINTR) => {}
+                Err(NixErrno::EINTR) => {}
                 Err(error) => return Err(LandstripError::supervise_errno(error).into()),
             }
         }
@@ -609,7 +550,7 @@ impl<'a> Supervisor<'a> {
                         },
                     ]);
                 }
-                Err(Errno::EINTR) => {}
+                Err(NixErrno::EINTR) => {}
                 Err(error) => return Err(LandstripError::supervise_errno(error).into()),
             }
         }
@@ -639,25 +580,25 @@ impl<'a> Supervisor<'a> {
         let Ok(n) = usize::try_from(n) else {
             return true;
         };
-        if self.read_queue.len() + self.stanza_buffer.len() + n > CONTROL_BUFFER_MAX {
+        if self.read_queue.len() + self.frame_buffer.len() + n > CONTROL_BUFFER_MAX {
             self.read_queue.clear();
-            self.stanza_buffer.clear();
+            self.frame_buffer.clear();
             return true;
         }
         self.read_queue.extend(&chunk[..n]);
 
         loop {
-            let stanza = TrapFd::read_stanza(&mut self.stanza_buffer, || {
+            let frame = Socket::read_frame(&mut self.frame_buffer, || {
                 self.read_queue
                     .pop_front()
                     .ok_or_else(|| io::Error::from(io::ErrorKind::WouldBlock))
             });
-            let stanza = match stanza {
-                Ok(stanza) => stanza,
+            let frame = match frame {
+                Ok(frame) => frame,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return false,
                 Err(_) => return true,
             };
-            let Ok(reply) = stanza.parse::<Reply>() else {
+            let Ok(reply) = frame.parse::<Reply>() else {
                 return true;
             };
             let Some(pending) = self.pending_queries.remove(&reply.query_id) else {
@@ -670,10 +611,10 @@ impl<'a> Supervisor<'a> {
             }
             match reply.action {
                 ReplyAction::Allow => {
-                    if let Some((next_denial, next_allow_query)) = pending.followup {
+                    if let Some((next_denial, next_query)) = pending.followup {
                         let next_result = self
                             .denials
-                            .deny_chain(vec![(next_denial, next_allow_query)], pending.grant);
+                            .deny_chain(vec![(next_denial, next_query)], pending.grant);
                         let handle = Self::result_to_handle(id, next_result);
                         let _ = self.finish_request(pending.request, handle);
                     } else if let Some(grant) = pending.grant {
@@ -694,7 +635,7 @@ impl<'a> Supervisor<'a> {
                     self.denials.record(pending.denial);
                     let _ = self
                         .notify
-                        .respond(NotificationResponse::error(id, libc::EACCES));
+                        .respond(NotificationResponse::error(id, Errno::EACCES));
                 }
             }
         }
@@ -707,7 +648,7 @@ impl<'a> Supervisor<'a> {
             if self.notify.is_id_valid(id).unwrap_or(false) {
                 let _ = self
                     .notify
-                    .respond(NotificationResponse::error(id, libc::EACCES));
+                    .respond(NotificationResponse::error(id, Errno::EACCES));
             }
         }
         self.denials.disable_queries();

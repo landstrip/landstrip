@@ -8,48 +8,50 @@
 //! mapping. Nothing is emulated: the host kernel keeps the real semantics.
 
 mod args;
+mod descriptor;
 mod fs;
 mod ipc;
 pub(crate) mod mm;
+mod monitor;
 mod restart;
 mod signal;
-mod trap;
+mod socket;
+mod task;
+mod timer;
 
 pub(super) use ipc::MqueueNamespace;
+pub(crate) use monitor::Channel;
 pub(super) use restart::State as RestartState;
-pub(crate) use trap::Channel;
 
-use self::args::{Arg, KernelMsghdr, SyscallArgs};
-use self::fs::{Call, SysnoExt};
+use self::args::{Arg, SyscallArgs};
+use self::fs::SysnoExt;
 use self::mm::{AddressSpace, MAPPING_CEILING};
+use self::monitor::{Denials, Empty, PendingDenials, QueryState, Request};
 use self::signal::{AltStack, GuestSignals, PendingSignal, SIGNAL_QUEUE, SavedFrame};
-use self::trap::{Denials, Empty, PendingDenials, QueryOutcome, QueryState, Request};
+use self::timer::Timers;
+use super::super::path_resolution::SymlinkMode;
 use super::ErrnoExt;
-use super::abi::{FileCloneRange, Sigevent};
 use super::cancel::{Client, Request as CancelRequest};
 use super::dbus::DbusProxies;
-use super::fds::{BrokerFd, BrokerHandle, GuestFd};
+use super::fds::{BrokerHandle, GuestFd};
 use super::handoff::RestartImage;
 use super::memory::{GuestMemory, HostCString};
-use super::network;
 use super::payload;
 use super::policy::{Access, DirBase, Missing, Policy};
 use super::ptrace::PtraceTable;
 use super::reaper::{Lease, Reaper};
-use super::robust::{HEAD_BYTES as ROBUST_HEAD_BYTES, RobustMirror};
+use super::robust::RobustMirror;
 use super::vm::{ExitReason, Machine, PAGE_BYTES, RESERVED_END, Regs, VcpuState};
-use crate::trap::NetworkOperation;
-use crate::trap_fd::TrapFd;
+use crate::protocol::monitor::Call as MonitorCall;
+use crate::protocol::socket::Socket;
 use anyhow::{Context, Result, bail};
 use kvm_ioctls::VcpuFd;
 use linux_raw_sys::general::{
     CLONE_CHILD_CLEARTID, CLONE_CHILD_SETTID, CLONE_FILES, CLONE_FS, CLONE_NEWCGROUP, CLONE_NEWIPC,
     CLONE_NEWNET, CLONE_NEWNS, CLONE_NEWPID, CLONE_NEWTIME, CLONE_NEWUSER, CLONE_NEWUTS,
     CLONE_PARENT_SETTID, CLONE_SETTLS, CLONE_SIGHAND, CLONE_THREAD, CLONE_VFORK, CLONE_VM,
-    membarrier_cmd, membarrier_cmd_flag,
 };
-use linux_raw_sys::ioctl::{FICLONE, FICLONERANGE};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -64,11 +66,8 @@ use zerocopy::IntoBytes;
 
 const TIMEVAL_BYTES: u64 = std::mem::size_of::<libc::timeval>() as u64;
 const ITIMERSPEC_BYTES: u64 = std::mem::size_of::<libc::itimerspec>() as u64;
-const SOCKADDR_STORAGE_LEN: usize = std::mem::size_of::<libc::sockaddr_storage>();
 const WORD_SIZE: u64 = 8;
 const AT_EMPTY_PATH: u64 = libc::AT_EMPTY_PATH as u64;
-#[cfg(target_arch = "x86_64")]
-const X32_SYSCALL_BIT: u64 = 0x4000_0000;
 const TIMESPEC_BYTES: u64 = std::mem::size_of::<libc::timespec>() as u64;
 const ARG_LIMIT: usize = 32_768;
 const ARG_STRING_LIMIT: usize = 131_072;
@@ -88,7 +87,7 @@ struct GuestReg(u64);
 
 impl GuestReg {
     fn as_i32(self) -> i32 {
-        let low = u32::try_from(self.0 & 0xffff_ffff).unwrap_or_default();
+        let low = self.as_u32();
         i32::from_ne_bytes(low.to_ne_bytes())
     }
 
@@ -142,7 +141,7 @@ impl ThreadState {
                     usize::try_from(WORD_SIZE).unwrap_or(8)
                 )
             }
-            .map_err(|errno| io::Error::from_raw_os_error(errno.into_raw()))?;
+            .map_err(Errno::into_io)?;
             signals.push(PendingSignal {
                 number: i32::try_from(signal)?,
                 info,
@@ -167,8 +166,8 @@ impl ThreadState {
         memory: &GuestMemory,
         ss_ptr: u64,
         ss_len: u64,
-        call: impl FnOnce() -> u64,
-    ) -> u64 {
+        call: impl FnOnce() -> Result<u64, Errno>,
+    ) -> Result<u64, Errno> {
         if ss_ptr == 0 || ss_len != WORD_SIZE {
             return call();
         }
@@ -180,10 +179,10 @@ impl ThreadState {
         let orig_mask = GuestSignals::thread_mask();
         if SIGNAL_QUEUE.pending_mask(Self::current_tid()) & !temp_mask != 0 {
             self.temp_signal_mask = Some((temp_mask, orig_mask));
-            return Errno::EINTR.negated();
+            return Err(Errno::EINTR);
         }
         let result = call();
-        if result == Errno::EINTR.negated() {
+        if result == Err(Errno::EINTR) {
             self.temp_signal_mask = Some((temp_mask, orig_mask));
         }
         result
@@ -242,7 +241,7 @@ struct Process {
     dbus_proxies: DbusProxies,
     signals: GuestSignals,
     /// Raw kernel timer IDs, shared by guest threads but not inherited by fork.
-    timers: Mutex<HashSet<i32>>,
+    timers: Timers,
     space: Mutex<AddressSpace>,
     /// Auxiliary vector of the current guest image, served as `/proc/self/auxv`.
     auxv: Mutex<Vec<u8>>,
@@ -453,7 +452,7 @@ enum ExitKind {
 }
 
 pub(super) struct BrokerFiles {
-    pub(super) trap: Option<TrapFd>,
+    pub(super) monitor: Option<Socket>,
     pub(super) channel: Channel,
     pub(super) error_pipe: Option<BrokerHandle<UnixStream>>,
     pub(super) cancellation: Client,
@@ -473,7 +472,7 @@ impl Broker {
     ) -> Result<Self> {
         let (machine, vcpu) = machine;
         let BrokerFiles {
-            trap,
+            monitor,
             channel,
             error_pipe,
             cancellation,
@@ -494,11 +493,11 @@ impl Broker {
             .and_then(|reaper| reaper.register(machine.vm()));
         let process = Arc::new(Process {
             machine,
-            denials: Denials::new(trap, channel),
+            denials: Denials::new(monitor, channel),
             policy,
             dbus_proxies: DbusProxies::new(),
             signals: GuestSignals::new(),
-            timers: Mutex::new(HashSet::new()),
+            timers: Timers::default(),
             space: Mutex::new(space),
             auxv: Mutex::new(auxv),
             threads: (Mutex::new(Threads::new()), Condvar::new()),
@@ -786,21 +785,25 @@ impl Broker {
             return Ok(None);
         }
         #[cfg(target_arch = "x86_64")]
-        if (X32_SYSCALL_BIT..0x8000_0000).contains(&registers.number()) {
+        if (u64::from(linux_raw_sys::general::__X32_SYSCALL_BIT)..=i32::MAX as u64)
+            .contains(&registers.number())
+        {
             bail!("payload issued the x32 system call {}", registers.number());
         }
         let Some(syscall) = syscall else {
             log::debug!("kvm: unhandled syscall {}", registers.number());
-            registers.set_result(Errno::ENOSYS.negated());
+            registers.set_syscall_result(Err(Errno::ENOSYS));
             return Ok(None);
         };
         match syscall {
             Sysno::exit => {
-                let status = i32::try_from(registers.arguments()[0] & 0xff).unwrap_or(1);
+                let status =
+                    i32::try_from(registers.arguments()[0] & u64::from(u8::MAX)).unwrap_or(1);
                 return Ok(Some(ExitKind::Thread(status)));
             }
             Sysno::exit_group => {
-                let status = i32::try_from(registers.arguments()[0] & 0xff).unwrap_or(1);
+                let status =
+                    i32::try_from(registers.arguments()[0] & u64::from(u8::MAX)).unwrap_or(1);
                 return Ok(Some(ExitKind::Group(status)));
             }
             Sysno::rt_sigreturn => {
@@ -818,9 +821,13 @@ impl Broker {
                 Self::fork_process(process, vcpu, thread, registers, syscall)?;
             }
             Sysno::clone => match Self::validate_clone_flags(registers.arguments()[0]) {
-                Err(errno) => registers.set_result(errno.negated()),
+                Err(errno) => registers.set_syscall_result(Err(errno)),
                 Ok(true) => {
-                    registers.set_result(Self::spawn_thread(process, vcpu.get(), registers)?);
+                    registers.set_syscall_result(Self::spawn_thread(
+                        process,
+                        vcpu.get(),
+                        registers,
+                    )?);
                 }
                 Ok(false) => {
                     Self::fork_process(process, vcpu, thread, registers, Sysno::clone)?;
@@ -828,11 +835,57 @@ impl Broker {
             },
             #[cfg(target_arch = "x86_64")]
             Sysno::arch_prctl => {
-                registers.set_result(process.arch_prctl(vcpu.get_mut(), registers)?);
+                registers.set_syscall_result(process.arch_prctl(vcpu.get_mut(), registers)?);
             }
-            _ => registers.set_result(process.serve(thread, syscall, registers)),
+            _ => registers.set_syscall_result(Self::dispatch(process, thread, syscall, registers)),
         }
         Ok(None)
+    }
+
+    fn dispatch(
+        process: &Process,
+        thread: &mut ThreadState,
+        syscall: Sysno,
+        registers: &Regs,
+    ) -> std::result::Result<u64, Errno> {
+        use self::descriptor::DescriptorCall;
+        use self::fs::Call;
+        use self::mm::MemoryCall;
+        use self::socket::SocketCall;
+        use self::task::TaskCall;
+        if syscall.is_denied() {
+            return Err(Errno::EPERM);
+        }
+        let memory = &process.machine.memory;
+        SocketCall { process, registers }
+            .dispatch(syscall)
+            .or_else(|| {
+                let call = Call {
+                    process,
+                    sink: &process.denials,
+                    policy: &process.policy,
+                    syscall,
+                    registers,
+                    memory,
+                };
+                call.open_syscall().or_else(|| call.mutation_syscall())
+            })
+            .or_else(|| MemoryCall { process, registers }.dispatch(syscall))
+            .or_else(|| DescriptorCall { process, registers }.dispatch(syscall))
+            .or_else(|| {
+                TaskCall {
+                    process,
+                    registers,
+                    thread,
+                }
+                .dispatch(syscall)
+            })
+            .or_else(|| process.timers.dispatch(syscall, registers, memory))
+            .or_else(|| SyscallArgs::plain_syscall(process, thread, syscall, registers, memory))
+            .unwrap_or_else(|| {
+                log::debug!("kvm: unhandled syscall {}", syscall.name());
+                Err(Errno::ENOSYS)
+            })
     }
 
     fn validate_clone_flags(flags: u64) -> std::result::Result<bool, Errno> {
@@ -874,23 +927,27 @@ impl Broker {
         Ok(false)
     }
 
-    fn spawn_thread(process: &Arc<Process>, vcpu: &VcpuFd, registers: &Regs) -> Result<u64> {
+    fn spawn_thread(
+        process: &Arc<Process>,
+        vcpu: &VcpuFd,
+        registers: &Regs,
+    ) -> Result<Result<u64, Errno>> {
         let flags = registers.arguments()[0];
         let parent_tidptr = registers.arguments()[2];
         let child_tidptr = registers.arguments()[CLONE_CHILD_TID_ARGUMENT];
         if flags & u64::from(CLONE_PARENT_SETTID) != 0
             && process.machine.memory.address(parent_tidptr, 4).is_err()
         {
-            return Ok(Errno::EFAULT.negated());
+            return Ok(Err(Errno::EFAULT));
         }
         if flags & u64::from(CLONE_CHILD_SETTID) != 0
             && process.machine.memory.address(child_tidptr, 4).is_err()
         {
-            return Ok(Errno::EFAULT.negated());
+            return Ok(Err(Errno::EFAULT));
         }
         let tls = match Self::clone_tls(registers) {
             Ok(tls) => tls,
-            Err(errno) => return Ok(errno.negated()),
+            Err(errno) => return Ok(Err(errno)),
         };
         let state = process.machine.state(vcpu)?;
         let child_regs = registers.child(registers.arguments()[1]);
@@ -917,7 +974,7 @@ impl Broker {
                                 | libc::ENFILE
                         )
                     ) {
-                        return Ok(Errno::EAGAIN.negated());
+                        return Ok(Err(Errno::EAGAIN));
                     }
                     return Err(error);
                 }
@@ -972,11 +1029,11 @@ impl Broker {
             threads.workers.insert(tid);
             threads.handles.retain(|handle| !handle.is_finished());
             threads.handles.push(handle);
-            Ok(tid)
+            Ok(Ok(tid))
         } else {
             threads.live -= 1;
             process.machine.recycle_vcpu(child_vcpu);
-            Ok(Errno::EAGAIN.negated())
+            Ok(Err(Errno::EAGAIN))
         }
     }
 
@@ -990,7 +1047,7 @@ impl Broker {
         let flags = registers.arguments()[0];
         if syscall == Sysno::clone {
             if let Err(errno) = Self::clone_tls(registers) {
-                registers.set_result(errno.negated());
+                registers.set_syscall_result(Err(errno));
                 return Ok(());
             }
             if flags & u64::from(CLONE_PARENT_SETTID) != 0
@@ -1000,7 +1057,7 @@ impl Broker {
                     .address(registers.arguments()[2], 4)
                     .is_err()
             {
-                registers.set_result(Errno::EFAULT.negated());
+                registers.set_syscall_result(Err(Errno::EFAULT));
                 return Ok(());
             }
         }
@@ -1026,7 +1083,7 @@ impl Broker {
         let snapshot = process.fork_snapshot(vcpu.get())?;
         let child = unsafe { libc::fork() };
         if child < 0 {
-            registers.set_result(Errno::last_os(Errno::EPERM).negated());
+            registers.set_syscall_result(Err(Errno::last_os(Errno::EPERM)));
             drop(vfork_pair);
             drop(snapshot);
             return Ok(());
@@ -1233,7 +1290,7 @@ impl Process {
                     signal.info.as_ptr().expose_provenance()
                 )
             }
-            .map_err(|errno| io::Error::from_raw_os_error(errno.into_raw()))?;
+            .map_err(Errno::into_io)?;
         }
         self.denials.set_cancelled(false);
         GuestSignals::set_thread_mask(pending.signal_mask);
@@ -1285,7 +1342,7 @@ impl Process {
             super::send_error(stream.get(), error).is_ok()
         });
         if !reported {
-            crate::trap::Trap::from(error).emit_with_fd(None);
+            MonitorCall::from(error).emit_with_fd(None);
         }
         unsafe { libc::_exit(127) }
     }
@@ -1310,108 +1367,6 @@ impl Process {
         }
     }
 
-    fn serve(&self, thread: &mut ThreadState, syscall: Sysno, registers: &Regs) -> u64 {
-        let memory = &self.machine.memory;
-        if syscall.is_denied() {
-            return Errno::EPERM.negated();
-        }
-        self.socket_syscall(syscall, registers, memory)
-            .or_else(|| self.path_syscall(syscall, registers, memory))
-            .or_else(|| self.state_syscall(thread, memory, syscall, registers))
-            .or_else(|| self.timer_syscall(syscall, registers, memory))
-            .or_else(|| SyscallArgs::plain_syscall(self, thread, syscall, registers, memory))
-            .unwrap_or_else(|| {
-                log::debug!("kvm: unhandled syscall {}", syscall.name());
-                Errno::ENOSYS.negated()
-            })
-    }
-
-    fn timer_syscall(&self, syscall: Sysno, registers: &Regs, memory: &GuestMemory) -> Option<u64> {
-        let specs: &[Arg<'_>] = match syscall {
-            Sysno::timer_create => return Some(self.create_timer(registers, memory)),
-            Sysno::timer_gettime => &[Arg::bytes(1, ITIMERSPEC_BYTES)],
-            Sysno::timer_settime => &[
-                Arg::bytes(2, ITIMERSPEC_BYTES),
-                Arg::bytes(3, ITIMERSPEC_BYTES),
-            ],
-            Sysno::timer_getoverrun | Sysno::timer_delete => &[],
-            _ => return None,
-        };
-        let id = GuestReg(registers.arguments()[0]).as_i32();
-        let mut timers = self
-            .timers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !timers.contains(&id) {
-            return Some(Errno::EINVAL.negated());
-        }
-        let result = SyscallArgs::forward_translated(registers, memory, syscall, specs);
-        if syscall == Sysno::timer_delete && result == 0 {
-            timers.remove(&id);
-        }
-        Some(result)
-    }
-
-    fn create_timer(&self, registers: &Regs, memory: &GuestMemory) -> u64 {
-        let mut args = registers.arguments();
-        let output = args[2];
-        if memory.address(output, 4).is_err() {
-            return Errno::EFAULT.negated();
-        }
-        // sigev_value is opaque guest data, not a pointer the kernel dereferences.
-        // SIGEV_THREAD_ID uses the same thread IDs on the guest and the host.
-        let event = if args[1] == 0 {
-            None
-        } else {
-            let Ok(event) = memory.read_obj::<Sigevent>(args[1]) else {
-                return Errno::EFAULT.negated();
-            };
-            Some(event)
-        };
-        let mut id = 0_i32;
-        args[1] = event.as_ref().map_or(0, |event| {
-            std::ptr::from_ref(event).expose_provenance() as u64
-        });
-        args[2] = (&raw mut id).expose_provenance() as u64;
-        let mut timers = self
-            .timers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let result = SyscallArgs::invoke(Sysno::timer_create, &args);
-        if result != 0 {
-            return result;
-        }
-        // The raw syscall ABI exposes kernel IDs, not libc's timer_t pointers.
-        // Keeping those IDs also preserves si_timerid and the default sigval.
-        timers.insert(id);
-        if memory.write(output, &id.to_ne_bytes()).is_err() {
-            let removed = SyscallArgs::invoke(
-                Sysno::timer_delete,
-                &[id.cast_unsigned().into(), 0, 0, 0, 0, 0],
-            );
-            if removed == 0 {
-                timers.remove(&id);
-            }
-            return Errno::EFAULT.negated();
-        }
-        0
-    }
-
-    fn delete_timers_on_exec(&self) -> Result<()> {
-        let mut timers = self
-            .timers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while let Some(&id) = timers.iter().next() {
-            // SAFETY: id names a timer created by this process; no pointers are passed.
-            unsafe { syscalls::syscall!(Sysno::timer_delete, id.cast_unsigned() as usize) }
-                .map_err(|errno| io::Error::from_raw_os_error(errno.into_raw()))
-                .context("delete POSIX timer on exec")?;
-            timers.remove(&id);
-        }
-        Ok(())
-    }
-
     fn exec(
         &self,
         vcpu: &mut VcpuFd,
@@ -1421,7 +1376,7 @@ impl Process {
     ) -> Result<()> {
         match self.replace(vcpu, syscall, registers, thread)? {
             Replacement::Done => {}
-            Replacement::Failed(errno) => registers.set_result(errno.negated()),
+            Replacement::Failed(errno) => registers.set_syscall_result(Err(errno)),
         }
         Ok(())
     }
@@ -1533,7 +1488,8 @@ impl Process {
         let trailing_slash = copied_path
             .as_bytes()
             .is_some_and(|bytes| bytes.ends_with(b"/"));
-        let follow = trailing_slash || flags & libc::AT_SYMLINK_NOFOLLOW == 0;
+        let follow =
+            SymlinkMode::from_follow(trailing_slash || flags & libc::AT_SYMLINK_NOFOLLOW == 0);
         let mut request = Request::read(dir, &copied_path, follow);
         if is_at {
             request = request.empty(Empty::Flagged { index: 4 });
@@ -1577,13 +1533,19 @@ impl Process {
         syscall: Sysno,
         pinned_dfd: Option<(std::os::fd::BorrowedFd<'_>, RawFd, bool)>,
         empty_fd: bool,
-        follow: bool,
+        follow: SymlinkMode,
         path: &Path,
         argv: &[OsString],
     ) -> std::result::Result<(OsString, payload::LoadedProgram), Errno> {
         let authorize = |target: &Path| {
             self.policy
-                .denial_at(DirBase::Cwd, target, Access::Read, true, Missing::Kernel)
+                .denial_at(
+                    DirBase::Cwd,
+                    target,
+                    Access::Read,
+                    SymlinkMode::Follow,
+                    Missing::Kernel,
+                )
                 .and_then(|denial| {
                     self.denials
                         .refuse(&self.policy, syscall, denial, Vec::new())
@@ -1624,10 +1586,12 @@ impl Process {
                     (fd.as_raw_fd(), DirBase::Pinned(fd), prefix, cloexec)
                 }
             };
-            let current_exe = (follow
-                && self
-                    .policy
-                    .is_proc_self_exe_at(dir_base, path.as_os_str().as_bytes(), true))
+            let current_exe = (follow.follows()
+                && self.policy.is_proc_self_exe_at(
+                    dir_base,
+                    path.as_os_str().as_bytes(),
+                    SymlinkMode::Follow,
+                ))
             .then(|| self.policy.exe());
             let (open_dirfd, open_target) = match &current_exe {
                 Some(exe) => (libc::AT_FDCWD, exe.as_path()),
@@ -1661,7 +1625,7 @@ impl Process {
         memory.reset(RESERVED_END)?;
         let launch = loaded.payload.load(memory)?;
         let stack = launch.initial_stack(memory, invoked, &loaded.arguments, environment)?;
-        self.delete_timers_on_exec()?;
+        self.timers.delete_on_exec()?;
         GuestFd::close_cloexec();
         #[cfg(target_arch = "x86_64")]
         {
@@ -1698,656 +1662,10 @@ impl Process {
         Ok(Replacement::Done)
     }
 
-    /// Execution commands need a registration by the guest image; the rest
-    /// are forwarded, so the kernel validates them and performs every barrier.
-    fn membarrier(&self, registers: &Regs) -> u64 {
-        const QUERY: u32 = membarrier_cmd::MEMBARRIER_CMD_QUERY as u32;
-        const REGISTER_GLOBAL_EXPEDITED: u32 =
-            membarrier_cmd::MEMBARRIER_CMD_REGISTER_GLOBAL_EXPEDITED as u32;
-        const PRIVATE_EXPEDITED: u32 = membarrier_cmd::MEMBARRIER_CMD_PRIVATE_EXPEDITED as u32;
-        const REGISTER_PRIVATE_EXPEDITED: u32 =
-            membarrier_cmd::MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED as u32;
-        const PRIVATE_EXPEDITED_SYNC_CORE: u32 =
-            membarrier_cmd::MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE as u32;
-        const REGISTER_PRIVATE_EXPEDITED_SYNC_CORE: u32 =
-            membarrier_cmd::MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_SYNC_CORE as u32;
-        const PRIVATE_EXPEDITED_RSEQ: u32 =
-            membarrier_cmd::MEMBARRIER_CMD_PRIVATE_EXPEDITED_RSEQ as u32;
-        const REGISTER_PRIVATE_EXPEDITED_RSEQ: u32 =
-            membarrier_cmd::MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_RSEQ as u32;
-        const GET_REGISTRATIONS: u32 = membarrier_cmd::MEMBARRIER_CMD_GET_REGISTRATIONS as u32;
-        const FLAG_CPU: u32 = membarrier_cmd_flag::MEMBARRIER_CMD_FLAG_CPU as u32;
-        let arguments = SyscallArgs::raw(registers);
-        let command = GuestReg(arguments[0]).as_u32();
-        let flags = GuestReg(arguments[1]).as_u32();
-        let forward = || SyscallArgs::invoke(Sysno::membarrier, &arguments);
-        let valid_flags = flags == 0 || (command == PRIVATE_EXPEDITED_RSEQ && flags == FLAG_CPU);
-        // Each private execution command is paired with the registration
-        // command one bit above it.
-        let required = match command {
-            PRIVATE_EXPEDITED | PRIVATE_EXPEDITED_SYNC_CORE | PRIVATE_EXPEDITED_RSEQ => {
-                command << 1
-            }
-            _ => 0,
-        };
-        let registration = matches!(
-            command,
-            REGISTER_GLOBAL_EXPEDITED
-                | REGISTER_PRIVATE_EXPEDITED
-                | REGISTER_PRIVATE_EXPEDITED_SYNC_CORE
-                | REGISTER_PRIVATE_EXPEDITED_RSEQ
-        );
-        if !valid_flags || (required == 0 && !registration && command != GET_REGISTRATIONS) {
-            return forward();
-        }
-        let query = [u64::from(QUERY), 0, 0, 0, 0, 0];
-        let supported = SyscallArgs::invoke(Sysno::membarrier, &query);
-        if GuestReg(supported).as_c_long() < 0 || supported & u64::from(command) == 0 {
-            return forward();
-        }
-        let registered = self.membarrier.load(Ordering::Acquire);
-        if command == GET_REGISTRATIONS {
-            return u64::from(registered);
-        }
-        if registered & required != required {
-            return Errno::EPERM.negated();
-        }
-        let result = forward();
-        if registration && result == 0 {
-            self.membarrier.fetch_or(command, Ordering::AcqRel);
-        }
-        result
-    }
-
-    fn ioctl_syscall(&self, registers: &Regs, memory: &GuestMemory) -> u64 {
-        let cmd = GuestReg(registers.arguments()[1]).as_u32();
-        if cmd == FICLONE || cmd == FICLONERANGE {
-            return self.ficlone_ioctl(registers, memory, cmd);
-        }
-        SyscallArgs::ioctl(registers, memory)
-    }
-
-    fn ficlone_ioctl(&self, registers: &Regs, memory: &GuestMemory, cmd: u32) -> u64 {
-        let args = SyscallArgs::raw(registers);
-        let dest = match GuestFd::from_reg(args[0]).pin() {
-            Ok(fd) => fd,
-            Err(errno) => return errno.negated(),
-        };
-        if cmd == FICLONE {
-            let src = match GuestFd::from_reg(args[2]).pin() {
-                Ok(fd) => fd,
-                Err(errno) => return errno.negated(),
-            };
-            if let Some(errno) = self.denials.refuse_target(
-                &self.policy,
-                registers,
-                Request::write_descriptor(dest.as_fd()),
-            ) {
-                return errno.negated();
-            }
-            return SyscallArgs::invoke(
-                Sysno::ioctl,
-                &[
-                    u64::from(dest.as_raw_fd().cast_unsigned()),
-                    u64::from(cmd),
-                    u64::from(src.as_raw_fd().cast_unsigned()),
-                    0,
-                    0,
-                    0,
-                ],
-            );
-        }
-        let Ok(mut range) = memory.read_obj::<FileCloneRange>(args[2]) else {
-            return Errno::EFAULT.negated();
-        };
-        let Ok(src_raw) = RawFd::try_from(range.src_fd) else {
-            return Errno::EBADF.negated();
-        };
-        let src = match GuestFd::from_raw(src_raw).pin() {
-            Ok(fd) => fd,
-            Err(errno) => return errno.negated(),
-        };
-        range.src_fd = i64::from(src.as_raw_fd());
-        if let Some(errno) = self.denials.refuse_target(
-            &self.policy,
-            registers,
-            Request::write_descriptor(dest.as_fd()),
-        ) {
-            return errno.negated();
-        }
-        SyscallArgs::invoke(
-            Sysno::ioctl,
-            &[
-                u64::from(dest.as_raw_fd().cast_unsigned()),
-                u64::from(cmd),
-                (&raw mut range).expose_provenance() as u64,
-                0,
-                0,
-                0,
-            ],
-        )
-    }
-
-    fn socket_syscall(
-        &self,
-        syscall: Sysno,
-        registers: &Regs,
-        memory: &GuestMemory,
-    ) -> Option<u64> {
-        let operation = match syscall {
-            Sysno::bind => NetworkOperation::Bind,
-            Sysno::connect => NetworkOperation::Connect,
-            Sysno::listen => return Some(self.listen_syscall(registers, memory)),
-            Sysno::sendto | Sysno::sendmsg | Sysno::sendmmsg => {
-                return Some(self.datagram_syscall(registers, memory, syscall));
-            }
-            Sysno::socket => {
-                let [domain, ty, proto, ..] =
-                    SyscallArgs::raw(registers).map(|reg| GuestReg(reg).as_i32());
-                return network::Info::new(domain, ty, proto)
-                    .admit(&self.policy)
-                    .err()
-                    .map(|errno| Errno::new(errno).negated());
-            }
-            _ => return None,
-        };
-        let arguments = SyscallArgs::raw(registers);
-        let Some(descriptor) = GuestFd::from_reg(arguments[0]).valid() else {
-            return Some(Errno::EBADF.negated());
-        };
-        let Ok(length) = usize::try_from(GuestReg(arguments[2]).as_i32()) else {
-            return Some(Errno::EINVAL.negated());
-        };
-        if length > SOCKADDR_STORAGE_LEN {
-            return Some(Errno::EINVAL.negated());
-        }
-        let mut addr_buf = [0_u8; SOCKADDR_STORAGE_LEN];
-        let address = &mut addr_buf[..length];
-        if memory.read_into(arguments[1], address).is_err() {
-            return Some(Errno::EFAULT.negated());
-        }
-        let mut cwd_guard = Some(self.policy.read_cwd());
-        let verdict = network::Verdict::mediate(&self.policy, descriptor, operation, address);
-        if matches!(operation, NetworkOperation::Connect) {
-            drop(cwd_guard.take());
-        }
-        let pinned_fd = match verdict {
-            network::Verdict::Allow { pinned } => pinned,
-            network::Verdict::SessionBus {
-                upstream,
-                target,
-                allowed,
-            } => {
-                drop(cwd_guard);
-                return Some(self.connect_session_bus(descriptor, &upstream, target, allowed));
-            }
-            network::Verdict::Refuse {
-                errno,
-                denial,
-                pinned,
-            } => {
-                if let Some(status) = self.refuse_network(errno, denial) {
-                    return Some(status);
-                }
-                pinned
-            }
-        };
-        Some(
-            self.forward_socket_endpoint(
-                syscall, registers, memory, descriptor, address, pinned_fd,
-            ),
-        )
-    }
-
-    fn listen_syscall(&self, registers: &Regs, memory: &GuestMemory) -> u64 {
-        let arguments = SyscallArgs::raw(registers);
-        let Some(descriptor) = GuestFd::from_reg(arguments[0]).valid() else {
-            return Errno::EBADF.negated();
-        };
-        if let network::Verdict::Refuse { errno, denial, .. } =
-            network::Verdict::mediate_listen(&self.policy, descriptor)
-            && let Some(status) = self.refuse_network(errno, denial)
-        {
-            return status;
-        }
-        SyscallArgs::forward_translated(registers, memory, Sysno::listen, &[Arg::fd(0)])
-    }
-
-    fn connect_session_bus(
-        &self,
-        descriptor: RawFd,
-        upstream: &super::fds::BrokerFd,
-        target: String,
-        allowed: bool,
-    ) -> u64 {
-        let eacces = Errno::EACCES.negated();
-        if !self.dbus_proxies.is_available() {
-            return eacces;
-        }
-        if !allowed {
-            if !self.denials.can_query() {
-                return eacces;
-            }
-            match self
-                .denials
-                .query_network(&self.policy, NetworkOperation::Connect, &target)
-            {
-                QueryOutcome::Allowed => {}
-                QueryOutcome::Cancelled => return eacces,
-                QueryOutcome::Denied => {
-                    self.denials
-                        .deny_network(&self.policy, NetworkOperation::Connect, target);
-                    return eacces;
-                }
-            }
-        }
-        match self
-            .dbus_proxies
-            .connect(descriptor, std::os::fd::AsFd::as_fd(upstream))
-        {
-            Ok(()) => 0,
-            Err(errno) => errno.negated(),
-        }
-    }
-
-    fn forward_socket_endpoint(
-        &self,
-        syscall: Sysno,
-        registers: &Regs,
-        memory: &GuestMemory,
-        descriptor: RawFd,
-        address: &[u8],
-        pinned_fd: Option<super::fds::BrokerFd>,
-    ) -> u64 {
-        if syscall == Sysno::connect
-            && let Some(pinned) = pinned_fd
-        {
-            use std::os::fd::AsRawFd;
-            let proc_path = format!("/proc/self/fd/{}", pinned.as_raw_fd());
-            if let Ok(sock_addr) = socket2::SockAddr::unix(proc_path) {
-                let rc = unsafe {
-                    syscalls::syscall!(
-                        Sysno::connect,
-                        descriptor.cast_unsigned() as usize,
-                        sock_addr.as_ptr().expose_provenance(),
-                        sock_addr.len() as usize
-                    )
-                };
-                return match rc {
-                    Ok(val) => val as u64,
-                    Err(errno) => errno.negated(),
-                };
-            }
-        }
-        let result = SyscallArgs::forward_translated(
-            registers,
-            memory,
-            syscall,
-            &[Arg::fd(0), Arg::copied_bytes(1, address)],
-        );
-        if syscall == Sysno::bind && result == 0 {
-            network::Verdict::record_bound_socket(&self.policy, descriptor);
-        } else if syscall == Sysno::connect
-            && (result == 0 || result == Errno::EINPROGRESS.negated())
-            && network::Verdict::is_abstract_unix(descriptor, address)
-            && !network::Verdict::verify_sandbox_peer(descriptor)
-        {
-            unsafe {
-                libc::shutdown(descriptor, libc::SHUT_RDWR);
-            }
-            return Errno::EACCES.negated();
-        }
-        result
-    }
-
-    fn datagram_syscall(&self, registers: &Regs, memory: &GuestMemory, syscall: Sysno) -> u64 {
-        let arguments = SyscallArgs::raw(registers);
-        let Some(descriptor) = GuestFd::from_reg(arguments[0]).valid() else {
-            return Errno::EBADF.negated();
-        };
-        match syscall {
-            Sysno::sendto => self.sendto_syscall(registers, memory, descriptor, &arguments),
-            Sysno::sendmsg => {
-                let mut decoded = match KernelMsghdr::decode(memory, arguments[1], true) {
-                    Ok(msg) => msg,
-                    Err(errno) => return errno.negated(),
-                };
-                if let Some(dest) = decoded.send_name().filter(|bytes| !bytes.is_empty()) {
-                    match self.mediate_datagram_bytes(descriptor, dest) {
-                        Ok(Some(pinned)) => decoded.set_pinned_dest(pinned),
-                        Ok(None) => {}
-                        Err(status) => return status,
-                    }
-                }
-                decoded.send_single(descriptor, arguments[2])
-            }
-            Sysno::sendmmsg => {
-                let mut decoded =
-                    match KernelMsghdr::decode_batch(memory, arguments[1], arguments[2], true) {
-                        Ok(batch) => batch,
-                        Err(errno) => return errno.negated(),
-                    };
-                for msg in &mut decoded {
-                    if let Some(dest) = msg.send_name().filter(|bytes| !bytes.is_empty()) {
-                        match self.mediate_datagram_bytes(descriptor, dest) {
-                            Ok(Some(pinned)) => msg.set_pinned_dest(pinned),
-                            Ok(None) => {}
-                            Err(status) => return status,
-                        }
-                    }
-                }
-                KernelMsghdr::send_multi(descriptor, arguments[1], arguments[3], memory, decoded)
-            }
-            _ => Errno::ENOSYS.negated(),
-        }
-    }
-
-    fn sendto_syscall(
-        &self,
-        registers: &Regs,
-        memory: &GuestMemory,
-        descriptor: RawFd,
-        arguments: &[u64; 6],
-    ) -> u64 {
-        if arguments[4] == 0 || GuestReg(arguments[5]).as_i32() == 0 {
-            let mut raw = *arguments;
-            raw[4] = 0;
-            raw[5] = 0;
-            return SyscallArgs(raw).translate_and_forward(
-                memory,
-                Sysno::sendto,
-                &[Arg::fd(0), Arg::bytes(1, arguments[2])],
-            );
-        }
-        let Ok(length) = usize::try_from(GuestReg(arguments[5]).as_i32()) else {
-            return Errno::EINVAL.negated();
-        };
-        if length > SOCKADDR_STORAGE_LEN {
-            return Errno::EINVAL.negated();
-        }
-        let mut dest_buf = [0_u8; SOCKADDR_STORAGE_LEN];
-        let dest = &mut dest_buf[..length];
-        if memory.read_into(arguments[4], dest).is_err() {
-            return Errno::EFAULT.negated();
-        }
-        let pinned = match self.mediate_datagram_bytes(descriptor, dest) {
-            Ok(pinned) => pinned,
-            Err(status) => return status,
-        };
-        if let Some(pinned) = pinned {
-            let proc_path = format!("/proc/self/fd/{}", pinned.as_raw_fd());
-            if let Ok(sock_addr) = socket2::SockAddr::unix(proc_path)
-                && let Ok(addr_len) = usize::try_from(sock_addr.len())
-            {
-                let bytes = unsafe {
-                    std::slice::from_raw_parts(sock_addr.as_ptr().cast::<u8>(), addr_len)
-                };
-                let mut raw = *arguments;
-                raw[5] = u64::from(sock_addr.len());
-                return SyscallArgs(raw).translate_and_forward(
-                    memory,
-                    Sysno::sendto,
-                    &[
-                        Arg::fd(0),
-                        Arg::bytes(1, arguments[2]),
-                        Arg::copied_bytes(4, bytes),
-                    ],
-                );
-            }
-        }
-        SyscallArgs::forward_translated(
-            registers,
-            memory,
-            Sysno::sendto,
-            &[
-                Arg::fd(0),
-                Arg::bytes(1, arguments[2]),
-                Arg::copied_bytes(4, dest),
-            ],
-        )
-    }
-
-    fn mediate_datagram_bytes(
-        &self,
-        descriptor: RawFd,
-        bytes: &[u8],
-    ) -> std::result::Result<Option<BrokerFd>, u64> {
-        let verdict = {
-            let _cwd = self.policy.read_cwd();
-            network::Verdict::mediate_datagram(&self.policy, descriptor, bytes)
-        };
-        match verdict {
-            network::Verdict::Allow { pinned } => Ok(pinned),
-            network::Verdict::SessionBus { .. } => Err(Errno::EACCES.negated()),
-            network::Verdict::Refuse {
-                errno,
-                denial,
-                pinned,
-            } => match self.refuse_network(errno, denial) {
-                Some(status) => Err(status),
-                None => Ok(pinned),
-            },
-        }
-    }
-
-    fn refuse_network(&self, errno: i32, denial: Option<network::NetworkDenial>) -> Option<u64> {
-        if let Some(denial) = denial {
-            if denial.queryable {
-                match self
-                    .denials
-                    .query_network(&self.policy, denial.operation, &denial.target)
-                {
-                    QueryOutcome::Allowed => return None,
-                    QueryOutcome::Cancelled => return Some(Errno::new(errno).negated()),
-                    QueryOutcome::Denied => {}
-                }
-            }
-            self.denials
-                .deny_network(&self.policy, denial.operation, denial.target);
-        }
-        Some(Errno::new(errno).negated())
-    }
-
-    fn path_syscall(&self, syscall: Sysno, registers: &Regs, memory: &GuestMemory) -> Option<u64> {
-        let call = Call {
-            process: self,
-            sink: &self.denials,
-            policy: &self.policy,
-            syscall,
-            registers,
-            memory,
-        };
-        call.open_syscall().or_else(|| call.mutation_syscall())
-    }
-
-    fn state_syscall(
-        &self,
-        thread: &mut ThreadState,
-        memory: &GuestMemory,
-        syscall: Sysno,
-        registers: &Regs,
-    ) -> Option<u64> {
-        let status = match syscall {
-            Sysno::mmap => self.mmap(registers, memory),
-            Sysno::mremap => self.mremap(registers, memory),
-            Sysno::msync => self.msync(registers, memory),
-            Sysno::mincore => self.mincore(registers, memory),
-            Sysno::shmat => self.shmat(registers, memory),
-            Sysno::shmdt => self.shmdt(registers, memory),
-            Sysno::mlock | Sysno::mlock2 | Sysno::munlock => {
-                self.mlock_range(registers, memory, syscall)
-            }
-            Sysno::mlockall => self.mlockall(registers),
-            Sysno::munlockall => SyscallArgs::invoke(syscall, &SyscallArgs::raw(registers)),
-            Sysno::mbind => self.mbind(registers, memory),
-            Sysno::set_mempolicy_home_node => self.set_mempolicy_home_node(registers, memory),
-            Sysno::mseal => Self::mseal(registers),
-            Sysno::remap_file_pages => Self::remap_file_pages(registers),
-            Sysno::map_shadow_stack => Self::map_shadow_stack(registers),
-            Sysno::pkey_alloc => Self::pkey_alloc(registers),
-            Sysno::pkey_free => Self::pkey_free(),
-            Sysno::pkey_mprotect => self.pkey_mprotect(registers, memory),
-            Sysno::ptrace => {
-                let args = registers.arguments();
-                self.ptrace
-                    .syscall(args[0], GuestReg(args[1]).as_i32(), args[3])
-            }
-            Sysno::restart_syscall => Errno::EINTR.negated(),
-            Sysno::personality => Self::personality(registers),
-            #[cfg(target_arch = "x86_64")]
-            Sysno::modify_ldt => Self::modify_ldt(registers, memory),
-            Sysno::brk => self.brk(registers.arguments()[0], memory),
-            Sysno::prctl => SyscallArgs::prctl(registers, memory),
-            Sysno::rt_sigaction => self.signals.rt_sigaction(registers, memory),
-            Sysno::rt_sigprocmask => GuestSignals::rt_sigprocmask(registers, memory),
-            Sysno::rt_sigsuspend => GuestSignals::rt_sigsuspend(thread, registers, memory),
-            Sysno::rt_sigpending => GuestSignals::rt_sigpending(registers, memory),
-            Sysno::rt_sigtimedwait => GuestSignals::rt_sigtimedwait(registers, memory),
-            Sysno::rt_sigqueueinfo | Sysno::rt_tgsigqueueinfo => {
-                SyscallArgs::sigqueue_syscall(registers, memory, syscall)
-            }
-            Sysno::close => GuestFd::from_reg(registers.arguments()[0]).close(),
-            Sysno::close_range => SyscallArgs::close_range(registers),
-            Sysno::dup => GuestFd::guard_created(SyscallArgs::forward_translated(
-                registers,
-                memory,
-                Sysno::dup,
-                &[Arg::fd(0)],
-            )),
-            Sysno::fcntl => SyscallArgs::fcntl(registers, memory),
-            Sysno::flock
-            | Sysno::fadvise64
-            | Sysno::fsync
-            | Sysno::fdatasync
-            | Sysno::syncfs
-            | Sysno::sync_file_range
-            | Sysno::readahead => {
-                SyscallArgs::forward_translated(registers, memory, syscall, &[Arg::fd(0)])
-            }
-            #[cfg(target_arch = "x86_64")]
-            Sysno::dup2 => SyscallArgs::duplicate(registers, memory, syscall),
-            Sysno::dup3 => SyscallArgs::duplicate(registers, memory, syscall),
-            Sysno::munmap => self.munmap(registers, memory),
-            Sysno::mprotect => self.mprotect(registers, memory),
-            Sysno::sigaltstack => Self::sigaltstack(thread, registers, memory),
-            Sysno::madvise => self.madvise(registers, memory),
-            Sysno::set_robust_list => self.set_robust_list(thread, registers, memory),
-            Sysno::get_robust_list => Self::get_robust_list(thread, registers, memory),
-            Sysno::membarrier => self.membarrier(registers),
-            Sysno::set_tid_address => {
-                thread.clear_child_tid = registers.arguments()[0];
-                ThreadState::current_tid()
-            }
-            Sysno::getpid => u64::from(std::process::id()),
-            Sysno::gettid => ThreadState::current_tid(),
-            Sysno::getuid
-            | Sysno::geteuid
-            | Sysno::getgid
-            | Sysno::getegid
-            | Sysno::setuid
-            | Sysno::setgid
-            | Sysno::setreuid
-            | Sysno::setregid
-            | Sysno::setresuid
-            | Sysno::setresgid
-            | Sysno::setfsuid
-            | Sysno::setfsgid
-            | Sysno::umask => SyscallArgs::invoke(syscall, &SyscallArgs::raw(registers)),
-            Sysno::getresuid | Sysno::getresgid => {
-                let mut arguments = SyscallArgs::raw(registers);
-                for slot in &mut arguments[..3] {
-                    *slot = memory.translated_address(*slot, 4);
-                }
-                SyscallArgs::invoke(syscall, &arguments)
-            }
-            Sysno::ioctl => self.ioctl_syscall(registers, memory),
-            Sysno::rseq | Sysno::clone3 => Errno::ENOSYS.negated(),
-            _ => return None,
-        };
-        Some(status)
-    }
-
-    fn personality(registers: &Regs) -> u64 {
-        let persona = GuestReg(registers.arguments()[0]).as_u32();
-        if persona == u32::MAX || persona == 0 {
-            SyscallArgs::invoke(Sysno::personality, &[u64::from(u32::MAX), 0, 0, 0, 0, 0])
-        } else {
-            Errno::EINVAL.negated()
-        }
-    }
-
     #[cfg(target_arch = "x86_64")]
-    fn modify_ldt(registers: &Regs, memory: &GuestMemory) -> u64 {
-        let args = registers.arguments();
-        match GuestReg(args[0]).as_i32() {
-            0 | 2 => SyscallArgs::forward_translated(
-                registers,
-                memory,
-                Sysno::modify_ldt,
-                &[Arg::bytes(1, args[2])],
-            ),
-            1 | 0x11 => Errno::EPERM.negated(),
-            _ => SyscallArgs::invoke(Sysno::modify_ldt, &[args[0], 0, 0, 0, 0, 0]),
-        }
-    }
-
-    /// The supervisor watches the exit of a thread with a list, so that a
-    /// fatal signal also releases the guest locks.
-    fn set_robust_list(
-        &self,
-        thread: &mut ThreadState,
-        registers: &Regs,
-        memory: &GuestMemory,
-    ) -> u64 {
-        let [head, length, ..] = registers.arguments();
-        if length != ROBUST_HEAD_BYTES {
-            return Errno::EINVAL.negated();
-        }
-        if head != 0 && !thread.robust_watched {
-            if let Err(error) = self
-                .cancellation
-                .request(CancelRequest::WatchRobust(ThreadState::current_tid()))
-            {
-                self.terminate_with_error(&error.context("watch robust list owner"));
-            }
-            thread.robust_watched = true;
-        }
-        thread.robust_list = head;
-        self.robust.register(memory, head);
-        0
-    }
-
-    /// The kernel checks the target before storing the length, then the head.
-    fn get_robust_list(thread: &ThreadState, registers: &Regs, memory: &GuestMemory) -> u64 {
-        let [pid, head_pointer, length_pointer, ..] = registers.arguments();
-        let pid = GuestReg(pid).as_i32();
-        let head = if pid == 0 {
-            thread.robust_list
-        } else {
-            match RobustMirror::query(pid) {
-                Ok(head) => head,
-                Err(errno) => return errno.negated(),
-            }
-        };
-        // The host kernel passes the head through `IS_ERR`, so a head that
-        // looks like a negated errno is returned as that error.
-        if head > u64::MAX - 4095 {
-            return head;
-        }
-        if memory
-            .write_obj(length_pointer, &ROBUST_HEAD_BYTES)
-            .is_err()
-            || memory.write_obj(head_pointer, &head).is_err()
-        {
-            return Errno::EFAULT.negated();
-        }
-        0
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    fn arch_prctl(&self, vcpu: &mut VcpuFd, registers: &Regs) -> Result<u64> {
+    fn arch_prctl(&self, vcpu: &mut VcpuFd, registers: &Regs) -> Result<Result<u64, Errno>> {
+        use linux_raw_sys::general::ARCH_SET_FS;
         const ARCH_SET_GS: u32 = 0x1001;
-        const ARCH_SET_FS: u32 = 0x1002;
         const ARCH_GET_FS: u32 = 0x1003;
         const ARCH_GET_GS: u32 = 0x1004;
         // The guest always uses four-level paging. Linux excludes the top user page.
@@ -2357,21 +1675,22 @@ impl Process {
         match code {
             ARCH_SET_FS | ARCH_SET_GS => {
                 if address >= TASK_SIZE_MAX {
-                    return Ok(Errno::EPERM.negated());
+                    return Ok(Err(Errno::EPERM));
                 }
                 self.machine
                     .set_segment_base(vcpu, code == ARCH_SET_GS, address)?;
-                Ok(0)
+                Ok(Ok(0))
             }
             ARCH_GET_FS | ARCH_GET_GS => {
                 let base = self.machine.segment_base(vcpu, code == ARCH_GET_GS)?;
-                Ok(if self.machine.memory.write_obj(address, &base).is_ok() {
-                    0
-                } else {
-                    Errno::EFAULT.negated()
-                })
+                Ok(self
+                    .machine
+                    .memory
+                    .write_obj(address, &base)
+                    .map(|()| 0)
+                    .map_err(|_| Errno::EFAULT))
             }
-            _ => Ok(Errno::EINVAL.negated()),
+            _ => Ok(Err(Errno::EINVAL)),
         }
     }
 }
@@ -2430,7 +1749,7 @@ impl ForkSnapshot {
             policy: self.policy.into_child(),
             dbus_proxies: self.dbus_proxies,
             signals: self.signals,
-            timers: Mutex::new(HashSet::new()),
+            timers: Timers::default(),
             space: Mutex::new(self.space),
             auxv: Mutex::new(process.auxv_snapshot()),
             threads: (Mutex::new(Threads::new()), Condvar::new()),

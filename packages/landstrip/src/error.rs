@@ -2,19 +2,20 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use std::error::Error as StdError;
-use std::fmt::{self, Write as _};
 use std::io;
 use std::path::PathBuf;
 
 /// What went wrong underneath a landstrip error: an [`io::Error`] from a
 /// syscall, an OS sandbox library's own error, or a message where the platform
-/// reports no structured cause. An errno is recovered from it by
-/// [`Error::errno`] when the cause carries one.
+/// reports no structured cause. The Varlink boundary preserves typed causes.
 pub(crate) type Cause = Box<dyn StdError + Send + Sync>;
 pub(crate) type Result<T> = std::result::Result<T, Error>;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, strum::IntoStaticStr)]
-#[strum(prefix = "POLICY_", serialize_all = "SCREAMING_SNAKE_CASE")]
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize, thiserror::Error,
+)]
+#[error("{}", self.message())]
+#[serde(rename_all = "camelCase")]
 pub(crate) enum PolicyViolation {
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     UnrestrictedRead,
@@ -41,10 +42,6 @@ pub(crate) enum PolicyViolation {
 }
 
 impl PolicyViolation {
-    pub(crate) fn code(self) -> &'static str {
-        self.into()
-    }
-
     pub(crate) const fn message(self) -> &'static str {
         match self {
             Self::UnrestrictedRead => {
@@ -80,58 +77,53 @@ impl PolicyViolation {
     }
 }
 
-/// A landstrip error identified by a stable, machine-routable code.
-#[derive(Debug, strum::IntoStaticStr)]
-#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
+/// A domain failure. Sources remain typed until the Varlink boundary.
+#[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
-    #[strum(serialize = "USAGE_ERROR")]
-    Usage {
-        message: String,
-    },
+    #[error("{message}")]
+    Usage { message: String },
+    #[error("cannot parse {}", .context.as_deref().unwrap_or("policy"))]
     PolicyParseFailed {
         context: Option<String>,
         source: Cause,
     },
+    #[error("cannot read {}", .context.as_deref().unwrap_or("policy"))]
     PolicyIoFailed {
         context: Option<String>,
         source: io::Error,
     },
-    Policy(PolicyViolation),
-    SandboxSetupFailed {
-        source: Cause,
-    },
+    #[error(transparent)]
+    Policy(#[from] PolicyViolation),
+    #[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
+    #[error("cannot set up sandbox")]
+    SandboxSetupFailed { source: Cause },
     #[cfg_attr(not(any(linux_supported, target_os = "windows")), allow(dead_code))]
-    SuperviseFailed {
-        source: Cause,
-    },
+    #[error("cannot supervise sandbox")]
+    SuperviseFailed { source: Cause },
     #[cfg_attr(
         not(any(linux_supported, target_os = "macos", target_os = "windows")),
         allow(dead_code)
     )]
-    LaunchFailed {
-        tool: PathBuf,
-        source: Cause,
-    },
+    #[error("cannot launch {}", .tool.display())]
+    LaunchFailed { tool: PathBuf, source: Cause },
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-    HostJobIncompatible {
-        source: Cause,
-    },
+    #[error(
+        "the host Job Object prevents creating the sandbox job; start the host outside the debugger or permit child-process breakaway"
+    )]
+    HostJobIncompatible { source: Cause },
     #[cfg_attr(not(any(linux_supported, target_os = "windows")), allow(dead_code))]
+    #[error("integer exceeds the supported range")]
     IntegerTooLarge,
     #[cfg_attr(
         any(linux_supported, target_os = "macos", target_os = "windows"),
         allow(dead_code)
     )]
+    #[error("sandboxing is unsupported on this platform")]
     PlatformUnsupported,
 }
 
-impl From<PolicyViolation> for Error {
-    fn from(violation: PolicyViolation) -> Self {
-        Self::Policy(violation)
-    }
-}
-
 impl Error {
+    #[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
     pub(crate) fn sandbox_setup(source: impl Into<Cause>) -> Self {
         Self::SandboxSetupFailed {
             source: source.into(),
@@ -189,93 +181,6 @@ impl Error {
         }
     }
 
-    pub(crate) fn code(&self) -> &'static str {
-        match self {
-            Self::Policy(violation) => violation.code(),
-            other => other.into(),
-        }
-    }
-
-    pub(crate) fn validation_message(&self) -> Option<String> {
-        match self {
-            Self::PolicyParseFailed { .. } => {
-                let rendered = self.message();
-                if rendered == self.code() {
-                    Some("policy document is not valid JSON or YAML".to_owned())
-                } else {
-                    Some(rendered)
-                }
-            }
-            Self::Policy(violation) => Some(violation.message().to_owned()),
-            Self::SandboxSetupFailed { .. } => Some(self.message()),
-            Self::PlatformUnsupported => Some("the current platform is unsupported".to_owned()),
-            _ => None,
-        }
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn errno(&self) -> Option<i32> {
-        StdError::source(self)?
-            .downcast_ref::<io::Error>()?
-            .raw_os_error()
-    }
-
-    #[cfg(not(unix))]
-    pub(crate) fn errno(&self) -> Option<i32> {
-        let _ = self;
-        None
-    }
-
-    pub(crate) fn detail(&self) -> Option<String> {
-        match self {
-            Self::Usage { message } => Some(message.clone()),
-            Self::PolicyParseFailed { context, .. } | Self::PolicyIoFailed { context, .. } => {
-                context.clone()
-            }
-            Self::Policy(violation) => Some(violation.message().to_owned()),
-            Self::LaunchFailed { tool, .. } => Some(tool.display().to_string()),
-            Self::HostJobIncompatible { .. } => Some(
-                "Landstrip is running inside a Job Object that prevents creating the sandbox job; start the host process outside the debugger or configure it to permit child-process breakaway"
-                    .to_owned(),
-            ),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn errno_name(&self) -> Option<String> {
-        self.errno().and_then(|errno| {
-            #[cfg(unix)]
-            {
-                let errno = nix::errno::Errno::from_raw(errno);
-                (errno != nix::errno::Errno::UnknownErrno).then(|| format!("{errno:?}"))
-            }
-            #[cfg(not(unix))]
-            {
-                let _ = errno;
-                None
-            }
-        })
-    }
-
-    pub(crate) fn message(&self) -> String {
-        let mut message = self.detail().unwrap_or_default();
-        let mut cause = StdError::source(self);
-
-        while let Some(source) = cause {
-            if !message.is_empty() {
-                message.push_str(": ");
-            }
-            let _ = write!(message, "{source}");
-            cause = source.source();
-        }
-
-        if message.is_empty() {
-            return self.code().to_owned();
-        }
-
-        message
-    }
-
     pub(crate) fn find_in(error: &anyhow::Error) -> Option<&Self> {
         error
             .chain()
@@ -302,30 +207,5 @@ impl PathIo for io::Error {
                 | io::ErrorKind::NotADirectory
                 | io::ErrorKind::PermissionDenied
         ) || self.is_transport_failed()
-    }
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.code())?;
-
-        match self.detail() {
-            Some(detail) => write!(f, ": {detail}"),
-            None => Ok(()),
-        }
-    }
-}
-
-impl StdError for Error {
-    fn source(&self) -> Option<&(dyn StdError + 'static)> {
-        match self {
-            Self::PolicyIoFailed { source, .. } => Some(source),
-            Self::PolicyParseFailed { source, .. }
-            | Self::SandboxSetupFailed { source, .. }
-            | Self::SuperviseFailed { source }
-            | Self::LaunchFailed { source, .. }
-            | Self::HostJobIncompatible { source } => Some(&**source),
-            _ => None,
-        }
     }
 }

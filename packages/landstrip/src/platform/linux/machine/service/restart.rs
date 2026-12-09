@@ -14,26 +14,46 @@ use super::super::{
 };
 use super::{
     Broker, BrokerFiles, Channel, Client, GuestFd, GuestMemory, GuestSignals, Machine,
-    MqueueNamespace, PendingDenials, PreparedExec, Process, QueryState, Regs, SIGNAL_QUEUE,
-    ThreadState, TrapFd,
+    MqueueNamespace, PendingDenials, PreparedExec, Process, QueryState, Regs, SIGNAL_QUEUE, Socket,
+    ThreadState,
 };
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::convert::Infallible;
 use std::ffi::OsString;
 use std::os::fd::{AsFd, RawFd};
 use std::os::unix::net::UnixStream;
+use syscalls::Errno;
+
+mod serde_mqueue_device {
+    use super::{Deserialize, Deserializer, Errno, Serialize, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        value: &std::result::Result<libc::dev_t, Errno>,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        value.map_err(Errno::into_raw).serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<std::result::Result<libc::dev_t, Errno>, D::Error> {
+        let raw = std::result::Result::<libc::dev_t, i32>::deserialize(deserializer)?;
+        Ok(raw.map_err(Errno::new))
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 pub(in super::super) struct State {
     fd_limits: SavedFdLimits,
-    mqueue_device: Result<libc::dev_t, i32>,
+    #[serde(with = "serde_mqueue_device")]
+    mqueue_device: std::result::Result<libc::dev_t, Errno>,
     ptrace: RawFd,
     image: RawFd,
     error: Option<RawFd>,
     channel: [RawFd; 2],
     cancellation: [RawFd; 3],
-    trap: Option<RawFd>,
+    monitor: Option<RawFd>,
     reaper: Option<RawFd>,
     lease: Option<RawFd>,
     policy: ExecPolicy,
@@ -89,7 +109,7 @@ impl Process {
             error,
             channel: self.denials.keep_channel(&mut inherit)?,
             cancellation: self.cancellation.exec_descriptors(&mut inherit)?,
-            trap: self.denials.keep_trap(&mut inherit)?,
+            monitor: self.denials.keep_monitor(&mut inherit)?,
             reaper: self
                 .reaper
                 .as_ref()
@@ -160,9 +180,9 @@ impl State {
         let image = RestartImage::from_handoff(self.image, floor)?;
         let channel = Channel::from_exec(self.channel, floor)?;
         let cancellation = Client::from_exec(self.cancellation, floor)?;
-        let trap = self
-            .trap
-            .map(|fd| Inherited::adopt(fd, floor).map(TrapFd::from))
+        let monitor = self
+            .monitor
+            .map(|fd| Inherited::adopt(fd, floor).map(Socket::from))
             .transpose()?;
         let policy = self.policy.restore()?;
         let proxies = self.proxies.restore(floor)?;
@@ -191,7 +211,7 @@ impl State {
             stack.auxv,
             policy,
             BrokerFiles {
-                trap,
+                monitor,
                 channel,
                 error_pipe,
                 cancellation,

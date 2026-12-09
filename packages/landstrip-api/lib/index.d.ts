@@ -1,131 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
-/**
- * `query` holds the syscall until the launcher answers with a
- * {@link LandstripControlResponse}; `info` is terminal. Queries need a socket
- * on `--trap`, and only the Linux broker raises them.
- */
-export type LandstripTrapState = 'query' | 'info';
-
-/** Why a filesystem access was mediated. */
-export type LandstripTrapReason = 'allow_miss' | 'deny_match';
-
-/** A filesystem access the policy denies. */
-export interface LandstripFilesystemTrap {
-  kind: 'filesystem';
-  code: 'FILESYSTEM_DENIED';
-  state: LandstripTrapState;
-  /** Nonzero decimal `u64` present on `state: "query"` traps. */
-  query_id?: string;
-  operation: 'read' | 'write';
-  /** The resolved path. */
-  path: string;
-  /** The path the tool asked for, when distinct from `path`. */
-  requested_path?: string;
-  syscall: string;
-  errno: string;
-  flags?: string[];
-  reason: LandstripTrapReason;
-  pid: number;
-  exe?: string;
-  cwd?: string;
-}
-
-/** A network access the policy denies. */
-export interface LandstripNetworkTrap {
-  kind: 'network';
-  code: 'NETWORK_DENIED';
-  state: LandstripTrapState;
-  /** Nonzero decimal `u64` present on `state: "query"` traps. */
-  query_id?: string;
-  operation: 'connect' | 'bind';
-  /** `address:port` or Unix socket path. */
-  target: string;
-  syscall: string;
-  errno: string;
-  pid: number;
-  exe?: string;
-  cwd?: string;
-}
-
-/** The sandbox was installed but the tool did not start. */
-export interface LandstripLaunchTrap {
-  kind: 'launch';
-  code: 'LAUNCH_FAILED';
-  program: string;
-  /** Absent where the platform has no POSIX errno for the failure. */
-  errno?: string;
-  message: string;
-}
-
-/** The command line was rejected. Reaches stderr only; landstrip exits 2. */
-export interface LandstripUsageTrap {
-  kind: 'usage';
-  code: 'USAGE_ERROR';
-  message: string;
-}
-
-/** A policy the platform sandbox cannot enforce, rejected before launch. */
-export type LandstripPolicyErrorCode =
-  | 'POLICY_PARSE_FAILED'
-  | 'POLICY_IO_FAILED'
-  | 'POLICY_UNRESTRICTED_READ'
-  | 'POLICY_DENY_READ_ALWAYS_UNSUPPORTED'
-  | 'POLICY_DENY_WRITE_ALWAYS_UNSUPPORTED'
-  | 'POLICY_LOCAL_BINDING_UNSUPPORTED'
-  | 'POLICY_APP_CONTAINER_TCP_PORTS_UNSUPPORTED'
-  | 'POLICY_UNIX_SOCKET_UNSUPPORTED'
-  | 'POLICY_UNIX_SOCKET_PATH'
-  | 'POLICY_INVALID_PORT'
-  | 'POLICY_EMPTY_PATH'
-  | 'POLICY_INVALID_MACH_LOOKUP'
-  | 'POLICY_INVALID_LOG_TAG'
-  | 'POLICY_HOME_UNAVAILABLE'
-  | 'POLICY_TRAVERSAL_DEPTH'
-  | 'POLICY_GLOB_TOO_LONG'
-  | 'POLICY_SELECTOR_LIMIT';
-
-/** The stage that failed before the tool ran. */
-export type LandstripInternalCode =
-  | LandstripPolicyErrorCode
-  | 'SANDBOX_SETUP_FAILED'
-  | 'SUPERVISE_FAILED'
-  | 'HOST_JOB_INCOMPATIBLE'
-  | 'PLATFORM_UNSUPPORTED'
-  | 'INTEGER_TOO_LARGE'
-  | 'INTERNAL_ERROR';
-
-/** Everything that fails before the tool runs. */
-export interface LandstripInternalTrap {
-  kind: 'internal';
-  code: LandstripInternalCode;
-  message: string;
-}
-
-/**
- * One landstrip event. Failure and completed-denial events are written to
- * stderr; pending Linux query events are written only to `--trap`.
- */
-export type LandstripTrap =
-  | LandstripFilesystemTrap
-  | LandstripNetworkTrap
-  | LandstripLaunchTrap
-  | LandstripUsageTrap
-  | LandstripInternalTrap;
-
-/** Every code landstrip reports, across all trap kinds. */
-export type LandstripCode = LandstripTrap['code'];
-
-/**
- * The answer to a `state: "query"` trap, written back to the trap socket as a
- * blank-line-terminated `key=value` stanza. `query_id` is an opaque nonzero
- * decimal `u64` copied verbatim from the trap. An unanswered query holds the
- * sandboxed syscall.
- */
-export interface LandstripControlResponse {
-  query_id: string;
-  action: 'allow' | 'deny';
-}
+export type {
+  MonitorEvent,
+  MonitorFailure,
+  MonitorProcess,
+  FilesystemDenial,
+  NetworkDenial,
+  Denial,
+  Question,
+  Verdict,
+} from './monitor.js';
 
 export type LandstripPathSelector =
   | string

@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::super::errno::ErrnoExt;
+use super::super::mediation::{Request, Target};
+use super::super::path_resolution::SymlinkMode;
 use super::dbus::{DbusProxies, InodeKey};
 use super::error::{BrokerError, SysResult};
 use super::notify::{NotificationChannel, NotificationResponse};
 use super::process::{ResolvedPath, TargetProcess};
 use super::procfs::{Anchor, OpenHow, ProcFd};
-use crate::policy::AccessPolicy;
-use nix::errno::Errno;
+use crate::policy::{AccessPolicy, WriteTarget};
+use nix::errno::Errno as NixErrno;
 use nix::sys::stat::fstat;
 use socket2::{SockAddr, SockRef};
 use std::collections::HashSet;
@@ -18,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::thread;
 use std::time::Duration;
+use syscalls::Errno;
 
 pub(super) const SYS_FCHMODAT2: i64 = 452;
 
@@ -163,12 +167,12 @@ impl SessionBusGrant {
                 match scope.sock.connect(&addr) {
                     Ok(()) => return Ok(Some(0)),
                     Err(error) => {
-                        let errno = error.raw_os_error().unwrap_or(libc::EIO);
-                        if errno == libc::EAGAIN && !scope.was_nonblocking && step < 199 {
+                        let errno = Errno::from_io(&error, Errno::EIO);
+                        if errno == Errno::EAGAIN && !scope.was_nonblocking && step < 199 {
                             thread::sleep(Duration::from_millis(5));
                             continue;
                         }
-                        if errno == libc::ECONNREFUSED && attempt == 0 {
+                        if errno == Errno::ECONNREFUSED && attempt == 0 {
                             retry_dead_proxy = true;
                             break;
                         }
@@ -180,9 +184,9 @@ impl SessionBusGrant {
             if retry_dead_proxy && dbus_proxies.evict(key) {
                 continue;
             }
-            return Err(BrokerError::syscall(libc::ECONNREFUSED));
+            return Err(BrokerError::syscall(Errno::ECONNREFUSED));
         }
-        Err(BrokerError::syscall(libc::ECONNREFUSED))
+        Err(BrokerError::syscall(Errno::ECONNREFUSED))
     }
 
     pub(super) fn apply(
@@ -230,7 +234,7 @@ impl SocketGrant {
             libc::socklen_t::try_from(self.addr.len()).map_err(|_| BrokerError::InvalidAddress)?;
         let rc = unsafe { (self.call)(self.sock.as_raw_fd(), self.addr.as_ptr().cast(), len) };
         if rc < 0 {
-            return Err(Errno::last().into());
+            return Err(Errno::last_os(Errno::EIO).into());
         }
         Ok(i64::from(rc))
     }
@@ -269,25 +273,25 @@ impl OpenGrant {
         resolve: u64,
     ) -> SysResult<Self> {
         if flags & libc::O_TMPFILE == libc::O_TMPFILE {
-            return Err(BrokerError::syscall(libc::EOPNOTSUPP));
+            return Err(BrokerError::syscall(Errno::EOPNOTSUPP));
         }
         let mut anchor = resolved.anchor.take().ok_or_else(|| {
             if resolved.trailing_slash && flags & libc::O_CREAT != 0 {
-                BrokerError::syscall(libc::EISDIR)
+                BrokerError::syscall(Errno::EISDIR)
             } else {
-                BrokerError::syscall(libc::ENOENT)
+                BrokerError::syscall(Errno::ENOENT)
             }
         })?;
         let kind = match anchor.target.take() {
             Some(handle) => {
                 if flags & libc::O_CREAT != 0 && flags & libc::O_EXCL != 0 {
-                    return Err(BrokerError::syscall(libc::EEXIST));
+                    return Err(BrokerError::syscall(Errno::EEXIST));
                 }
                 ProcFd::new(handle.as_fd()).validate_nofollow(flags)?;
                 if flags & libc::O_DIRECTORY != 0 {
                     let stat = fstat(&handle)?;
                     if stat.st_mode & libc::S_IFMT != libc::S_IFDIR {
-                        return Err(BrokerError::syscall(libc::ENOTDIR));
+                        return Err(BrokerError::syscall(Errno::ENOTDIR));
                     }
                 }
                 OpenKind::Reopen(handle)
@@ -297,7 +301,7 @@ impl OpenGrant {
                 mode,
                 resolve,
             },
-            None => return Err(BrokerError::syscall(libc::ENOENT)),
+            None => return Err(BrokerError::syscall(Errno::ENOENT)),
         };
         Ok(Self {
             flags,
@@ -346,14 +350,14 @@ impl OpenGrant {
                         let fd = unsafe {
                             libc::openat(anchor.dir.as_raw_fd(), anchor.name.as_ptr(), flags, *mode)
                         };
-                        Errno::result(fd)
+                        NixErrno::result(fd)
                             .map(|fd| unsafe { OwnedFd::from_raw_fd(fd) })
                             .map_err(BrokerError::from)
                     }
                 };
                 match result {
-                    Err(err) if err.errno() == libc::EEXIST && self.flags & libc::O_EXCL == 0 => {
-                        Err(BrokerError::syscall(libc::EAGAIN))
+                    Err(err) if err.errno() == Errno::EEXIST && self.flags & libc::O_EXCL == 0 => {
+                        Err(BrokerError::syscall(Errno::EAGAIN))
                     }
                     result => result,
                 }
@@ -368,19 +372,26 @@ impl OpenGrant {
         Ok(())
     }
 
+    /// Refuses an open that lands on `label`. A refusal a responder may grant
+    /// was granted for the approved label only.
     fn check_label(&self, policy: &AccessPolicy, label: &Path) -> SysResult<()> {
         let moved = label != self.label;
-        if self.flags & libc::O_WRONLY == 0
-            && (policy.read_denials.is_denied_always(label, label)
-                || (moved && policy.read_reason(label).is_some()))
-        {
-            return Err(BrokerError::syscall(libc::EACCES));
+        let refused = Request::Open {
+            target: Target {
+                label,
+                lexical: label,
+            },
+            read: self.flags & libc::O_WRONLY == 0,
+            write: self.flags & (libc::O_WRONLY | libc::O_RDWR | libc::O_CREAT | libc::O_TRUNC)
+                != 0,
+            write_target: WriteTarget::Named,
         }
-        if self.flags & (libc::O_WRONLY | libc::O_RDWR | libc::O_CREAT | libc::O_TRUNC) != 0
-            && (policy.write_denials.is_denied_always(label, label)
-                || (moved && policy.write_reason(label, true).is_some()))
-        {
-            return Err(BrokerError::syscall(libc::EACCES));
+        .decide(policy)
+        .into_refusals()
+        .into_iter()
+        .any(|refusal| moved || !refusal.query.can_query());
+        if refused {
+            return Err(BrokerError::syscall(Errno::EACCES));
         }
         Ok(())
     }
@@ -412,10 +423,10 @@ impl OpenGrant {
                             ProcFd::new(fd.as_fd()).reopen(libc::O_WRONLY | libc::O_CLOEXEC)?;
                         self.check_policy(policy, writable.as_fd())?;
                         let rc = unsafe { libc::ftruncate(writable.as_raw_fd(), 0) };
-                        Errno::result(rc)?;
+                        NixErrno::result(rc)?;
                     } else {
                         let rc = unsafe { libc::ftruncate(fd.as_raw_fd(), 0) };
-                        Errno::result(rc)?;
+                        NixErrno::result(rc)?;
                     }
                 }
             }
@@ -443,9 +454,9 @@ impl OpenGrant {
         };
 
         if let Err(error) = notify.add_fd(&addfd)
-            && error != Errno::ENOENT
+            && error != NixErrno::ENOENT
         {
-            let _ = notify.respond(NotificationResponse::error(id, error as i32));
+            let _ = notify.respond(NotificationResponse::error(id, Errno::from_nix(error)));
         }
     }
 }
@@ -502,33 +513,33 @@ impl MutationGrant {
         match self {
             Self::Mkdir { at, mode } => {
                 let _umask = CreationUmask::for_request(notify, request)?;
-                Errno::result(unsafe {
+                NixErrno::result(unsafe {
                     libc::mkdirat(at.dir.as_raw_fd(), at.name.as_ptr(), *mode)
                 })?;
             }
             Self::Mknod { at, mode, dev } => {
                 let _umask = CreationUmask::for_request(notify, request)?;
-                Errno::result(unsafe {
+                NixErrno::result(unsafe {
                     libc::mknodat(at.dir.as_raw_fd(), at.name.as_ptr(), *mode, *dev)
                 })?;
             }
             Self::Unlink { at, flags } => {
-                Errno::result(unsafe {
+                NixErrno::result(unsafe {
                     libc::unlinkat(at.dir.as_raw_fd(), at.name.as_ptr(), *flags)
                 })?;
             }
             Self::Symlink { at, target } => {
-                Errno::result(unsafe {
+                NixErrno::result(unsafe {
                     libc::symlinkat(target.as_ptr(), at.dir.as_raw_fd(), at.name.as_ptr())
                 })?;
             }
             Self::Truncate { target, length } => {
                 let writable =
                     ProcFd::new(target.as_fd()).reopen(libc::O_WRONLY | libc::O_CLOEXEC)?;
-                Errno::result(unsafe { libc::ftruncate(writable.as_raw_fd(), *length) })?;
+                NixErrno::result(unsafe { libc::ftruncate(writable.as_raw_fd(), *length) })?;
             }
             Self::Rename { from, to, flags } => {
-                Errno::result(unsafe {
+                NixErrno::result(unsafe {
                     libc::syscall(
                         libc::SYS_renameat2,
                         from.dir.as_raw_fd(),
@@ -563,7 +574,7 @@ impl MutationGrant {
                         }
                     }
                 };
-                Errno::result(rc)?;
+                NixErrno::result(rc)?;
             }
             Self::Metadata { target, op } => op.run(target)?,
         }
@@ -587,11 +598,10 @@ pub(super) enum MetadataTarget {
 }
 
 impl MetadataTarget {
-    pub(super) fn from_anchor(anchor: Anchor, no_follow: bool) -> SysResult<Self> {
-        if no_follow {
-            Ok(Self::Entry(anchor))
-        } else {
-            anchor.into_target().map(Self::Pinned)
+    pub(super) fn from_anchor(anchor: Anchor, follow: SymlinkMode) -> SysResult<Self> {
+        match follow {
+            SymlinkMode::Follow => anchor.into_target().map(Self::Pinned),
+            SymlinkMode::NoFollow => Ok(Self::Entry(anchor)),
         }
     }
 
@@ -639,7 +649,7 @@ impl MetadataTarget {
                 )
             },
         };
-        Errno::result(rc)?;
+        NixErrno::result(rc)?;
         Ok(())
     }
 
@@ -655,7 +665,7 @@ impl MetadataTarget {
             }
             Self::Descriptor(fd) => unsafe { libc::fremovexattr(fd.as_raw_fd(), name.as_ptr()) },
         };
-        Errno::result(rc)?;
+        NixErrno::result(rc)?;
         Ok(())
     }
 }
@@ -695,7 +705,7 @@ impl MetadataOp {
         match self {
             Self::Chmod { mode } => match target {
                 MetadataTarget::Entry(at) => {
-                    Errno::result(unsafe {
+                    NixErrno::result(unsafe {
                         libc::syscall(
                             SYS_FCHMODAT2,
                             at.dir.as_raw_fd(),
@@ -707,15 +717,15 @@ impl MetadataOp {
                 }
                 MetadataTarget::Pinned(fd) => {
                     let path = ProcFd::new(fd.as_fd()).proc_path();
-                    Errno::result(unsafe { libc::chmod(path.as_ptr(), *mode) })?;
+                    NixErrno::result(unsafe { libc::chmod(path.as_ptr(), *mode) })?;
                 }
                 MetadataTarget::Descriptor(fd) => {
-                    Errno::result(unsafe { libc::fchmod(fd.as_raw_fd(), *mode) })?;
+                    NixErrno::result(unsafe { libc::fchmod(fd.as_raw_fd(), *mode) })?;
                 }
             },
             Self::ChmodAt { mode, flags } => {
                 let (dir, name, target_flags) = target.at_args(*flags);
-                Errno::result(unsafe {
+                NixErrno::result(unsafe {
                     libc::syscall(
                         SYS_FCHMODAT2,
                         dir.as_raw_fd(),
@@ -744,11 +754,11 @@ impl MetadataOp {
                         libc::fchown(fd.as_raw_fd(), *uid, *gid)
                     },
                 };
-                Errno::result(rc)?;
+                NixErrno::result(rc)?;
             }
             Self::ChownAt { uid, gid, flags } => {
                 let (dir, name, target_flags) = target.at_args(*flags);
-                Errno::result(unsafe {
+                NixErrno::result(unsafe {
                     libc::fchownat(dir.as_raw_fd(), name.as_ptr(), *uid, *gid, target_flags)
                 })?;
             }
@@ -771,7 +781,7 @@ impl MetadataOp {
                         libc::futimens(fd.as_raw_fd(), times)
                     },
                 };
-                Errno::result(rc)?;
+                NixErrno::result(rc)?;
             }
             Self::SetXattr { name, value, flags } => target.set_xattr(name, value, *flags)?,
             Self::RemoveXattr { name } => target.remove_xattr(name)?,

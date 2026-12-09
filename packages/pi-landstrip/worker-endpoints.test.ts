@@ -8,9 +8,9 @@ import { join } from 'node:path';
 
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import {
-  formatLandstripTraps,
-  parseLandstripTraps,
-  serializeTrapStanza,
+  formatMonitorEvents,
+  parseMonitorEvents,
+  serializeMonitorEvent,
 } from '@landstrip/landstrip-api/shared';
 import { afterEach, expect, test, vi } from 'vitest';
 
@@ -271,29 +271,25 @@ sandboxTest.for(
   },
 );
 
-test('formatLandstripTraps deduplicates identical formatted trap lines across PIDs', () => {
+test('formatMonitorEvents deduplicates identical formatted lines across PIDs', () => {
   const makeTrap = (operation: 'read' | 'write', path: string, pid: number): string =>
-    serializeTrapStanza({
+    serializeMonitorEvent({
       kind: 'filesystem',
-      code: 'FILESYSTEM_DENIED',
-      state: 'info',
       operation,
       syscall: operation === 'write' ? 'mkdirat' : 'openat',
       path,
-      errno: 'EACCES',
+      flags: [],
       reason: 'deny_match',
-      pid,
-      exe: '/usr/bin/node',
-      cwd: '/tmp',
+      process: { pid, exe: '/usr/bin/node', cwd: '/tmp' },
     });
-  const traps = parseLandstripTraps(
+  const traps = parseMonitorEvents(
     [
       makeTrap('write', '/tmp/secret.lock', 1001),
       makeTrap('write', '/tmp/secret.lock', 1002),
       makeTrap('read', '/tmp/other', 1002),
     ].join(''),
   );
-  expect(formatLandstripTraps(traps)).toBe(
+  expect(formatMonitorEvents(traps)).toBe(
     [
       'landstrip: filesystem write denied (/tmp/secret.lock)',
       'landstrip: filesystem read denied (/tmp/other)',

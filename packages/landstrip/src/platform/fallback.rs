@@ -6,32 +6,34 @@
 //! Returns an error to communicate that the current operating system is not yet
 //! supported by landstrip.
 
+use super::Sandbox;
 use crate::error::Error;
 use crate::policy::AccessPolicy;
+use crate::protocol::outcome::DoctorReport;
 #[cfg(unix)]
-use crate::trap_fd::TrapFd;
+use crate::protocol::socket::Socket;
 use anyhow::Result;
-use std::ffi::{OsStr, OsString};
-use std::path::Path;
 
-#[cfg(unix)]
-pub(crate) fn execute(
-    _policy: &AccessPolicy,
-    _cwd: &Path,
-    _tool: &OsStr,
-    _args: &[OsString],
-    _trap_fd: Option<&mut TrapFd>,
-    _inherited_fds: &[std::os::fd::RawFd],
-) -> Result<i32> {
-    Err(Error::PlatformUnsupported.into())
-}
+pub(crate) struct NativeSandbox;
 
-#[cfg(not(unix))]
-pub(crate) fn execute(
-    _policy: &AccessPolicy,
-    _cwd: &Path,
-    _tool: &OsStr,
-    _args: &[OsString],
-) -> Result<i32> {
-    Err(Error::PlatformUnsupported.into())
+impl Sandbox for NativeSandbox {
+    fn validate(&self, _policy: &AccessPolicy) -> crate::error::Result<()> {
+        Err(Error::PlatformUnsupported)
+    }
+
+    fn doctor(&self) -> Result<DoctorReport> {
+        Err(Error::PlatformUnsupported.into())
+    }
+
+    fn execute(
+        &self,
+        _policy: &AccessPolicy,
+        _cwd: &std::path::Path,
+        _tool: &std::ffi::OsStr,
+        _args: &[std::ffi::OsString],
+        #[cfg(unix)] _monitor_socket: Option<&mut Socket>,
+        #[cfg(unix)] _inherited_fds: &[std::os::fd::RawFd],
+    ) -> Result<i32> {
+        Err(Error::PlatformUnsupported.into())
+    }
 }

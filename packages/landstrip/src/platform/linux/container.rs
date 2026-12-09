@@ -15,13 +15,15 @@ pub(crate) mod procfs;
 mod subreaper;
 pub(crate) mod supervise;
 
+use super::errno::ErrnoExt;
 use super::namespace::{self, ForkResult, Launch};
 use super::signals::ForwardSignals;
 use crate::error::Error as LandstripError;
-use crate::platform::unix::close_inherited_fds;
+use crate::platform::{Sandbox as SandboxBackend, doctor_report, unix::close_inherited_fds};
 use crate::policy::{AccessPolicy, ReadAccess};
-use crate::trap::Trap;
-use crate::trap_fd::TrapFd;
+use crate::protocol::monitor::Call;
+use crate::protocol::outcome::{DoctorReport, SandboxPlatform};
+use crate::protocol::socket::Socket;
 use anyhow::Result;
 use filter::FilterSet;
 use landlock::{Grant, LandlockRuleset};
@@ -33,7 +35,7 @@ use notify::NotificationChannel;
 use process::TargetProcess;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, IoSliceMut, Read, Write};
+use std::io::{IoSliceMut, Read, Write};
 use std::mem;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
@@ -45,7 +47,7 @@ use supervise::{NamespaceId, Supervisor, SyscallClass};
 
 enum NotifyStartup {
     Ready(OwnedFd, NamespaceId),
-    Trap(String),
+    Call(String),
 }
 
 struct NotifySocket {
@@ -88,10 +90,10 @@ impl NotifySocket {
         Ok(())
     }
 
-    fn send_trap(&mut self, trap: &Trap) -> Result<()> {
-        let payload = trap.to_string();
+    fn send_call(&mut self, monitor: &Call) -> Result<()> {
+        let payload = monitor.encode()?;
         let length = u32::try_from(payload.len())
-            .map_err(|_| LandstripError::supervise("notify: trap is too large"))?;
+            .map_err(|_| LandstripError::supervise("notify: monitor call is too large"))?;
 
         self.socket
             .write_all(&[1_u8])
@@ -146,9 +148,8 @@ impl NotifySocket {
                     target
                         .duplicate_fd(RawFd::from_ne_bytes(number))
                         .map_err(|error| {
-                            let cause =
-                                anyhow::Error::new(io::Error::from_raw_os_error(error.errno()))
-                                    .context("duplicate seccomp listener via pidfd");
+                            let cause = anyhow::Error::new(error.errno().into_io())
+                                .context("duplicate seccomp listener via pidfd");
                             LandstripError::supervise(cause.into_boxed_dyn_error())
                         })?;
                 let namespace =
@@ -165,16 +166,18 @@ impl NotifySocket {
                     .map_err(LandstripError::supervise)?;
                 let length = usize::try_from(u32::from_be_bytes(length)).unwrap_or(usize::MAX);
                 if length > 1_048_576 {
-                    return Err(LandstripError::supervise("notify: trap is too large").into());
+                    return Err(
+                        LandstripError::supervise("notify: monitor call is too large").into(),
+                    );
                 }
                 let mut payload = vec![0_u8; length];
                 self.socket
                     .read_exact(&mut payload)
                     .map_err(LandstripError::supervise)?;
-                let trap = String::from_utf8(payload).map_err(|error| {
-                    LandstripError::supervise(format!("notify: invalid trap: {error}"))
+                let monitor = String::from_utf8(payload).map_err(|error| {
+                    LandstripError::supervise(format!("notify: invalid monitor call: {error}"))
                 })?;
-                Ok(NotifyStartup::Trap(trap))
+                Ok(NotifyStartup::Call(monitor))
             }
             _ => Err(LandstripError::supervise("notify: invalid marker").into()),
         }
@@ -211,7 +214,7 @@ impl Filesystem<'_> {
 pub(super) struct Sandbox;
 
 impl Sandbox {
-    pub(super) fn check_host() -> crate::error::Result<()> {
+    fn check_host() -> crate::error::Result<()> {
         LandlockRuleset::probe()?;
         let seccomp_error = |error: anyhow::Error| match error.downcast::<LandstripError>() {
             Ok(LandstripError::SuperviseFailed { source }) => LandstripError::sandbox_setup(source),
@@ -237,7 +240,7 @@ impl Sandbox {
                     .and_then(|()| FilterSet::probe_listener());
                 let result = match listener {
                     Ok(listener) => child.send_listener(listener.as_fd()),
-                    Err(error) => child.send_trap(&Trap::from(&error)),
+                    Err(error) => child.send_call(&Call::from(&error)),
                 };
                 if let Err(error) = result {
                     log::debug!("seccomp listener probe child: {error:#}");
@@ -245,19 +248,39 @@ impl Sandbox {
             },
             move || match parent.receive()? {
                 NotifyStartup::Ready(..) => Ok(()),
-                NotifyStartup::Trap(trap) => Err(anyhow::anyhow!("{trap}")),
+                NotifyStartup::Call(monitor) => Err(anyhow::anyhow!("{monitor}")),
             },
         )
         .map_err(|error| LandstripError::sandbox_setup(error.into_boxed_dyn_error()))?
         .map_err(seccomp_error)
     }
+}
 
-    pub(super) fn execute(
+impl SandboxBackend for Sandbox {
+    fn validate(&self, _policy: &AccessPolicy) -> crate::error::Result<()> {
+        Ok(())
+    }
+
+    fn check(&self, policy: &AccessPolicy) -> crate::error::Result<()> {
+        self.validate(policy)?;
+        Self::check_host()
+    }
+
+    fn doctor(&self) -> Result<DoctorReport> {
+        Ok(doctor_report(
+            SandboxPlatform::Linux,
+            Self::check_host().map_err(Into::into),
+        )
+        .with_backend(super::Backend::Container))
+    }
+
+    fn execute(
+        &self,
         policy: &AccessPolicy,
         cwd: &Path,
         tool: &OsStr,
         args: &[OsString],
-        trap_fd: Option<&TrapFd>,
+        monitor_socket: Option<&mut Socket>,
         inherited_fds: &[RawFd],
     ) -> Result<i32> {
         // Keep the existing policy until the brokerless cutover.
@@ -267,11 +290,13 @@ impl Sandbox {
             cwd,
             tool,
             args,
-            trap_fd,
+            monitor_socket.as_deref(),
             inherited_fds,
         )
     }
+}
 
+impl Sandbox {
     #[allow(
         clippy::too_many_lines,
         reason = "broker setup and fork branches share one lifecycle"
@@ -282,7 +307,7 @@ impl Sandbox {
         cwd: &Path,
         tool: &OsStr,
         args: &[OsString],
-        trap_fd: Option<&TrapFd>,
+        monitor_socket: Option<&Socket>,
         inherited_fds: &[RawFd],
     ) -> Result<i32> {
         NotificationChannel::ensure_supported()?;
@@ -292,7 +317,7 @@ impl Sandbox {
             || !policy.write_denials.patterns.is_empty()
             || policy.write_denials.carveouts.has_patterns()
             || !matches!(policy.read_access, ReadAccess::Unrestricted)
-            || trap_fd.is_some();
+            || monitor_socket.is_some();
 
         let filters = FilterSet::new(policy, SyscallClass::notified(policy, needs_filesystem))?;
         let (mut parent, mut child_sock) = NotifySocket::pair()?;
@@ -317,8 +342,8 @@ impl Sandbox {
                         .map_err(|error| LandstripError::launch(tool, error))?;
 
                     let socket = child_sock.as_raw_fd();
-                    let excluded: &[RawFd] = match trap_fd {
-                        Some(trap_fd) => &[socket, trap_fd.as_raw_fd()],
+                    let excluded: &[RawFd] = match monitor_socket {
+                        Some(monitor_socket) => &[socket, monitor_socket.as_raw_fd()],
                         None => &[socket],
                     };
                     close_inherited_fds(excluded, inherited_fds)
@@ -339,9 +364,9 @@ impl Sandbox {
                 })();
 
                 if let Err(error) = result {
-                    let trap = Trap::from(&error);
-                    if handed_off || child_sock.send_trap(&trap).is_err() {
-                        trap.emit_with_fd(trap_fd);
+                    let monitor = Call::from(&error);
+                    if handed_off || child_sock.send_call(&monitor).is_err() {
+                        monitor.emit_with_fd(monitor_socket);
                     }
                 }
 
@@ -363,14 +388,14 @@ impl Sandbox {
                             child,
                             notify,
                             needs_filesystem,
-                            trap_fd,
+                            monitor_socket,
                             namespace,
                             &mut signals,
                         )
                         .run()
                     }
-                    NotifyStartup::Trap(trap) => {
-                        Trap::emit_record(&trap, trap_fd);
+                    NotifyStartup::Call(monitor) => {
+                        Call::emit_record(&monitor, monitor_socket);
                         Ok(1)
                     }
                 })();

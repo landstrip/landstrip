@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::super::denial::Denial;
+use super::super::mediation::{Access, Mutation, Refusal, Request, Target};
+use super::super::path_resolution::SymlinkMode;
 use super::error::{BrokerError, SysResult};
 use super::grant::{Grant, MetadataOp, MetadataTarget, MutationGrant, OpenGrant, SYS_FCHMODAT2};
 use super::notify::NotificationResult;
 use super::process::{MissingTarget, ResolvedPath, TargetProcess};
 use super::procfs::OpenHow;
-use super::supervise::{Denial, Denials};
+use super::supervise::Denials;
 use crate::paths::PathExt;
-use crate::policy::{AccessPolicy, DenialReason};
-use crate::trap::{FilesystemDenial, ProcessContext, TrapOperation};
+use crate::policy::{AccessPolicy, WriteTarget};
+use crate::protocol::monitor::{FilesystemDenial, ProcessContext};
 use std::os::fd::{AsFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use syscalls::Errno;
 
 #[cfg(target_arch = "x86_64")]
 mod legacy_syscall {
@@ -108,9 +112,10 @@ pub(super) enum MutationSyscall {
 }
 
 impl MutationSyscall {
-    pub(super) fn no_follow(self, args: &[u64; 6]) -> bool {
-        let flag = |index: usize| args[index].to_i32() & libc::AT_SYMLINK_NOFOLLOW != 0;
-        let follow = |index: usize| args[index].to_i32() & libc::AT_SYMLINK_FOLLOW != 0;
+    fn symlink_mode(self, args: &[u64; 6]) -> SymlinkMode {
+        let without_nofollow = |index: usize| {
+            SymlinkMode::from_follow(args[index].to_i32() & libc::AT_SYMLINK_NOFOLLOW == 0)
+        };
         match self {
             Self::Unlink
             | Self::Unlinkat
@@ -118,10 +123,12 @@ impl MutationSyscall {
             | Self::Lchown
             | Self::Lsetxattr
             | Self::Lremovexattr
-            | Self::Link => true,
-            Self::Fchownat => flag(4),
-            Self::Fchmodat2 | Self::Utimensat => flag(3),
-            Self::Linkat => !follow(4),
+            | Self::Link => SymlinkMode::NoFollow,
+            Self::Fchownat => without_nofollow(4),
+            Self::Fchmodat2 | Self::Utimensat => without_nofollow(3),
+            Self::Linkat => {
+                SymlinkMode::from_follow(args[4].to_i32() & libc::AT_SYMLINK_FOLLOW != 0)
+            }
             Self::Renameat2
             | Self::Renameat
             | Self::Symlinkat
@@ -141,7 +148,7 @@ impl MutationSyscall {
             | Self::Mknod
             | Self::Creat
             | Self::Chmod
-            | Self::Chown => false,
+            | Self::Chown => SymlinkMode::Follow,
         }
     }
 
@@ -153,11 +160,15 @@ impl MutationSyscall {
         matches!(self, Self::Unlink | Self::Unlinkat | Self::Rmdir)
     }
 
-    pub(super) fn is_reparent(self) -> bool {
-        matches!(
-            self,
-            Self::Link | Self::Linkat | Self::Rename | Self::Renameat | Self::Renameat2
-        )
+    const fn mutation(self) -> Mutation {
+        match self {
+            Self::Mkdir | Self::Mkdirat => Mutation::Mkdir,
+            Self::Unlink | Self::Unlinkat | Self::Rmdir => Mutation::Removal,
+            Self::Link | Self::Linkat | Self::Rename | Self::Renameat | Self::Renameat2 => {
+                Mutation::Reparent
+            }
+            _ => Mutation::Metadata,
+        }
     }
 
     fn grant(
@@ -181,9 +192,9 @@ impl MutationSyscall {
         let at = resolved
             .anchor
             .take()
-            .ok_or_else(|| BrokerError::syscall(libc::ENOENT))?;
+            .ok_or_else(|| BrokerError::syscall(Errno::ENOENT))?;
         let to = paths.next().and_then(|(target, _)| target.anchor);
-        let no_follow = self.no_follow(args);
+        let follow = self.symlink_mode(args);
         let operation = match self {
             MutationSyscall::Mkdirat => Ok(MutationGrant::Mkdir {
                 at,
@@ -214,22 +225,22 @@ impl MutationSyscall {
             }),
             MutationSyscall::Renameat2 => Ok(MutationGrant::Rename {
                 from: at,
-                to: to.ok_or_else(|| BrokerError::syscall(libc::ENOENT))?,
+                to: to.ok_or_else(|| BrokerError::syscall(Errno::ENOENT))?,
                 flags: args[4].to_u32(),
             }),
             MutationSyscall::Renameat | MutationSyscall::Rename => Ok(MutationGrant::Rename {
                 from: at,
-                to: to.ok_or_else(|| BrokerError::syscall(libc::ENOENT))?,
+                to: to.ok_or_else(|| BrokerError::syscall(Errno::ENOENT))?,
                 flags: 0,
             }),
             MutationSyscall::Linkat | MutationSyscall::Link => {
-                let to = to.ok_or_else(|| BrokerError::syscall(libc::ENOENT))?;
+                let to = to.ok_or_else(|| BrokerError::syscall(Errno::ENOENT))?;
                 let flags = if self == Self::Linkat {
                     args[4].to_i32()
                 } else {
                     0
                 };
-                MetadataTarget::from_anchor(at, no_follow).map(|from| MutationGrant::Link {
+                MetadataTarget::from_anchor(at, follow).map(|from| MutationGrant::Link {
                     from,
                     to,
                     flags,
@@ -245,7 +256,7 @@ impl MutationSyscall {
             }),
             _ => {
                 let op = self.metadata_op(process, args)?;
-                MetadataTarget::from_anchor(at, no_follow)
+                MetadataTarget::from_anchor(at, follow)
                     .map(|target| MutationGrant::Metadata { target, op })
             }
         };
@@ -287,7 +298,7 @@ impl MutationSyscall {
                     name: process.read_xattr_name(args[1])?,
                 }
             }
-            _ => return Err(BrokerError::syscall(libc::EINVAL)),
+            _ => return Err(BrokerError::syscall(Errno::EINVAL)),
         })
     }
 
@@ -298,7 +309,7 @@ impl MutationSyscall {
             _ => return Ok(()),
         };
         if flags & !(libc::AT_EMPTY_PATH | libc::AT_SYMLINK_NOFOLLOW) != 0 {
-            return Err(BrokerError::syscall(libc::EINVAL));
+            return Err(BrokerError::syscall(Errno::EINVAL));
         }
         Ok(())
     }
@@ -315,7 +326,7 @@ impl MutationSyscall {
         if flags & libc::AT_EMPTY_PATH != 0 {
             Ok(true)
         } else {
-            Err(BrokerError::syscall(libc::ENOENT))
+            Err(BrokerError::syscall(Errno::ENOENT))
         }
     }
 }
@@ -543,9 +554,11 @@ impl Open {
             return Err(BrokerError::InvalidAddress);
         }
         let page_size = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
-            .map_err(|_| BrokerError::SystemCall { errno: libc::EIO })?;
+            .map_err(|_| BrokerError::SystemCall { errno: Errno::EIO })?;
         if size > page_size {
-            return Err(BrokerError::SystemCall { errno: libc::E2BIG });
+            return Err(BrokerError::SystemCall {
+                errno: Errno::E2BIG,
+            });
         }
         let buf = process.read_vec(addr, size)?;
         let how = OpenHow::try_from(buf.as_slice())?;
@@ -606,8 +619,11 @@ impl TryFrom<&libc::seccomp_notif> for OpenRequest {
 impl OpenRequest {
     fn resolve(&self) -> SysResult<ResolvedPath> {
         let filesystem = self.process.filesystem()?;
-        let follow = self.open.flags & libc::O_NOFOLLOW == 0
-            && self.open.flags & (libc::O_CREAT | libc::O_EXCL) != (libc::O_CREAT | libc::O_EXCL);
+        let follow = SymlinkMode::from_follow(
+            self.open.flags & libc::O_NOFOLLOW == 0
+                && self.open.flags & (libc::O_CREAT | libc::O_EXCL)
+                    != (libc::O_CREAT | libc::O_EXCL),
+        );
         let missing = if self.open.flags & libc::O_CREAT != 0 {
             MissingTarget::File
         } else {
@@ -757,7 +773,7 @@ impl AccessRequest {
         let target = self.process.filesystem()?.resolve(
             self.dirfd,
             &self.path,
-            self.flags.follows(),
+            SymlinkMode::from_follow(self.flags.follows()),
             MissingTarget::Disallow,
             0,
         )?;
@@ -775,56 +791,34 @@ struct AccessTarget {
     requested_path: PathBuf,
 }
 
-struct AccessDenial {
-    operation: TrapOperation,
+impl AccessTarget {
+    fn target(&self) -> Target<'_> {
+        Target {
+            label: &self.label,
+            lexical: &self.lexical,
+        }
+    }
+}
+
+/// The record of `refusal` to `path`, which the payload spelled
+/// `requested_path`.
+fn refused(
+    refusal: Refusal,
     path: PathBuf,
     requested_path: PathBuf,
     syscall: &'static str,
-    reason: DenialReason,
+    flags: Vec<&'static str>,
     process: ProcessContext,
-}
-
-impl AccessDenial {
-    fn deny(self, denials: &mut Denials<'_>, allow_query: bool) -> SysResult<NotificationResult> {
-        denials.deny(
-            Denial::Filesystem(FilesystemDenial {
-                operation: self.operation,
-                path: self.path,
-                requested_path: self.requested_path,
-                syscall: self.syscall,
-                flags: Vec::new(),
-                reason: self.reason,
-                process: self.process,
-            }),
-            allow_query,
-            None,
-        )
-    }
-}
-
-#[derive(Clone, Copy)]
-struct DenialAt {
-    index: usize,
-    reason: DenialReason,
-    operation: TrapOperation,
-}
-
-impl DenialAt {
-    fn read(index: usize, reason: DenialReason) -> Self {
-        Self {
-            index,
-            reason,
-            operation: TrapOperation::Read,
-        }
-    }
-
-    fn write(index: usize, reason: DenialReason) -> Self {
-        Self {
-            index,
-            reason,
-            operation: TrapOperation::Write,
-        }
-    }
+) -> Denial {
+    Denial::Filesystem(FilesystemDenial {
+        operation: refusal.access.into(),
+        path,
+        requested_path,
+        syscall,
+        flags,
+        reason: refusal.reason,
+        process,
+    })
 }
 
 pub(super) struct FsBroker;
@@ -863,37 +857,26 @@ impl FsBroker {
         let Some(target) = access.resolve()? else {
             return Ok(NotificationResult::Continue);
         };
-        let writes = access.mode.writes();
-        let reads = access.mode.reads();
-        let hard_write_denied = writes
-            && policy
-                .write_denials
-                .is_denied_always(&target.label, &target.lexical);
-        let hard_read_denied = reads
-            && policy
-                .read_denials
-                .is_denied_always(&target.label, &target.lexical);
-        let allow_query = !hard_write_denied && !hard_read_denied;
-        let denial = |operation, reason| AccessDenial {
-            operation,
-            path: target.label.clone(),
-            requested_path: target.requested_path.clone(),
-            syscall: access.syscall.name(),
-            reason,
-            process: access.process.context(),
+        let refusal = Request::Open {
+            target: target.target(),
+            read: access.mode.reads(),
+            write: access.mode.writes(),
+            write_target: WriteTarget::Named,
+        }
+        .decide(policy)
+        .first();
+        let Some(refusal) = refusal else {
+            return Ok(NotificationResult::Continue);
         };
-
-        if reads
-            && (!hard_write_denied || hard_read_denied)
-            && let Some(reason) = policy.read_access_reason(&target.label, &target.lexical)
-        {
-            return denial(TrapOperation::Read, reason).deny(denials, allow_query);
-        }
-        if writes && let Some(reason) = policy.write_reason(&target.label, true) {
-            return denial(TrapOperation::Write, reason).deny(denials, allow_query);
-        }
-
-        Ok(NotificationResult::Continue)
+        let denial = refused(
+            refusal,
+            target.label,
+            target.requested_path,
+            access.syscall.name(),
+            Vec::new(),
+            access.process.context(),
+        );
+        denials.deny(denial, refusal.query, None)
     }
 
     pub(super) fn handle_inotify_add_watch(
@@ -911,8 +894,9 @@ impl FsBroker {
         let path_ptr = usize::try_from(args[1]).map_err(|_| BrokerError::BadAddress)?;
         let path = process.read_nonempty_path(path_ptr)?;
         let mask = args[2].to_u32();
-        let follow =
-            mask & libc::IN_DONT_FOLLOW == 0 || path.as_os_str().as_bytes().ends_with(b"/");
+        let follow = SymlinkMode::from_follow(
+            mask & libc::IN_DONT_FOLLOW == 0 || path.as_os_str().as_bytes().ends_with(b"/"),
+        );
         let target = process.filesystem()?.resolve(
             libc::AT_FDCWD,
             &path,
@@ -920,25 +904,21 @@ impl FsBroker {
             MissingTarget::Disallow,
             0,
         )?;
-        if let Some(reason) = policy.read_access_reason(&target.label, &target.lexical) {
-            let allow_query = !policy
-                .read_denials
-                .is_denied_always(&target.label, &target.lexical);
-            return denials.deny(
-                Denial::Filesystem(FilesystemDenial {
-                    operation: TrapOperation::Read,
-                    path: target.label,
-                    requested_path: path,
-                    syscall: "inotify_add_watch",
-                    flags: Vec::new(),
-                    reason,
-                    process: process.context(),
-                }),
-                allow_query,
-                None,
-            );
-        }
-        Ok(NotificationResult::Continue)
+        let Some(refusal) = Request::Access(Access::Read, target.target())
+            .decide(policy)
+            .first()
+        else {
+            return Ok(NotificationResult::Continue);
+        };
+        let denial = refused(
+            refusal,
+            target.label,
+            path,
+            "inotify_add_watch",
+            Vec::new(),
+            process.context(),
+        );
+        denials.deny(denial, refusal.query, None)
     }
 
     pub(super) fn handle_openat(
@@ -960,61 +940,41 @@ impl FsBroker {
             process,
             ..
         } = open_request;
-        let lexical = target.lexical.clone();
         let resolved = target.label.clone();
-        let anonymous = target.anonymous;
+        let refusals = Request::Open {
+            target: target.target(),
+            read: flags & libc::O_WRONLY == 0,
+            write: flags & (libc::O_WRONLY | libc::O_RDWR | libc::O_CREAT | libc::O_TRUNC) != 0,
+            write_target: if target.anonymous {
+                WriteTarget::Unnamed
+            } else {
+                WriteTarget::Named
+            },
+        }
+        .decide(policy)
+        .into_refusals();
         let open_grant = OpenGrant::new(target, flags, mode, resolve);
-        let wants_write =
-            flags & (libc::O_WRONLY | libc::O_RDWR | libc::O_CREAT | libc::O_TRUNC) != 0;
-        let wants_read = flags & libc::O_WRONLY == 0;
-        let hard_read_denied =
-            wants_read && policy.read_denials.is_denied_always(&resolved, &lexical);
-        let hard_write_denied =
-            wants_write && policy.write_denials.is_denied_always(&resolved, &lexical);
-        let allow_query = !hard_read_denied && !hard_write_denied;
-        if !hard_read_denied
-            && !hard_write_denied
+        if refusals.iter().all(|refusal| refusal.query.can_query())
             && let Err(err) = &open_grant
         {
             return Err(*err);
         }
         let open_grant = open_grant.ok();
 
-        let mut items = Vec::new();
-        if wants_read
-            && (!hard_write_denied || hard_read_denied)
-            && let Some(reason) = policy.read_access_reason(&resolved, &lexical)
-        {
-            items.push((
-                Denial::Filesystem(FilesystemDenial {
-                    operation: TrapOperation::Read,
-                    path: resolved.clone(),
-                    requested_path: path.clone(),
+        let items: Vec<_> = refusals
+            .into_iter()
+            .map(|refusal| {
+                let denial = refused(
+                    refusal,
+                    resolved.clone(),
+                    path.clone(),
                     syscall,
-                    flags: Self::open_flag_names(flags),
-                    reason,
-                    process: process.context(),
-                }),
-                allow_query,
-            ));
-        }
-        if wants_write
-            && (items.is_empty() || allow_query)
-            && let Some(reason) = policy.write_reason(&resolved, !anonymous)
-        {
-            items.push((
-                Denial::Filesystem(FilesystemDenial {
-                    operation: TrapOperation::Write,
-                    path: resolved,
-                    requested_path: path,
-                    syscall,
-                    flags: Self::open_flag_names(flags),
-                    reason,
-                    process: process.context(),
-                }),
-                allow_query,
-            ));
-        }
+                    Self::open_flag_names(flags),
+                    process.context(),
+                );
+                (denial, refusal.query)
+            })
+            .collect();
         if !items.is_empty() {
             let grant = if flags & libc::O_PATH != 0 {
                 None
@@ -1029,52 +989,9 @@ impl FsBroker {
         }
         Ok(NotificationResult::grant(open_grant.ok_or(
             BrokerError::SystemCall {
-                errno: libc::ENOENT,
+                errno: Errno::ENOENT,
             },
         )?))
-    }
-
-    fn name_change_denial(
-        policy: &AccessPolicy,
-        spec: &Syscall,
-        paths: &[(ResolvedPath, PathBuf)],
-    ) -> Option<DenialAt> {
-        if (spec.kind.is_removal() || spec.kind.is_reparent())
-            && let Some(index) = paths.iter().position(|(target, _)| {
-                policy.is_denied_link(&target.lexical)
-                    || (target.label != target.lexical && policy.is_denied_link(&target.label))
-            })
-        {
-            return Some(DenialAt::write(index, DenialReason::DenyMatch));
-        }
-        if spec.kind.is_removal() {
-            let (source, _) = paths.first()?;
-            let denied = policy
-                .read_denials
-                .is_denied_pair(&source.label, &source.lexical);
-            return denied.then(|| DenialAt::read(0, DenialReason::DenyMatch));
-        }
-        if !spec.kind.is_reparent() {
-            return None;
-        }
-        let read_denial = |target: &ResolvedPath| {
-            policy.read_reason(&target.label).or_else(|| {
-                policy
-                    .read_denials
-                    .has_denied_under(&target.label)
-                    .then_some(DenialReason::DenyMatch)
-            })
-        };
-        let (source, _) = paths.first()?;
-        if let Some(reason) = read_denial(source) {
-            return Some(DenialAt::read(0, reason));
-        }
-        if let Some((dest, _)) = paths.get(1)
-            && let Some(reason) = read_denial(dest)
-        {
-            return Some(DenialAt::read(1, reason));
-        }
-        None
     }
 
     #[allow(
@@ -1100,7 +1017,7 @@ impl FsBroker {
         let process = TargetProcess::from_raw(request.pid);
         let filesystem = process.filesystem()?;
         let mut paths: Vec<(ResolvedPath, PathBuf)> = Vec::with_capacity(spec.paths.len());
-        let no_follow = spec.kind.no_follow(&request.data.args);
+        let source_mode = spec.kind.symlink_mode(&request.data.args);
         for (index, (dirfd_arg, path_arg)) in spec.paths.iter().enumerate() {
             let dirfd = match dirfd_arg {
                 Some(arg) => request.data.args[*arg].to_i32(),
@@ -1112,20 +1029,22 @@ impl FsBroker {
             if spec.kind.empty_path_uses_fd(&request.data.args, &path)? {
                 return Self::handle_fd_mutation(policy, spec, request, denials);
             }
-            let follow = !no_follow
-                && match spec.kind {
-                    MutationSyscall::Rename
-                    | MutationSyscall::Renameat
-                    | MutationSyscall::Renameat2
-                    | MutationSyscall::Symlink
-                    | MutationSyscall::Symlinkat
-                    | MutationSyscall::Mkdir
-                    | MutationSyscall::Mkdirat
-                    | MutationSyscall::Mknod
-                    | MutationSyscall::Mknodat => false,
-                    MutationSyscall::Link | MutationSyscall::Linkat => index == 0,
-                    _ => true,
-                };
+            let follow = SymlinkMode::from_follow(
+                source_mode.follows()
+                    && match spec.kind {
+                        MutationSyscall::Rename
+                        | MutationSyscall::Renameat
+                        | MutationSyscall::Renameat2
+                        | MutationSyscall::Symlink
+                        | MutationSyscall::Symlinkat
+                        | MutationSyscall::Mkdir
+                        | MutationSyscall::Mkdirat
+                        | MutationSyscall::Mknod
+                        | MutationSyscall::Mknodat => false,
+                        MutationSyscall::Link | MutationSyscall::Linkat => index == 0,
+                        _ => true,
+                    },
+            );
             let missing = if spec.kind.is_mkdir()
                 || (index == 1
                     && matches!(
@@ -1148,7 +1067,7 @@ impl FsBroker {
                     .is_some_and(|anchor| anchor.target.is_some())
             {
                 return Err(BrokerError::SystemCall {
-                    errno: libc::EEXIST,
+                    errno: Errno::EEXIST,
                 });
             }
             paths.push((target, path));
@@ -1163,81 +1082,34 @@ impl FsBroker {
             })
         {
             return Err(BrokerError::SystemCall {
-                errno: libc::ENOENT,
+                errno: Errno::ENOENT,
             });
         }
 
-        let mut denial: Option<DenialAt> = None;
-        for (index, (target, _)) in paths.iter().enumerate() {
-            if let Some(reason) = policy.write_reason(&target.label, true) {
-                denial = Some(DenialAt::write(index, reason));
-                break;
-            }
-            if spec.kind.is_reparent() && policy.write_denials.has_denied_under(&target.label) {
-                denial = Some(DenialAt::write(index, DenialReason::DenyMatch));
-                break;
-            }
-        }
-        let hard_read_denial = (spec.kind.is_reparent() || spec.kind.is_removal())
-            .then(|| {
-                paths.iter().position(|(target, _)| {
-                    policy
-                        .read_denials
-                        .is_denied_always(&target.label, &target.lexical)
-                        || policy.read_denials.has_denied_always_under(&target.label)
-                })
-            })
-            .flatten();
-        let hard_write_denial = paths.iter().position(|(target, _)| {
-            policy
-                .write_denials
-                .is_denied_always(&target.label, &target.lexical)
-                || (spec.kind.is_reparent()
-                    && policy.write_denials.has_denied_always_under(&target.label))
-        });
-        let hard_link_denial = (spec.kind.is_removal() || spec.kind.is_reparent())
-            .then(|| {
-                paths.iter().position(|(target, _)| {
-                    policy.is_denied_link_always(&target.lexical)
-                        || (target.label != target.lexical
-                            && policy.is_denied_link_always(&target.label))
-                })
-            })
-            .flatten();
-        let allow_query =
-            hard_read_denial.is_none() && hard_write_denial.is_none() && hard_link_denial.is_none();
-        denial = hard_read_denial
-            .map(|index| DenialAt::read(index, DenialReason::DenyMatch))
-            .or_else(|| {
-                hard_write_denial.map(|index| DenialAt::write(index, DenialReason::DenyMatch))
-            })
-            .or_else(|| {
-                hard_link_denial.map(|index| DenialAt::write(index, DenialReason::DenyMatch))
-            })
-            .or(denial)
-            .or_else(|| Self::name_change_denial(policy, spec, &paths));
-
-        let denial = denial.map(|denial| {
-            let (target, path) = &paths[denial.index];
-            Denial::Filesystem(FilesystemDenial {
-                operation: denial.operation,
-                path: target.label.clone(),
-                requested_path: path.clone(),
-                syscall: spec.kind.into(),
-                flags: Vec::new(),
-                reason: denial.reason,
-                process: process.context(),
-            })
+        let targets: Vec<_> = paths.iter().map(|(target, _)| target.target()).collect();
+        let refusal = Request::Mutation(spec.kind.mutation(), &targets)
+            .decide(policy)
+            .first();
+        let denial = refusal.map(|refusal| {
+            let (target, path) = &paths[refusal.index];
+            refused(
+                refusal,
+                target.label.clone(),
+                path.clone(),
+                spec.kind.into(),
+                Vec::new(),
+                process.context(),
+            )
         });
         let grant = spec.kind.grant(request, &process, paths);
-        let Some(denial) = denial else {
+        let (Some(denial), Some(refusal)) = (denial, refusal) else {
             return Ok(NotificationResult::grant(grant?));
         };
         let grant = denials
-            .can_query(allow_query)
+            .can_query(refusal.query)
             .then_some(grant)
             .transpose()?;
-        denials.deny(denial, allow_query, grant)
+        denials.deny(denial, refusal.query, grant)
     }
 
     fn mutation_target_fd(
@@ -1267,7 +1139,7 @@ impl FsBroker {
         let process = TargetProcess::from_raw(request.pid);
         if spec.kind == MutationSyscall::Utimensat && args[3].to_i32() != 0 {
             return Err(BrokerError::SystemCall {
-                errno: libc::EINVAL,
+                errno: Errno::EINVAL,
             });
         }
 
@@ -1280,32 +1152,31 @@ impl FsBroker {
                 op,
             }));
         };
-        let resolved = requested_path.clone();
         let lexical = requested_path.clean_lexically();
-        let hard_write_denied = policy.write_denials.is_denied_always(&resolved, &lexical);
-        let reason = policy.write_reason(&resolved, true);
+        let refusal = Request::Access(
+            Access::Write,
+            Target {
+                label: &requested_path,
+                lexical: &lexical,
+            },
+        )
+        .decide(policy)
+        .first();
         let operation = MutationGrant::Metadata {
             target: MetadataTarget::Descriptor(target),
             op,
         };
-
-        let Some(reason) = reason else {
+        let Some(refusal) = refusal else {
             return Ok(NotificationResult::grant(operation));
         };
-
-        let denial = FilesystemDenial {
-            operation: TrapOperation::Write,
-            path: resolved,
+        let denial = refused(
+            refusal,
+            requested_path.clone(),
             requested_path,
-            syscall: spec.kind.into(),
-            flags: Vec::new(),
-            reason,
-            process: process.context(),
-        };
-        denials.deny(
-            Denial::Filesystem(denial),
-            !hard_write_denied,
-            Some(Grant::from(operation)),
-        )
+            spec.kind.into(),
+            Vec::new(),
+            process.context(),
+        );
+        denials.deny(denial, refusal.query, Some(Grant::from(operation)))
     }
 }

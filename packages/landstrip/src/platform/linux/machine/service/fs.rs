@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::super::super::path_resolution::SymlinkMode;
 use super::super::ErrnoExt;
 use super::super::fds::{BrokerFd, GuestFd};
 use super::super::memory::{GuestMemory, HostCString};
@@ -41,7 +42,7 @@ pub(super) struct Call<'a> {
 }
 
 impl Call<'_> {
-    pub(super) fn open_syscall(self) -> Option<u64> {
+    pub(super) fn open_syscall(self) -> Option<Result<u64, Errno>> {
         let arguments = SyscallArgs::raw(self.registers);
         let status = match self.syscall {
             #[cfg(target_arch = "x86_64")]
@@ -62,7 +63,7 @@ impl Call<'_> {
         Some(status)
     }
 
-    pub(super) fn mutation_syscall(self) -> Option<u64> {
+    pub(super) fn mutation_syscall(self) -> Option<Result<u64, Errno>> {
         let syscall = self.syscall;
         let args = SyscallArgs::raw(self.registers);
         let status = match syscall {
@@ -95,16 +96,13 @@ impl Call<'_> {
         Some(status)
     }
 
-    fn xattr_path_syscall(self, args: &[u64; 6]) -> u64 {
-        let path = match HostCString::read(self.memory, args[0]) {
-            Ok(path) => path,
-            Err(errno) => return errno.negated(),
-        };
+    fn xattr_path_syscall(self, args: &[u64; 6]) -> Result<u64, Errno> {
+        let path = HostCString::read(self.memory, args[0])?;
         let _cwd = self.policy.read_cwd();
         if let Some(raw) = path.as_bytes()
             && self.policy.is_broker_proc_fd_at(DirBase::Cwd, raw)
         {
-            return Errno::ENOENT.negated();
+            return Err(Errno::ENOENT);
         }
         let trailing_slash = path.as_bytes().is_some_and(|bytes| bytes.ends_with(b"/"));
         let follow = trailing_slash
@@ -114,10 +112,12 @@ impl Call<'_> {
             );
         let pinned = (self.sink.can_query() && follow && !path.as_path().as_os_str().is_empty())
             .then(|| {
-                let resolved = self
-                    .policy
-                    .resolved(GuestFd::at_fdcwd(), path.as_path(), true)?;
-                Pinned::open_mode(&resolved.label, true)
+                let resolved = self.policy.resolved(
+                    GuestFd::at_fdcwd(),
+                    path.as_path(),
+                    SymlinkMode::Follow,
+                )?;
+                Pinned::open_mode(&resolved.label, SymlinkMode::Follow)
             })
             .flatten();
         let request = Request::xattr_path(self.syscall, &path);
@@ -125,10 +125,10 @@ impl Call<'_> {
             .sink
             .refuse_target(self.policy, self.registers, request)
         {
-            return errno.negated();
+            return Err(errno);
         }
         if trailing_slash && pinned.as_ref().is_some_and(|pin| !pin.is_dir()) {
-            return Errno::ENOTDIR.negated();
+            return Err(Errno::ENOTDIR);
         }
         let pinned_cstr = pinned.as_ref().map(Pinned::path);
         let (syscall, path_arg) = match &pinned_cstr {
@@ -168,43 +168,40 @@ impl Call<'_> {
         }
     }
 
-    fn inotify_add_watch_syscall(self, arguments: &[u64; 6]) -> u64 {
+    fn inotify_add_watch_syscall(self, arguments: &[u64; 6]) -> Result<u64, Errno> {
         if GuestFd::from_reg(arguments[0]).valid().is_none() {
-            return Errno::EBADF.negated();
+            return Err(Errno::EBADF);
         }
-        let path = match HostCString::read(self.memory, arguments[1]) {
-            Ok(path) => path,
-            Err(errno) => return errno.negated(),
-        };
+        let path = HostCString::read(self.memory, arguments[1])?;
         let _cwd = self.policy.read_cwd();
         if let Some(raw) = path.as_bytes()
             && self.policy.is_broker_proc_fd_at(DirBase::Cwd, raw)
         {
-            return Errno::ENOENT.negated();
+            return Err(Errno::ENOENT);
         }
         let mask = GuestReg(arguments[2]).as_u32();
         let trailing_slash = path.as_bytes().is_some_and(|bytes| bytes.ends_with(b"/"));
-        let follow = trailing_slash || mask & libc::IN_DONT_FOLLOW == 0;
+        let follow = SymlinkMode::from_follow(trailing_slash || mask & libc::IN_DONT_FOLLOW == 0);
         let request = Request::read(DirBase::Cwd, &path, follow);
         self.check(request, &[Arg::fd(0), Arg::copied_path(1, &path)])
     }
 
-    fn check(self, request: Request<'_>, specs: &[Arg<'_>]) -> u64 {
+    fn check(self, request: Request<'_>, specs: &[Arg<'_>]) -> Result<u64, Errno> {
         if let Some(errno) = self
             .sink
             .refuse_target(self.policy, self.registers, request)
         {
-            return errno.negated();
+            return Err(errno);
         }
         SyscallArgs::forward_translated(self.registers, self.memory, self.syscall, specs)
     }
 
-    fn check_descriptor(self, access: Access, extra: &[Arg<'_>]) -> u64 {
+    fn check_descriptor(self, access: Access, extra: &[Arg<'_>]) -> Result<u64, Errno> {
         let args = SyscallArgs::raw(self.registers);
         let pinned = match GuestFd::from_reg(args[0]).pin() {
             Ok(fd) => Some(fd),
             Err(Errno::EBADF) => None,
-            Err(errno) => return errno.negated(),
+            Err(errno) => return Err(errno),
         };
         let fd_arg = match &pinned {
             Some(fd) => Arg::borrowed_fd(0, fd.as_fd()),
@@ -222,13 +219,13 @@ impl Call<'_> {
                 .sink
                 .refuse_target(self.policy, self.registers, request)
             {
-                return errno.negated();
+                return Err(errno);
             }
         }
         SyscallArgs::forward_translated(self.registers, self.memory, self.syscall, &specs)
     }
 
-    fn access_syscall(self, arguments: &[u64; 6]) -> u64 {
+    fn access_syscall(self, arguments: &[u64; 6]) -> Result<u64, Errno> {
         const KNOWN_FLAGS: i32 = libc::AT_EACCESS | libc::AT_SYMLINK_NOFOLLOW | libc::AT_EMPTY_PATH;
         const KNOWN_MODE: i32 = libc::R_OK | libc::W_OK | libc::X_OK;
         let syscall = self.syscall;
@@ -238,19 +235,13 @@ impl Call<'_> {
         let is_legacy = false;
         let path_index = usize::from(!is_legacy);
         let mode = GuestReg(arguments[path_index + 1]).as_i32();
-        let path = match HostCString::read(self.memory, arguments[path_index]) {
-            Ok(path) => path,
-            Err(errno) => return errno.negated(),
-        };
+        let path = HostCString::read(self.memory, arguments[path_index])?;
         let _cwd = self.policy.read_cwd();
         let active = !is_legacy && !path.is_null() && !path.as_path().is_absolute();
-        let pinned_dfd = match PinnedDir::guest(
+        let pinned_dfd = PinnedDir::guest(
             (!is_legacy).then(|| GuestFd::from_reg(arguments[0])),
             active,
-        ) {
-            Ok(pinned) => pinned,
-            Err(errno) => return errno.negated(),
-        };
+        )?;
         let dir = pinned_dfd.as_base();
         let specs: Vec<Arg<'_>> = if is_legacy {
             vec![Arg::copied_path(0, &path)]
@@ -265,10 +256,11 @@ impl Call<'_> {
         if let Some(raw) = path.as_bytes()
             && self.policy.is_broker_proc_fd_at(dir, raw)
         {
-            return Errno::ENOENT.negated();
+            return Err(Errno::ENOENT);
         }
         let trailing_slash = path.as_bytes().is_some_and(|bytes| bytes.ends_with(b"/"));
-        let follow = trailing_slash || flags & libc::AT_SYMLINK_NOFOLLOW == 0;
+        let follow =
+            SymlinkMode::from_follow(trailing_slash || flags & libc::AT_SYMLINK_NOFOLLOW == 0);
         if flags & !KNOWN_FLAGS == 0
             && mode & !KNOWN_MODE == 0
             && !path.as_path().as_os_str().is_empty()
@@ -276,7 +268,7 @@ impl Call<'_> {
                 .policy
                 .has_forbidden_proc_target_at(dir, path.as_path(), follow)
         {
-            return Errno::EACCES.negated();
+            return Err(Errno::EACCES);
         }
         let reads = mode & libc::R_OK != 0;
         let writes = mode & libc::W_OK != 0;
@@ -298,21 +290,15 @@ impl Call<'_> {
         self.check(request, &specs)
     }
 
-    fn verify_opened_fd(self, result: u64, flags: i32) -> u64 {
-        let guarded = GuestFd::guard_created(result);
-        let signed = GuestReg(guarded).as_c_long();
-        if signed < 0 {
-            return guarded;
-        }
-        let Ok(raw_fd) = i32::try_from(signed) else {
-            return Errno::EMFILE.negated();
-        };
+    fn verify_opened_fd(self, result: Result<u64, Errno>, flags: i32) -> Result<u64, Errno> {
+        let fd_val = GuestFd::guard_created(result)?;
+        let raw_fd = i32::try_from(fd_val).map_err(|_| Errno::EMFILE)?;
         let is_tmpfile = flags & libc::O_TMPFILE == libc::O_TMPFILE;
         for denial in self
             .policy
             .descriptor_open_denials(i64::from(raw_fd), flags)
         {
-            let allowed = denial.queryable
+            let allowed = denial.query.can_query()
                 && (self.sink.is_cached_allow(denial.access, &denial.path)
                     || (is_tmpfile
                         && GuestFd::from_raw(raw_fd).pin().is_ok_and(|fd| {
@@ -321,39 +307,33 @@ impl Call<'_> {
                         })));
             if !allowed {
                 unsafe { libc::close(raw_fd) };
-                return Errno::EACCES.negated();
+                return Err(Errno::EACCES);
             }
         }
-        guarded
+        Ok(fd_val)
     }
 
-    fn open(self, has_dirfd: bool, index: usize, flags: i32) -> u64 {
+    fn open(self, has_dirfd: bool, index: usize, flags: i32) -> Result<u64, Errno> {
         let arguments = SyscallArgs::raw(self.registers);
-        let path = match HostCString::read(self.memory, arguments[index]) {
-            Ok(path) => path,
-            Err(errno) => return errno.negated(),
-        };
+        let path = HostCString::read(self.memory, arguments[index])?;
         let is_abs = path.as_path().is_absolute();
         let non_empty = !path.is_null() && !path.as_path().as_os_str().is_empty();
         let _proc_cwd = (is_abs
             && path.as_path().starts_with("/proc")
             && flags & (libc::O_CREAT | libc::O_TRUNC) != 0)
             .then(|| self.policy.read_cwd());
-        let pinned_dfd = match PinnedDir::for_open(
+        let pinned_dfd = PinnedDir::for_open(
             self.policy,
             has_dirfd.then(|| GuestFd::from_reg(arguments[0])),
             non_empty && !is_abs,
-        ) {
-            Ok(pinned) => pinned,
-            Err(errno) => return errno.negated(),
-        };
+        )?;
         let dir = pinned_dfd.as_base();
         if let Some(raw) = path.as_bytes()
             && self.policy.is_broker_proc_fd_at(dir, raw)
         {
-            return Errno::ENOENT.negated();
+            return Err(Errno::ENOENT);
         }
-        let follow = Request::open_follows(flags, &path, ResolveFlags::empty());
+        let follow = Request::open_symlink_mode(flags, &path, ResolveFlags::empty());
         let mut request =
             Request::path(dir, &path, Access::from_open_flags(flags), follow).opens(flags);
         request.flags = Request::open_flag_names(flags);
@@ -364,7 +344,7 @@ impl Call<'_> {
             .sink
             .refuse_target(self.policy, self.registers, request)
         {
-            return errno.negated();
+            return Err(errno);
         }
         if let Some(fd) = self.open_proc_maps(dir, &path, flags, follow) {
             return fd;
@@ -411,61 +391,53 @@ impl Call<'_> {
         self.verify_opened_fd(raw_res, flags)
     }
 
-    fn openat2(self) -> u64 {
+    fn openat2(self) -> Result<u64, Errno> {
         const HOW_BYTES: usize = std::mem::size_of::<open_how>();
         let arguments = SyscallArgs::raw(self.registers);
         let size = arguments[3];
         if size < HOW_BYTES as u64 {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         if size > PAGE_BYTES {
-            return Errno::E2BIG.negated();
+            return Err(Errno::E2BIG);
         }
-        let Ok(size_len) = usize::try_from(size) else {
-            return Errno::E2BIG.negated();
-        };
+        let size_len = usize::try_from(size).map_err(|_| Errno::E2BIG)?;
         let mut raw_buf = [0_u8; 4096];
         let raw_bytes = &mut raw_buf[..size_len];
         if self.memory.read_into(arguments[2], raw_bytes).is_err() {
-            return Errno::EFAULT.negated();
+            return Err(Errno::EFAULT);
         }
         if raw_bytes[HOW_BYTES..].iter().any(|&byte| byte != 0) {
-            return Errno::E2BIG.negated();
+            return Err(Errno::E2BIG);
         }
         let how = unsafe { std::ptr::read_unaligned(raw_bytes.as_ptr().cast::<open_how>()) };
         let (Ok(flags_u32), Ok(_)) = (u32::try_from(how.flags), u32::try_from(how.mode)) else {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         };
         let flags = flags_u32.cast_signed();
         let resolve = ResolveFlags::from_bits_retain(how.resolve);
-        let path = match HostCString::read(self.memory, arguments[1]) {
-            Ok(path) => path,
-            Err(errno) => return errno.negated(),
-        };
+        let path = HostCString::read(self.memory, arguments[1])?;
         let is_abs = path.as_path().is_absolute();
         let non_empty = !path.is_null() && !path.as_path().as_os_str().is_empty();
-        let scoped = resolve.intersects(ResolveFlags::BENEATH.union(ResolveFlags::IN_ROOT));
+        let scoped = resolve.is_scoped();
         let _proc_cwd = (is_abs
             && !scoped
             && path.as_path().starts_with("/proc")
             && flags & (libc::O_CREAT | libc::O_TRUNC) != 0)
             .then(|| self.policy.read_cwd());
-        let pinned_dfd = match PinnedDir::for_open(
+        let pinned_dfd = PinnedDir::for_open(
             self.policy,
             Some(GuestFd::from_reg(arguments[0])),
             non_empty && (!is_abs || scoped),
-        ) {
-            Ok(pinned) => pinned,
-            Err(errno) => return errno.negated(),
-        };
+        )?;
         let dir = pinned_dfd.as_base();
         if !path.is_null() {
             if let Some(raw) = path.as_bytes()
                 && self.policy.is_broker_proc_fd_at(dir, raw)
             {
-                return Errno::ENOENT.negated();
+                return Err(Errno::ENOENT);
             }
-            let follow = Request::open_follows(flags, &path, resolve);
+            let follow = Request::open_symlink_mode(flags, &path, resolve);
             let mut request = Request::path(dir, &path, Access::from_open_flags(flags), follow)
                 .opens(flags)
                 .resolves(resolve);
@@ -477,13 +449,9 @@ impl Call<'_> {
                 .sink
                 .refuse_target(self.policy, self.registers, request)
             {
-                return errno.negated();
+                return Err(errno);
             }
-            if ResolveFlags::from_bits(how.resolve).is_some()
-                && !(resolve.contains(ResolveFlags::BENEATH)
-                    && resolve.contains(ResolveFlags::IN_ROOT))
-                && !(resolve.contains(ResolveFlags::BENEATH) && path.as_path().is_absolute())
-            {
+            if resolve.is_valid() && !(resolve.is_beneath() && is_abs) {
                 if let Some(fd) = self.open_proc_maps(dir, &path, flags, follow) {
                     return fd;
                 }
@@ -516,8 +484,8 @@ impl Call<'_> {
         dir: DirBase<'_>,
         path: &HostCString,
         flags: i32,
-        follow: bool,
-    ) -> Option<u64> {
+        follow: SymlinkMode,
+    ) -> Option<Result<u64, Errno>> {
         self.open_proc_synthetic(dir, path, flags, follow, c"maps", || {
             let exe = self.policy.exe();
             self.process
@@ -534,8 +502,8 @@ impl Call<'_> {
         dir: DirBase<'_>,
         path: &HostCString,
         flags: i32,
-        follow: bool,
-    ) -> Option<u64> {
+        follow: SymlinkMode,
+    ) -> Option<Result<u64, Errno>> {
         self.open_proc_synthetic(dir, path, flags, follow, c"auxv", || {
             self.process.auxv_snapshot()
         })
@@ -548,10 +516,10 @@ impl Call<'_> {
         dir: DirBase<'_>,
         path: &HostCString,
         flags: i32,
-        follow: bool,
+        follow: SymlinkMode,
         name: &CStr,
         content: impl FnOnce() -> Vec<u8>,
-    ) -> Option<u64> {
+    ) -> Option<Result<u64, Errno>> {
         if flags & (libc::O_WRONLY | libc::O_RDWR | libc::O_CREAT | libc::O_PATH) != 0 {
             return None;
         }
@@ -562,17 +530,17 @@ impl Call<'_> {
         }
 
         if flags & libc::O_DIRECTORY != 0 {
-            return Some(Errno::ENOTDIR.negated());
+            return Some(Err(Errno::ENOTDIR));
         }
         let backing = {
             let _fd_lock = GuestFd::write_fd_table();
             let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
             if fd < 0 {
-                return Some(Errno::last_os(Errno::EMFILE).negated());
+                return Some(Err(Errno::last_os(Errno::EMFILE)));
             }
             match GuestFd::relocate_above(unsafe { OwnedFd::from_raw_fd(fd) }) {
                 Ok(backing) => backing,
-                Err(error) => return Some(Errno::from_io(&error, Errno::EMFILE).negated()),
+                Err(error) => return Some(Err(Errno::from_io(&error, Errno::EMFILE))),
             }
         };
         let fd = backing.as_raw_fd();
@@ -586,13 +554,13 @@ impl Call<'_> {
                 if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
                     continue;
                 }
-                return Some(Errno::EIO.negated());
+                return Some(Err(Errno::EIO));
             }
             let Ok(step) = usize::try_from(written) else {
-                return Some(Errno::EIO.negated());
+                return Some(Err(Errno::EIO));
             };
             if step == 0 {
-                return Some(Errno::EIO.negated());
+                return Some(Err(Errno::EIO));
             }
             offset += step;
         }
@@ -600,9 +568,9 @@ impl Call<'_> {
         let _fd_lock = GuestFd::write_fd_table();
         let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | (flags & libc::O_CLOEXEC)) };
         if fd < 0 {
-            return Some(Errno::last_os(Errno::EIO).negated());
+            return Some(Err(Errno::last_os(Errno::EIO)));
         }
-        Some(GuestFd::guard_created(u64::from(fd.cast_unsigned())))
+        Some(GuestFd::guard_created(Ok(u64::from(fd.cast_unsigned()))))
     }
 
     fn open_proc_exe(
@@ -610,61 +578,63 @@ impl Call<'_> {
         dir: DirBase<'_>,
         path: &HostCString,
         flags: i32,
-        follow: bool,
+        follow: SymlinkMode,
         resolve: ResolveFlags,
-    ) -> Option<u64> {
+    ) -> Option<Result<u64, Errno>> {
         let raw = path.as_bytes()?;
         if !self.policy.is_proc_self_exe_at(dir, raw, follow) {
             return None;
         }
-        if !follow {
+        if !follow.follows() {
             if flags & libc::O_PATH == 0 || resolve.contains(ResolveFlags::NO_SYMLINKS) {
-                return Some(Errno::ELOOP.negated());
+                return Some(Err(Errno::ELOOP));
             }
             return None;
         }
         if resolve.intersects(ResolveFlags::NO_MAGICLINKS | ResolveFlags::NO_SYMLINKS) {
-            return Some(Errno::ELOOP.negated());
+            return Some(Err(Errno::ELOOP));
         }
         if resolve.intersects(ResolveFlags::BENEATH | ResolveFlags::NO_XDEV) {
-            return Some(Errno::EXDEV.negated());
+            return Some(Err(Errno::EXDEV));
         }
         let exe = self.policy.exe();
         let Ok(cexe) = CString::new(exe.as_os_str().as_bytes()) else {
-            return Some(Errno::EACCES.negated());
+            return Some(Err(Errno::EACCES));
         };
         let rc = unsafe { libc::openat(libc::AT_FDCWD, cexe.as_ptr(), flags, 0_u32) };
         let result = if rc < 0 {
-            Errno::last_os(Errno::EIO).negated()
+            Err(Errno::last_os(Errno::EIO))
         } else {
-            u64::from(rc.cast_unsigned())
+            Ok(u64::from(rc.cast_unsigned()))
         };
         Some(self.verify_opened_fd(result, flags))
     }
 
-    fn readlink_syscall(self, has_dirfd: bool, index: usize, arguments: &[u64; 6]) -> u64 {
-        let path = match HostCString::read(self.memory, arguments[index]) {
-            Ok(path) => path,
-            Err(errno) => return errno.negated(),
-        };
+    fn readlink_syscall(
+        self,
+        has_dirfd: bool,
+        index: usize,
+        arguments: &[u64; 6],
+    ) -> Result<u64, Errno> {
+        let path = HostCString::read(self.memory, arguments[index])?;
         let _cwd = self.policy.read_cwd();
         let active = has_dirfd && !path.is_null() && !path.as_path().is_absolute();
         let pinned_dfd =
-            match PinnedDir::guest(has_dirfd.then(|| GuestFd::from_reg(arguments[0])), active) {
-                Ok(pinned) => pinned,
-                Err(errno) => return errno.negated(),
-            };
+            PinnedDir::guest(has_dirfd.then(|| GuestFd::from_reg(arguments[0])), active)?;
         let dir = pinned_dfd.as_base();
         let bufsiz = GuestReg(arguments[index + 2]).as_i32();
         if !path.is_null()
             && let Some(raw) = path.as_bytes()
         {
             if self.policy.is_broker_proc_fd_at(dir, raw) {
-                return Errno::ENOENT.negated();
+                return Err(Errno::ENOENT);
             }
-            if self.policy.is_proc_self_exe_at(dir, raw, false) {
+            if self
+                .policy
+                .is_proc_self_exe_at(dir, raw, SymlinkMode::NoFollow)
+            {
                 if bufsiz <= 0 {
-                    return Errno::EINVAL.negated();
+                    return Err(Errno::EINVAL);
                 }
                 let exe = self.policy.exe();
                 let bytes = exe.as_os_str().as_bytes();
@@ -674,16 +644,18 @@ impl Call<'_> {
                     .write(arguments[index + 1], &bytes[..copy_len])
                     .is_err()
                 {
-                    return Errno::EFAULT.negated();
+                    return Err(Errno::EFAULT);
                 }
-                return u64::try_from(copy_len).unwrap_or(0);
+                return Ok(u64::try_from(copy_len).unwrap_or(0));
             }
             if !raw.is_empty()
-                && self
-                    .policy
-                    .has_forbidden_proc_target_at(dir, path.as_path(), false)
+                && self.policy.has_forbidden_proc_target_at(
+                    dir,
+                    path.as_path(),
+                    SymlinkMode::NoFollow,
+                )
             {
-                return Errno::EACCES.negated();
+                return Err(Errno::EACCES);
             }
         }
         let len = u64::try_from(bufsiz.max(0)).unwrap_or(0);
@@ -714,13 +686,13 @@ enum Follow {
 }
 
 impl Follow {
-    fn follows(self, arguments: &[u64; 6]) -> bool {
+    fn mode(self, arguments: &[u64; 6]) -> SymlinkMode {
         let set = |index: usize, flag: i32| GuestReg(arguments[index]).as_i32() & flag != 0;
         match self {
-            Self::Never => false,
-            Self::Always => true,
-            Self::Unless(index) => !set(index, libc::AT_SYMLINK_NOFOLLOW),
-            Self::Flag(index) => set(index, libc::AT_SYMLINK_FOLLOW),
+            Self::Never => SymlinkMode::NoFollow,
+            Self::Always => SymlinkMode::Follow,
+            Self::Unless(index) => SymlinkMode::from_follow(!set(index, libc::AT_SYMLINK_NOFOLLOW)),
+            Self::Flag(index) => SymlinkMode::from_follow(set(index, libc::AT_SYMLINK_FOLLOW)),
         }
     }
 }
@@ -748,7 +720,7 @@ impl PathSpec {
     fn pins(specs: &[Self], arguments: &[u64; 6]) -> bool {
         let follows = specs
             .first()
-            .is_some_and(|spec| spec.follow.follows(arguments));
+            .is_some_and(|spec| spec.follow.mode(arguments).follows());
         follows && matches!(specs.len(), 1)
     }
 }
@@ -962,12 +934,7 @@ impl Call<'_> {
         flag_arg.is_some_and(|idx| GuestReg(arguments[idx]).as_i32() & libc::AT_EMPTY_PATH != 0)
     }
 
-    fn mutation_status(self, mutation: Mutation, specs: &[PathSpec]) -> u64 {
-        self.try_mutation_status(mutation, specs)
-            .unwrap_or_else(ErrnoExt::negated)
-    }
-
-    fn try_mutation_status(
+    fn mutation_status(
         self,
         mutation: Mutation,
         specs: &[PathSpec],
@@ -994,12 +961,12 @@ impl Call<'_> {
             let empty_path = path.as_path().as_os_str().is_empty();
             let resolution = if empty_path {
                 if !Self::spec_names_descriptor(syscall, spec_index, raw_dirfd, path, &arguments) {
-                    return Ok(SyscallArgs::forward_translated(
+                    return SyscallArgs::forward_translated(
                         self.registers,
                         self.memory,
                         syscall,
                         &ptrs,
-                    ));
+                    );
                 }
                 descriptor_target = true;
                 self.policy.resolve_descriptor_at(dir)
@@ -1007,18 +974,18 @@ impl Call<'_> {
                 self.policy.resolve_at(
                     dir,
                     path.as_path(),
-                    spec.follow.follows(&arguments),
+                    spec.follow.mode(&arguments),
                     ResolveFlags::empty(),
                 )
             };
             match resolution {
                 Resolution::Kernel => {
-                    return Ok(SyscallArgs::forward_translated(
+                    return SyscallArgs::forward_translated(
                         self.registers,
                         self.memory,
                         syscall,
                         &ptrs,
-                    ));
+                    );
                 }
                 Resolution::Unclassified => {}
                 Resolution::Unresolvable(unres) => {
@@ -1055,8 +1022,9 @@ impl Call<'_> {
                 && source_fd
                     .is_some_and(|fd| self.sink.inherits_tmpfile_allow(self.policy, denial, fd))
         };
-        let denial = mutation
-            .denial(self.policy, &paths, approved)
+        let denial = self
+            .policy
+            .mutation_denial(mutation, &paths, approved)
             .filter(|_| reached);
         self.finish_mutation(denial, pinned, copied.first(), &ptrs)
     }
@@ -1081,20 +1049,12 @@ impl Call<'_> {
                 {
                     return Err(Errno::ENOTDIR);
                 }
-                return Ok(SyscallArgs::with_translated(
-                    self.registers,
-                    self.memory,
-                    ptrs,
-                    |raw| pinned.mutate(syscall, raw),
-                ));
+                return SyscallArgs::with_translated(self.registers, self.memory, ptrs, |raw| {
+                    pinned.mutate(syscall, raw)
+                });
             }
         }
-        Ok(SyscallArgs::forward_translated(
-            self.registers,
-            self.memory,
-            syscall,
-            ptrs,
-        ))
+        SyscallArgs::forward_translated(self.registers, self.memory, syscall, ptrs)
     }
 
     fn copied_path_args<'b>(
@@ -1223,13 +1183,13 @@ impl PinnedDir {
 
 impl Pinned {
     fn open(path: &std::path::Path) -> Option<Self> {
-        Self::open_mode(path, false)
+        Self::open_mode(path, SymlinkMode::NoFollow)
     }
 
-    fn open_mode(path: &std::path::Path, follow: bool) -> Option<Self> {
+    fn open_mode(path: &std::path::Path, follow: SymlinkMode) -> Option<Self> {
         let path = CString::new(path.as_os_str().as_bytes()).ok()?;
         let mut flags = libc::O_PATH | libc::O_CLOEXEC;
-        if !follow {
+        if !follow.follows() {
             flags |= libc::O_NOFOLLOW;
         }
         let _fd_lock = GuestFd::read_fd_table();
@@ -1268,7 +1228,7 @@ impl Pinned {
         rc == 0 && (st.st_mode & libc::S_IFMT) == libc::S_IFDIR
     }
 
-    fn mutate(&self, syscall: Sysno, arguments: &[u64; 6]) -> u64 {
+    fn mutate(&self, syscall: Sysno, arguments: &[u64; 6]) -> Result<u64, Errno> {
         let path = self.path();
         let path = path.as_ptr();
         let result = match syscall {
@@ -1307,12 +1267,12 @@ impl Pinned {
                     0,
                 )
             },
-            _ => return Errno::EINVAL.negated(),
+            _ => return Err(Errno::EINVAL),
         };
         if result < 0 {
-            return Errno::last_os(Errno::EIO).negated();
+            return Err(Errno::last_os(Errno::EIO));
         }
-        0
+        Ok(0)
     }
 }
 

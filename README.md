@@ -35,10 +35,13 @@ npx landstrip check -p policy.json
 npx landstrip doctor
 ```
 
+Administrative commands return NUL-framed Varlink replies. Runtime monitoring
+uses `io.github.landstrip.Monitor` over `run --socket FD|PATH`; the sandboxed
+program's stdout and stderr remain unchanged.
+
 See [landstrip(1)](packages/landstrip/man/man1/landstrip.1) for CLI options,
-policy rules, platform limits, denial reporting, and the trap transport. For
-TypeScript APIs, install
-[`@landstrip/landstrip-api`](packages/landstrip-api/README.md).
+policy rules, platform limits, and the Varlink contract. For TypeScript APIs,
+install [`@landstrip/landstrip-api`](packages/landstrip-api/README.md).
 
 ## Packages
 

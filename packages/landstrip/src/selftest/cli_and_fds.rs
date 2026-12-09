@@ -9,14 +9,13 @@ use super::probe::Probe;
 #[cfg(unix)]
 use super::probe::ProbeReply;
 use super::state::SandboxState;
-use crate::error::PolicyViolation;
-#[cfg(unix)]
-use crate::outcome::CommandOutcome;
-use crate::outcome::PolicyValidationReport;
+use crate::error::{Error, PolicyViolation};
+use crate::protocol;
+use crate::protocol::outcome::CommandOutcome;
 #[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
-use crate::outcome::{DoctorReport, SandboxPlatform};
+use crate::protocol::outcome::{DoctorReport, SandboxPlatform};
 #[cfg(target_os = "windows")]
-use crate::outcome::{WindowsBackend, WindowsStatusReport};
+use crate::protocol::outcome::{WindowsBackend, WindowsStatusReport};
 use hegel::{DefaultGenerator, TestCase, generators as gs};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -56,7 +55,7 @@ impl CliAndFds {
     fn doctor_contract(&mut self, _tc: TestCase) {
         let res = self.state.ctx.run_subcommand(&["doctor"], None, &[]);
         assert!(res.success(), "landstrip doctor failed: {}", res.stderr);
-        let doc: Value = serde_json::from_slice(&res.stdout).require("doctor JSON output");
+        let doc = Self::reply_parameters(&res.stdout);
         assert_eq!(doc.get("ok").and_then(Value::as_bool), Some(true));
         #[cfg(linux_supported)]
         assert_eq!(
@@ -93,7 +92,7 @@ impl CliAndFds {
         clippy::unused_self,
         reason = "Hegel state machine rules take &mut self"
     )]
-    fn doctor_text_report(&mut self, tc: TestCase) {
+    fn doctor_reply(&mut self, tc: TestCase) {
         #[cfg(linux_supported)]
         let platform = SandboxPlatform::Linux;
         #[cfg(target_os = "macos")]
@@ -101,40 +100,15 @@ impl CliAndFds {
         #[cfg(target_os = "windows")]
         let platform = SandboxPlatform::Windows;
         let error = tc.draw(gs::optional(gs::from_regex(r"[a-z][a-z :]{0,31}")));
-        let text = DoctorReport::new(platform, error.clone()).to_string();
-        assert!(text.ends_with('\n'), "doctor text lacks final newline");
-        let rows: Vec<(&str, &str)> = text
-            .lines()
-            .map(|line| {
-                let (label, value) = line.split_at_checked(12).require("doctor text row");
-                (label.trim_end(), value)
-            })
-            .collect();
-        let field = |name: &str| {
-            rows.iter()
-                .find_map(|&(label, value)| (label == name).then_some(value))
-        };
-        let (status, support) = if error.is_some() {
-            ("failed", "unavailable")
-        } else {
-            ("ok", "available")
-        };
-        assert_eq!(rows.first(), Some(&("status", status)));
-        assert_eq!(field("platform"), Some(platform.to_string().as_str()));
-        assert_eq!(field("error"), error.as_deref());
-        for name in ["network", "unix socket", "process"] {
-            let value = field(name).require(name);
-            assert!(
-                value == support || value == "unsupported",
-                "doctor {name} is {value}, expected {support}"
-            );
-        }
-        assert!(
-            field("filesystem")
-                .require("filesystem")
-                .starts_with(support),
-            "doctor filesystem is not {support}: {text}"
-        );
+        let report = DoctorReport::new(platform, error.clone());
+        let expected = serde_json::to_value(&report).require("doctor parameters");
+        let outcome = CommandOutcome::report(error.is_none(), report).require("doctor reply");
+        let mut bytes = Vec::new();
+        outcome.write_to(&mut bytes).require("encode doctor reply");
+        assert_eq!(Self::reply_parameters(&bytes), expected);
+        assert_eq!(outcome.exit_code(), i32::from(error.is_some()));
+        assert_eq!(expected["ok"], error.is_none());
+        assert_eq!(expected["available"]["networkMediation"], error.is_none());
     }
 
     #[rule]
@@ -142,20 +116,28 @@ impl CliAndFds {
         clippy::unused_self,
         reason = "Hegel state machine rules take &mut self"
     )]
-    fn check_text_report(&mut self, tc: TestCase) {
+    fn check_reply(&mut self, tc: TestCase) {
         let violation = tc.draw(gs::optional(gs::sampled_from(Self::VIOLATIONS)));
-        let report = PolicyValidationReport::try_from(violation.map_or(Ok(()), |v| Err(v.into())))
-            .require("policy validation report");
-        let text = report.to_string();
-        let expected = match violation {
-            Some(v) => format!(
-                "status      invalid\ncode        {}\nerror       {}\n",
-                v.code(),
-                v.message()
-            ),
-            None => "status      valid\n".to_owned(),
-        };
-        assert_eq!(text, expected);
+        let mut bytes = Vec::new();
+        if let Some(violation) = violation {
+            let error: anyhow::Error = Error::from(violation).into();
+            protocol::write_failure(&mut bytes, &error).require("encode policy error");
+            let message = Self::reply(&bytes);
+            assert_eq!(
+                message["error"],
+                "io.github.landstrip.Sandbox.InvalidPolicy"
+            );
+            let decoded: PolicyViolation =
+                serde_json::from_value(message["parameters"]["violation"].clone())
+                    .require("typed policy violation");
+            assert_eq!(decoded, violation);
+        } else {
+            CommandOutcome::report(true, json!({}))
+                .require("check reply")
+                .write_to(&mut bytes)
+                .require("encode check reply");
+            assert_eq!(Self::reply_parameters(&bytes), json!({}));
+        }
     }
 
     #[cfg(target_os = "windows")]
@@ -164,7 +146,7 @@ impl CliAndFds {
         clippy::unused_self,
         reason = "Hegel state machine rules take &mut self"
     )]
-    fn windows_status_text(&mut self, tc: TestCase) {
+    fn windows_status_reply(&mut self, tc: TestCase) {
         let error = tc
             .draw(gs::optional(gs::sampled_from(&["access denied"])))
             .map(str::to_owned);
@@ -188,21 +170,14 @@ impl CliAndFds {
         } else {
             WindowsStatusReport::app_container(error.clone())
         };
-        let state = if healthy { "yes" } else { "no" };
-        let rows = match report.active {
-            WindowsBackend::RestrictedUser => format!(
-                "backend     restricted-user\ninstalled   yes\nhealthy     {state}\n\
-                 version     3\ncomplete    yes\n\
-                 accounts    4 restricted, 1 unrestricted, {}healthy\n\
-                 proxy       40000-40015\nrunner      C:\\landstrip\\runner.exe, healthy\n",
-                if healthy { "" } else { "un" }
-            ),
-            WindowsBackend::AppContainer => {
-                format!("backend     app-container\ninstalled   no\nhealthy     {state}\n")
-            }
-        };
-        let error_row = error.map_or_else(String::new, |error| format!("error       {error}\n"));
-        assert_eq!(report.to_string(), rows + &error_row);
+        let expected = serde_json::to_value(&report).require("Windows status parameters");
+        let outcome = CommandOutcome::report(healthy, report).require("Windows status reply");
+        let mut bytes = Vec::new();
+        outcome
+            .write_to(&mut bytes)
+            .require("encode Windows status reply");
+        assert_eq!(Self::reply_parameters(&bytes), expected);
+        assert_eq!(outcome.exit_code(), i32::from(!healthy));
     }
 
     #[cfg(unix)]
@@ -212,10 +187,14 @@ impl CliAndFds {
         let res = self.state.ctx.run_subcommand(args, None, &[]);
         assert_eq!(res.code, 2, "expected exit 2 for usage error `{args:?}`");
         assert!(
-            res.has_trap(|t| t.get("code") == Some("USAGE_ERROR")),
-            "missing USAGE_ERROR trap for `{args:?}`: {}",
-            res.stderr
+            !res.stderr.is_empty(),
+            "missing usage diagnostic for {args:?}"
         );
+        assert!(
+            !res.stderr.contains('\0'),
+            "usage diagnostic is not plain text"
+        );
+        assert!(res.stdout.is_empty(), "usage error wrote to payload stdout");
     }
 
     #[rule]
@@ -235,12 +214,14 @@ impl CliAndFds {
                 let _ = std::fs::write(&bad_json, b"{invalid");
                 let parse_res = run_noop(&bad_json);
                 assert!(!parse_res.success());
-                assert!(parse_res.stderr.contains("POLICY_PARSE_FAILED"));
+                assert!(parse_res.has_event(|event| event.get("error")
+                    == Some("io.github.landstrip.Sandbox.PolicyParseFailed")));
             }
             ValidationCase::MissingPolicyFile => {
                 let missing_res = run_noop(&self.state.root.join("no-such-policy.json"));
                 assert!(!missing_res.success());
-                assert!(missing_res.stderr.contains("POLICY_IO_FAILED"));
+                assert!(missing_res.has_event(|event| event.get("error")
+                    == Some("io.github.landstrip.Sandbox.PolicyIoFailed")));
             }
             ValidationCase::ZeroHttpProxyPort => {
                 let bad_port = vec![json!({ "network": { "httpProxyPort": 0 } })];
@@ -249,7 +230,9 @@ impl CliAndFds {
                 spec.responder = ResponderMode::ObserveFd;
                 let port_res = self.state.ctx.execute(&spec);
                 assert!(!port_res.success());
-                assert!(port_res.has_trap(|t| t.get("code") == Some("POLICY_INVALID_PORT")));
+                assert!(port_res.has_event(|t| t.get("error")
+                    == Some("io.github.landstrip.Sandbox.InvalidPolicy")
+                    && t.get("violation") == Some("invalidPort")));
                 #[cfg(unix)]
                 assert_eq!(&port_res.stderr, "");
             }
@@ -260,7 +243,9 @@ impl CliAndFds {
                     RunSpec::worker(&self.state.root, &tag_pol, &Probe::Noop, &self.state.ctx);
                 let tag_res = self.state.ctx.execute(&tag_spec);
                 assert!(!tag_res.success());
-                assert!(tag_res.stderr.contains("POLICY_INVALID_LOG_TAG"));
+                assert!(tag_res.has_event(|event| event.get("error")
+                    == Some("io.github.landstrip.Sandbox.InvalidPolicy")
+                    && event.get("violation") == Some("invalidLogTag")));
             }
         }
     }
@@ -288,8 +273,8 @@ impl CliAndFds {
         let res = self.state.ctx.execute(&spec);
         assert!(!res.success());
         assert!(
-            res.has_trap(|t| t.get("code") == Some("LAUNCH_FAILED")),
-            "expected LAUNCH_FAILED trap on missing tool: stderr={} traps={:?}",
+            res.has_event(|t| t.get("error") == Some("io.github.landstrip.Sandbox.LaunchFailed")),
+            "expected LAUNCH_FAILED monitor on missing tool: stderr={} traps={:?}",
             res.stderr,
             res.traps
         );
@@ -322,14 +307,11 @@ impl CliAndFds {
         });
         let _ = std::fs::write(&pol_path, pol_json.to_string());
 
-        let trap_path = self.state.root.join("writable/trap_sink.stanzas");
-        let trap_file = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&trap_path)
-            .require("open trap");
-        let owned_trap: OwnedFd = trap_file.into();
+        let (mut host, child) =
+            std::os::unix::net::UnixStream::pair().require("monitor socketpair");
+        host.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .require("monitor read timeout");
+        let owned_trap: OwnedFd = child.into();
 
         let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
         let can_use_high_fd = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } == 0
@@ -337,7 +319,7 @@ impl CliAndFds {
         let inherit_arg = if can_use_high_fd { "4,6,5000" } else { "4,6" };
 
         let mut cmd = std::process::Command::new(&self.state.ctx.exe);
-        cmd.args(["run", "--trap", "3", "--inherit", inherit_arg, "-p"])
+        cmd.args(["run", "--socket", "3", "--inherit", inherit_arg, "-p"])
             .arg(&pol_path)
             .arg("--")
             .arg(&self.state.ctx.exe)
@@ -376,7 +358,7 @@ impl CliAndFds {
             ProbeReply::Allowed {
                 output: expected_open.into()
             },
-            "expected only inherited fds open (not trap fd 3 or unlisted fds 5, 5001)"
+            "expected only inherited fds open (not monitor fd 3 or unlisted fds 5, 5001)"
         );
         let written = std::fs::read_to_string(&sink_path).unwrap_or_default();
         let expected_written = if can_use_high_fd {
@@ -385,8 +367,10 @@ impl CliAndFds {
             "fd4;fd6;"
         };
         assert_eq!(written, expected_written);
-        let trap_contents = std::fs::read_to_string(&trap_path).unwrap_or_default();
-        assert!(trap_contents.is_empty(), "trap fd 3 leaked payload output");
+        drop(cmd);
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut host, &mut bytes).require("read monitor");
+        assert!(bytes.is_empty(), "monitor fd 3 leaked payload output");
     }
 
     #[cfg(unix)]
@@ -448,8 +432,7 @@ impl CliAndFds {
             &[("PATH", path_env)],
         );
         assert!(check_res.success());
-        let parsed: Value = serde_json::from_slice(&check_res.stdout).require("check JSON");
-        assert_eq!(parsed.get("valid").and_then(Value::as_bool), Some(true));
+        assert_eq!(Self::reply_parameters(&check_res.stdout), json!({}));
 
         let resolve_res = self.state.ctx.run_subcommand(
             &["resolve", "--cwd", &target_s, "--tool", tool],
@@ -457,22 +440,22 @@ impl CliAndFds {
             &[("PATH", path_env)],
         );
         assert!(resolve_res.success());
-        let resolved: Value = serde_json::from_slice(&resolve_res.stdout).require("resolve JSON");
-        let (json, text) = match CommandOutcome::pretty(&resolved).require("resolve outcome") {
-            CommandOutcome::Report { json, text, .. } => Some((json, text)),
-            CommandOutcome::Exit(_) => None,
-        }
-        .require("resolve report");
-        assert_eq!(json, resolved);
-        let pretty: Value = serde_json::from_str(&text).require("resolve terminal JSON");
-        assert_eq!(pretty, resolved);
-        assert!(
-            text.lines().count() > 1,
-            "resolve terminal JSON is not indented"
+        let resolved = Self::reply_parameters(&resolve_res.stdout);
+        let outcome = CommandOutcome::report(true, &resolved).require("resolve outcome");
+        let mut bytes = Vec::new();
+        outcome.write_to(&mut bytes).require("encode resolve reply");
+        assert_eq!(Self::reply_parameters(&bytes), resolved);
+        let caller_policy = caller.join("policy.json").to_string_lossy().into_owned();
+        let explicit_res = self.state.ctx.run_subcommand(
+            &["resolve", "--cwd", &target_s, "--policy", &caller_policy],
+            Some(&caller),
+            &[("PATH", path_env)],
         );
+        assert!(explicit_res.success());
         assert_eq!(
-            resolved.pointer("/macos/allowPty").and_then(Value::as_bool),
-            Some(true)
+            resolved.get("policy"),
+            Self::reply_parameters(&explicit_res.stdout).get("policy"),
+            "executable policy did not resolve to its attached policy"
         );
         #[cfg(target_os = "linux")]
         Self::deleted_executable_policy(&self.state, &valid_pol, &script);
@@ -485,6 +468,26 @@ impl CliAndFds {
 }
 
 impl CliAndFds {
+    fn reply(bytes: &[u8]) -> Value {
+        let body = bytes
+            .strip_suffix(&[0])
+            .require("NUL-terminated Varlink reply");
+        assert!(!body.contains(&0), "expected exactly one reply");
+        serde_json::from_slice(body).require("Varlink JSON object")
+    }
+
+    fn reply_parameters(bytes: &[u8]) -> Value {
+        let mut reply = Self::reply(bytes);
+        assert!(
+            reply.get("error").is_none(),
+            "unexpected Varlink error: {reply}"
+        );
+        assert!(
+            reply["parameters"].is_object(),
+            "reply parameters are not an object"
+        );
+        reply["parameters"].take()
+    }
     const BAD_LOG_TAGS: &[&str] = &["", "bad\"quote", "bad\\slash", "bad\nline", "bad\u{7f}"];
 
     const VIOLATIONS: &[PolicyViolation] = &[
@@ -497,15 +500,15 @@ impl CliAndFds {
     #[cfg(unix)]
     const BAD_CLI_CASES: &[&[&str]] = &[
         &["run"],
-        &["run", "--trap", "0", "--", "/bin/true"],
-        &["run", "--trap", "1", "--", "/bin/true"],
-        &["run", "--trap", "2", "--", "/bin/true"],
-        &["run", "--trap", "-1", "--", "/bin/true"],
-        &["run", "--trap", "99", "--", "/bin/true"],
-        &["run", "--trap", "3,4", "--", "/bin/true"],
+        &["run", "--socket", "0", "--", "/bin/true"],
+        &["run", "--socket", "1", "--", "/bin/true"],
+        &["run", "--socket", "2", "--", "/bin/true"],
+        &["run", "--socket", "-1", "--", "/bin/true"],
+        &["run", "--socket", "99", "--", "/bin/true"],
+        &["run", "--socket", "3,4", "--", "/bin/true"],
         &["run", "--inherit", "0", "--", "/bin/true"],
         &["run", "--inherit", "4,4", "--", "/bin/true"],
-        &["run", "--trap", "4", "--inherit", "4", "--", "/bin/true"],
+        &["run", "--socket", "4", "--inherit", "4", "--", "/bin/true"],
     ];
 
     #[cfg(unix)]
@@ -518,12 +521,12 @@ impl CliAndFds {
 
     #[cfg(unix)]
     unsafe fn prepare_descriptors(
-        trap_fd: std::os::fd::RawFd,
+        monitor_socket: std::os::fd::RawFd,
         sink_fd: std::os::fd::RawFd,
         limit: libc::rlimit,
         can_use_high_fd: bool,
     ) -> std::io::Result<()> {
-        let trap_src = unsafe { libc::fcntl(trap_fd, libc::F_DUPFD_CLOEXEC, 32) };
+        let trap_src = unsafe { libc::fcntl(monitor_socket, libc::F_DUPFD_CLOEXEC, 32) };
         let sink_src = unsafe { libc::fcntl(sink_fd, libc::F_DUPFD_CLOEXEC, 32) };
         if trap_src < 0 || sink_src < 0 {
             return Err(std::io::Error::last_os_error());
@@ -614,7 +617,8 @@ impl CliAndFds {
             let result = state.ctx.execute(&spec);
             assert!(!result.success());
             assert!(
-                result.stderr.contains("POLICY_PARSE_FAILED"),
+                result.has_event(|event| event.get("error")
+                    == Some("io.github.landstrip.Sandbox.PolicyParseFailed")),
                 "invalid deleted-executable policy was not rejected: {}",
                 result.stderr
             );

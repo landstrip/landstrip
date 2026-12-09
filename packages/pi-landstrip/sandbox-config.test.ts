@@ -127,16 +127,16 @@ describe('sandbox config in pi-landstrip', () => {
   it('builds landstrip run arguments with Linux backend overrides', () => {
     expect(
       buildLandstripRunArgs('/tmp/policy.json', '/bin/sh', ['-c', 'true'], {
-        trapFd: 3,
+        monitorFd: 3,
         platform: 'linux',
       }),
-    ).toEqual(['run', '-p', '/tmp/policy.json', '--trap', '3', '--', '/bin/sh', '-c', 'true']);
+    ).toEqual(['run', '-p', '/tmp/policy.json', '--socket', '3', '--', '/bin/sh', '-c', 'true']);
 
     expect(
       buildLandstripRunArgs('/tmp/policy.json', '/bin/sh', ['-c', 'true'], {
         linuxBackend: 'container',
         inheritFd: 4,
-        trapFd: 3,
+        monitorFd: 3,
         platform: 'linux',
       }),
     ).toEqual([
@@ -147,7 +147,7 @@ describe('sandbox config in pi-landstrip', () => {
       'container',
       '--inherit',
       '4',
-      '--trap',
+      '--socket',
       '3',
       '--',
       '/bin/sh',
@@ -158,9 +158,9 @@ describe('sandbox config in pi-landstrip', () => {
     expect(
       buildLandstripRunArgs('/tmp/policy.json', '/bin/sh', ['-c', 'true'], {
         linuxBackend: 'machine',
-        trapFd: 3,
+        monitorFd: 3,
         platform: 'darwin',
       }),
-    ).toEqual(['run', '-p', '/tmp/policy.json', '--trap', '3', '--', '/bin/sh', '-c', 'true']);
+    ).toEqual(['run', '-p', '/tmp/policy.json', '--socket', '3', '--', '/bin/sh', '-c', 'true']);
   });
 });

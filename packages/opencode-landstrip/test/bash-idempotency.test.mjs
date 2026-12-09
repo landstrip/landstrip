@@ -8,7 +8,7 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { parse as parseShell } from 'shell-quote';
-import { serializeTrapStanza } from '@landstrip/landstrip-api/shared';
+import { serializeMonitorEvent } from '@landstrip/landstrip-api/shared';
 import fc from 'fast-check';
 
 import { packageRoot, transpile } from './helper.mjs';
@@ -176,7 +176,7 @@ function shellModel(handlers, cwd, t) {
   };
 }
 
-test('structured traps are trusted only from the trap channel when --trap is active', async (t) => {
+test('structured traps are trusted only from the trap channel when --socket is active', async (t) => {
   await withPlugin(
     {
       enabled: true,
@@ -185,16 +185,15 @@ test('structured traps are trusted only from the trap channel when --trap is act
     },
     async ({ handlers, tempDir }) => {
       const blockedPath = join(await realpath(tempDir), 'secret.txt');
-      const stanza = serializeTrapStanza({
+      const stanza = serializeMonitorEvent({
         kind: 'filesystem',
-        code: 'FILESYSTEM_DENIED',
-        state: 'info',
+
         operation: 'read',
         path: blockedPath,
         syscall: 'openat',
-        errno: 'EACCES',
+        flags: [],
         reason: 'deny_match',
-        pid: 1,
+        process: { pid: 1 },
       });
 
       const warnings = [];
@@ -249,7 +248,7 @@ test('structured traps are trusted only from the trap channel when --trap is act
         await handlers.tool['execute.before'](winEvent);
         t.mock.method(console, 'warn', (message) => warnings.push(message));
         t.mock.method(console, 'error', (message) => errors.push(message));
-        assert.ok(!winEvent.input.command.includes('--trap'));
+        assert.ok(!winEvent.input.command.includes('--socket'));
         await handlers.tool['execute.after']({
           ...winEvent,
           status: 'completed',
@@ -518,7 +517,7 @@ test(
           await handlers.tool['execute.before'](event);
           const wrapped = event.input.command;
           assert.notEqual(wrapped, command, messages.join('\n'));
-          assert.deepEqual(parseShell(wrapped).slice(5, 8), ['run', '--trap', '3']);
+          assert.deepEqual(parseShell(wrapped).slice(5, 8), ['run', '--socket', '3']);
           const invocation = {
             command: wrapped,
             cwd: tempDir,
@@ -575,7 +574,7 @@ test('headless sandbox denies protected file access without hanging', linuxOnly,
 
       try {
         await handlers.tool['execute.before'](event);
-        assert.deepEqual(parseShell(event.input.command).slice(5, 8), ['run', '--trap', '3']);
+        assert.deepEqual(parseShell(event.input.command).slice(5, 8), ['run', '--socket', '3']);
         await assert.rejects(
           execFileAsync('/bin/bash', ['-c', event.input.command], {
             cwd: tempDir,
@@ -651,28 +650,26 @@ test('headless trap server answers queries without treating deferred query stanz
     },
     async ({ handlers, tempDir }) => {
       const blockedPath = join(await realpath(tempDir), 'secret.txt');
-      const queryStanza = serializeTrapStanza({
+      const queryStanza = serializeMonitorEvent({
         kind: 'filesystem',
-        code: 'FILESYSTEM_DENIED',
-        state: 'query',
-        query_id: '42',
+
+        question: '42',
         operation: 'read',
         path: blockedPath,
         syscall: 'openat',
-        errno: 'EACCES',
+        flags: [],
         reason: 'allow_miss',
-        pid: 1,
+        process: { pid: 1 },
       });
-      const infoStanza = serializeTrapStanza({
+      const infoStanza = serializeMonitorEvent({
         kind: 'filesystem',
-        code: 'FILESYSTEM_DENIED',
-        state: 'info',
+
         operation: 'read',
         path: blockedPath,
         syscall: 'openat',
-        errno: 'EACCES',
+        flags: [],
         reason: 'deny_match',
-        pid: 1,
+        process: { pid: 1 },
       });
 
       const warnings = [];
@@ -698,12 +695,12 @@ test('headless trap server answers queries without treating deferred query stanz
         client.setEncoding('utf8');
         client.on('data', (chunk) => {
           received += chunk;
-          if (received.includes('\n\n')) client.end();
+          if (received.includes('\0')) client.end();
         });
         client.once('close', () => resolve(received));
         client.once('error', reject);
       });
-      assert.equal(deferredReply, 'query_id=42\naction=deny\n\n');
+      assert.equal(deferredReply, '{"parameters":{"id":"42","verdict":"deny"}}\0');
       await handlers.tool['execute.after']({
         ...deferredEvent,
         status: 'completed',
@@ -730,7 +727,7 @@ test('headless trap server answers queries without treating deferred query stanz
         client.setEncoding('utf8');
         client.on('data', (chunk) => {
           received += chunk;
-          if (received.includes('\n\n')) {
+          if (received.includes('\0')) {
             client.end(infoStanza);
           }
         });
@@ -771,28 +768,26 @@ test(
       async ({ handlers, tempDir }) => {
         const errors = [];
         const blockedPath = join(await realpath(tempDir), 'secret.txt');
-        const queryStanza = serializeTrapStanza({
+        const queryStanza = serializeMonitorEvent({
           kind: 'filesystem',
-          code: 'FILESYSTEM_DENIED',
-          state: 'query',
-          query_id: '11',
+
+          question: '11',
           operation: 'read',
           path: blockedPath,
           syscall: 'openat',
-          errno: 'EACCES',
+          flags: [],
           reason: 'deny_match',
-          pid: 412,
+          process: { pid: 412 },
         });
-        const infoStanza = serializeTrapStanza({
+        const infoStanza = serializeMonitorEvent({
           kind: 'filesystem',
-          code: 'FILESYSTEM_DENIED',
-          state: 'info',
+
           operation: 'read',
           path: blockedPath,
           syscall: 'openat',
-          errno: 'EACCES',
+          flags: [],
           reason: 'deny_match',
-          pid: 412,
+          process: { pid: 412 },
         });
         const event = {
           id: 'container-backend-seccomp',
@@ -805,7 +800,7 @@ test(
         t.mock.method(console, 'error', (message) => errors.push(message));
         assert.deepEqual(parseShell(event.input.command).slice(5, 10), [
           'run',
-          '--trap',
+          '--socket',
           '3',
           '--backend',
           'container',
@@ -819,14 +814,14 @@ test(
           client.setEncoding('utf8');
           client.on('data', (chunk) => {
             received += chunk;
-            if (received.includes('\n\n')) {
+            if (received.includes('\0')) {
               client.end(infoStanza);
             }
           });
           client.once('close', () => resolve(received));
           client.once('error', reject);
         });
-        assert.equal(reply, 'query_id=11\naction=deny\n\n');
+        assert.equal(reply, '{"parameters":{"id":"11","verdict":"deny"}}\0');
         await handlers.tool['execute.after']({
           ...event,
           status: 'completed',

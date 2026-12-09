@@ -82,7 +82,7 @@ core::arch::global_asm!(
 );
 
 unsafe extern "C" {
-    fn landstrip_broker_syscall(number: libc::c_long, arguments: *const u64) -> u64;
+    fn landstrip_broker_syscall(number: libc::c_long, arguments: *const u64) -> usize;
     fn landstrip_broker_syscall_return();
 }
 
@@ -222,8 +222,11 @@ impl Client {
         })
     }
 
-    pub(super) fn invoke(syscall: Sysno, arguments: &[u64; 6]) -> u64 {
-        unsafe { landstrip_broker_syscall(libc::c_long::from(syscall.id()), arguments.as_ptr()) }
+    pub(super) fn invoke(syscall: Sysno, arguments: &[u64; 6]) -> std::result::Result<u64, Errno> {
+        Errno::from_ret(unsafe {
+            landstrip_broker_syscall(libc::c_long::from(syscall.id()), arguments.as_ptr())
+        })
+        .map(|value| value as u64)
     }
 
     pub(super) fn request(&self, request: Request<'_>) -> Result<()> {

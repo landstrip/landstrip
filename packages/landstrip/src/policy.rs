@@ -226,11 +226,19 @@ impl DeniedLinks {
 }
 
 #[cfg(linux_supported)]
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, strum::IntoStaticStr)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, strum::IntoStaticStr)]
+#[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum DenialReason {
     DenyMatch,
     AllowMiss,
+}
+
+#[cfg(linux_supported)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WriteTarget {
+    Named,
+    Unnamed,
 }
 
 // The write broker that consults these lives on Linux.
@@ -247,11 +255,11 @@ impl AccessPolicy {
     pub(crate) fn write_reason(
         &self,
         canonical: &Path,
-        surface_allow_miss: bool,
+        target: WriteTarget,
     ) -> Option<DenialReason> {
         if self.write_denials.is_denied(canonical) {
             Some(DenialReason::DenyMatch)
-        } else if surface_allow_miss
+        } else if target == WriteTarget::Named
             && !canonical.is_under_any(&self.write_roots)
             && !self.write_denials.carveouts.matches_pattern(canonical)
         {
@@ -477,7 +485,7 @@ impl SupervisorSocketSet {
         &self,
         target: &Path,
         object: Option<BorrowedFd<'_>>,
-        allow_session_bus: bool,
+        session_bus: SessionBusMode,
         unrestricted_unix: bool,
     ) -> Option<UnixPathAccess<'_>> {
         if self
@@ -492,7 +500,7 @@ impl SupervisorSocketSet {
             .iter()
             .filter(|bus| Self::matches(&bus.path, target, object));
         let first = buses.next()?;
-        if !allow_session_bus {
+        if session_bus == SessionBusMode::Reject {
             return Some(UnixPathAccess::Supervisor);
         }
         if let Some(bus) = std::iter::once(first).chain(buses).find(|bus| bus.allowed) {
@@ -649,16 +657,23 @@ impl SupervisorSocketSet {
 }
 
 #[cfg(linux_supported)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionBusMode {
+    Proxy,
+    Reject,
+}
+
+#[cfg(linux_supported)]
 impl AccessPolicy {
     /// Service manager sockets stay denied whatever the unix socket policy
     /// says: raw access would start an unsandboxed process on the host.
-    /// When `allow_session_bus` is true (`connect`), discovered user D-Bus
+    /// On `connect`, discovered user D-Bus
     /// session sockets are mediated through `xdg-dbus-proxy` instead.
     pub(crate) fn unix_path_access(
         &self,
         target: &Path,
         object: Option<BorrowedFd<'_>>,
-        allow_session_bus: bool,
+        session_bus: SessionBusMode,
     ) -> UnixPathAccess<'_> {
         let unrestricted = matches!(
             self.network_access.unix_socket_access(),
@@ -666,7 +681,7 @@ impl AccessPolicy {
         );
         if let Some(access) =
             self.supervisor_sockets
-                .access(target, object, allow_session_bus, unrestricted)
+                .access(target, object, session_bus, unrestricted)
         {
             return access;
         }

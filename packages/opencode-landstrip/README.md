@@ -48,7 +48,7 @@ Linux, `linux.backend` selects `"container"` (default) or `"machine"` (KVM).
 Remove `"auto"` from existing configurations to use the default.
 
 See [landstrip(1)](../landstrip/man/man1/landstrip.1) for policy rules, native
-traps, and platform limits.
+Varlink monitoring over `--socket`, and platform limits.
 
 ## Development
 

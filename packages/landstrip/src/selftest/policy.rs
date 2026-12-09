@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::context::{SandboxContext, TrapRecord};
+use super::context::SandboxContext;
 use super::machine::{Require, ScenarioMachine};
 use super::state::robust_remove;
 use crate::error::{Error, PolicyViolation};
 use crate::paths::{GlobPattern, NormalizePatterns, NormalizeRoots, OverridesDeny, PathExt};
-#[cfg(target_os = "linux")]
-use crate::policy::SupervisorSocketSet;
 #[cfg(linux_supported)]
 use crate::policy::exec_state::Rules;
 use crate::policy::settings::{
@@ -22,11 +20,13 @@ use crate::policy::{
     Carveouts, DenialTier, DeniedLink, DeniedLinks, DenyRuleSet, IpBindAccess, NetworkAccess,
     UnixSocketAccess,
 };
+#[cfg(target_os = "linux")]
+use crate::policy::{SessionBusMode, SupervisorSocketSet};
+use crate::protocol::monitor::Call;
 #[cfg(linux_supported)]
-use crate::trap::{
-    FilesystemDenial, NetworkOperation, ProcessContext, Reply, ReplyAction, TrapOperation,
+use crate::protocol::monitor::{
+    FilesystemDenial, FilesystemOperation, NetworkOperation, ProcessContext, Reply, ReplyAction,
 };
-use crate::trap::{LaunchTrap, Trap, UsageTrap};
 use hegel::{TestCase, generators as gs};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -173,18 +173,17 @@ fn verify_first_document_dedup() {
     );
 }
 
-fn verify_stanza_framing(stanza: &str) -> TrapRecord {
-    assert!(stanza.ends_with("\n\n"));
-    assert!(!stanza.contains('\r'));
-    let body = stanza.strip_suffix("\n\n").require("stanza suffix");
-    assert!(!body.is_empty());
-    for line in body.split('\n') {
-        assert!(!line.is_empty());
-        assert!(line.contains('='));
-    }
-    let mut records = TrapRecord::parse_stream(stanza);
-    assert_eq!(records.len(), 1);
-    records.remove(0)
+fn verify_monitor_framing(frame: &str) -> serde_json::Value {
+    let body = frame.strip_suffix('\0').require("Varlink terminator");
+    assert!(!body.contains('\0'));
+    let call: serde_json::Value = serde_json::from_str(body).require("Varlink call");
+    assert!(
+        call["method"]
+            .as_str()
+            .is_some_and(|method| { method.starts_with("io.github.landstrip.Monitor.") })
+    );
+    assert!(call["parameters"].is_object());
+    call
 }
 
 #[cfg(linux_supported)]
@@ -360,7 +359,7 @@ fn build_exec_policy(
 }
 
 #[cfg(linux_supported)]
-fn check_linux_trap_and_reply(tc: &TestCase, program: &str, message: &str) {
+fn check_linux_monitor(tc: &TestCase, program: &str, message: &str) {
     let path_text = format!(
         "/work/{}",
         tc.draw(gs::from_regex(r"[a-z0-9=\n\r\\_-]{1,16}"))
@@ -380,9 +379,9 @@ fn check_linux_trap_and_reply(tc: &TestCase, program: &str, message: &str) {
     let pid = tc.draw(gs::integers::<u32>().min_value(1));
     let denial = FilesystemDenial {
         operation: if tc.draw(gs::booleans()) {
-            TrapOperation::Read
+            FilesystemOperation::Read
         } else {
-            TrapOperation::Write
+            FilesystemOperation::Write
         },
         path: PathBuf::from(&path_text),
         requested_path: PathBuf::from(&req_text),
@@ -399,21 +398,30 @@ fn check_linux_trap_and_reply(tc: &TestCase, program: &str, message: &str) {
             cwd: Some(message.to_owned()),
         },
     };
-    let borrowed = denial.to_trap(query_id).to_string();
-    let owned = denial.into_trap(query_id).to_string();
+    let borrowed = denial
+        .to_call(query_id)
+        .encode()
+        .require("encode borrowed denial");
+    let owned = denial
+        .into_call(query_id)
+        .encode()
+        .require("encode owned denial");
     assert_eq!(borrowed, owned);
-    let parsed_fs = verify_stanza_framing(&borrowed);
-    assert_eq!(parsed_fs.get("kind"), Some("filesystem"));
-    assert_eq!(parsed_fs.get("path"), Some(path_text.as_str()));
+    let call = verify_monitor_framing(&borrowed);
+    let parameters = &call["parameters"];
+    assert_eq!(parameters["id"], json!(query_id.map(|id| id.to_string())));
+    assert_eq!(call["oneway"], json!(query_id.is_none().then_some(true)));
+    let parsed_fs = &parameters["denial"]["filesystem"];
+    assert_eq!(parsed_fs["path"], path_text);
     assert_eq!(
-        parsed_fs.get("requested_path"),
-        (!same_req).then_some(req_text.as_str())
+        parsed_fs["requestedPath"],
+        json!((!same_req).then_some(req_text.as_str()))
     );
-    assert_eq!(parsed_fs.get("flags"), Some("O_RDONLY,O_CLOEXEC"));
-    assert_eq!(parsed_fs.get("exe"), Some(program));
-    assert_eq!(parsed_fs.get("cwd"), Some(message));
+    assert_eq!(parsed_fs["flags"], json!(["O_RDONLY", "O_CLOEXEC"]));
+    assert_eq!(parameters["denial"]["process"]["exe"], program);
+    assert_eq!(parameters["denial"]["process"]["cwd"], message);
 
-    let net = Trap::network(
+    let net = Call::network(
         NetworkOperation::Connect,
         req_text.clone(),
         ProcessContext {
@@ -423,22 +431,29 @@ fn check_linux_trap_and_reply(tc: &TestCase, program: &str, message: &str) {
         },
         query_id,
     );
-    let parsed_net = verify_stanza_framing(&net.to_string());
-    assert_eq!(parsed_net.get("kind"), Some("network"));
-    assert_eq!(parsed_net.get("target"), Some(req_text.as_str()));
-    assert_eq!(parsed_net.get("exe"), None);
+    let parsed_net = verify_monitor_framing(&net.encode().require("encode network call"));
+    assert_eq!(
+        parsed_net["parameters"]["denial"]["network"]["target"],
+        req_text
+    );
+    assert!(
+        parsed_net["parameters"]["denial"]["process"]
+            .get("exe")
+            .is_none()
+    );
+    check_monitor_reply(tc);
+}
 
+#[cfg(linux_supported)]
+fn check_monitor_reply(tc: &TestCase) {
     let reply_qid = tc.draw(gs::integers::<u64>().min_value(1));
     let allow = tc.draw(gs::booleans());
-    let extra = tc
-        .draw(gs::from_regex(r"[a-z0-9]{0,8}"))
-        .replace('\\', r"\\");
-    let action_str = if allow { "allow" } else { "deny" };
-    let stanza =
-        format!("\nfuture_field={extra}\\nline2\nquery_id={reply_qid}\naction={action_str}\n\n");
-    let reply = Reply::from_str(&stanza).require("parse valid reply");
+    let reply = json!({"parameters": {
+        "id": reply_qid.to_string(),
+        "verdict": if allow { "allow" } else { "deny" },
+    }});
     assert_eq!(
-        reply,
+        Reply::from_str(&reply.to_string()).require("parse decision"),
         Reply {
             query_id: reply_qid,
             action: if allow {
@@ -449,15 +464,17 @@ fn check_linux_trap_and_reply(tc: &TestCase, program: &str, message: &str) {
         }
     );
     for invalid in [
-        "query_id=0\naction=allow\n\n",
-        "query_id=abc\naction=allow\n\n",
-        "query_id=1\nquery_id=2\naction=allow\n\n",
-        "query_id=1\naction=allow\naction=deny\n\n",
-        "action=allow\n\n",
-        "query_id=1\n\n",
-        "query_id=1\nbroken_line\naction=allow\n\n",
-        "query_id=1\naction=allow\\x\n\n",
-        "query_id=1\naction=allow\\",
+        r#"{"parameters":{"id":"0","verdict":"allow"}}"#,
+        r#"{"parameters":{"id":"+1","verdict":"allow"}}"#,
+        r#"{"parameters":{"id":"01","verdict":"allow"}}"#,
+        r#"{"parameters":{"id":"abc","verdict":"allow"}}"#,
+        r#"{"parameters":{"id":"1","id":"2","verdict":"allow"}}"#,
+        r#"{"parameters":{"id":"1","verdict":"allow","verdict":"deny"}}"#,
+        r#"{"parameters":{"verdict":"allow"}}"#,
+        r#"{"parameters":{"id":"1"}}"#,
+        r#"{"parameters":{"id":"1","verdict":"unknown"}}"#,
+        r#"{"error":"org.varlink.service.InvalidParameter","parameters":{"id":"1","verdict":"allow"}}"#,
+        r#"{"continues":true,"parameters":{"id":"1","verdict":"allow"}}"#,
     ] {
         assert!(Reply::from_str(invalid).is_err());
     }
@@ -503,26 +520,26 @@ fn check_supervisor_socket_mediation(tc: &TestCase) {
     };
 
     assert_eq!(
-        policy.unix_path_access(&sys_sock, None, true),
+        policy.unix_path_access(&sys_sock, None, SessionBusMode::Proxy),
         UnixPathAccess::Supervisor
     );
     assert_eq!(
-        policy.unix_path_access(&sys_sock, None, false),
+        policy.unix_path_access(&sys_sock, None, SessionBusMode::Reject),
         UnixPathAccess::Supervisor
     );
     assert_eq!(
-        policy.unix_path_access(&bus_allowed, None, false),
+        policy.unix_path_access(&bus_allowed, None, SessionBusMode::Reject),
         UnixPathAccess::Supervisor
     );
     assert_eq!(
-        policy.unix_path_access(&bus_allowed, None, true),
+        policy.unix_path_access(&bus_allowed, None, SessionBusMode::Proxy),
         UnixPathAccess::SessionBus {
             label: &bus_allowed,
             allowed: true,
         }
     );
     assert_eq!(
-        policy.unix_path_access(&bus_blocked, None, true),
+        policy.unix_path_access(&bus_blocked, None, SessionBusMode::Proxy),
         if unrestricted_unix {
             UnixPathAccess::Supervisor
         } else {
@@ -533,7 +550,7 @@ fn check_supervisor_socket_mediation(tc: &TestCase) {
         }
     );
     assert_eq!(
-        policy.unix_path_access(&app_sock, None, true),
+        policy.unix_path_access(&app_sock, None, SessionBusMode::Proxy),
         if unrestricted_unix || allow_other {
             UnixPathAccess::Allowed
         } else {
@@ -1102,39 +1119,56 @@ impl Policy {
     }
 
     #[rule]
-    fn trap_and_reply_wire_stanzas(&mut self, tc: TestCase) {
+    fn monitor_calls_and_replies(&mut self, tc: TestCase) {
         let noisy = gs::text().max_size(32);
         let program = tc.draw(&noisy);
         let message = tc.draw(&noisy);
         let has_errno = tc.draw(gs::booleans());
+        let source = if has_errno {
+            std::io::Error::from_raw_os_error(2)
+        } else {
+            std::io::Error::other(message.clone())
+        };
+        let launch = Call::from(Error::LaunchFailed {
+            tool: PathBuf::from(&program),
+            source: Box::new(source),
+        });
+        let parsed = verify_monitor_framing(&launch.encode().require("encode launch failure"));
+        assert_eq!(parsed["method"], "io.github.landstrip.Monitor.Fail");
+        assert_eq!(parsed["oneway"], true);
+        assert_eq!(
+            parsed["parameters"]["error"],
+            "io.github.landstrip.Sandbox.LaunchFailed"
+        );
+        assert_eq!(parsed["parameters"]["parameters"]["program"], program);
+        assert_eq!(
+            parsed["parameters"]["parameters"]["diagnostic"]["system"].is_object(),
+            has_errno
+        );
 
-        let launch = Trap::Launch(LaunchTrap {
-            code: "LAUNCH_FAILED",
-            program: program.clone(),
-            errno: has_errno.then(|| "ENOENT".to_owned()),
+        let usage = Call::from(Error::Usage {
             message: message.clone(),
         });
-        let parsed_launch = verify_stanza_framing(&launch.to_string());
-        assert_eq!(parsed_launch.get("kind"), Some("launch"));
-        assert_eq!(parsed_launch.get("program"), Some(program.as_str()));
-        assert_eq!(parsed_launch.get("message"), Some(message.as_str()));
-        assert_eq!(parsed_launch.get("errno"), has_errno.then_some("ENOENT"));
+        let parsed = verify_monitor_framing(&usage.encode().require("encode usage failure"));
+        assert_eq!(
+            parsed["parameters"]["error"],
+            "io.github.landstrip.Sandbox.InvalidArgument"
+        );
+        assert_eq!(parsed["parameters"]["parameters"]["message"], message);
 
-        let usage = Trap::Usage(UsageTrap {
-            code: "USAGE_ERROR",
-            message: message.clone(),
-        });
-        let parsed_usage = verify_stanza_framing(&usage.to_string());
-        assert_eq!(parsed_usage.get("kind"), Some("usage"));
-        assert_eq!(parsed_usage.get("message"), Some(message.as_str()));
-
-        let internal = Trap::internal(message.clone());
-        let parsed_internal = verify_stanza_framing(&internal.to_string());
-        assert_eq!(parsed_internal.get("kind"), Some("internal"));
-        assert_eq!(parsed_internal.get("code"), Some("INTERNAL_ERROR"));
-        assert_eq!(parsed_internal.get("message"), Some(message.as_str()));
+        let error = anyhow::anyhow!(message.clone());
+        let internal = Call::from(&error);
+        let parsed = verify_monitor_framing(&internal.encode().require("encode internal failure"));
+        assert_eq!(
+            parsed["parameters"]["error"],
+            "io.github.landstrip.Sandbox.InternalError"
+        );
+        assert_eq!(
+            parsed["parameters"]["parameters"]["diagnostic"]["message"],
+            message
+        );
 
         #[cfg(linux_supported)]
-        check_linux_trap_and_reply(&tc, &program, &message);
+        check_linux_monitor(&tc, &program, &message);
     }
 }

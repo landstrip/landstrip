@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::super::errno::ErrnoExt;
+use super::super::mediation::Target;
+use super::super::path_resolution::{ResolveFlags, SymlinkMode, probe};
 use super::error::{BrokerError, SysResult};
-use super::procfs::{Anchor, OpenHow, ProcFd, ProcPath};
+use super::procfs::{Anchor, ProcFd, ProcPath};
 use crate::paths::PathExt;
-use crate::trap::ProcessContext;
-use nix::errno::Errno;
+use crate::protocol::monitor::ProcessContext;
+use nix::errno::Errno as NixErrno;
+use nix::fcntl::OFlag;
 use nix::sys::stat::fstat;
+use nix::sys::statfs::{PROC_SUPER_MAGIC, fstatfs};
 use nix::sys::uio::{RemoteIoVec, process_vm_readv};
 use nix::unistd::Pid;
 use std::collections::VecDeque;
@@ -17,6 +22,7 @@ use std::mem;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use syscalls::Errno;
 
 pub(crate) struct TargetProcess {
     pub(super) pid: Pid,
@@ -43,7 +49,7 @@ impl TargetProcess {
             .and_then(|value| std::str::from_utf8(value).ok())
             .and_then(|value| libc::mode_t::from_str_radix(value.trim(), 8).ok())
             .filter(|mask| *mask <= 0o777)
-            .ok_or_else(|| BrokerError::syscall(libc::EIO))
+            .ok_or_else(|| BrokerError::syscall(Errno::EIO))
     }
 
     pub(super) fn context(&self) -> ProcessContext {
@@ -98,7 +104,7 @@ impl TargetProcess {
                 len: step,
             }];
             let n = process_vm_readv(self.pid, &mut local, &target).map_err(|errno| {
-                if errno == Errno::EFAULT {
+                if errno == NixErrno::EFAULT {
                     BrokerError::BadAddress
                 } else {
                     BrokerError::from(errno)
@@ -136,7 +142,7 @@ impl TargetProcess {
         let path = self.read_path(path_ptr)?;
         if path.as_os_str().is_empty() {
             return Err(BrokerError::SystemCall {
-                errno: libc::ENOENT,
+                errno: Errno::ENOENT,
             });
         }
         Ok(path)
@@ -145,10 +151,13 @@ impl TargetProcess {
     pub(crate) fn read_bytes(&self, ptr: u64, size: u64) -> SysResult<Vec<u8>> {
         const XATTR_MAX: usize = 65536;
 
-        let len =
-            usize::try_from(size).map_err(|_| BrokerError::SystemCall { errno: libc::E2BIG })?;
+        let len = usize::try_from(size).map_err(|_| BrokerError::SystemCall {
+            errno: Errno::E2BIG,
+        })?;
         if len > XATTR_MAX {
-            return Err(BrokerError::SystemCall { errno: libc::E2BIG });
+            return Err(BrokerError::SystemCall {
+                errno: Errno::E2BIG,
+            });
         }
         if len == 0 {
             return Ok(Vec::new());
@@ -183,7 +192,7 @@ impl TargetProcess {
         let buf = match self.read_string(addr, XATTR_NAME_MAX + 1) {
             Err(BrokerError::NameTooLong) => {
                 return Err(BrokerError::SystemCall {
-                    errno: libc::ERANGE,
+                    errno: Errno::ERANGE,
                 });
             }
             result => result?,
@@ -241,7 +250,7 @@ impl TargetProcess {
 
         let target = unsafe { libc::syscall(libc::SYS_pidfd_getfd, pidfd.as_raw_fd(), fd, 0) };
         if target < 0 {
-            return Err(Errno::last().into());
+            return Err(Errno::last_os(Errno::EIO).into());
         }
 
         let target = RawFd::try_from(target).map_err(|_| BrokerError::BadFileDescriptor)?;
@@ -251,7 +260,7 @@ impl TargetProcess {
     pub(super) fn open_pidfd(&self, flags: libc::c_uint) -> std::result::Result<OwnedFd, Errno> {
         let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, self.pid.as_raw(), flags) };
         if pidfd < 0 {
-            return Err(Errno::last());
+            return Err(Errno::last_os(Errno::EIO));
         }
         let pidfd = RawFd::try_from(pidfd).map_err(|_| Errno::EMFILE)?;
         Ok(unsafe { OwnedFd::from_raw_fd(pidfd) })
@@ -296,6 +305,13 @@ pub(crate) struct ResolvedPath {
 }
 
 impl ResolvedPath {
+    pub(super) fn target(&self) -> Target<'_> {
+        Target {
+            label: &self.label,
+            lexical: &self.lexical,
+        }
+    }
+
     pub(super) fn is_directory(&self) -> bool {
         self.anchor
             .as_ref()
@@ -340,13 +356,13 @@ impl DirStack {
         self.dirs
             .last()
             .map(AsFd::as_fd)
-            .ok_or_else(|| BrokerError::syscall(libc::EIO))
+            .ok_or_else(|| BrokerError::syscall(Errno::EIO))
     }
 
     fn into_top(mut self) -> SysResult<OwnedFd> {
         self.dirs
             .pop()
-            .ok_or_else(|| BrokerError::syscall(libc::EIO))
+            .ok_or_else(|| BrokerError::syscall(Errno::EIO))
     }
 
     fn push(&mut self, dir: OwnedFd) {
@@ -360,7 +376,7 @@ impl DirStack {
         }
         if self.scoped {
             if beneath {
-                return Err(BrokerError::syscall(libc::EXDEV));
+                return Err(BrokerError::syscall(Errno::EXDEV));
             }
             return Ok(());
         }
@@ -377,7 +393,7 @@ impl DirStack {
 
     fn reset_to_floor(&mut self, fs: &TargetFilesystem<'_>, beneath: bool) -> SysResult<()> {
         if beneath {
-            return Err(BrokerError::syscall(libc::EXDEV));
+            return Err(BrokerError::syscall(Errno::EXDEV));
         }
         if self.scoped || self.rooted {
             self.dirs.truncate(1);
@@ -434,9 +450,9 @@ impl TargetFilesystem<'_> {
                 &raw mut stat,
             )
         };
-        Errno::result(rc)?;
+        NixErrno::result(rc)?;
         if stat.stx_mask & libc::STATX_MNT_ID == 0 {
-            return Err(BrokerError::syscall(libc::EOPNOTSUPP));
+            return Err(BrokerError::syscall(Errno::EOPNOTSUPP));
         }
         Ok((stat.stx_mnt_id, stat.stx_ino))
     }
@@ -453,13 +469,13 @@ impl TargetFilesystem<'_> {
                 .find_map(|line| line.strip_prefix(field))
                 .and_then(|value| std::str::from_utf8(value).ok())
                 .and_then(|values| values.split_whitespace().last())
-                .ok_or_else(|| BrokerError::syscall(libc::EIO))?;
+                .ok_or_else(|| BrokerError::syscall(Errno::EIO))?;
             if value
                 .parse::<u32>()
-                .map_err(|_| BrokerError::syscall(libc::EIO))?
+                .map_err(|_| BrokerError::syscall(Errno::EIO))?
                 == 0
             {
-                return Err(BrokerError::syscall(libc::EIO));
+                return Err(BrokerError::syscall(Errno::EIO));
             }
             Ok(value)
         };
@@ -480,54 +496,44 @@ impl TargetFilesystem<'_> {
         let mut dirs = vec![self.root.try_clone()?];
         for component in self.label(base)?.components().skip(1) {
             let name = CString::new(component.as_os_str().as_bytes())?;
-            let how = OpenHow {
-                flags: (libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC) as u64,
-                mode: 0,
-                resolve: 0x04 | 0x02 | 0x08,
-            };
-            dirs.push(
-                how.openat2(
-                    dirs.last()
-                        .ok_or_else(|| BrokerError::syscall(libc::EIO))?
-                        .as_raw_fd(),
-                    &name,
-                )?,
-            );
+            let parent = dirs
+                .last()
+                .ok_or_else(|| BrokerError::syscall(Errno::EIO))?;
+            dirs.push(Self::open_child_dir(parent.as_fd(), &name)?);
         }
         if !Self::same_object(
             dirs.last()
-                .ok_or_else(|| BrokerError::syscall(libc::EIO))?
+                .ok_or_else(|| BrokerError::syscall(Errno::EIO))?
                 .as_fd(),
             base,
         )? {
-            return Err(BrokerError::syscall(libc::ESTALE));
+            return Err(BrokerError::syscall(Errno::ESTALE));
         }
         *dirs
             .last_mut()
-            .ok_or_else(|| BrokerError::syscall(libc::EIO))? = base.try_clone_to_owned()?;
+            .ok_or_else(|| BrokerError::syscall(Errno::EIO))? = base.try_clone_to_owned()?;
         Ok(dirs)
     }
 
+    fn open_child_dir(parent: BorrowedFd<'_>, name: &std::ffi::CStr) -> SysResult<OwnedFd> {
+        Ok(probe(
+            parent.as_raw_fd(),
+            name,
+            OFlag::O_DIRECTORY,
+            ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS | ResolveFlags::BENEATH,
+        )?)
+    }
+
     fn proc_root(&self) -> SysResult<OwnedFd> {
-        OpenHow {
-            flags: (libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC) as u64,
-            mode: 0,
-            resolve: 0x04 | 0x02 | 0x08,
-        }
-        .openat2(self.root.as_raw_fd(), c"proc")
+        Self::open_child_dir(self.root.as_fd(), c"proc")
     }
 
     fn proc_magic(&self, parent: BorrowedFd<'_>, component: &[u8]) -> SysResult<Option<OwnedFd>> {
-        let how = OpenHow {
-            flags: (libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC) as u64,
-            mode: 0,
-            resolve: 0x04 | 0x02 | 0x08,
-        };
         let proc = self.proc_root()?;
         let (group, thread) = self.proc_aliases()?;
         for task in [group, thread] {
             let task = CString::new(task)?;
-            let task = how.openat2(proc.as_raw_fd(), &task)?;
+            let task = Self::open_child_dir(proc.as_fd(), &task)?;
             if Self::same_object(parent, task.as_fd())? {
                 return match component {
                     b"root" => Ok(Some(self.root.try_clone()?)),
@@ -539,13 +545,13 @@ impl TargetFilesystem<'_> {
                     _ => Ok(None),
                 };
             }
-            let fds = how.openat2(task.as_raw_fd(), c"fd")?;
+            let fds = Self::open_child_dir(task.as_fd(), c"fd")?;
             if Self::same_object(parent, fds.as_fd())? {
                 let fd = std::str::from_utf8(component)
                     .ok()
                     .and_then(|value| value.parse::<RawFd>().ok())
                     .filter(|fd| *fd >= 0)
-                    .ok_or_else(|| BrokerError::syscall(libc::ELOOP))?;
+                    .ok_or_else(|| BrokerError::syscall(Errno::ELOOP))?;
                 return Ok(Some(self.process.duplicate_fd(fd)?));
             }
         }
@@ -560,29 +566,27 @@ impl TargetFilesystem<'_> {
         &self,
         dirfd: RawFd,
         path: &Path,
-        follow: bool,
+        follow: SymlinkMode,
         missing: MissingTarget,
         resolve: u64,
     ) -> SysResult<ResolvedPath> {
-        const BENEATH: u64 = 0x08;
-        const IN_ROOT: u64 = 0x10;
-        const NO_SYMLINKS: u64 = 0x04;
-        if resolve & !0x3f != 0 || resolve & (BENEATH | IN_ROOT) == (BENEATH | IN_ROOT) {
-            return Err(BrokerError::syscall(libc::EINVAL));
+        let resolve = ResolveFlags::from_bits_retain(resolve);
+        if !resolve.is_valid() {
+            return Err(BrokerError::syscall(Errno::EINVAL));
         }
-        if resolve & 0x01 != 0 {
-            return Err(BrokerError::syscall(libc::EOPNOTSUPP));
+        if resolve.contains(ResolveFlags::NO_XDEV) {
+            return Err(BrokerError::syscall(Errno::EOPNOTSUPP));
         }
-        if resolve & 0x20 != 0 {
-            return Err(BrokerError::syscall(libc::EAGAIN));
+        if resolve.contains(ResolveFlags::CACHED) {
+            return Err(BrokerError::syscall(Errno::EAGAIN));
         }
         if path.as_os_str().is_empty() {
-            return Err(BrokerError::syscall(libc::ENOENT));
+            return Err(BrokerError::syscall(Errno::ENOENT));
         }
-        if path.is_absolute() && resolve & BENEATH != 0 {
-            return Err(BrokerError::syscall(libc::EXDEV));
+        if path.is_absolute() && resolve.is_beneath() {
+            return Err(BrokerError::syscall(Errno::EXDEV));
         }
-        let scoped = resolve & (IN_ROOT | BENEATH) != 0;
+        let scoped = resolve.is_scoped();
         let (lexical, mut dirs) = if path.is_absolute() && !scoped {
             (
                 path.clean_lexically(),
@@ -602,7 +606,7 @@ impl TargetFilesystem<'_> {
         loop {
             let component = pending.pop_front().unwrap_or_else(|| b".".to_vec());
             if component == b".." {
-                dirs.pop_parent(self, resolve & BENEATH != 0)?;
+                dirs.pop_parent(self, resolve.is_beneath())?;
                 if !pending.is_empty() {
                     continue;
                 }
@@ -615,16 +619,14 @@ impl TargetFilesystem<'_> {
                 &component
             })?;
             let parent = dirs.top()?;
-            let how = OpenHow {
-                flags: (libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC) as u64,
-                mode: 0,
-                resolve: 0x02 | 0x08,
-            };
-            let mut object = match how.openat2(parent.as_raw_fd(), &name) {
+            let mut object = match probe(
+                parent.as_raw_fd(),
+                &name,
+                OFlag::O_NOFOLLOW,
+                ResolveFlags::NO_MAGICLINKS | ResolveFlags::BENEATH,
+            ) {
                 Ok(fd) => Some(fd),
-                Err(BrokerError::SystemCall {
-                    errno: libc::ENOENT,
-                }) if missing != MissingTarget::Disallow => {
+                Err(Errno::ENOENT) if missing != MissingTarget::Disallow => {
                     if !pending.is_empty()
                         || (trailing_slash && missing != MissingTarget::Directory)
                     {
@@ -643,42 +645,40 @@ impl TargetFilesystem<'_> {
                     }
                     None
                 }
-                Err(errno) => return Err(errno),
+                Err(errno) => return Err(errno.into()),
             };
             if let Some(fd) = &object {
                 let stat = fstat(fd)?;
                 if stat.st_mode & libc::S_IFMT == libc::S_IFLNK
                     && (!pending.is_empty()
-                        || follow
+                        || follow.follows()
                         || (trailing_slash && missing != MissingTarget::Directory))
                 {
-                    if resolve & NO_SYMLINKS != 0 || links == 40 {
-                        return Err(BrokerError::syscall(libc::ELOOP));
+                    if resolve.has_no_symlinks() || links == 40 {
+                        return Err(BrokerError::syscall(Errno::ELOOP));
                     }
                     links += 1;
-                    let mut filesystem = unsafe { mem::zeroed::<libc::statfs>() };
-                    let rc = unsafe { libc::fstatfs(parent.as_raw_fd(), &raw mut filesystem) };
-                    Errno::result(rc)?;
-                    let procfs = filesystem.f_type == 0x9fa0;
+                    let procfs = fstatfs(parent)?.filesystem_type() == PROC_SUPER_MAGIC;
                     let alias_buf: Vec<u8>;
                     let mut link_buf = [0_u8; libc::PATH_MAX as usize];
                     let target: &[u8] = if procfs
                         && (component == b"self" || component == b"thread-self")
                     {
                         if !Self::same_object(parent, self.proc_root()?.as_fd())? {
-                            return Err(BrokerError::syscall(libc::ELOOP));
+                            return Err(BrokerError::syscall(Errno::ELOOP));
                         }
                         alias_buf = self.proc_alias(&component)?;
                         &alias_buf
                     } else {
                         if procfs {
-                            if resolve & (0x02 | BENEATH | IN_ROOT) != 0 {
-                                return Err(BrokerError::syscall(libc::ELOOP));
+                            if resolve.is_scoped() || resolve.contains(ResolveFlags::NO_MAGICLINKS)
+                            {
+                                return Err(BrokerError::syscall(Errno::ELOOP));
                             }
                             if let Some(target) = self.proc_magic(parent, &component)? {
                                 if !pending.is_empty() {
                                     if fstat(&target)?.st_mode & libc::S_IFMT != libc::S_IFDIR {
-                                        return Err(BrokerError::syscall(libc::ENOTDIR));
+                                        return Err(BrokerError::syscall(Errno::ENOTDIR));
                                     }
                                     dirs =
                                         DirStack::rooted_vec(self.directory_stack(target.as_fd())?);
@@ -688,7 +688,7 @@ impl TargetFilesystem<'_> {
                                     && missing != MissingTarget::Directory
                                     && fstat(&target)?.st_mode & libc::S_IFMT != libc::S_IFDIR
                                 {
-                                    return Err(BrokerError::syscall(libc::ENOTDIR));
+                                    return Err(BrokerError::syscall(Errno::ENOTDIR));
                                 }
                                 let (label, anonymous) = match self.label_opt(target.as_fd())? {
                                     Some(label) => (label, false),
@@ -720,15 +720,15 @@ impl TargetFilesystem<'_> {
                                 link_buf.len(),
                             )
                         };
-                        let length = Errno::result(length)?;
+                        let length = NixErrno::result(length)?;
                         let length = usize::try_from(length)?;
                         if length == link_buf.len() {
-                            return Err(BrokerError::syscall(libc::ENAMETOOLONG));
+                            return Err(BrokerError::syscall(Errno::ENAMETOOLONG));
                         }
                         &link_buf[..length]
                     };
                     if target.starts_with(b"/") {
-                        dirs.reset_to_floor(self, resolve & BENEATH != 0)?;
+                        dirs.reset_to_floor(self, resolve.is_beneath())?;
                     }
                     let mut expanded = Self::path_components(target);
                     if target.ends_with(b"/") && pending.is_empty() {
@@ -740,16 +740,16 @@ impl TargetFilesystem<'_> {
                 }
                 if !pending.is_empty() {
                     if stat.st_mode & libc::S_IFMT != libc::S_IFDIR {
-                        return Err(BrokerError::syscall(libc::ENOTDIR));
+                        return Err(BrokerError::syscall(Errno::ENOTDIR));
                     }
-                    dirs.push(object.ok_or_else(|| BrokerError::syscall(libc::EIO))?);
+                    dirs.push(object.ok_or_else(|| BrokerError::syscall(Errno::EIO))?);
                     continue;
                 }
                 if trailing_slash
                     && missing != MissingTarget::Directory
                     && stat.st_mode & libc::S_IFMT != libc::S_IFDIR
                 {
-                    return Err(BrokerError::syscall(libc::ENOTDIR));
+                    return Err(BrokerError::syscall(Errno::ENOTDIR));
                 }
             }
             let label = match &object {

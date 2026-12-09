@@ -1,22 +1,28 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::super::denial::{Denial, QueryPermission};
+use super::super::mediation::{Request, Target};
+use super::super::path_resolution::SymlinkMode;
+use super::super::sockaddr::{self, UnixTarget};
 use super::error::{BrokerError, SysResult};
 use super::grant::{Grant, SessionBusGrant, SocketAddrCall, SocketGrant};
 use super::notify::NotificationResult;
 use super::process::{MissingTarget, TargetProcess};
 use super::procfs::ProcFd;
-use super::supervise::{Denial, Denials};
+use super::supervise::Denials;
+use crate::policy::SessionBusMode;
 use crate::policy::{AccessPolicy, UnixPathAccess, UnixSocketAccess};
-use crate::trap::NetworkOperation;
+use crate::protocol::monitor::{FilesystemDenial, NetworkOperation};
 use socket2::SockRef;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::mem;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use syscalls::Errno;
 
 const USER_MSGHDR_BYTES: usize = 56;
 pub(crate) const USER_MMSGHDR_BYTES: usize = 64;
@@ -81,96 +87,47 @@ pub(crate) enum SocketKind {
     Other,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct SockAddrFamily(libc::sa_family_t);
-
-impl TryFrom<&[u8]> for SockAddrFamily {
-    type Error = BrokerError;
-
-    fn try_from(addr: &[u8]) -> SysResult<Self> {
-        let bytes = addr
-            .get(..mem::size_of::<libc::sa_family_t>())
-            .and_then(|bytes| <[u8; 2]>::try_from(bytes).ok())
-            .ok_or(BrokerError::InvalidAddress)?;
-        Ok(Self(libc::sa_family_t::from_ne_bytes(bytes)))
+fn abstract_name(addr: &[u8]) -> Option<&[u8]> {
+    match UnixTarget::from(addr) {
+        UnixTarget::Abstract(name) if !name.is_empty() => Some(name),
+        _ => None,
     }
 }
 
-impl From<SockAddrFamily> for i32 {
-    fn from(family: SockAddrFamily) -> Self {
-        i32::from(family.0)
+pub(crate) fn ip_endpoint(addr: &[u8], domain: i32) -> SysResult<SocketAddr> {
+    if socket_family(addr)? != domain {
+        return Err(BrokerError::AddressFamilyNotSupported);
     }
+    let endpoint = sockaddr::ip_endpoint(addr).map_err(|errno| match errno {
+        Errno::EAFNOSUPPORT => BrokerError::AddressFamilyNotSupported,
+        _ => BrokerError::InvalidAddress,
+    })?;
+    // Container policy reports only the IP address and port, not IPv6 metadata.
+    Ok(SocketAddr::new(endpoint.ip(), endpoint.port()))
 }
 
-impl SockAddrFamily {
-    pub(crate) fn parse_ip(addr: &[u8], domain: i32) -> SysResult<SocketAddr> {
-        match (domain, i32::from(Self::try_from(addr)?)) {
-            (libc::AF_INET, libc::AF_INET) => {
-                if addr.len() < mem::size_of::<libc::sockaddr_in>() {
-                    return Err(BrokerError::InvalidAddress);
-                }
-
-                let port = u16::from_be_bytes([addr[2], addr[3]]);
-                let ip = Ipv4Addr::new(addr[4], addr[5], addr[6], addr[7]);
-                Ok(SocketAddr::from((ip, port)))
-            }
-            (libc::AF_INET6, libc::AF_INET6) => {
-                if addr.len() < mem::size_of::<libc::sockaddr_in6>() {
-                    return Err(BrokerError::InvalidAddress);
-                }
-
-                let port = u16::from_be_bytes([addr[2], addr[3]]);
-                let ip = Ipv6Addr::from(
-                    <[u8; 16]>::try_from(&addr[8..24]).map_err(|_| BrokerError::InvalidAddress)?,
-                );
-                Ok(SocketAddr::from((ip, port)))
-            }
-            _ => Err(BrokerError::AddressFamilyNotSupported),
-        }
-    }
-
-    pub(crate) fn parse_unix_path(addr: &[u8]) -> Option<PathBuf> {
-        let sun_path = mem::size_of::<libc::sa_family_t>();
-        if addr.len() <= sun_path || addr[sun_path] == 0 {
-            return None;
-        }
-
-        let path = &addr[sun_path..];
-        let end = path
-            .iter()
-            .position(|byte| *byte == 0)
-            .unwrap_or(path.len());
-        if end == 0 {
-            return None;
-        }
-
-        Some(PathBuf::from(OsStr::from_bytes(&path[..end])))
-    }
-
-    pub(crate) fn parse_abstract_name(addr: &[u8]) -> Option<Vec<u8>> {
-        let sun_path = mem::size_of::<libc::sa_family_t>();
-        if addr.len() <= sun_path + 1 || addr[sun_path] != 0 {
-            return None;
-        }
-        Some(addr[sun_path + 1..].to_vec())
-    }
+fn socket_family(addr: &[u8]) -> SysResult<i32> {
+    sockaddr::family(addr).map_err(|_| BrokerError::InvalidAddress)
 }
 
 impl TargetSocket {
     fn ip_endpoint(&self) -> SysResult<SocketAddr> {
-        SockAddrFamily::parse_ip(&self.addr, self.info.domain)
+        ip_endpoint(&self.addr, self.info.domain)
     }
 
     fn family(&self) -> SysResult<i32> {
-        Ok(i32::from(SockAddrFamily::try_from(self.addr.as_slice())?))
+        socket_family(&self.addr)
     }
 
     pub(crate) fn unix_path(&self) -> Option<PathBuf> {
-        SockAddrFamily::parse_unix_path(&self.addr)
+        match UnixTarget::from(self.addr.as_slice()) {
+            UnixTarget::Path(path) => Some(path.to_owned()),
+            _ => None,
+        }
     }
 
-    pub(crate) fn abstract_name(&self) -> Option<Vec<u8>> {
-        SockAddrFamily::parse_abstract_name(&self.addr)
+    pub(crate) fn abstract_name(&self) -> Option<&[u8]> {
+        abstract_name(&self.addr)
     }
 
     pub(crate) fn rewrite_unix_path(&mut self, target: &Path) -> SysResult<()> {
@@ -201,7 +158,7 @@ impl TargetSocket {
         let process = TargetProcess::from_raw(pid).context();
         denials.deny(
             Denial::Network(operation, target, process),
-            true,
+            QueryPermission::Ask,
             Some(Grant::from(self.into_grant(call))),
         )
     }
@@ -283,13 +240,13 @@ impl UnixSocketOp<'_> {
                     let Some(name) = socket.abstract_name() else {
                         return Err(BrokerError::InvalidAddress);
                     };
-                    if !abstract_sockets.contains(&name) {
-                        return Err(BrokerError::syscall(libc::ECONNREFUSED));
+                    if !abstract_sockets.contains(name) {
+                        return Err(BrokerError::syscall(Errno::ECONNREFUSED));
                     }
                     Ok(NotificationResult::Continue)
                 }
                 Self::Bind => {
-                    let abstract_name = socket.abstract_name();
+                    let abstract_name = socket.abstract_name().map(<[u8]>::to_vec);
                     Ok(NotificationResult::grant(SocketGrant::new(
                         socket.sock,
                         socket.addr,
@@ -302,7 +259,7 @@ impl UnixSocketOp<'_> {
         }
         denials.deny(
             Denial::Network(self.operation(), "abstract".to_owned(), process.context()),
-            false,
+            QueryPermission::Final,
             None,
         )
     }
@@ -323,18 +280,26 @@ impl UnixSocketOp<'_> {
             return self.handle_non_pathname(policy, &process, socket, denials);
         };
         let filesystem = process.filesystem()?;
-        let (follow, missing) = match self {
-            Self::Connect { .. } => (true, MissingTarget::Disallow),
-            Self::Bind => (false, MissingTarget::File),
+        let (follow, missing, session_bus) = match self {
+            Self::Connect { .. } => (
+                SymlinkMode::Follow,
+                MissingTarget::Disallow,
+                SessionBusMode::Proxy,
+            ),
+            Self::Bind => (
+                SymlinkMode::NoFollow,
+                MissingTarget::File,
+                SessionBusMode::Reject,
+            ),
         };
         let target = filesystem.resolve(libc::AT_FDCWD, &path, follow, missing, 0)?;
         let anchor = target.anchor.ok_or(BrokerError::SystemCall {
-            errno: libc::ENOENT,
+            errno: Errno::ENOENT,
         })?;
         let access = policy.unix_path_access(
             &target.label,
             anchor.target.as_ref().map(AsFd::as_fd),
-            matches!(self, Self::Connect { .. }),
+            session_bus,
         );
         match access {
             UnixPathAccess::Supervisor => {
@@ -359,21 +324,28 @@ impl UnixSocketOp<'_> {
             }
             UnixPathAccess::Allowed | UnixPathAccess::Denied => {}
         }
+        let mut items = Vec::new();
         if matches!(self, Self::Bind)
-            && (policy.write_reason(&target.label, true).is_some()
-                || policy
-                    .write_denials
-                    .is_denied_pair(&target.label, &target.lexical))
+            && let Some(refusal) = Request::UnixBind(Target {
+                label: &target.label,
+                lexical: &target.lexical,
+            })
+            .decide(policy)
+            .first()
         {
-            return denials.deny(
-                Denial::Network(
-                    operation,
-                    target.label.to_string_lossy().into_owned(),
-                    process.context(),
-                ),
-                false,
-                None,
-            );
+            let denial = Denial::Filesystem(FilesystemDenial {
+                operation: refusal.access.into(),
+                path: target.label.clone(),
+                requested_path: path,
+                syscall: "bind",
+                flags: Vec::new(),
+                reason: refusal.reason,
+                process: process.context(),
+            });
+            if !refusal.query.can_query() {
+                return denials.deny(denial, QueryPermission::Final, None);
+            }
+            items.push((denial, QueryPermission::Ask));
         }
         match self {
             Self::Connect { .. } => {
@@ -385,20 +357,18 @@ impl UnixSocketOp<'_> {
                 socket.rewrite_unix_path(Path::new(OsStr::from_bytes(broker_path.as_bytes())))?;
             }
         }
-        let grant = SocketGrant::new(socket.sock, socket.addr, self.call(), Some(anchor), None);
         if let UnixPathAccess::Denied = access {
-            return denials.deny(
+            items.push((
                 Denial::Network(
                     operation,
                     target.label.to_string_lossy().into_owned(),
                     process.context(),
                 ),
-                true,
-                Some(Grant::from(grant)),
-            );
+                QueryPermission::Ask,
+            ));
         }
-
-        Ok(NotificationResult::grant(grant))
+        let grant = SocketGrant::new(socket.sock, socket.addr, self.call(), Some(anchor), None);
+        denials.deny_chain(items, Some(Grant::from(grant)))
     }
 
     fn handle_session_bus(
@@ -427,14 +397,14 @@ impl UnixSocketOp<'_> {
         if allowed {
             return Ok(NotificationResult::grant(grant));
         }
-        if denials.can_query(true) {
+        if denials.can_query(QueryPermission::Ask) {
             return denials.deny(
                 Denial::Network(
                     self.operation(),
                     label.to_string_lossy().into_owned(),
                     process.context(),
                 ),
-                true,
+                QueryPermission::Ask,
                 Some(Grant::from(grant)),
             );
         }
@@ -615,7 +585,7 @@ impl NetBroker {
                 if policy.network_access.is_unrestricted() {
                     return Ok(NotificationResult::Continue);
                 }
-                let endpoint = SockAddrFamily::parse_ip(&addr, info.domain)?;
+                let endpoint = ip_endpoint(&addr, info.domain)?;
                 if endpoint.ip().to_canonical().is_loopback()
                     && (policy.network_access.allows_local_binding()
                         || policy
@@ -631,7 +601,7 @@ impl NetBroker {
                             endpoint.to_string(),
                             target.context(),
                         ),
-                        true,
+                        QueryPermission::Ask,
                         None,
                     )
                 }
@@ -640,7 +610,7 @@ impl NetBroker {
                 if policy.network_access.is_unrestricted() {
                     return Ok(NotificationResult::Continue);
                 }
-                let endpoint = SockAddrFamily::parse_ip(&addr, info.domain)?;
+                let endpoint = ip_endpoint(&addr, info.domain)?;
                 if policy.network_access.allows_local_binding()
                     && endpoint.ip().to_canonical().is_loopback()
                 {
@@ -652,7 +622,7 @@ impl NetBroker {
                             endpoint.to_string(),
                             target.context(),
                         ),
-                        true,
+                        QueryPermission::Ask,
                         None,
                     )
                 }
@@ -675,13 +645,13 @@ impl NetBroker {
         addr: &[u8],
         denials: &mut Denials<'_>,
     ) -> SysResult<NotificationResult> {
-        if i32::from(SockAddrFamily::try_from(addr)?) != libc::AF_UNIX {
+        if socket_family(addr)? != libc::AF_UNIX {
             return Err(BrokerError::InvalidAddress);
         }
         if addr.len() == mem::size_of::<libc::sa_family_t>() {
             return Err(BrokerError::InvalidAddress);
         }
-        let Some(path) = SockAddrFamily::parse_unix_path(addr) else {
+        let UnixTarget::Path(path) = UnixTarget::from(addr) else {
             if !matches!(
                 policy.network_access.unix_socket_access(),
                 UnixSocketAccess::Unrestricted
@@ -692,33 +662,38 @@ impl NetBroker {
                         "abstract".to_owned(),
                         target.context(),
                     ),
-                    false,
+                    QueryPermission::Final,
                     None,
                 );
             }
-            let Some(name) = SockAddrFamily::parse_abstract_name(addr) else {
+            let Some(name) = abstract_name(addr) else {
                 return Err(BrokerError::InvalidAddress);
             };
-            if !abstract_sockets.contains(&name) {
-                return Err(BrokerError::syscall(libc::ECONNREFUSED));
+            if !abstract_sockets.contains(name) {
+                return Err(BrokerError::syscall(Errno::ECONNREFUSED));
             }
             return Ok(NotificationResult::Continue);
         };
         let filesystem = target.filesystem()?;
-        let resolved =
-            filesystem.resolve(libc::AT_FDCWD, &path, true, MissingTarget::Disallow, 0)?;
+        let resolved = filesystem.resolve(
+            libc::AT_FDCWD,
+            path,
+            SymlinkMode::Follow,
+            MissingTarget::Disallow,
+            0,
+        )?;
         let anchor = resolved.anchor.ok_or(BrokerError::SystemCall {
-            errno: libc::ENOENT,
+            errno: Errno::ENOENT,
         })?;
         if anchor.target.is_none() {
             return Err(BrokerError::SystemCall {
-                errno: libc::ENOENT,
+                errno: Errno::ENOENT,
             });
         }
         match policy.unix_path_access(
             &resolved.label,
             anchor.target.as_ref().map(AsFd::as_fd),
-            false,
+            SessionBusMode::Reject,
         ) {
             UnixPathAccess::Supervisor | UnixPathAccess::SessionBus { .. } => {
                 Err(BrokerError::PolicyDenied)
@@ -729,7 +704,7 @@ impl NetBroker {
                     resolved.label.to_string_lossy().into_owned(),
                     target.context(),
                 ),
-                true,
+                QueryPermission::Ask,
                 None,
             ),
             UnixPathAccess::Allowed => Ok(NotificationResult::Continue),

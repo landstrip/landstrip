@@ -39,12 +39,14 @@ use super::errno::ErrnoExt;
 use super::namespace::{self, ForkResult, Launch};
 use super::signals::ForwardSignals;
 use crate::error::Error;
+use crate::platform::{Sandbox as SandboxBackend, doctor_report};
 use crate::policy::AccessPolicy;
-use crate::trap::Trap;
-use crate::trap_fd::TrapFd;
+use crate::protocol::monitor::Call;
+use crate::protocol::outcome::{DoctorReport, SandboxPlatform};
+use crate::protocol::socket::Socket;
 use anyhow::{Context, Result, bail};
 use memory::GuestMemory;
-use nix::errno::Errno;
+use nix::errno::Errno as NixErrno;
 use nix::mount::MsFlags;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::wait::{WaitStatus, waitpid};
@@ -54,11 +56,12 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use syscalls::Errno;
 
 const RAM_SIZE: usize = vm::ADDRESS_SPACE_SIZE;
 
 fn send_error(mut stream: &UnixStream, error: &anyhow::Error) -> io::Result<()> {
-    stream.write_all(Trap::from(error).to_string().as_bytes())
+    stream.write_all(Call::from(error).encode()?.as_bytes())
 }
 
 pub(super) struct Sandbox;
@@ -86,16 +89,34 @@ impl Sandbox {
         })())
     }
 
-    pub(super) fn probe() -> Result<()> {
-        vm::Machine::probe()
+    fn probe() -> Result<()> {
+        vm::Machine::probe()?;
+        namespace::probe()
+    }
+}
+
+impl SandboxBackend for Sandbox {
+    fn validate(&self, _policy: &AccessPolicy) -> crate::error::Result<()> {
+        Ok(())
     }
 
-    pub(super) fn execute(
+    fn check(&self, policy: &AccessPolicy) -> crate::error::Result<()> {
+        self.validate(policy)?;
+        Self::probe().map_err(|error| Error::sandbox_setup(error.into_boxed_dyn_error()))
+    }
+
+    fn doctor(&self) -> Result<DoctorReport> {
+        Ok(doctor_report(SandboxPlatform::Linux, Self::probe())
+            .with_backend(super::Backend::Machine))
+    }
+
+    fn execute(
+        &self,
         policy: &AccessPolicy,
         cwd: &Path,
         tool: &OsStr,
         args: &[OsString],
-        trap_fd: Option<&mut TrapFd>,
+        monitor_socket: Option<&mut Socket>,
         inherited: &[RawFd],
     ) -> Result<i32> {
         let path = Self::resolve(cwd, tool)?;
@@ -111,12 +132,7 @@ impl Sandbox {
                 | nix::fcntl::OFlag::O_CLOEXEC,
             nix::sys::stat::Mode::empty(),
         )
-        .map_err(|errno| {
-            Error::launch(
-                path.clone(),
-                std::io::Error::from_raw_os_error(errno as i32),
-            )
-        })?;
+        .map_err(|errno| Error::launch(path.clone(), Errno::from_nix(errno).into_io()))?;
         let mut arguments = Vec::with_capacity(args.len() + 1);
         arguments.push(tool.to_os_string());
         arguments.extend_from_slice(args);
@@ -127,10 +143,9 @@ impl Sandbox {
                 payload::LoadError::InvalidElf(elf_err) => {
                     Error::launch(path.clone(), elf_err.to_string())
                 }
-                payload::LoadError::Denied(_) => Error::launch(
-                    path.clone(),
-                    std::io::Error::from_raw_os_error(libc::EACCES),
-                ),
+                payload::LoadError::Denied(_) => {
+                    Error::launch(path.clone(), Errno::EACCES.into_io())
+                }
             })?;
 
         let vm_reaper = reaper::Reaper::spawn()
@@ -153,7 +168,7 @@ impl Sandbox {
                     &path,
                     &loaded,
                     policy,
-                    trap_fd,
+                    monitor_socket,
                     inherited,
                     cancellation,
                     vm_reaper,
@@ -175,13 +190,15 @@ impl Sandbox {
                 if message.is_empty() {
                     Ok(code)
                 } else {
-                    Trap::emit_record(&message, trap_fd.as_deref());
+                    Call::emit_record(&message, monitor_socket.as_deref());
                     Ok(1)
                 }
             }
         }
     }
+}
 
+impl Sandbox {
     #[allow(clippy::too_many_arguments)]
     fn run_child(
         child: super::namespace::NamespaceChild,
@@ -192,7 +209,7 @@ impl Sandbox {
         path: &Path,
         loaded: &payload::LoadedProgram,
         policy: &AccessPolicy,
-        trap_fd: Option<&mut TrapFd>,
+        monitor_socket: Option<&mut Socket>,
         inherited: &[RawFd],
         cancellation: cancel::PendingClient,
         reaper: Option<OwnedFd>,
@@ -227,7 +244,7 @@ impl Sandbox {
                     loaded,
                     path.as_os_str(),
                     policy::Policy::new(policy, &active_cwd, exe_path),
-                    trap_fd,
+                    monitor_socket,
                     inherited,
                     error_pipe,
                     cancellation,
@@ -238,7 +255,7 @@ impl Sandbox {
             && let Err(send_error) = send_error(writer.get(), error)
         {
             log::warn!("report payload failure: {send_error}");
-            Trap::from(error).emit_with_fd(None);
+            Call::from(error).emit_with_fd(None);
         }
         outcome
     }
@@ -248,17 +265,17 @@ impl Sandbox {
         loaded: &payload::LoadedProgram,
         execfn: &OsStr,
         policy: policy::Policy,
-        mut trap_fd: Option<&mut TrapFd>,
+        mut monitor_socket: Option<&mut Socket>,
         inherited: &[RawFd],
         error_pipe: Option<fds::BrokerHandle<UnixStream>>,
         cancellation: cancel::Client,
         reaper: Option<reaper::Reaper>,
     ) -> Result<i32> {
         let restart_image = handoff::RestartImage::pin()?;
-        if let Some(fd) = trap_fd.as_mut() {
+        if let Some(fd) = monitor_socket.as_mut() {
             fd.hide(fds::GuestFd::broker_base())?;
         }
-        let broker_trap = trap_fd
+        let broker_monitor = monitor_socket
             .as_deref()
             .map(|fd| fd.clone_above(fds::GuestFd::broker_base()))
             .transpose()?;
@@ -289,7 +306,7 @@ impl Sandbox {
             stack.auxv,
             policy,
             service::BrokerFiles {
-                trap: broker_trap,
+                monitor: broker_monitor,
                 channel,
                 error_pipe,
                 cancellation,
@@ -317,16 +334,17 @@ impl Sandbox {
                 return Err(error);
             }
             if let Err(cause) = nix::sys::signal::kill(child, nix::sys::signal::Signal::SIGKILL)
-                && cause != Errno::ESRCH
+                && cause != NixErrno::ESRCH
             {
                 return Err(error.context(format!("kill failed payload: {cause}")));
             }
             loop {
                 match waitpid(child, None) {
-                    Ok(WaitStatus::Exited(..) | WaitStatus::Signaled(..)) | Err(Errno::ECHILD) => {
+                    Ok(WaitStatus::Exited(..) | WaitStatus::Signaled(..))
+                    | Err(NixErrno::ECHILD) => {
                         break;
                     }
-                    Err(Errno::EINTR) | Ok(_) => {}
+                    Err(NixErrno::EINTR) | Ok(_) => {}
                     Err(cause) => {
                         return Err(error.context(format!("reap failed payload: {cause}")));
                     }
@@ -346,7 +364,7 @@ impl Sandbox {
                 0_usize
             )
         }
-        .map_err(|errno| std::io::Error::from_raw_os_error(errno.into_raw()))
+        .map_err(Errno::into_io)
         .context("open child pidfd")?;
         let pidfd = unsafe { OwnedFd::from_raw_fd(RawFd::try_from(raw)?) };
         loop {
@@ -368,7 +386,7 @@ impl Sandbox {
                             .is_some_and(|events| events.contains(PollFlags::POLLIN));
                         (exited, request)
                     }
-                    Err(Errno::EINTR) => continue,
+                    Err(NixErrno::EINTR) => continue,
                     Err(error) => return Err(error).context("poll payload status"),
                 }
             };
@@ -391,7 +409,7 @@ impl Sandbox {
         }
         loop {
             match waitpid(child, None) {
-                Err(Errno::EINTR) => {}
+                Err(NixErrno::EINTR) => {}
                 Ok(WaitStatus::Exited(_, code)) => return Ok(code),
                 Ok(WaitStatus::Signaled(_, signal, _)) => return Ok(128 + signal as i32),
                 Ok(status) => bail!("unexpected payload status: {status:?}"),

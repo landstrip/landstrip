@@ -13,24 +13,61 @@ use anyhow::Result;
 use linux_raw_sys::general::MAP_32BIT;
 use linux_raw_sys::general::{
     MAP_ANONYMOUS, MAP_FIXED, MAP_FIXED_NOREPLACE, MAP_PRIVATE, MAP_SHARED, MAP_SHARED_VALIDATE,
-    MAP_TYPE, MREMAP_DONTUNMAP, MREMAP_FIXED, MREMAP_MAYMOVE,
+    MAP_TYPE, MREMAP_DONTUNMAP, MREMAP_FIXED, MREMAP_MAYMOVE, PROT_EXEC, PROT_READ, PROT_WRITE,
 };
 use std::collections::BTreeMap;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use syscalls::{Errno, Sysno};
 
 #[cfg(target_arch = "x86_64")]
 const MAP_32BIT_CEILING: u64 = 0x8000_0000;
+const PROT_RWX: u32 = PROT_READ | PROT_WRITE | PROT_EXEC;
 #[cfg(target_arch = "x86_64")]
-const VALID_MPROTECT_FLAGS: u64 = 0x7;
+const PROT_MASK: u32 = PROT_RWX;
 #[cfg(target_arch = "aarch64")]
-const VALID_MPROTECT_FLAGS: u64 = 0x17;
-#[allow(clippy::cast_possible_truncation)]
-const PROT_MASK: u32 = VALID_MPROTECT_FLAGS as u32;
+const PROT_MASK: u32 = PROT_RWX | linux_raw_sys::general::PROT_BTI;
 
 static NEXT_SHM_ID: AtomicU64 = AtomicU64::new(1);
+
+pub(super) struct MemoryCall<'a> {
+    pub(super) process: &'a Process,
+    pub(super) registers: &'a Regs,
+}
+
+impl MemoryCall<'_> {
+    pub(super) fn dispatch(&self, syscall: Sysno) -> Option<Result<u64, Errno>> {
+        let process = self.process;
+        let registers = self.registers;
+        let memory = &process.machine.memory;
+        Some(match syscall {
+            Sysno::mmap => process.mmap(registers, memory),
+            Sysno::mremap => process.mremap(registers, memory),
+            Sysno::msync => process.msync(registers, memory),
+            Sysno::mincore => process.mincore(registers, memory),
+            Sysno::shmat => process.shmat(registers, memory),
+            Sysno::shmdt => process.shmdt(registers, memory),
+            Sysno::mlock | Sysno::mlock2 | Sysno::munlock => {
+                process.mlock_range(registers, memory, syscall)
+            }
+            Sysno::mlockall => process.mlockall(registers),
+            Sysno::munlockall => SyscallArgs::invoke(syscall, &SyscallArgs::raw(registers)),
+            Sysno::mbind => process.mbind(registers, memory),
+            Sysno::set_mempolicy_home_node => process.set_mempolicy_home_node(registers, memory),
+            Sysno::mseal => Process::mseal(registers),
+            Sysno::remap_file_pages => Process::remap_file_pages(registers),
+            Sysno::map_shadow_stack => Process::map_shadow_stack(registers),
+            Sysno::pkey_alloc => Process::pkey_alloc(registers),
+            Sysno::pkey_free => Process::pkey_free(),
+            Sysno::pkey_mprotect => process.pkey_mprotect(registers, memory),
+            Sysno::brk => Ok(process.brk(registers.arguments()[0], memory)),
+            Sysno::munmap => process.munmap(registers, memory),
+            Sysno::mprotect => process.mprotect(registers, memory),
+            Sysno::madvise => process.madvise(registers, memory),
+            _ => return None,
+        })
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ImageSource {
@@ -295,7 +332,7 @@ impl AddressSpace {
                     machine
                         .memory
                         .protect_host(start, end - start, hprot)
-                        .map_err(|errno| io::Error::from_raw_os_error(errno.into_raw()))?;
+                        .map_err(Errno::into_io)?;
                 }
                 machine.protect_pages(start, end - start, meta.prot)?;
             }
@@ -524,7 +561,7 @@ impl AddressSpace {
 
 impl Process {
     const fn host_prot(prot: u32) -> i32 {
-        let rwx = prot & 0x7;
+        let rwx = prot & PROT_RWX;
         if rwx == 0 {
             libc::PROT_NONE
         } else if rwx & libc::PROT_WRITE.cast_unsigned() != 0 {
@@ -534,36 +571,31 @@ impl Process {
         }
     }
 
-    pub(super) fn mmap(&self, registers: &Regs, memory: &GuestMemory) -> u64 {
+    pub(super) fn mmap(&self, registers: &Regs, memory: &GuestMemory) -> Result<u64, Errno> {
         let [hint, size, protection, flags, fd, offset] = registers.arguments();
         if size == 0 {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
-        let Some(length) = AddressSpace::page_align_len(size) else {
-            return Errno::ENOMEM.negated();
-        };
+        let length = AddressSpace::page_align_len(size).ok_or(Errno::ENOMEM)?;
         let map_type = GuestReg(flags).as_u32() & MAP_TYPE;
         if !matches!(map_type, MAP_SHARED | MAP_PRIVATE | MAP_SHARED_VALIDATE) {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         let unsupported = u64::from((libc::MAP_GROWSDOWN | libc::MAP_HUGETLB).cast_unsigned());
         if map_type != MAP_SHARED_VALIDATE && flags & unsupported != 0 {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         let anonymous = flags & u64::from(MAP_ANONYMOUS) != 0;
         if !anonymous && !offset.is_multiple_of(PAGE_BYTES) {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         let mut space = self
             .space
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let address = match Self::select_mmap_address(&space, memory, hint, length, flags) {
-            Ok(addr) => addr,
-            Err(errno) => return errno.negated(),
-        };
+        let address = Self::select_mmap_address(&space, memory, hint, length, flags)?;
         if !space.allows_as_growth(address, address + length, length) {
-            return Errno::ENOMEM.negated();
+            return Err(Errno::ENOMEM);
         }
         let prot = GuestReg(protection).as_u32() & PROT_MASK;
         let hprot = Self::host_prot(prot);
@@ -571,14 +603,10 @@ impl Process {
         if anonymous && !is_shared {
             return self.install_anon_mmap(&mut space, memory, address, length, prot, hprot);
         }
-        if let Err(errno) =
-            Self::install_host_mmap(memory, address, length, prot, flags, fd, offset, anonymous)
-        {
-            return errno.negated();
-        }
+        Self::install_host_mmap(memory, address, length, prot, flags, fd, offset, anonymous)?;
         if self.machine.protect_pages(address, length, prot).is_err() {
             let _ = memory.restore_anonymous(address, length);
-            return Errno::ENOMEM.negated();
+            return Err(Errno::ENOMEM);
         }
         space.insert_range(
             address,
@@ -591,7 +619,7 @@ impl Process {
                 dont_fork: false,
             },
         );
-        address
+        Ok(address)
     }
 
     fn install_anon_mmap(
@@ -602,7 +630,7 @@ impl Process {
         length: u64,
         prot: u32,
         hprot: i32,
-    ) -> u64 {
+    ) -> Result<u64, Errno> {
         let removed = space.take_overlapping(address, address + length);
         let had_host = removed
             .iter()
@@ -619,25 +647,25 @@ impl Process {
                     .is_err()
             {
                 let _ = self.machine.protect_pages(address, length, 0);
-                return Errno::ENOMEM.negated();
+                return Err(Errno::ENOMEM);
             }
             memory.discard(address, length)
         };
         if cleared.is_err() {
             let _ = self.machine.protect_pages(address, length, 0);
-            return Errno::ENOMEM.negated();
+            return Err(Errno::ENOMEM);
         }
         if hprot != (libc::PROT_READ | libc::PROT_WRITE)
             && let Err(errno) = memory.protect_host(address, length, hprot)
         {
             let _ = self.machine.protect_pages(address, length, 0);
-            return errno.negated();
+            return Err(errno);
         }
         if self.machine.protect_pages(address, length, prot).is_err() {
-            return Errno::ENOMEM.negated();
+            return Err(Errno::ENOMEM);
         }
         space.insert_range(address, address + length, MappingMeta::anon(prot));
-        address
+        Ok(address)
     }
 
     fn select_mmap_address(
@@ -735,22 +763,18 @@ impl Process {
         memory.map_host(address, length, host_prot, host_flags, host_fd, file_offset)
     }
 
-    pub(super) fn munmap(&self, registers: &Regs, memory: &GuestMemory) -> u64 {
+    pub(super) fn munmap(&self, registers: &Regs, memory: &GuestMemory) -> Result<u64, Errno> {
         let [address, size, ..] = registers.arguments();
         if !address.is_multiple_of(PAGE_BYTES) || size == 0 {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
-        let Some(length) = AddressSpace::page_align_len(size) else {
-            return Errno::EINVAL.negated();
-        };
-        let Some(end) = address.checked_add(length) else {
-            return Errno::EINVAL.negated();
-        };
+        let length = AddressSpace::page_align_len(size).ok_or(Errno::EINVAL)?;
+        let end = address.checked_add(length).ok_or(Errno::EINVAL)?;
         if end > memory.size() {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         if end <= RESERVED_END {
-            return 0;
+            return Ok(0);
         }
         let start = address.max(RESERVED_END);
         let unmap_len = end - start;
@@ -772,10 +796,10 @@ impl Process {
             }
         }
         let _ = self.machine.protect_pages(start, unmap_len, 0);
-        0
+        Ok(0)
     }
 
-    pub(super) fn mremap(&self, registers: &Regs, memory: &GuestMemory) -> u64 {
+    pub(super) fn mremap(&self, registers: &Regs, memory: &GuestMemory) -> Result<u64, Errno> {
         let valid_flags = u64::from(MREMAP_MAYMOVE | MREMAP_FIXED | MREMAP_DONTUNMAP);
         let [old_addr, old_size, new_size, flags, new_addr, ..] = registers.arguments();
         if flags & !valid_flags != 0
@@ -785,28 +809,22 @@ impl Process {
             || old_size == 0
             || new_size == 0
         {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
-        let Some(old_len) = AddressSpace::page_align_len(old_size) else {
-            return Errno::EINVAL.negated();
-        };
-        let Some(new_len) = AddressSpace::page_align_len(new_size) else {
-            return Errno::ENOMEM.negated();
-        };
-        let Some(old_end) = old_addr.checked_add(old_len) else {
-            return Errno::EINVAL.negated();
-        };
+        let old_len = AddressSpace::page_align_len(old_size).ok_or(Errno::EINVAL)?;
+        let new_len = AddressSpace::page_align_len(new_size).ok_or(Errno::ENOMEM)?;
+        let old_end = old_addr.checked_add(old_len).ok_or(Errno::EINVAL)?;
         let mut space = self
             .space
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(meta) = space.covering_meta(old_addr, old_end) else {
-            return Errno::EFAULT.negated();
-        };
+        let meta = space
+            .covering_meta(old_addr, old_end)
+            .ok_or(Errno::EFAULT)?;
         let dont_unmap = flags & u64::from(MREMAP_DONTUNMAP) != 0;
         if dont_unmap && (old_len != new_len || meta.kind != MappingKind::Anonymous || meta.shared)
         {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         if flags & u64::from(MREMAP_FIXED) != 0 {
             return self.mremap_fixed(
@@ -815,12 +833,11 @@ impl Process {
         }
         if dont_unmap {
             if !space.allows_as_growth(0, 0, new_len) {
-                return Errno::ENOMEM.negated();
+                return Err(Errno::ENOMEM);
             }
-            let Some(dest) = space.find_free_top_down(new_len, RESERVED_END, MAPPING_CEILING)
-            else {
-                return Errno::ENOMEM.negated();
-            };
+            let dest = space
+                .find_free_top_down(new_len, RESERVED_END, MAPPING_CEILING)
+                .ok_or(Errno::ENOMEM)?;
             if let Err((errno, _, unmapped_dest)) = memory.remap_host(
                 old_addr,
                 old_len,
@@ -833,11 +850,11 @@ impl Process {
                     space.remove_range(dest, dest + new_len);
                     let _ = self.machine.protect_pages(dest, new_len, 0);
                 }
-                return errno.negated();
+                return Err(errno);
             }
             let _ = self.machine.protect_pages(dest, new_len, meta.prot);
             space.insert_range(dest, dest + new_len, meta);
-            return dest;
+            return Ok(dest);
         }
         self.mremap_resize(&mut space, memory, old_addr, old_len, new_len, flags, meta)
     }
@@ -853,17 +870,15 @@ impl Process {
         new_len: u64,
         meta: MappingMeta,
         dont_unmap: bool,
-    ) -> u64 {
+    ) -> Result<u64, Errno> {
         let old_end = old_addr + old_len;
-        let Some(new_end) = new_addr.checked_add(new_len) else {
-            return Errno::EINVAL.negated();
-        };
+        let new_end = new_addr.checked_add(new_len).ok_or(Errno::EINVAL)?;
         if !new_addr.is_multiple_of(PAGE_BYTES)
             || new_addr < RESERVED_END
             || new_end > memory.size()
             || !(old_end <= new_addr || new_end <= old_addr)
         {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         let freed = if dont_unmap { 0 } else { old_len };
         let dst_overlap = space.overlapping_bytes(new_addr, new_end);
@@ -875,7 +890,7 @@ impl Process {
                 .checked_add(new_len)
                 .is_none_or(|total| total > limit)
         {
-            return Errno::ENOMEM.negated();
+            return Err(Errno::ENOMEM);
         }
         let extra = if dont_unmap {
             libc::MREMAP_DONTUNMAP
@@ -894,7 +909,7 @@ impl Process {
                 space.remove_range(new_addr, new_end);
                 let _ = self.machine.protect_pages(new_addr, new_len, 0);
             }
-            return errno.negated();
+            return Err(errno);
         }
         if !dont_unmap {
             let _ = self.machine.protect_pages(old_addr, old_len, 0);
@@ -902,7 +917,7 @@ impl Process {
         }
         let _ = self.machine.protect_pages(new_addr, new_len, meta.prot);
         space.insert_range(new_addr, new_end, meta.relocated(old_addr, new_addr));
-        new_addr
+        Ok(new_addr)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -915,10 +930,10 @@ impl Process {
         new_len: u64,
         flags: u64,
         meta: MappingMeta,
-    ) -> u64 {
+    ) -> Result<u64, Errno> {
         let old_end = old_addr + old_len;
         if new_len == old_len {
-            return old_addr;
+            return Ok(old_addr);
         }
         if new_len < old_len {
             let tail_start = old_addr + new_len;
@@ -937,10 +952,10 @@ impl Process {
                 let _ = memory.discard(tail_start, tail_len);
             }
             let _ = self.machine.protect_pages(tail_start, tail_len, 0);
-            return old_addr;
+            return Ok(old_addr);
         }
         if !space.allows_as_growth(0, 0, new_len - old_len) {
-            return Errno::ENOMEM.negated();
+            return Err(Errno::ENOMEM);
         }
         if meta.needs_host_restore()
             && let Some(new_end) = old_addr.checked_add(new_len)
@@ -954,12 +969,12 @@ impl Process {
                         .protect_pages(old_end, new_len - old_len, meta.prot)
                         .is_err()
                     {
-                        return Errno::ENOMEM.negated();
+                        return Err(Errno::ENOMEM);
                     }
                     space.insert_range(old_addr, new_end, meta);
-                    return old_addr;
+                    return Ok(old_addr);
                 }
-                Err(errno) if flags & u64::from(MREMAP_MAYMOVE) == 0 => return errno.negated(),
+                Err(errno) if flags & u64::from(MREMAP_MAYMOVE) == 0 => return Err(errno),
                 Err(_) => {} // Retry at a different guest address below.
             }
         }
@@ -971,30 +986,30 @@ impl Process {
         {
             let ext_len = new_len - old_len;
             if memory.discard(old_end, ext_len).is_err() {
-                return Errno::ENOMEM.negated();
+                return Err(Errno::ENOMEM);
             }
             let hprot = Self::host_prot(meta.prot);
             if hprot != (libc::PROT_READ | libc::PROT_WRITE)
                 && memory.protect_host(old_end, ext_len, hprot).is_err()
             {
-                return Errno::ENOMEM.negated();
+                return Err(Errno::ENOMEM);
             }
             if self
                 .machine
                 .protect_pages(old_end, ext_len, meta.prot)
                 .is_err()
             {
-                return Errno::ENOMEM.negated();
+                return Err(Errno::ENOMEM);
             }
             space.insert_range(old_addr, new_end, meta);
-            return old_addr;
+            return Ok(old_addr);
         }
         if flags & u64::from(MREMAP_MAYMOVE) == 0 {
-            return Errno::ENOMEM.negated();
+            return Err(Errno::ENOMEM);
         }
-        let Some(dest) = space.find_free_top_down(new_len, RESERVED_END, MAPPING_CEILING) else {
-            return Errno::ENOMEM.negated();
-        };
+        let dest = space
+            .find_free_top_down(new_len, RESERVED_END, MAPPING_CEILING)
+            .ok_or(Errno::ENOMEM)?;
         if let Err((errno, shrunk_tail, unmapped_dest)) =
             memory.remap_host(old_addr, old_len, dest, new_len, 0, false)
         {
@@ -1007,67 +1022,57 @@ impl Process {
                 space.remove_range(dest, dest + new_len);
                 let _ = self.machine.protect_pages(dest, new_len, 0);
             }
-            return errno.negated();
+            return Err(errno);
         }
         let _ = self.machine.protect_pages(old_addr, old_len, 0);
         let _ = self.machine.protect_pages(dest, new_len, meta.prot);
         space.remove_range(old_addr, old_end);
         space.insert_range(dest, dest + new_len, meta.relocated(old_addr, dest));
-        dest
+        Ok(dest)
     }
 
-    pub(super) fn mprotect(&self, registers: &Regs, memory: &GuestMemory) -> u64 {
+    pub(super) fn mprotect(&self, registers: &Regs, memory: &GuestMemory) -> Result<u64, Errno> {
         let [address, size, protection, ..] = registers.arguments();
-        if !address.is_multiple_of(PAGE_BYTES) || protection & !VALID_MPROTECT_FLAGS != 0 {
-            return Errno::EINVAL.negated();
+        if !address.is_multiple_of(PAGE_BYTES) || protection & !u64::from(PROT_MASK) != 0 {
+            return Err(Errno::EINVAL);
         }
         if size == 0 {
-            return 0;
+            return Ok(0);
         }
-        let Some(length) = AddressSpace::page_align_len(size) else {
-            return Errno::ENOMEM.negated();
-        };
-        let Some(end) = address.checked_add(length) else {
-            return Errno::ENOMEM.negated();
-        };
+        let length = AddressSpace::page_align_len(size).ok_or(Errno::ENOMEM)?;
+        let end = address.checked_add(length).ok_or(Errno::ENOMEM)?;
         if address < RESERVED_END || end > memory.size() {
-            return Errno::ENOMEM.negated();
+            return Err(Errno::ENOMEM);
         }
         let mut space = self
             .space
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !space.is_fully_mapped(address, end) {
-            return Errno::ENOMEM.negated();
+            return Err(Errno::ENOMEM);
         }
         let prot = GuestReg(protection).as_u32();
         let hprot = Self::host_prot(prot);
-        if let Err(errno) = memory.protect_host(address, length, hprot) {
-            return errno.negated();
-        }
+        memory.protect_host(address, length, hprot)?;
         if self.machine.protect_pages(address, length, prot).is_err() {
-            return Errno::ENOMEM.negated();
+            return Err(Errno::ENOMEM);
         }
         space.set_prot(address, end, prot);
-        0
+        Ok(0)
     }
 
-    pub(super) fn madvise(&self, registers: &Regs, memory: &GuestMemory) -> u64 {
+    pub(super) fn madvise(&self, registers: &Regs, memory: &GuestMemory) -> Result<u64, Errno> {
         let [address, size, advice, ..] = registers.arguments();
         if !address.is_multiple_of(PAGE_BYTES) {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
-        let Some(length) = AddressSpace::page_align_len(size) else {
-            return Errno::EINVAL.negated();
-        };
-        let Some(end) = address.checked_add(length) else {
-            return Errno::EINVAL.negated();
-        };
+        let length = AddressSpace::page_align_len(size).ok_or(Errno::EINVAL)?;
+        let end = address.checked_add(length).ok_or(Errno::EINVAL)?;
         // A zero-length call probes the host kernel's supported advice values.
         // In particular, invalid advice must fail even for an unmapped range.
-        let valid = SyscallArgs::invoke(Sysno::madvise, &[0, 0, advice, 0, 0, 0]);
-        if valid != 0 || length == 0 {
-            return valid;
+        let valid = SyscallArgs::invoke(Sysno::madvise, &[0, 0, advice, 0, 0, 0])?;
+        if length == 0 {
+            return Ok(valid);
         }
         let advice = GuestReg(advice).as_i32();
         let persistent = matches!(
@@ -1109,11 +1114,9 @@ impl Process {
                 || (advice == libc::MADV_POPULATE_WRITE
                     && meta.prot & libc::PROT_WRITE.cast_unsigned() == 0)
             {
-                return Errno::EINVAL.negated();
+                return Err(Errno::EINVAL);
             }
-            if let Err(errno) = memory.advise(start, stop - start, advice) {
-                return errno.negated();
-            }
+            memory.advise(start, stop - start, advice)?;
             if persistent {
                 meta.advised = true;
                 if advice == libc::MADV_DONTFORK {
@@ -1125,12 +1128,12 @@ impl Process {
             }
         }
         if hole || cursor < end {
-            Errno::ENOMEM.negated()
+            Err(Errno::ENOMEM)
         } else {
-            0
+            Ok(0)
         }
     }
-    pub(super) fn msync(&self, registers: &Regs, memory: &GuestMemory) -> u64 {
+    pub(super) fn msync(&self, registers: &Regs, memory: &GuestMemory) -> Result<u64, Errno> {
         const VALID_FLAGS: i32 = libc::MS_ASYNC | libc::MS_INVALIDATE | libc::MS_SYNC;
         let [address, size, flags, ..] = registers.arguments();
         let ms_flags = GuestReg(flags).as_i32();
@@ -1138,19 +1141,15 @@ impl Process {
             || ms_flags & !VALID_FLAGS != 0
             || (ms_flags & libc::MS_ASYNC != 0 && ms_flags & libc::MS_SYNC != 0)
         {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         if size == 0 {
-            return 0;
+            return Ok(0);
         }
-        let Some(length) = AddressSpace::page_align_len(size) else {
-            return Errno::ENOMEM.negated();
-        };
-        let Some(end) = address.checked_add(length) else {
-            return Errno::ENOMEM.negated();
-        };
+        let length = AddressSpace::page_align_len(size).ok_or(Errno::ENOMEM)?;
+        let end = address.checked_add(length).ok_or(Errno::ENOMEM)?;
         if address < RESERVED_END || end > memory.size() {
-            return Errno::ENOMEM.negated();
+            return Err(Errno::ENOMEM);
         }
         let mapped = self
             .space
@@ -1158,37 +1157,29 @@ impl Process {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_fully_mapped(address, end);
         if !mapped {
-            return Errno::ENOMEM.negated();
+            return Err(Errno::ENOMEM);
         }
-        let Ok(host_addr) = memory.address(address, length) else {
-            return Errno::ENOMEM.negated();
-        };
+        let host_addr = memory.address(address, length).map_err(|_| Errno::ENOMEM)?;
         SyscallArgs::invoke(Sysno::msync, &[host_addr, length, flags, 0, 0, 0])
     }
 
-    pub(super) fn mincore(&self, registers: &Regs, memory: &GuestMemory) -> u64 {
+    pub(super) fn mincore(&self, registers: &Regs, memory: &GuestMemory) -> Result<u64, Errno> {
         let [address, size, vector, ..] = registers.arguments();
         if !address.is_multiple_of(PAGE_BYTES) {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         if size == 0 {
-            return 0;
+            return Ok(0);
         }
-        let Some(length) = AddressSpace::page_align_len(size) else {
-            return Errno::ENOMEM.negated();
-        };
-        let Some(end) = address.checked_add(length) else {
-            return Errno::ENOMEM.negated();
-        };
-        let Ok(host) = memory.address(address, length) else {
-            return Errno::ENOMEM.negated();
-        };
+        let length = AddressSpace::page_align_len(size).ok_or(Errno::ENOMEM)?;
+        let end = address.checked_add(length).ok_or(Errno::ENOMEM)?;
+        let host = memory.address(address, length).map_err(|_| Errno::ENOMEM)?;
         let space = self
             .space
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !space.is_fully_mapped(address, end) {
-            return Errno::ENOMEM.negated();
+            return Err(Errno::ENOMEM);
         }
         let vector = memory.translated_address(vector, length / PAGE_BYTES);
         let result = SyscallArgs::invoke(Sysno::mincore, &[host, length, vector, 0, 0, 0]);
@@ -1247,60 +1238,53 @@ impl Process {
         space.break_point
     }
 
-    pub(super) fn shmat(&self, registers: &Regs, memory: &GuestMemory) -> u64 {
+    pub(super) fn shmat(&self, registers: &Regs, memory: &GuestMemory) -> Result<u64, Errno> {
         const VALID_FLAGS: i32 =
             libc::SHM_RDONLY | libc::SHM_RND | libc::SHM_REMAP | libc::SHM_EXEC;
         let [shmid_raw, shmaddr, shmflg_raw, ..] = registers.arguments();
         let shmid = GuestReg(shmid_raw).as_i32();
         let shmflg = GuestReg(shmflg_raw).as_i32();
         if shmflg & !VALID_FLAGS != 0 || (shmaddr == 0 && shmflg & libc::SHM_REMAP != 0) {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         let mut ds: libc::shmid_ds = unsafe { std::mem::zeroed() };
         if unsafe { libc::shmctl(shmid, libc::IPC_STAT, &raw mut ds) } < 0 {
-            return Errno::last_os(Errno::EINVAL).negated();
+            return Err(Errno::last_os(Errno::EINVAL));
         }
         let seg_size = u64::try_from(ds.shm_segsz).unwrap_or(0);
         if seg_size == 0 {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
-        let Some(length) = AddressSpace::page_align_len(seg_size) else {
-            return Errno::ENOMEM.negated();
-        };
+        let length = AddressSpace::page_align_len(seg_size).ok_or(Errno::ENOMEM)?;
         let mut space = self
             .space
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let address = if shmaddr == 0 {
-            let Some(addr) = space.find_free_top_down(length, RESERVED_END, MAPPING_CEILING) else {
-                return Errno::ENOMEM.negated();
-            };
-            addr
+            space
+                .find_free_top_down(length, RESERVED_END, MAPPING_CEILING)
+                .ok_or(Errno::ENOMEM)?
         } else {
             let addr = if shmflg & libc::SHM_RND != 0 {
                 shmaddr & !(PAGE_BYTES - 1)
             } else if shmaddr.is_multiple_of(PAGE_BYTES) {
                 shmaddr
             } else {
-                return Errno::EINVAL.negated();
+                return Err(Errno::EINVAL);
             };
-            let Some(end) = addr.checked_add(length) else {
-                return Errno::EINVAL.negated();
-            };
+            let end = addr.checked_add(length).ok_or(Errno::EINVAL)?;
             if addr < RESERVED_END || end > memory.size() {
-                return Errno::EINVAL.negated();
+                return Err(Errno::EINVAL);
             }
             if shmflg & libc::SHM_REMAP == 0 && space.overlaps(addr, end) {
-                return Errno::EINVAL.negated();
+                return Err(Errno::EINVAL);
             }
             addr
         };
         if !space.allows_as_growth(address, address + length, length) {
-            return Errno::ENOMEM.negated();
+            return Err(Errno::ENOMEM);
         }
-        if let Err(errno) = memory.attach_shm(address, length, shmid, shmflg) {
-            return errno.negated();
-        }
+        memory.attach_shm(address, length, shmid, shmflg)?;
         let mut prot = libc::PROT_READ.cast_unsigned();
         if shmflg & libc::SHM_RDONLY == 0 {
             prot |= libc::PROT_WRITE.cast_unsigned();
@@ -1311,7 +1295,7 @@ impl Process {
         if self.machine.protect_pages(address, length, prot).is_err() {
             let _ = memory.detach_shm(address);
             let _ = memory.restore_anonymous(address, length);
-            return Errno::ENOMEM.negated();
+            return Err(Errno::ENOMEM);
         }
         let attachment_id = NEXT_SHM_ID.fetch_add(1, Ordering::Relaxed);
         space.insert_range(
@@ -1328,30 +1312,26 @@ impl Process {
                 dont_fork: false,
             },
         );
-        address
+        Ok(address)
     }
 
-    pub(super) fn shmdt(&self, registers: &Regs, memory: &GuestMemory) -> u64 {
+    pub(super) fn shmdt(&self, registers: &Regs, memory: &GuestMemory) -> Result<u64, Errno> {
         let shmaddr = registers.arguments()[0];
         if !shmaddr.is_multiple_of(PAGE_BYTES) {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         let mut space = self
             .space
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(shm_id) = space.shm_id_at_base(shmaddr) else {
-            return Errno::EINVAL.negated();
-        };
-        if let Err(errno) = memory.detach_shm(shmaddr) {
-            return errno.negated();
-        }
+        let shm_id = space.shm_id_at_base(shmaddr).ok_or(Errno::EINVAL)?;
+        memory.detach_shm(shmaddr)?;
         for (start, end) in space.take_shm_segments(shm_id) {
             let length = end - start;
             let _ = memory.restore_anonymous(start, length);
             let _ = self.machine.protect_pages(start, length, 0);
         }
-        0
+        Ok(0)
     }
 
     pub(super) fn mlock_range(
@@ -1359,28 +1339,22 @@ impl Process {
         registers: &Regs,
         memory: &GuestMemory,
         syscall: Sysno,
-    ) -> u64 {
+    ) -> Result<u64, Errno> {
         const MLOCK_ONFAULT: i32 = 1;
         let [address, size, flags, ..] = registers.arguments();
         if syscall == Sysno::mlock2 && GuestReg(flags).as_i32() & !MLOCK_ONFAULT != 0 {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         if size == 0 {
-            return 0;
+            return Ok(0);
         }
         let start = address & !(PAGE_BYTES - 1);
         let offset = address - start;
-        let Some(raw_len) = size.checked_add(offset) else {
-            return Errno::EINVAL.negated();
-        };
-        let Some(length) = AddressSpace::page_align_len(raw_len) else {
-            return Errno::EINVAL.negated();
-        };
-        let Some(end) = start.checked_add(length) else {
-            return Errno::EINVAL.negated();
-        };
+        let raw_len = size.checked_add(offset).ok_or(Errno::EINVAL)?;
+        let length = AddressSpace::page_align_len(raw_len).ok_or(Errno::EINVAL)?;
+        let end = start.checked_add(length).ok_or(Errno::EINVAL)?;
         if start < RESERVED_END || end > memory.size() {
-            return Errno::ENOMEM.negated();
+            return Err(Errno::ENOMEM);
         }
         let mapped = self
             .space
@@ -1388,19 +1362,17 @@ impl Process {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_fully_mapped(start, end);
         if !mapped {
-            return Errno::ENOMEM.negated();
+            return Err(Errno::ENOMEM);
         }
-        let Ok(host_addr) = memory.address(start, length) else {
-            return Errno::ENOMEM.negated();
-        };
+        let host_addr = memory.address(start, length).map_err(|_| Errno::ENOMEM)?;
         SyscallArgs::invoke(syscall, &[host_addr, length, flags, 0, 0, 0])
     }
 
-    pub(super) fn mlockall(&self, registers: &Regs) -> u64 {
+    pub(super) fn mlockall(&self, registers: &Regs) -> Result<u64, Errno> {
         const MCL_VALID: i32 = 1 | 2 | 4;
         let flags = GuestReg(registers.arguments()[0]).as_i32();
         if flags == 0 || flags & !MCL_VALID != 0 {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         // Lock only active guest mappings, never the 64 GiB backing reservation.
         let space = self
@@ -1412,47 +1384,39 @@ impl Process {
             if start < end
                 && let Ok(host_addr) = self.machine.memory.address(start, end - start)
             {
-                let rc = SyscallArgs::invoke(
+                SyscallArgs::invoke(
                     Sysno::mlock2,
                     &[host_addr, end - start, lock_flags, 0, 0, 0],
-                );
-                if GuestReg(rc).as_c_long() < 0 {
-                    return rc;
-                }
+                )?;
             }
         }
-        0
+        Ok(0)
     }
 
-    pub(super) fn mbind(&self, registers: &Regs, memory: &GuestMemory) -> u64 {
+    pub(super) fn mbind(&self, registers: &Regs, memory: &GuestMemory) -> Result<u64, Errno> {
         let [start, len, mode, nodemask, maxnode, flags] = registers.arguments();
-        let probe = SyscallArgs::invoke(Sysno::mbind, &[0, 0, u64::MAX, 0, 0, u64::MAX]);
-        if probe == Errno::ENOSYS.negated() {
-            return probe;
+        if SyscallArgs::invoke(Sysno::mbind, &[0, 0, u64::MAX, 0, 0, u64::MAX])
+            == Err(Errno::ENOSYS)
+        {
+            return Err(Errno::ENOSYS);
         }
         if !start.is_multiple_of(PAGE_BYTES) || maxnode > 65_536 {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         if len == 0 {
-            return 0;
+            return Ok(0);
         }
-        let Some(aligned) = AddressSpace::page_align_len(len) else {
-            return Errno::EINVAL.negated();
-        };
-        let Some(end) = start.checked_add(aligned) else {
-            return Errno::EINVAL.negated();
-        };
+        let aligned = AddressSpace::page_align_len(len).ok_or(Errno::EINVAL)?;
+        let end = start.checked_add(aligned).ok_or(Errno::EINVAL)?;
         let mapped = self
             .space
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_fully_mapped(start, end);
         if !mapped {
-            return Errno::EFAULT.negated();
+            return Err(Errno::EFAULT);
         }
-        let Ok(host_start) = memory.address(start, aligned) else {
-            return Errno::EINVAL.negated();
-        };
+        let host_start = memory.address(start, aligned).map_err(|_| Errno::EINVAL)?;
         let mask_bytes = maxnode.saturating_sub(1).div_ceil(64) * WORD_SIZE;
         let host_mask = if nodemask == 0 {
             0
@@ -1465,101 +1429,102 @@ impl Process {
         )
     }
 
-    pub(super) fn set_mempolicy_home_node(&self, registers: &Regs, memory: &GuestMemory) -> u64 {
+    pub(super) fn set_mempolicy_home_node(
+        &self,
+        registers: &Regs,
+        memory: &GuestMemory,
+    ) -> Result<u64, Errno> {
         let [start, len, home_node, flags, ..] = registers.arguments();
-        let probe = SyscallArgs::invoke(Sysno::set_mempolicy_home_node, &[0, 0, 0, u64::MAX, 0, 0]);
-        if probe == Errno::ENOSYS.negated() {
-            return probe;
+        if SyscallArgs::invoke(Sysno::set_mempolicy_home_node, &[0, 0, 0, u64::MAX, 0, 0])
+            == Err(Errno::ENOSYS)
+        {
+            return Err(Errno::ENOSYS);
         }
         if flags != 0 || !start.is_multiple_of(PAGE_BYTES) {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         if len == 0 {
-            return 0;
+            return Ok(0);
         }
-        let Some(aligned) = AddressSpace::page_align_len(len) else {
-            return Errno::EINVAL.negated();
-        };
-        let Some(end) = start.checked_add(aligned) else {
-            return Errno::EINVAL.negated();
-        };
+        let aligned = AddressSpace::page_align_len(len).ok_or(Errno::EINVAL)?;
+        let end = start.checked_add(aligned).ok_or(Errno::EINVAL)?;
         let mapped = self
             .space
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_fully_mapped(start, end);
         if !mapped {
-            return Errno::ENOMEM.negated();
+            return Err(Errno::ENOMEM);
         }
-        let Ok(host_start) = memory.address(start, aligned) else {
-            return Errno::EINVAL.negated();
-        };
+        let host_start = memory.address(start, aligned).map_err(|_| Errno::EINVAL)?;
         SyscallArgs::invoke(
             Sysno::set_mempolicy_home_node,
             &[host_start, aligned, home_node, flags, 0, 0],
         )
     }
 
-    pub(super) fn mseal(registers: &Regs) -> u64 {
-        let probe = SyscallArgs::invoke(Sysno::mseal, &[0, 0, u64::MAX, 0, 0, 0]);
-        if probe == Errno::ENOSYS.negated() {
-            return probe;
+    pub(super) fn mseal(registers: &Regs) -> Result<u64, Errno> {
+        if SyscallArgs::invoke(Sysno::mseal, &[0, 0, u64::MAX, 0, 0, 0]) == Err(Errno::ENOSYS) {
+            return Err(Errno::ENOSYS);
         }
         let [address, _, flags, ..] = registers.arguments();
         if flags != 0 || !address.is_multiple_of(PAGE_BYTES) {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
         // Sealing host VMAs in `GuestMemory` would prevent `munmap` and `exec`
         // from restoring the backing anonymous reservation.
-        Errno::EPERM.negated()
+        Err(Errno::EPERM)
     }
 
-    pub(super) fn remap_file_pages(registers: &Regs) -> u64 {
-        let probe = SyscallArgs::invoke(Sysno::remap_file_pages, &[0, 0, u64::MAX, 0, 0, 0]);
-        if probe == Errno::ENOSYS.negated() {
-            return probe;
+    pub(super) fn remap_file_pages(registers: &Regs) -> Result<u64, Errno> {
+        if SyscallArgs::invoke(Sysno::remap_file_pages, &[0, 0, u64::MAX, 0, 0, 0])
+            == Err(Errno::ENOSYS)
+        {
+            return Err(Errno::ENOSYS);
         }
         let _ = registers;
-        Errno::EINVAL.negated()
+        Err(Errno::EINVAL)
     }
 
-    pub(super) fn map_shadow_stack(registers: &Regs) -> u64 {
+    pub(super) fn map_shadow_stack(registers: &Regs) -> Result<u64, Errno> {
         let probe = SyscallArgs::invoke(Sysno::map_shadow_stack, &[0, 0, u64::MAX, 0, 0, 0]);
-        if probe == Errno::ENOSYS.negated() {
+        if probe == Err(Errno::ENOSYS) {
             return probe;
         }
         let [_, _, flags, ..] = registers.arguments();
         if flags & !1 != 0 {
             return probe;
         }
-        Errno::EOPNOTSUPP.negated()
+        Err(Errno::EOPNOTSUPP)
     }
 
-    pub(super) fn pkey_free() -> u64 {
+    pub(super) fn pkey_free() -> Result<u64, Errno> {
         SyscallArgs::invoke(Sysno::pkey_free, &[u64::MAX, 0, 0, 0, 0, 0])
     }
 
-    pub(super) fn pkey_alloc(registers: &Regs) -> u64 {
-        let probe = Self::pkey_free();
-        if probe == Errno::ENOSYS.negated() {
-            return probe;
+    pub(super) fn pkey_alloc(registers: &Regs) -> Result<u64, Errno> {
+        if Self::pkey_free() == Err(Errno::ENOSYS) {
+            return Err(Errno::ENOSYS);
         }
         let [flags, access_rights, ..] = registers.arguments();
         if flags != 0 || access_rights & !3 != 0 {
-            return Errno::EINVAL.negated();
+            return Err(Errno::EINVAL);
         }
-        Errno::ENOSPC.negated()
+        Err(Errno::ENOSPC)
     }
 
-    pub(super) fn pkey_mprotect(&self, registers: &Regs, memory: &GuestMemory) -> u64 {
-        let probe = Self::pkey_free();
-        if probe == Errno::ENOSYS.negated() {
-            return probe;
+    pub(super) fn pkey_mprotect(
+        &self,
+        registers: &Regs,
+        memory: &GuestMemory,
+    ) -> Result<u64, Errno> {
+        if Self::pkey_free() == Err(Errno::ENOSYS) {
+            return Err(Errno::ENOSYS);
         }
         if GuestReg(registers.arguments()[3]).as_i32() == 0 {
             self.mprotect(registers, memory)
         } else {
-            Errno::EINVAL.negated()
+            Err(Errno::EINVAL)
         }
     }
 }

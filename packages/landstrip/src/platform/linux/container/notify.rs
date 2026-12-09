@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::super::denial::{Denial, QueryPermission, QuerySubject};
 use super::grant::Grant;
-use super::supervise::{Denial, QuerySubject};
 use crate::error::Error as LandstripError;
-use crate::trap::Trap;
+use crate::protocol::monitor::Call;
 use anyhow::Result;
 use nix::errno::Errno;
 use std::io;
 use std::mem;
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::ptr;
+use syscalls::Errno as SysErrno;
 
 const SECCOMP_IOC_MAGIC: u8 = b'!';
 const USER_NOTIF_FLAG_CONTINUE: u32 = 1 << 0;
@@ -56,11 +57,11 @@ impl NotificationResponse {
         }
     }
 
-    pub(super) fn error(id: u64, error: i32) -> libc::seccomp_notif_resp {
+    pub(super) fn error(id: u64, error: SysErrno) -> libc::seccomp_notif_resp {
         libc::seccomp_notif_resp {
             id,
             val: 0,
-            error: -error.abs(),
+            error: -error.into_raw().abs(),
             flags: 0,
         }
     }
@@ -76,8 +77,8 @@ pub(crate) struct QueryDecision {
     pub(crate) query_id: u64,
     pub(crate) subject: QuerySubject,
     pub(crate) denial: Denial,
-    pub(crate) followup: Option<(Denial, bool)>,
-    pub(super) trap: Trap,
+    pub(crate) followup: Option<(Denial, QueryPermission)>,
+    pub(super) monitor: Call,
     pub(super) grant: Option<Grant>,
 }
 

@@ -3,8 +3,7 @@
 
 //! OS-specific sandbox implementations that enforce a lowered policy.
 //!
-//! Each target selects its implementation and re-exports its [`execute`] entry
-//! point, so callers use this module without naming an OS.
+//! The CLI selects one backend and uses the same operations on every target.
 
 #[cfg(not(any(linux_supported, target_os = "macos", target_os = "windows")))]
 mod fallback;
@@ -20,9 +19,26 @@ mod windows;
 #[cfg(linux_supported)]
 pub(crate) use linux::{Backend as LinuxBackend, resume_if_requested};
 
-use crate::outcome::DoctorReport;
-#[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
-use crate::outcome::SandboxPlatform;
+#[cfg(not(any(linux_supported, target_os = "macos", target_os = "windows")))]
+pub(crate) use fallback::NativeSandbox;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::NativeSandbox;
+#[cfg(target_os = "windows")]
+pub(crate) use windows::{
+    NativeSandbox, RESTRICTED_USER_RUNNER, manage as manage_windows, run_worker,
+};
+
+use crate::policy::AccessPolicy;
+use crate::protocol::outcome::DoctorReport;
+#[cfg(any(linux_supported, target_os = "macos"))]
+use crate::protocol::outcome::SandboxPlatform;
+#[cfg(unix)]
+use crate::protocol::socket::Socket;
+use anyhow::Result;
+use std::ffi::{OsStr, OsString};
+#[cfg(unix)]
+use std::os::fd::RawFd;
+use std::path::Path;
 
 #[cfg(target_os = "windows")]
 #[derive(Debug)]
@@ -39,69 +55,27 @@ pub(crate) enum WindowsCommand {
     Uninstall,
 }
 
-#[cfg(not(any(linux_supported, target_os = "macos", target_os = "windows")))]
-pub(crate) use fallback::execute;
-#[cfg(target_os = "macos")]
-pub(crate) use macos::execute;
-#[cfg(target_os = "windows")]
-pub(crate) use windows::{RESTRICTED_USER_RUNNER, execute, manage as manage_windows, run_worker};
+pub(crate) trait Sandbox {
+    /// Check whether this backend accepts the lowered policy.
+    fn validate(&self, policy: &AccessPolicy) -> crate::error::Result<()>;
 
-#[cfg(linux_supported)]
-#[allow(clippy::unnecessary_wraps, reason = "uniform platform validate API")]
-pub(crate) fn validate(_policy: &crate::policy::AccessPolicy) -> crate::error::Result<()> {
-    Ok(())
-}
+    /// Check the policy and any host prerequisites for this backend.
+    fn check(&self, policy: &AccessPolicy) -> crate::error::Result<()> {
+        self.validate(policy)
+    }
 
-#[cfg(target_os = "macos")]
-pub(crate) fn validate(policy: &crate::policy::AccessPolicy) -> crate::error::Result<()> {
-    macos::validate(policy)
-}
+    fn doctor(&self) -> Result<DoctorReport>;
 
-#[cfg(target_os = "windows")]
-pub(crate) fn validate(policy: &crate::policy::AccessPolicy) -> crate::error::Result<()> {
-    windows::validate(policy)
-}
-
-#[cfg(not(any(linux_supported, target_os = "macos", target_os = "windows")))]
-pub(crate) fn validate(_policy: &crate::policy::AccessPolicy) -> crate::error::Result<()> {
-    Err(crate::error::Error::PlatformUnsupported)
-}
-
-#[cfg(linux_supported)]
-pub(crate) fn check(
-    policy: &crate::policy::AccessPolicy,
-    backend: LinuxBackend,
-) -> crate::error::Result<()> {
-    validate(policy)?;
-    backend.check_host()
-}
-
-#[cfg(not(linux_supported))]
-pub(crate) fn check(policy: &crate::policy::AccessPolicy) -> crate::error::Result<()> {
-    validate(policy)
-}
-
-#[cfg(linux_supported)]
-#[allow(clippy::unnecessary_wraps, reason = "uniform platform doctor API")]
-pub(crate) fn doctor(backend: LinuxBackend) -> anyhow::Result<DoctorReport> {
-    Ok(doctor_report(SandboxPlatform::Linux, backend.doctor()).with_backend(backend))
-}
-
-#[cfg(target_os = "macos")]
-#[allow(clippy::unnecessary_wraps, reason = "uniform platform doctor API")]
-pub(crate) fn doctor() -> anyhow::Result<DoctorReport> {
-    Ok(doctor_report(SandboxPlatform::Macos, macos::doctor()))
-}
-
-#[cfg(target_os = "windows")]
-pub(crate) fn doctor() -> anyhow::Result<DoctorReport> {
-    let status = windows::status()?;
-    Ok(DoctorReport::new(SandboxPlatform::Windows, status.error))
-}
-
-#[cfg(not(any(linux_supported, target_os = "macos", target_os = "windows")))]
-pub(crate) fn doctor() -> anyhow::Result<DoctorReport> {
-    Err(crate::error::Error::PlatformUnsupported.into())
+    /// Execute a command after validating its policy.
+    fn execute(
+        &self,
+        policy: &AccessPolicy,
+        cwd: &Path,
+        tool: &OsStr,
+        args: &[OsString],
+        #[cfg(unix)] monitor_socket: Option<&mut Socket>,
+        #[cfg(unix)] inherited_fds: &[RawFd],
+    ) -> Result<i32>;
 }
 
 #[cfg(any(linux_supported, target_os = "macos"))]

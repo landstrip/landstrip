@@ -4,7 +4,7 @@
 use super::super::path_resolution::openat2;
 use super::error::{BrokerError, SysResult};
 use linux_raw_sys::general::open_how;
-use nix::errno::Errno;
+use nix::errno::Errno as NixErrno;
 use nix::fcntl::AtFlags;
 use nix::sys::stat::{fstat, fstatat};
 use nix::unistd::Pid;
@@ -14,6 +14,7 @@ use std::io::Write;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use syscalls::Errno;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ProcPath {
@@ -77,8 +78,8 @@ impl<'a> ProcFd<'a> {
 
     pub(super) fn open_c_path(path: &CStr, flags: i32) -> SysResult<OwnedFd> {
         let fd = unsafe { libc::open(path.as_ptr(), flags) };
-        let fd = Errno::result(fd)?;
-        let fd = RawFd::try_from(fd).map_err(|_| BrokerError::syscall(libc::EMFILE))?;
+        let fd = NixErrno::result(fd)?;
+        let fd = RawFd::try_from(fd).map_err(|_| BrokerError::syscall(Errno::EMFILE))?;
         Ok(unsafe { OwnedFd::from_raw_fd(fd) })
     }
 
@@ -108,14 +109,14 @@ impl<'a> ProcFd<'a> {
             && matches!(flags & libc::O_ACCMODE, libc::O_RDONLY | libc::O_WRONLY)
             && fstat(self.0)?.st_mode & libc::S_IFMT == libc::S_IFIFO
         {
-            return Err(BrokerError::syscall(libc::EOPNOTSUPP));
+            return Err(BrokerError::syscall(Errno::EOPNOTSUPP));
         }
         Self::open_c_path(self.proc_path().c_str()?, flags)
     }
 
     pub(super) fn dup_above_stdio(self) -> SysResult<OwnedFd> {
         let dup = unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
-        let dup = Errno::result(dup)?;
+        let dup = NixErrno::result(dup)?;
         Ok(unsafe { OwnedFd::from_raw_fd(dup) })
     }
 
@@ -123,7 +124,7 @@ impl<'a> ProcFd<'a> {
         let proc = self.proc_path();
         let mut buf = [0_u8; libc::PATH_MAX as usize];
         let len = unsafe { libc::readlink(proc.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
-        let len = Errno::result(len)?;
+        let len = NixErrno::result(len)?;
         let len = usize::try_from(len)?;
         if len == buf.len() {
             return Err(BrokerError::NameTooLong);
@@ -137,7 +138,7 @@ impl<'a> ProcFd<'a> {
         }
         let stat = fstat(self.0)?;
         if stat.st_mode & libc::S_IFMT == libc::S_IFLNK {
-            return Err(BrokerError::syscall(libc::ELOOP));
+            return Err(BrokerError::syscall(Errno::ELOOP));
         }
         Ok(())
     }
@@ -148,13 +149,13 @@ impl<'a> ProcFd<'a> {
         };
         let relative = label
             .strip_prefix(root)
-            .map_err(|_| BrokerError::syscall(libc::EXDEV))?;
+            .map_err(|_| BrokerError::syscall(Errno::EXDEV))?;
         Ok(Some(Path::new("/").join(relative)))
     }
 
     pub(super) fn label_under_root(self, root: &Path) -> SysResult<PathBuf> {
         self.label_under_root_opt(root)?
-            .ok_or_else(|| BrokerError::syscall(libc::EACCES))
+            .ok_or_else(|| BrokerError::syscall(Errno::EACCES))
     }
 }
 
@@ -176,7 +177,7 @@ impl FdLabel {
             Self::Linked(path) | Self::Unlinked(path) => Ok(Some(path)),
             Self::Relinked { path, dev, ino } => Self::surviving_link(&path, dev, ino)
                 .map(Some)
-                .ok_or_else(|| BrokerError::syscall(libc::EACCES)),
+                .ok_or_else(|| BrokerError::syscall(Errno::EACCES)),
         }
     }
 
@@ -246,16 +247,16 @@ impl OpenHow {
             mode: self.mode,
             resolve: self.resolve,
         };
-        openat2(dirfd, path, &how).map_err(|errno| BrokerError::syscall(errno.into_raw()))
+        Ok(openat2(dirfd, path, &how)?)
     }
 
     fn validate(&self) -> SysResult<()> {
         match self.openat2(libc::AT_FDCWD, c"") {
             Err(BrokerError::SystemCall {
-                errno: libc::ENOENT,
+                errno: Errno::ENOENT,
             }) => Ok(()),
             Err(err) => Err(err),
-            Ok(_) => Err(BrokerError::syscall(libc::EIO)),
+            Ok(_) => Err(BrokerError::syscall(Errno::EIO)),
         }
     }
 }
@@ -268,7 +269,9 @@ impl TryFrom<&[u8]> for OpenHow {
             return Err(BrokerError::InvalidAddress);
         }
         if buf[Self::SIZE..].iter().any(|byte| *byte != 0) {
-            return Err(BrokerError::SystemCall { errno: libc::E2BIG });
+            return Err(BrokerError::SystemCall {
+                errno: Errno::E2BIG,
+            });
         }
 
         let how = Self {
@@ -295,7 +298,7 @@ impl Anchor {
     pub(super) fn into_target(self) -> SysResult<OwnedFd> {
         let fd = self
             .target
-            .ok_or_else(|| BrokerError::syscall(libc::ENOENT))?;
+            .ok_or_else(|| BrokerError::syscall(Errno::ENOENT))?;
         ProcFd::new(fd.as_fd()).validate_nofollow(libc::O_NOFOLLOW)?;
         Ok(fd)
     }

@@ -208,10 +208,12 @@ impl TryFrom<&RunResult> for ProbeReply {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum ProbeError {
+    #[error(transparent)]
     Denied(io::Error),
-    Broken(io::Error),
+    #[error(transparent)]
+    Broken(#[from] io::Error),
 }
 
 impl ProbeError {
@@ -232,12 +234,6 @@ impl ProbeError {
                 Self::Broken(error)
             }
         }
-    }
-}
-
-impl From<io::Error> for ProbeError {
-    fn from(error: io::Error) -> Self {
-        Self::Broken(error)
     }
 }
 

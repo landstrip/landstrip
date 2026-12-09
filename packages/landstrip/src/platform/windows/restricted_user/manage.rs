@@ -10,7 +10,7 @@ use super::account;
 use super::lease::Lease;
 use super::state::{INSTALLATION_VERSION, Installation, NetworkMode, StateStore};
 use super::wfp;
-use crate::outcome::{WindowsBackend, WindowsStatusReport};
+use crate::protocol::outcome::{WindowsBackend, WindowsStatusReport};
 use anyhow::{Context, Result, bail};
 use std::env;
 use std::fs;

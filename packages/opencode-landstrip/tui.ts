@@ -12,21 +12,22 @@ import { Portal, useTerminalDimensions } from '@opentui/solid';
 import { Fragment, jsx, jsxs } from '@opentui/solid/jsx-runtime';
 import { createSignal, onMount } from 'solid-js';
 
+import { VarlinkDecoder } from '@landstrip/landstrip-api/monitor';
 import {
-  controlResponseStanza,
+  decisionReply,
   evaluateReadAccess,
   evaluateWriteAccess,
-  isQueryTrap,
+  isQuestion,
   matchesPathPattern,
-  parseLandstripTraps,
+  decodeMonitorCall,
   readGrantScopesFor,
   writeGrantScopesFor,
 } from '@landstrip/landstrip-api/shared';
 
 import {
   SandboxConfigStore,
-  TrapPortDiscovery,
-  decodeTrapSessionHello,
+  MonitorPortDiscovery,
+  decodeMonitorSessionHello,
   normalizeOptions,
   nextSandboxPermissionIndex,
   sessionAllowancesFor,
@@ -135,7 +136,7 @@ const tui: TuiPlugin.Definition = {
     const optionOverrides = normalizeOptions(context.options);
     const enabledManagedByOptions = optionOverrides.enabled !== undefined;
     const configStore = new SandboxConfigStore(directory, optionOverrides);
-    const discovery = new TrapPortDiscovery(directory);
+    const discovery = new MonitorPortDiscovery(directory);
 
     function LandstripPermissionPrompt(rawProps: Record<string, unknown>) {
       const props = rawProps as unknown as PermissionPromptProps<string>;
@@ -464,7 +465,7 @@ const tui: TuiPlugin.Definition = {
     }
 
     function respondQuery(socket: NetSocket, queryId: string, action: 'allow' | 'deny'): void {
-      if (!socket.destroyed) socket.write(controlResponseStanza(queryId, action));
+      if (!socket.destroyed) socket.write(decisionReply(queryId, action));
     }
 
     function canAnswerPrompt(entry: QueueEntry): boolean {
@@ -571,9 +572,8 @@ const tui: TuiPlugin.Definition = {
       }
     }
 
-    // Query-response socket server (Linux-only — landstrip's socket protocol lives
-    // in the KVM broker). The server plugin connects each sandboxed run's
-    // fd 3 here via a /dev/tcp redirect and we answer held writes interactively.
+    // Both Linux backends send Varlink calls through fd 3. The server plugin
+    // connects it here via /dev/tcp so the TUI can answer held accesses.
     const sockets = new Set<NetSocket>();
     let socketServer: ReturnType<typeof createServer> | undefined;
 
@@ -582,54 +582,43 @@ const tui: TuiPlugin.Definition = {
 
       socketServer = createServer((socket) => {
         sockets.add(socket);
-        socket.setEncoding('utf-8');
         const socketId = ++socketSeq;
         const seen = new Set<string>();
-        let buffer = '';
+        const decoder = new VarlinkDecoder();
         let sourceSessionID: string | undefined;
         let routeSessionID: string | undefined;
         let sessionDirectory: string | undefined;
 
-        socket.on('data', (chunk: string | Buffer) => {
-          buffer += chunk.toString();
-          if (buffer.length > 1024 * 1024) {
-            socket.destroy();
-            return;
-          }
-
-          let boundary: number;
-          while ((boundary = buffer.indexOf('\n\n')) !== -1) {
-            const stanza = buffer.slice(0, boundary);
-            buffer = buffer.slice(boundary + 2);
-            if (!stanza.trim()) continue;
-
-            if (!sourceSessionID || !routeSessionID || !sessionDirectory) {
-              const hello = decodeTrapSessionHello(stanza);
-              const sourceSession = hello ? context.data.session.get(hello.sessionID) : undefined;
-              const rootSession = hello
-                ? rootSessionIDFor(hello.sessionID, (sessionID) =>
-                    context.data.session.get(sessionID),
-                  )
-                : undefined;
-              if (!hello || !sourceSession || !rootSession) {
-                socket.destroy();
-                return;
+        socket.on('data', (chunk: Buffer) => {
+          try {
+            for (const call of decoder.push(chunk)) {
+              if (!sourceSessionID || !routeSessionID || !sessionDirectory) {
+                const hello = decodeMonitorSessionHello(call);
+                const sourceSession = hello ? context.data.session.get(hello.sessionID) : undefined;
+                const rootSession = hello
+                  ? rootSessionIDFor(hello.sessionID, (sessionID) =>
+                      context.data.session.get(sessionID),
+                    )
+                  : undefined;
+                if (!hello || !sourceSession || !rootSession) {
+                  socket.destroy();
+                  return;
+                }
+                sourceSessionID = hello.sessionID;
+                routeSessionID = rootSession;
+                sessionDirectory = sourceSession.location.directory || directory;
+                continue;
               }
-              sourceSessionID = hello.sessionID;
-              routeSessionID = rootSession;
-              sessionDirectory = sourceSession.location.directory || directory;
-              continue;
-            }
 
-            const allowances = sessionAllowancesFor(sessionAllowances, routeSessionID);
-            for (const trap of parseLandstripTraps(stanza)) {
-              if (!isQueryTrap(trap)) continue;
-              if (seen.has(trap.query_id)) continue;
-              seen.add(trap.query_id);
+              const allowances = sessionAllowancesFor(sessionAllowances, routeSessionID);
+              const trap = decodeMonitorCall(call);
+              if (!isQuestion(trap)) continue;
+              if (seen.has(trap.question)) continue;
+              seen.add(trap.question);
 
               const config = configStore.forDirectory(sessionDirectory).load();
               if (!config.enabled) {
-                respondQuery(socket, trap.query_id, 'allow');
+                respondQuery(socket, trap.question, 'allow');
                 continue;
               }
 
@@ -653,14 +642,14 @@ const tui: TuiPlugin.Definition = {
                         { baseDirectory: sessionDirectory },
                       ) === 'allow';
                 if (sessionAllowed) {
-                  respondQuery(socket, trap.query_id, 'allow');
+                  respondQuery(socket, trap.question, 'allow');
                   continue;
                 }
                 const entry: FsQueryEntry = {
                   kind: 'fs-query',
-                  id: `landstrip-${trap.operation}:${socketId}:${trap.query_id}`,
+                  id: `landstrip-${trap.operation}:${socketId}:${trap.question}`,
                   socket,
-                  queryId: trap.query_id,
+                  queryId: trap.question,
                   operation: trap.operation,
                   path: trap.path,
                   sessionID: routeSessionID,
@@ -680,14 +669,14 @@ const tui: TuiPlugin.Definition = {
                         sessionDirectory,
                       )));
                 if (socketAllowed) {
-                  respondQuery(socket, trap.query_id, 'allow');
+                  respondQuery(socket, trap.question, 'allow');
                   continue;
                 }
                 const entry: NetworkQueryEntry = {
                   kind: 'net-query',
-                  id: `landstrip-net:${socketId}:${trap.query_id}`,
+                  id: `landstrip-net:${socketId}:${trap.question}`,
                   socket,
-                  queryId: trap.query_id,
+                  queryId: trap.question,
                   operation: trap.operation,
                   target: trap.target,
                   sessionID: routeSessionID,
@@ -698,6 +687,17 @@ const tui: TuiPlugin.Definition = {
                 enqueueEntry(entry);
               }
             }
+          } catch (error) {
+            console.error('opencode-landstrip: invalid monitor call', error);
+            socket.destroy();
+          }
+        });
+        socket.once('end', () => {
+          try {
+            decoder.end();
+          } catch (error) {
+            console.error('opencode-landstrip: truncated monitor call', error);
+            socket.destroy();
           }
         });
 

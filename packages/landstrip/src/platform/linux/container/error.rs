@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use nix::errno::Errno;
-use std::fmt;
+use super::super::errno::ErrnoExt;
 use std::io;
+use syscalls::Errno;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("{self:?}")]
 pub(crate) enum BrokerError {
     AddressFamilyNotSupported,
     BadAddress,
@@ -13,52 +14,45 @@ pub(crate) enum BrokerError {
     InvalidAddress,
     NameTooLong,
     PolicyDenied,
-    SystemCall { errno: i32 },
+    #[error("SystemCall {{ errno: {} }}", errno.into_raw())]
+    SystemCall {
+        errno: Errno,
+    },
 }
 
 impl BrokerError {
-    pub(crate) const fn syscall(errno: i32) -> Self {
+    pub(crate) const fn syscall(errno: Errno) -> Self {
         Self::SystemCall { errno }
     }
 
-    pub(super) fn errno(self) -> i32 {
+    pub(super) const fn errno(self) -> Errno {
         match self {
-            Self::PolicyDenied => libc::EACCES,
-            Self::AddressFamilyNotSupported => libc::EAFNOSUPPORT,
-            Self::InvalidAddress => libc::EINVAL,
-            Self::BadFileDescriptor => libc::EBADF,
-            Self::BadAddress => libc::EFAULT,
-            Self::NameTooLong => libc::ENAMETOOLONG,
+            Self::PolicyDenied => Errno::EACCES,
+            Self::AddressFamilyNotSupported => Errno::EAFNOSUPPORT,
+            Self::InvalidAddress => Errno::EINVAL,
+            Self::BadFileDescriptor => Errno::EBADF,
+            Self::BadAddress => Errno::EFAULT,
+            Self::NameTooLong => Errno::ENAMETOOLONG,
             Self::SystemCall { errno } => errno,
         }
     }
 }
 
-impl fmt::Display for BrokerError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{self:?}")
+impl From<nix::errno::Errno> for BrokerError {
+    fn from(errno: nix::errno::Errno) -> Self {
+        Self::syscall(Errno::from_nix(errno))
     }
 }
 
 impl From<Errno> for BrokerError {
     fn from(errno: Errno) -> Self {
-        Self::SystemCall {
-            errno: errno as i32,
-        }
-    }
-}
-
-impl From<syscalls::Errno> for BrokerError {
-    fn from(errno: syscalls::Errno) -> Self {
-        Self::syscall(errno.into_raw())
+        Self::syscall(errno)
     }
 }
 
 impl From<io::Error> for BrokerError {
     fn from(error: io::Error) -> Self {
-        Self::SystemCall {
-            errno: error.raw_os_error().unwrap_or(libc::EIO),
-        }
+        Self::syscall(Errno::from_io(&error, Errno::EIO))
     }
 }
 

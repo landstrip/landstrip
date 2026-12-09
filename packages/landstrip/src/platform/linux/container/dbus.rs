@@ -70,13 +70,13 @@ impl DbusProxy {
                 Ok(LaunchFds {
                     directory: ProcFd::new(dir.as_fd())
                         .dup_above_stdio()
-                        .map_err(|error| Errno::new(error.errno()))?,
+                        .map_err(BrokerError::errno)?,
                     upstream: ProcFd::new(upstream)
                         .dup_above_stdio()
-                        .map_err(|error| Errno::new(error.errno()))?,
+                        .map_err(BrokerError::errno)?,
                     sync: ProcFd::new(sync.as_fd())
                         .dup_above_stdio()
-                        .map_err(|error| Errno::new(error.errno()))?,
+                        .map_err(BrokerError::errno)?,
                     keepalive,
                 })
             },
@@ -87,9 +87,7 @@ impl DbusProxy {
             StartError::Setup(Errno::EACCES) | StartError::Readiness(Errno::EACCES) => {
                 BrokerError::PolicyDenied
             }
-            StartError::Setup(errno) | StartError::Readiness(errno) => {
-                BrokerError::syscall(errno.into_raw())
-            }
+            StartError::Setup(errno) | StartError::Readiness(errno) => BrokerError::syscall(errno),
         })
     }
 }

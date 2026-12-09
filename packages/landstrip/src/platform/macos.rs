@@ -3,14 +3,15 @@
 
 //! macOS Seatbelt (SBPL) sandbox platform.
 
-use super::unix::close_inherited_fds;
+use super::{Sandbox, doctor_report, unix::close_inherited_fds};
 use crate::error::{Error, PolicyViolation};
 use crate::paths::{GlobPattern, OverridesDeny, PathExt};
 use crate::policy::settings::SandboxDarwin;
 use crate::policy::{
     AccessPolicy, Carveouts, DenialScope, NetworkAccess, ReadAccess, UnixSocketAccess,
 };
-use crate::trap_fd::TrapFd;
+use crate::protocol::outcome::{DoctorReport, SandboxPlatform};
+use crate::protocol::socket::Socket;
 use anyhow::Result;
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fmt::{self, Write};
@@ -26,28 +27,40 @@ use std::ptr;
 const SBPL_PROFILE_FLAGS: u64 = 0;
 const SANDBOX_FILTER_NONE: libc::c_int = 0;
 
-pub(crate) fn execute(
-    policy: &AccessPolicy,
-    cwd: &Path,
-    tool: &OsStr,
-    args: &[OsString],
-    trap_fd: Option<&mut TrapFd>,
-    inherited_fds: &[std::os::fd::RawFd],
-) -> Result<i32> {
-    SeatbeltProfile::try_from(policy)?.apply()?;
-    close_inherited_fds(trap_fd.map(|fd| fd.as_raw_fd()).as_slice(), inherited_fds)
+pub(crate) struct NativeSandbox;
+
+impl Sandbox for NativeSandbox {
+    fn validate(&self, policy: &AccessPolicy) -> crate::error::Result<()> {
+        SeatbeltProfile::validate_policy(policy)
+    }
+
+    fn doctor(&self) -> Result<DoctorReport> {
+        Ok(doctor_report(SandboxPlatform::Macos, probe()))
+    }
+
+    fn execute(
+        &self,
+        policy: &AccessPolicy,
+        cwd: &Path,
+        tool: &OsStr,
+        args: &[OsString],
+        monitor_socket: Option<&mut Socket>,
+        inherited_fds: &[std::os::fd::RawFd],
+    ) -> Result<i32> {
+        SeatbeltProfile::try_from(policy)?.apply()?;
+        close_inherited_fds(
+            monitor_socket.map(|fd| fd.as_raw_fd()).as_slice(),
+            inherited_fds,
+        )
         .map_err(Error::sandbox_setup)?;
-    let mut command = Command::new(tool);
-    command.args(args).current_dir(cwd);
-    let error = command.exec();
-    Err(Error::launch(tool, error).into())
+        let mut command = Command::new(tool);
+        command.args(args).current_dir(cwd);
+        let error = command.exec();
+        Err(Error::launch(tool, error).into())
+    }
 }
 
-pub(crate) fn validate(policy: &AccessPolicy) -> crate::error::Result<()> {
-    SeatbeltProfile::validate_policy(policy)
-}
-
-pub(crate) fn doctor() -> Result<()> {
+fn probe() -> Result<()> {
     let operation = CString::new("file-read-data").map_err(Error::sandbox_setup)?;
     let result =
         unsafe { ffi::sandbox_check(libc::getpid(), operation.as_ptr(), SANDBOX_FILTER_NONE) };

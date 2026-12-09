@@ -3,15 +3,14 @@
 
 mod args;
 
-#[cfg(linux_supported)]
+#[cfg(all(linux_supported, feature = "selftest"))]
 pub(crate) use self::args::BackendArgs;
 use self::args::{Command, Invocation, ParseOutcome, PolicyRequest, RunCommand};
 use crate::error::Error;
-use crate::outcome::{CommandOutcome, PolicyValidationReport};
 use crate::platform;
-use crate::trap::Trap;
-#[cfg(unix)]
-use crate::trap_fd::TrapFd;
+use crate::protocol;
+use crate::protocol::monitor::Call;
+use crate::protocol::outcome::CommandOutcome;
 use anyhow::Result;
 use std::io;
 use std::process;
@@ -40,18 +39,19 @@ pub fn execute() {
     };
 
     if let Err(error) = init_logging(invocation.debug) {
-        exit_with_error(&error, trap_descriptor(&invocation));
+        exit_with_error(&error, Some(&invocation));
     }
 
     let outcome = match dispatch(&mut invocation) {
         Ok(outcome) => outcome,
-        Err(error) => exit_with_error(&error, trap_descriptor(&invocation)),
+        Err(error) => exit_with_error(&error, Some(&invocation)),
     };
     if let Err(error) = outcome
         .write_to(io::stdout().lock())
         .map_err(anyhow::Error::from)
     {
-        exit_with_error(&error, trap_descriptor(&invocation));
+        eprintln!("landstrip: write reply: {error:#}");
+        process::exit(1);
     }
     let exit_code = outcome.exit_code();
     if exit_code != 0 {
@@ -67,38 +67,19 @@ fn init_logging(debug: bool) -> Result<()> {
     Ok(())
 }
 
-/// Names the trap descriptor an error is reported on.
-#[cfg(unix)]
-fn trap_descriptor(invocation: &Invocation) -> Option<&TrapFd> {
-    match &invocation.command {
-        Command::Run(command) => command.trap_fd.as_ref(),
-        _ => None,
-    }
-}
-
-#[cfg(not(unix))]
-fn trap_descriptor(_invocation: &Invocation) -> Option<&()> {
-    None
-}
-
 fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
     #[cfg(linux_supported)]
     let backend = invocation.backend;
+    #[cfg(linux_supported)]
+    let sandbox = backend.sandbox();
+    #[cfg(not(linux_supported))]
+    let sandbox: &dyn platform::Sandbox = &platform::NativeSandbox;
     match &mut invocation.command {
-        #[cfg(linux_supported)]
-        Command::Run(command) => run(command, backend),
-        #[cfg(not(linux_supported))]
-        Command::Run(command) => run(command),
-        #[cfg(linux_supported)]
-        Command::Check(request) => check_policy(request, backend),
-        #[cfg(not(linux_supported))]
-        Command::Check(request) => check_policy(request),
+        Command::Run(command) => run(command, sandbox),
+        Command::Check(request) => check_policy(request, sandbox),
         Command::Resolve(request) => resolve_policy(request),
         Command::Doctor => {
-            #[cfg(linux_supported)]
-            let report = platform::doctor(backend)?;
-            #[cfg(not(linux_supported))]
-            let report = platform::doctor()?;
+            let report = sandbox.doctor()?;
             Ok(CommandOutcome::report(report.ok, report)?)
         }
         #[cfg(all(feature = "selftest", linux_supported))]
@@ -117,90 +98,79 @@ fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
     }
 }
 
-fn run(
-    command: &mut RunCommand,
-    #[cfg(linux_supported)] backend: platform::LinuxBackend,
-) -> Result<CommandOutcome> {
+fn run(command: &mut RunCommand, sandbox: &dyn platform::Sandbox) -> Result<CommandOutcome> {
     let policy = command
         .policy
         .resolve(&command.cwd, Some(command.tool.as_os_str()))?;
-    platform::validate(&policy)?;
-    #[cfg(linux_supported)]
-    let result = backend.execute(
-        &policy,
-        &command.cwd,
-        &command.tool,
-        &command.tool_args,
-        command.trap_fd.as_mut(),
-        &command
-            .inherited_fds
-            .iter()
-            .map(std::os::fd::AsRawFd::as_raw_fd)
-            .collect::<Vec<_>>(),
-    );
-    #[cfg(all(unix, not(linux_supported)))]
-    let result = platform::execute(
-        &policy,
-        &command.cwd,
-        &command.tool,
-        &command.tool_args,
-        command.trap_fd.as_mut(),
-        &command
-            .inherited_fds
-            .iter()
-            .map(std::os::fd::AsRawFd::as_raw_fd)
-            .collect::<Vec<_>>(),
-    );
-    #[cfg(not(unix))]
-    let result = platform::execute(&policy, &command.cwd, &command.tool, &command.tool_args);
-
-    result.map(CommandOutcome::Exit)
+    sandbox.validate(&policy)?;
+    sandbox
+        .execute(
+            &policy,
+            &command.cwd,
+            &command.tool,
+            &command.tool_args,
+            #[cfg(unix)]
+            command.monitor_socket.as_mut(),
+            #[cfg(unix)]
+            &command
+                .inherited_fds
+                .iter()
+                .map(std::os::fd::AsRawFd::as_raw_fd)
+                .collect::<Vec<_>>(),
+        )
+        .map(CommandOutcome::Exit)
 }
 
 fn check_policy(
     request: &PolicyRequest,
-    #[cfg(linux_supported)] backend: platform::LinuxBackend,
+    sandbox: &dyn platform::Sandbox,
 ) -> Result<CommandOutcome> {
-    #[cfg(linux_supported)]
-    let result = request
+    let policy = request
         .policy
-        .resolve(&request.cwd, request.tool.as_deref())
-        .and_then(|policy| platform::check(&policy, backend));
-    #[cfg(not(linux_supported))]
-    let result = request
-        .policy
-        .resolve(&request.cwd, request.tool.as_deref())
-        .and_then(|policy| platform::check(&policy));
-    let report = PolicyValidationReport::try_from(result)?;
-    Ok(CommandOutcome::report(report.valid, report)?)
+        .resolve(&request.cwd, request.tool.as_deref())?;
+    sandbox.check(&policy)?;
+    Ok(CommandOutcome::report(true, serde_json::json!({}))?)
 }
 
 fn resolve_policy(request: &PolicyRequest) -> Result<CommandOutcome> {
     let policy = request
         .policy
         .resolve(&request.cwd, request.tool.as_deref())?;
-    Ok(CommandOutcome::pretty(policy)?)
+    Ok(CommandOutcome::report(
+        true,
+        serde_json::json!({ "policy": policy }),
+    )?)
 }
 
-fn exit_with_error(
-    error: &anyhow::Error,
-    #[cfg(unix)] trap_fd: Option<&TrapFd>,
-    #[cfg(not(unix))] _trap_fd: Option<&()>,
-) -> ! {
-    let (trap, exit_code) = error_trap(error);
-    #[cfg(unix)]
-    trap.emit_with_fd(trap_fd);
-    #[cfg(not(unix))]
-    trap.emit();
-    process::exit(exit_code)
-}
-
-fn error_trap(error: &anyhow::Error) -> (Trap, i32) {
-    let trap = Trap::from(error);
+fn exit_with_error(error: &anyhow::Error, invocation: Option<&Invocation>) -> ! {
     let exit_code = if matches!(Error::find_in(error), Some(Error::Usage { .. })) {
         2
     } else {
         1
     };
-    (trap, exit_code)
+    match invocation.map(|invocation| &invocation.command) {
+        Some(Command::Run(command)) => {
+            let monitor = Call::from(error);
+            #[cfg(unix)]
+            monitor.emit_with_fd(command.monitor_socket.as_ref());
+            #[cfg(not(unix))]
+            {
+                let _ = command;
+                monitor.emit();
+            }
+        }
+        Some(Command::Check(_) | Command::Resolve(_) | Command::Doctor) => {
+            if let Err(write_error) = protocol::write_failure(&mut io::stdout().lock(), error) {
+                eprintln!("landstrip: write error reply: {write_error}");
+            }
+        }
+        #[cfg(target_os = "windows")]
+        Some(Command::Windows(_)) => {
+            if let Err(write_error) = protocol::write_failure(&mut io::stdout().lock(), error) {
+                eprintln!("landstrip: write error reply: {write_error}");
+            }
+        }
+        _ => eprintln!("landstrip: {error:#}"),
+    }
+    process::exit(exit_code)
 }

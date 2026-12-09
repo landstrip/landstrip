@@ -277,7 +277,7 @@ impl<T: AsRawFd> BrokerHandle<T> {
 }
 
 impl BrokerFd {
-    /// Transfers descriptor ownership to another RAII type (`TrapFd`) that
+    /// Transfers descriptor ownership to another RAII type (`Socket`) that
     /// takes responsibility for unregistering the descriptor after close.
     pub(crate) fn into_unregistered_owned(mut self) -> OwnedFd {
         // SAFETY: `self` is forgotten so `Drop` does not run; the caller keeps
@@ -691,27 +691,27 @@ impl GuestFd {
         Self::relocate_displaced(fd, 0)
     }
 
-    pub(crate) fn guard_created(result: u64) -> u64 {
+    pub(crate) fn guard_created(
+        result: std::result::Result<u64, Errno>,
+    ) -> std::result::Result<u64, Errno> {
         Self::guard_created_from(result, 0)
     }
 
-    pub(crate) fn guard_created_from(result: u64, min_fd: RawFd) -> u64 {
-        let signed = i64::from_ne_bytes(result.to_ne_bytes());
-        if signed < 0 {
-            return result;
-        }
-        let Ok(fd) = RawFd::try_from(signed) else {
-            return Errno::EMFILE.negated();
-        };
+    pub(crate) fn guard_created_from(
+        result: std::result::Result<u64, Errno>,
+        min_fd: RawFd,
+    ) -> std::result::Result<u64, Errno> {
+        let value = result?;
+        let fd = RawFd::try_from(value).map_err(|_| Errno::EMFILE)?;
         let fd = Self::relocate_displaced(fd, min_fd);
         if !Self::within_soft_limit(fd) {
             if !Self(fd).is_broker() {
                 unsafe { libc::close(fd) };
             }
-            return Errno::EMFILE.negated();
+            return Err(Errno::EMFILE);
         }
         Self::note_guest_fd(fd);
-        u64::from(fd.cast_unsigned())
+        Ok(u64::from(fd.cast_unsigned()))
     }
 
     pub(crate) fn guard_pair(fds: [RawFd; 2]) -> std::result::Result<[u8; 8], Errno> {
@@ -735,15 +735,13 @@ impl GuestFd {
         Ok(raw)
     }
 
-    pub(crate) fn close(self) -> u64 {
+    pub(crate) fn close(self) -> std::result::Result<u64, Errno> {
         let _fd_lock = Self::write_fd_table();
-        let Some(descriptor) = self.valid() else {
-            return Errno::EBADF.negated();
-        };
+        let descriptor = self.valid().ok_or(Errno::EBADF)?;
         if unsafe { libc::close(descriptor) } < 0 {
-            return Errno::last_os(Errno::EIO).negated();
+            return Err(Errno::last_os(Errno::EIO));
         }
-        0
+        Ok(0)
     }
 
     pub(crate) fn duplicate_above(fd: RawFd) -> io::Result<BrokerFd> {

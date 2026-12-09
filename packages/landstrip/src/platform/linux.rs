@@ -3,21 +3,20 @@
 
 pub(crate) mod container;
 mod dbus;
+pub(crate) mod denial;
 mod errno;
 pub(crate) mod machine;
+mod mediation;
 mod namespace;
 pub(crate) mod path_resolution;
 mod signals;
+pub(crate) mod sockaddr;
 
-use crate::policy::AccessPolicy;
-use crate::trap_fd::TrapFd;
+use super::Sandbox;
 use anyhow::Result;
 use clap::ValueEnum;
 use serde::Serialize;
-use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::os::fd::RawFd;
-use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -35,51 +34,10 @@ impl Backend {
         }
     }
 
-    pub(crate) fn doctor(self) -> Result<()> {
+    pub(crate) fn sandbox(self) -> &'static dyn Sandbox {
         match self {
-            Self::Container => container::Sandbox::check_host().map_err(Into::into),
-            Self::Machine => {
-                machine::Sandbox::probe()?;
-                namespace::probe()
-            }
-        }
-    }
-
-    pub(crate) fn check_host(self) -> crate::error::Result<()> {
-        match self {
-            Self::Container => container::Sandbox::check_host(),
-            Self::Machine => {
-                machine::Sandbox::probe().map_err(|error| {
-                    crate::error::Error::sandbox_setup(error.into_boxed_dyn_error())
-                })?;
-                namespace::probe().map_err(|error| {
-                    crate::error::Error::sandbox_setup(error.into_boxed_dyn_error())
-                })
-            }
-        }
-    }
-
-    pub(crate) fn execute(
-        self,
-        policy: &AccessPolicy,
-        cwd: &Path,
-        tool: &OsStr,
-        args: &[OsString],
-        trap_fd: Option<&mut TrapFd>,
-        inherited_fds: &[RawFd],
-    ) -> Result<i32> {
-        match self {
-            Self::Container => container::Sandbox::execute(
-                policy,
-                cwd,
-                tool,
-                args,
-                trap_fd.as_deref(),
-                inherited_fds,
-            ),
-            Self::Machine => {
-                machine::Sandbox::execute(policy, cwd, tool, args, trap_fd, inherited_fds)
-            }
+            Self::Container => &container::Sandbox,
+            Self::Machine => &machine::Sandbox,
         }
     }
 }

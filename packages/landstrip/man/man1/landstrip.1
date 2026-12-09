@@ -12,7 +12,7 @@
 .Op Fl p Ar file
 .Op Fl -policy-format Ar format
 .Op Fl -cwd Ar dir
-.Op Fl -trap Ar FD|PATH
+.Op Fl -socket Ar FD|PATH
 .Op Fl -inherit Ar FD[,FD...]
 .Op Fl -
 .Ar program
@@ -39,7 +39,7 @@ Execute a sandboxed program under the merged policy.
 .It Cm check
 Check parsing, paths, executable policy, and platform support.
 .It Cm resolve
-Print the normalized merged policy as JSON, indented when stdout is a terminal.
+Return the normalized merged policy in a Varlink reply.
 .It Cm doctor
 Report sandbox health, the selected Linux backend, and supported/available
 capabilities.
@@ -127,21 +127,20 @@ Include the resolved executable's policy when validating or resolving.
 Unix (Linux/macOS) only; supplied descriptors must be open, distinct, and
 numbered 3 or higher.
 .Bl -tag -width Ds
-.It Fl -trap Ar FD|PATH
-Use an inherited open descriptor or an absolute Unix domain stream socket path;
-not repeatable.
-For a path, the host Landstrip process connects to an existing listener before
-sandbox setup.
-The sandboxed program never inherits the trap transport.
-On Linux the stream is bidirectional and uses the existing broker query/response
-protocol, not merely passive monitoring.
+.It Fl -socket Ar FD|PATH
+Use an inherited connected stream socket or an absolute Unix domain stream
+socket path; not repeatable.
+Regular files and pipes are rejected.
+For a path, the host connects to an existing listener before sandbox setup.
+The sandboxed program never inherits the monitor transport.
+On Linux the stream carries bidirectional Varlink monitor calls and replies.
 macOS reports only setup/launch failures and closes it on successful exec.
 See
 .Sx OUTPUT .
 .It Fl -inherit Ar FD[,FD...]
 Preserve a comma-separated descriptor list across exec; repeat to append.
 Duplicates and overlap with
-.Fl -trap
+.Fl -socket
 are rejected.
 Inherited descriptors bypass pathname/network policy for their resources.
 Other descriptors except stdin, stdout, and stderr are closed before exec.
@@ -320,7 +319,7 @@ backend enforces policy in-kernel with Landlock and a seccomp-notify broker.
 It requires Landlock ABI 6 or newer (upstream Linux 6.12 or later).
 Both backends mediate filesystem and network system calls, report denials and
 interactive
-.Fl -trap
+.Fl -socket
 queries, and block service-manager sockets and io_uring.
 In the container backend, brokered blocking opens of a FIFO for reading
 or writing alone fail with
@@ -382,43 +381,61 @@ from an interactive session after reboot to grant non-inheritable null-device
 and root lookup access to AppContainer package SIDs.
 .El
 .Sh OUTPUT
-Policy, doctor, and Windows management commands write one JSON document
-to stdout.
-.Cm check ,
-.Cm doctor ,
-and
-.Cm windows
-write a human-readable report instead when stdout is a terminal.
-Failures and reported Linux broker denials are blank-line-terminated
-.Li key=value
-stanzas on stderr with stable
-.Va kind
-.Pq Va filesystem , network , launch , usage , internal
-and
-.Va code
-fields.
-Linux explicit read denials
-.Pq Dv DenyMatch , Va reason No set to Dq deny_match
-are reported even when the program exits 0.
-When
-.Fl -trap
-is given, non-usage stanzas are written only to
-.Fl -trap ,
-leaving stderr to the program unless writing to
-.Fl -trap
-fails.
-Linux approval queries require a bidirectional stream socket on
-.Fl -trap ;
-reply with a blank-line-terminated stanza containing the unchanged
-.Va query_id
-and
-.Va action
-.Pq Dq allow No or Dq deny .
-Responder decisions are cached per operation and target for the duration of the
-run, and denied queries still follow normal
-.Ql state=info
-reporting (immediate for writes, explicit read denials, and network denials;
-deferred until non-zero exit for unlisted reads).
+Policy, doctor, and Windows management commands write one NUL-terminated
+UTF-8 JSON Varlink reply to stdout, including when stdout is a terminal.
+Successful replies contain
+.Va parameters ;
+failures contain a qualified
+.Va error
+name and typed
+.Va parameters
+from the
+.Li io.github.landstrip.Sandbox
+interface.
+System errors identify their operating-system origin and code.
+Help, version, self-test progress, and command-line usage diagnostics remain
+plain text.
+The program's stdout and stderr are not re-encoded.
+.Pp
+Runtime monitoring uses the
+.Li io.github.landstrip.Monitor
+interface.
+Each call is NUL-terminated JSON:
+.Bl -tag -width "Report"
+.It Cm Report
+A one-way denial notification with filesystem or network access details and
+process identity.
+.It Cm Ask
+A denial requiring approval, with a nonzero decimal u64 string
+.Va id .
+Reply with the unchanged id and a verdict, for example:
+.Bd -literal -offset indent
+{"parameters":{"id":"42","verdict":"deny"}}
+.Ed
+Append a NUL byte; the verdict is either
+.Dq allow
+or
+.Dq deny .
+.It Cm Fail
+A one-way sandbox failure carrying the named Sandbox error and its parameters.
+.El
+.Pp
+With
+.Fl -socket ,
+monitor calls go only to that socket; otherwise terminal reports and failures
+go to stderr.
+Only a connected monitor can receive approval requests.
+Malformed replies, mismatched IDs, disconnects, and incomplete frames never
+approve access.
+Replies must fit within 4096 bytes including the NUL terminator; the API
+monitor decoder accepts calls up to 1 MiB excluding the terminator.
+Hard denials cannot be approved.
+.Pp
+Responder decisions are cached per operation and target for the run.
+Denied questions follow normal Report delivery: writes, explicit read denials,
+and network denials are immediate; unlisted reads are deferred until nonzero
+exit.
+Explicit read denials are reported even when the program exits zero.
 .Sh EXIT STATUS
 Program execution returns the program's status after terminating and reaping
 any remaining Linux sandbox descendants.

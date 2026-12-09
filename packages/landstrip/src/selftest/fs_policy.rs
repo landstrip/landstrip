@@ -330,7 +330,7 @@ impl FsPolicy {
                     t.get("state") == Some("query")
                         && t.get("path").map(Path::new) == Some(target.as_path())
                 }),
-                "hard denyReadAlways must never emit query trap"
+                "hard denyReadAlways must never emit query monitor"
             );
         }
     }
@@ -665,7 +665,7 @@ impl FsPolicy {
                 .traps
                 .iter()
                 .any(|t| t.get("state") == Some("query")),
-            "expected interactive query trap on soft denyRead"
+            "expected interactive query monitor on soft denyRead"
         );
         assert_eq!(
             ProbeOutcome::try_from(&soft_res).require("soft grant outcome"),
@@ -687,7 +687,7 @@ impl FsPolicy {
                     && t.get("path").map(Path::new) == Some(grant_target.as_path())
             }),
             !allow_grant,
-            "denied interactive query must emit state=info denial trap"
+            "denied interactive query must emit state=info denial monitor"
         );
         Self::verify_memo_and_deferral(&self.state, &mut soft_spec, &grant_target);
 
@@ -700,7 +700,7 @@ impl FsPolicy {
                 .traps
                 .iter()
                 .any(|t| t.get("state") == Some("query")),
-            "expected interactive query trap on removing a soft denyRead name"
+            "expected interactive query monitor on removing a soft denyRead name"
         );
         assert_eq!(
             ProbeOutcome::try_from(&unlink_res).require("unlink grant outcome"),

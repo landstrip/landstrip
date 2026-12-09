@@ -10,7 +10,7 @@ import {
   findReportedSeatbeltDenial,
   parseSeatbeltDenials,
   querySeatbeltDenials,
-  serializeTrapStanza,
+  serializeMonitorEvent,
 } from '@landstrip/landstrip-api/shared';
 
 describe('command analysis and denial path extraction in pi-landstrip', () => {
@@ -73,16 +73,14 @@ describe('command analysis and denial path extraction in pi-landstrip', () => {
   it('extracts denied paths from structured traps and fallbacks', () => {
     expect(
       extractDeniedPath(
-        serializeTrapStanza({
+        serializeMonitorEvent({
           kind: 'filesystem',
-          code: 'FILESYSTEM_DENIED',
-          state: 'info',
           operation: 'read',
           path: '/workspace/shadow',
           syscall: 'openat',
-          errno: 'EACCES',
+          flags: [],
           reason: 'deny_match',
-          pid: 1,
+          process: { pid: 1 },
         }),
         { cwd },
       ),
@@ -91,24 +89,29 @@ describe('command analysis and denial path extraction in pi-landstrip', () => {
       canonicalizePath('/workspace/shadow', cwd),
     );
     expect(
-      extractDeniedPath('kind=internal\ncode=INTERNAL_ERROR\nmessage=Denied\n\n', {
-        cwd,
-        command: 'cat /workspace/shadow',
-      }),
+      extractDeniedPath(
+        serializeMonitorEvent({
+          kind: 'failure',
+          error: 'io.github.landstrip.Sandbox.InternalError',
+          parameters: { diagnostic: { message: 'Denied' } },
+        }),
+        {
+          cwd,
+          command: 'cat /workspace/shadow',
+        },
+      ),
     ).toBe(canonicalizePath('/workspace/shadow', cwd));
     expect(
       extractDeniedPath(
-        serializeTrapStanza({
+        serializeMonitorEvent({
           kind: 'filesystem',
-          code: 'FILESYSTEM_DENIED',
-          state: 'query',
-          query_id: '7',
+          question: '7',
           operation: 'read',
           path: '/workspace/shadow',
           syscall: 'openat',
-          errno: 'EACCES',
+          flags: [],
           reason: 'allow_miss',
-          pid: 1,
+          process: { pid: 1 },
         }),
         { cwd, command: 'cat /workspace/shadow' },
       ),

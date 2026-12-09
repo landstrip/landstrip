@@ -9,7 +9,6 @@
 use super::ErrnoExt;
 use anyhow::{Context, Result, bail};
 use std::ffi::{CStr, CString, OsStr, OsString};
-use std::fmt;
 use std::io;
 use std::ops::Range;
 use std::os::fd::RawFd;
@@ -22,29 +21,15 @@ use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 const PATH_MAX_BYTES: usize = 4096;
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub(crate) enum GuestRangeError {
+    #[error("guest buffer {0:#x} is in reserved memory")]
     Reserved(u64),
+    #[error("guest buffer overflows the address space")]
     Overflow,
+    #[error("guest buffer {offset:#x}+{length:#x} is outside guest memory")]
     OutOfBounds { offset: u64, length: u64 },
 }
-
-impl fmt::Display for GuestRangeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Reserved(offset) => write!(f, "guest buffer {offset:#x} is in reserved memory"),
-            Self::Overflow => f.write_str("guest buffer overflows the address space"),
-            Self::OutOfBounds { offset, length } => {
-                write!(
-                    f,
-                    "guest buffer {offset:#x}+{length:#x} is outside guest memory"
-                )
-            }
-        }
-    }
-}
-
-impl std::error::Error for GuestRangeError {}
 
 /// The outcome of [`GuestMemory::compare_exchange_u32`].
 pub(crate) struct Exchange {

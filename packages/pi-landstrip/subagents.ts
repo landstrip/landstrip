@@ -47,8 +47,8 @@ import {
 import {
   canonicalizeHost,
   canonicalizePath,
-  formatLandstripTraps,
-  parseLandstripTraps,
+  formatMonitorEvents,
+  parseMonitorEvents,
 } from '@landstrip/landstrip-api/shared';
 import { Type } from 'typebox';
 
@@ -3602,9 +3602,9 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           },
           ctx,
         );
-        const traps = parseLandstripTraps(trapBuffer);
+        const traps = parseMonitorEvents(trapBuffer);
         if (traps.length > 0) {
-          const formatted = formatLandstripTraps(traps);
+          const formatted = formatMonitorEvents(traps);
           try {
             writeSync(outputFd, Buffer.from(`${formatted}\n`, 'utf8'));
           } catch {}

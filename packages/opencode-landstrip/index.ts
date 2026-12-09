@@ -18,13 +18,13 @@ import {
   type ProxyPortRange,
 } from '@landstrip/landstrip-api/proxy';
 
-import type { LandstripLinuxBackend, LandstripTrap } from '@landstrip/landstrip-api';
+import type { LandstripLinuxBackend, MonitorEvent } from '@landstrip/landstrip-api';
 import {
   type SandboxConfig,
   allowsAllDomains,
   buildLandstripPolicy,
   canonicalizePath,
-  controlResponseStanza,
+  decisionReply,
   createDarwinLogTag,
   evaluateDomainAccess,
   evaluateReadAccess,
@@ -33,23 +33,25 @@ import {
   extractDomainsFromCommand,
   extractNativeDeniedPath,
   findReportedSeatbeltDenial,
-  formatLandstripTraps,
+  formatMonitorEvents,
   isDomainAllowed,
-  isFilesystemTrap,
-  isQueryTrap,
+  isFilesystemDenial,
+  isQuestion,
   isRecord,
-  parseLandstripTraps,
-  parseTrapStanza,
+  parseMonitorEvents,
+  parseCommandReply,
+  MonitorDecoder,
+  serializeMonitorEvent,
   querySeatbeltDenials,
   writeLandstripPolicyFile,
 } from '@landstrip/landstrip-api/shared';
 
 import {
   SandboxConfigStore,
-  TrapPortDiscovery,
+  MonitorPortDiscovery,
   landstripBinaryPath,
   normalizeOptions,
-  trapSessionHelloStanza,
+  monitorSessionHello,
 } from './shared.js';
 
 interface BashSandboxState {
@@ -60,7 +62,7 @@ interface BashSandboxState {
   port: number | null;
   proxyToken: string | null;
   stop: (() => Promise<void>) | null;
-  trapServer: Awaited<ReturnType<typeof startTrapServer>> | null;
+  monitorServer: Awaited<ReturnType<typeof startMonitorServer>> | null;
   tuiConnected: boolean;
   darwinLogTag?: string | undefined;
   pendingShellTimer?: NodeJS.Timeout;
@@ -188,7 +190,7 @@ function evaluateCommandDomains(
   );
 }
 
-// A piped "windows status" writes JSON. AppContainer has no per-port policy;
+// "windows status" writes a Varlink reply. AppContainer has no per-port policy;
 // restricted-user mode requires ports from its installed WFP range.
 function windowsProxyPortRange(): ProxyPortRange | null {
   const result = spawnSync(landstripBinaryPath(), ['windows', 'status'], {
@@ -201,15 +203,8 @@ function windowsProxyPortRange(): ProxyPortRange | null {
       result.stderr.trim() ||
         'Windows sandbox status check failed. Run "landstrip windows status".',
     );
-  if (result.status !== 0) throw failure();
-
-  let status: unknown;
-  try {
-    status = JSON.parse(result.stdout);
-  } catch {
-    throw failure();
-  }
-  if (!isRecord(status) || status.healthy !== true) throw failure();
+  const status = parseCommandReply(result.stdout);
+  if (result.status !== 0 || status.healthy !== true) throw failure();
   if (status.active === 'appContainer') return null;
 
   const { proxyPortLow: low, proxyPortHigh: high } = status;
@@ -262,10 +257,9 @@ function shellArgs(shell: string, command: string): string[] {
   return [shell, '-lc', command];
 }
 
-// Start a local TCP server that landstrip connects its trap fd to. Traps are
-// handled in-process: query traps are answered immediately against the active
-// config, and info traps are collected for post-execution error reporting.
-function startTrapServer(
+// Serve the headless Varlink monitor: answer questions against the active
+// config and collect reports for post-execution error reporting.
+function startMonitorServer(
   effectiveAllowRead: string[],
   effectiveAllowWrite: string[],
   denyRead: string[],
@@ -274,18 +268,15 @@ function startTrapServer(
   denyReadAlways: string[] = [],
   denyWriteAlways: string[] = [],
 ) {
-  const trapStanzas: string[] = [];
+  const monitorFrames: string[] = [];
   const sockets = new Set<Socket>();
-  const server = createServer((trapSocket) => {
-    sockets.add(trapSocket);
-    trapSocket.once('close', () => sockets.delete(trapSocket));
-    trapSocket.setEncoding('utf8');
-    let buffer = '';
-    const handleStanza = (stanza: string): void => {
-      if (stanza.trim().length === 0) return;
-      const trap = parseTrapStanza(stanza);
-      if (trap && isQueryTrap(trap)) {
-        const queryId = trap.query_id;
+  const server = createServer((monitorSocket) => {
+    sockets.add(monitorSocket);
+    monitorSocket.once('close', () => sockets.delete(monitorSocket));
+    const decoder = new MonitorDecoder();
+    const handleEvent = (trap: MonitorEvent): void => {
+      if (trap && isQuestion(trap)) {
+        const queryId = trap.question;
         if (trap.kind === 'filesystem') {
           const path = canonicalizePath(trap.path, baseDirectory);
           const operation = trap.operation;
@@ -301,35 +292,44 @@ function startTrapServer(
                   { allowWrite: effectiveAllowWrite, denyWrite, denyWriteAlways },
                   { baseDirectory },
                 ) === 'allow';
-          trapSocket.write(controlResponseStanza(queryId, allowed ? 'allow' : 'deny'));
+          monitorSocket.write(decisionReply(queryId, allowed ? 'allow' : 'deny'));
         } else {
-          trapSocket.write(controlResponseStanza(queryId, 'deny'));
+          monitorSocket.write(decisionReply(queryId, 'deny'));
         }
       } else {
-        trapStanzas.push(`${stanza}\n\n`);
+        monitorFrames.push(serializeMonitorEvent(trap));
       }
     };
-    trapSocket.on('data', (data: string) => {
-      buffer += data;
-      let boundary = buffer.indexOf('\n\n');
-      while (boundary !== -1) {
-        const stanza = buffer.slice(0, boundary);
-        buffer = buffer.slice(boundary + 2);
-        boundary = buffer.indexOf('\n\n');
-        handleStanza(stanza);
+    const failProtocol = (error: unknown): void => {
+      monitorFrames.push(
+        serializeMonitorEvent({
+          kind: 'failure',
+          error: 'io.github.landstrip.Sandbox.InternalError',
+          parameters: { diagnostic: { message: `Monitor protocol failed: ${String(error)}` } },
+        }),
+      );
+      monitorSocket.destroy();
+    };
+    monitorSocket.on('data', (data: Buffer) => {
+      try {
+        for (const event of decoder.push(data)) handleEvent(event);
+      } catch (error) {
+        failProtocol(error);
       }
     });
-    trapSocket.once('end', () => {
-      const rest = buffer.trim();
-      buffer = '';
-      if (rest.length > 0) handleStanza(rest);
+    monitorSocket.once('end', () => {
+      try {
+        decoder.end();
+      } catch (error) {
+        failProtocol(error);
+      }
     });
-    trapSocket.on('error', () => {});
+    monitorSocket.on('error', failProtocol);
   });
 
   return new Promise<{
     port: number;
-    trapStanzas: string[];
+    monitorFrames: string[];
     stop: (drain: boolean) => Promise<void>;
   }>((resolve, reject) => {
     server.once('error', reject);
@@ -350,7 +350,7 @@ function startTrapServer(
           });
           if (!drain) destroySockets();
         });
-      resolve({ port: address.port, trapStanzas, stop });
+      resolve({ port: address.port, monitorFrames, stop });
     });
   });
 }
@@ -359,7 +359,7 @@ function buildWrappedCommand(
   policyPath: string,
   shell: string,
   command: string,
-  trapPort: number | null,
+  monitorPort: number | null,
   sessionID?: string,
   linuxBackend?: LandstripLinuxBackend,
 ): string {
@@ -367,7 +367,7 @@ function buildWrappedCommand(
     process.platform === 'linux' && linuxBackend !== undefined ? ['--backend', linuxBackend] : [];
   const baseArgs = ['run', ...backendArgs, '-p', policyPath, '--', ...shellArgs(shell, command)];
   const plain = quoteShell([landstripBinaryPath(), ...baseArgs]);
-  if (trapPort === null) return plain;
+  if (monitorPort === null) return plain;
 
   // Open fd 3 before landstrip starts the command. The wrapper must never use
   // the command's exit status to select a fallback: by then the command may
@@ -376,7 +376,7 @@ function buildWrappedCommand(
   const trapped = quoteShell([
     landstripBinaryPath(),
     'run',
-    '--trap',
+    '--socket',
     '3',
     ...backendArgs,
     '-p',
@@ -385,10 +385,10 @@ function buildWrappedCommand(
     ...shellArgs(shell, command),
   ]);
   const identifySession = sessionID
-    ? ` && printf '%s' ${quoteShell([trapSessionHelloStanza(sessionID)])} >&3`
+    ? ` && printf '%s\\0' ${quoteShell([monitorSessionHello(sessionID)])} >&3`
     : '';
-  const openTrap = `exec 3<>/dev/tcp/127.0.0.1/${trapPort}${identifySession} && exec "$@"`;
-  return quoteShell(['bash', '-c', openTrap, 'bash']) + ` ${trapped}`;
+  const openMonitor = `exec 3<>/dev/tcp/127.0.0.1/${monitorPort}${identifySession} && exec "$@"`;
+  return quoteShell(['bash', '-c', openMonitor, 'bash']) + ` ${trapped}`;
 }
 
 function isGeneratedWrappedCommand(command: string): boolean {
@@ -493,7 +493,7 @@ const plugin: Plugin.Plugin = {
   async setup(context: Plugin.Context) {
     const directory = context.location?.directory ?? process.cwd();
     const configStore = new SandboxConfigStore(directory, normalizeOptions(context.options));
-    const discovery = new TrapPortDiscovery(directory);
+    const discovery = new MonitorPortDiscovery(directory);
     const pendingByCommand = new Map<string, { callID: string; sessionID: string | undefined }>();
     const activeBash = new Map<string, BashSandboxState>();
     const callByShellID = new Map<string, string>();
@@ -613,12 +613,12 @@ const plugin: Plugin.Plugin = {
     async function releaseBashResources(
       policyDir: string | undefined,
       stopProxy: (() => Promise<void>) | null,
-      trapServer: BashSandboxState['trapServer'],
-      drainTrap: boolean,
+      monitorServer: BashSandboxState['monitorServer'],
+      drainMonitor: boolean,
     ): Promise<void> {
       const results = await Promise.allSettled([
         Promise.resolve().then(() => stopProxy?.()),
-        Promise.resolve().then(() => trapServer?.stop(drainTrap)),
+        Promise.resolve().then(() => monitorServer?.stop(drainMonitor)),
       ]);
       const errors = results.flatMap((result) =>
         result.status === 'rejected' ? [result.reason] : [],
@@ -633,7 +633,7 @@ const plugin: Plugin.Plugin = {
       if (errors.length > 0) throw new AggregateError(errors, 'Shell sandbox cleanup failed');
     }
 
-    async function cleanupBash(callID: string, drainTrap = false): Promise<void> {
+    async function cleanupBash(callID: string, drainMonitor = false): Promise<void> {
       const state = activeBash.get(callID);
       if (!state) return;
 
@@ -643,7 +643,7 @@ const plugin: Plugin.Plugin = {
         forgetPendingCommand(state.wrappedCommand);
       }
       if (state.shellID !== undefined) callByShellID.delete(state.shellID);
-      await releaseBashResources(state.policyDir, state.stop, state.trapServer, drainTrap);
+      await releaseBashResources(state.policyDir, state.stop, state.monitorServer, drainMonitor);
     }
 
     async function prepareBash(
@@ -715,7 +715,7 @@ const plugin: Plugin.Plugin = {
         : null;
       const proxyPort = proxy ? proxy.port : null;
       let policy: { dir: string; path: string } | undefined;
-      let trapServer: BashSandboxState['trapServer'] = null;
+      let monitorServer: BashSandboxState['monitorServer'] = null;
 
       try {
         const policyProxyPort = portRange === null ? null : proxyPort;
@@ -725,12 +725,12 @@ const plugin: Plugin.Plugin = {
         // The TUI owns interactive query handling. Fall back to an in-process
         // broker when no TUI endpoint or session identity is available.
         const interactiveSessionID = normalizedSessionID ?? '';
-        const tuiTrapPort =
+        const tuiMonitorPort =
           process.platform === 'linux' && interactiveSessionID
             ? await discovery.connectablePort()
             : null;
-        if (process.platform !== 'win32' && tuiTrapPort === null) {
-          trapServer = await startTrapServer(
+        if (process.platform !== 'win32' && tuiMonitorPort === null) {
+          monitorServer = await startMonitorServer(
             config.filesystem.allowRead,
             config.filesystem.allowWrite,
             config.filesystem.denyRead,
@@ -741,14 +741,14 @@ const plugin: Plugin.Plugin = {
           );
         }
         shellEventsAbort.signal.throwIfAborted();
-        const trapPort = tuiTrapPort ?? trapServer?.port ?? null;
+        const monitorPort = tuiMonitorPort ?? monitorServer?.port ?? null;
 
         const wrappedCommand = buildWrappedCommand(
           policy.path,
           overrideShell ?? process.env.SHELL ?? '/bin/sh',
           originalCommand,
-          trapPort,
-          tuiTrapPort === null ? undefined : interactiveSessionID,
+          monitorPort,
+          tuiMonitorPort === null ? undefined : interactiveSessionID,
           config.linux?.backend,
         );
 
@@ -767,8 +767,8 @@ const plugin: Plugin.Plugin = {
           port: proxyPort,
           proxyToken,
           stop: proxy ? proxy.stop : null,
-          trapServer,
-          tuiConnected: tuiTrapPort !== null,
+          monitorServer,
+          tuiConnected: tuiMonitorPort !== null,
           darwinLogTag,
           finishOnShellExit: standalone,
         };
@@ -784,7 +784,7 @@ const plugin: Plugin.Plugin = {
         pendingByCommand.set(wrappedCommand, { callID, sessionID });
       } catch (error) {
         try {
-          await releaseBashResources(policy?.dir, proxy ? proxy.stop : null, trapServer, false);
+          await releaseBashResources(policy?.dir, proxy ? proxy.stop : null, monitorServer, false);
         } catch (cleanupError) {
           throw new AggregateError([error, cleanupError], 'Shell sandbox setup and cleanup failed');
         }
@@ -978,27 +978,27 @@ const plugin: Plugin.Plugin = {
       callID: string,
       state: BashSandboxState,
       outputText: string,
-      drainTrap = true,
+      drainMonitor = true,
     ): Promise<void> {
-      await cleanupBash(callID, drainTrap);
+      await cleanupBash(callID, drainMonitor);
       const trapOutput =
-        state.trapServer?.trapStanzas.join('') ?? (state.tuiConnected ? '' : outputText);
-      const traps = parseLandstripTraps(trapOutput).filter(
-        (trap: LandstripTrap) => !isQueryTrap(trap),
+        state.monitorServer?.monitorFrames.join('') ?? (state.tuiConnected ? '' : outputText);
+      const traps = parseMonitorEvents(trapOutput).filter(
+        (trap: MonitorEvent) => !isQuestion(trap),
       );
       if (traps.length > 0) {
-        console.error(`opencode-landstrip: ${formatLandstripTraps(traps)}`);
+        console.error(`opencode-landstrip: ${formatMonitorEvents(traps)}`);
       }
 
       if (!state.tuiConnected) {
-        const blockedTrap = traps.find(isFilesystemTrap);
+        const blockedMonitor = traps.find(isFilesystemDenial);
         const seatbeltDenials =
-          !blockedTrap && process.platform === 'darwin' && state.darwinLogTag !== undefined
+          !blockedMonitor && process.platform === 'darwin' && state.darwinLogTag !== undefined
             ? await querySeatbeltDenials(state.darwinLogTag, { cwd: directory })
             : [];
         const seatbeltFs = findReportedSeatbeltDenial(seatbeltDenials, outputText);
-        const blockedPath = blockedTrap
-          ? canonicalizePath(blockedTrap.path, directory)
+        const blockedPath = blockedMonitor
+          ? canonicalizePath(blockedMonitor.path, directory)
           : (seatbeltFs?.path ??
             extractDeniedPath(trapOutput, {
               cwd: directory,
@@ -1006,7 +1006,7 @@ const plugin: Plugin.Plugin = {
             }) ??
             extractNativeDeniedPath(outputText, directory));
         if (blockedPath) {
-          const blockedOperation = blockedTrap?.operation ?? seatbeltFs?.operation ?? 'read';
+          const blockedOperation = blockedMonitor?.operation ?? seatbeltFs?.operation ?? 'read';
           await notifyOnce(
             `blocked:${blockedPath}`,
             `Sandbox blocked ${blockedOperation} to "${blockedPath}". No live TUI presenter was available, so access remains denied.`,

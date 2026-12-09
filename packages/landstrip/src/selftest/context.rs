@@ -9,7 +9,6 @@ use super::probe::Probe;
 use crate::platform::LinuxBackend;
 use hegel::DefaultGenerator;
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -63,84 +62,43 @@ impl Default for SandboxContext {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TrapRecord(BTreeMap<String, String>);
+pub struct MonitorRecord(serde_json::Value);
 
-impl TrapRecord {
+impl MonitorRecord {
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.0.get(key).map(String::as_str)
-    }
-
-    fn unescape(raw: &str) -> Option<String> {
-        let mut out = String::with_capacity(raw.len());
-        let mut chars = raw.chars();
-        while let Some(ch) = chars.next() {
-            if ch == '\\' {
-                match chars.next() {
-                    Some('\\') => out.push('\\'),
-                    Some('n') => out.push('\n'),
-                    Some('r') => out.push('\r'),
-                    _ => return None,
-                }
-            } else {
-                out.push(ch);
-            }
+        let parameters = &self.0["parameters"];
+        let denial = &parameters["denial"];
+        match key {
+            "state" => match self.0["method"].as_str()? {
+                "io.github.landstrip.Monitor.Ask" => Some("query"),
+                "io.github.landstrip.Monitor.Report" => Some("info"),
+                _ => None,
+            },
+            "query_id" => parameters["id"].as_str(),
+            "kind" if denial["filesystem"].is_object() => Some("filesystem"),
+            "kind" if denial["network"].is_object() => Some("network"),
+            "requested_path" => denial["filesystem"]["requestedPath"].as_str(),
+            "error" => parameters["error"].as_str(),
+            _ => denial["filesystem"][key]
+                .as_str()
+                .or_else(|| denial["network"][key].as_str())
+                .or_else(|| denial["process"][key].as_str())
+                .or_else(|| parameters["parameters"][key].as_str()),
         }
-        Some(out)
-    }
-
-    fn insert_line(&mut self, line: &str) -> bool {
-        let Some((key, raw_value)) = line.split_once('=') else {
-            return false;
-        };
-        if key.is_empty()
-            || !key
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
-        {
-            return false;
-        }
-        let Some(value) = Self::unescape(raw_value) else {
-            return false;
-        };
-        self.0.insert(key.to_owned(), value);
-        true
-    }
-
-    fn is_valid(&self) -> bool {
-        self.0.contains_key("kind") && self.0.contains_key("code")
     }
 
     pub fn parse_stream(text: &str) -> Vec<Self> {
-        let mut records = Vec::new();
-        let mut current = Self::default();
-        for line in text.lines() {
-            if line.is_empty() {
-                if current.is_valid() {
-                    records.push(std::mem::take(&mut current));
-                } else {
-                    current.0.clear();
+        text.split_terminator('\0')
+            .filter_map(|frame| {
+                let value: serde_json::Value = serde_json::from_str(frame).ok()?;
+                match value["method"].as_str()? {
+                    "io.github.landstrip.Monitor.Ask"
+                    | "io.github.landstrip.Monitor.Report"
+                    | "io.github.landstrip.Monitor.Fail" => Some(Self(value)),
+                    _ => None,
                 }
-                continue;
-            }
-            if line.starts_with("kind=") && !current.0.is_empty() {
-                if current.is_valid() {
-                    records.push(std::mem::take(&mut current));
-                } else {
-                    current.0.clear();
-                }
-            }
-            if !current.insert_line(line) {
-                if current.is_valid() {
-                    records.push(std::mem::take(&mut current));
-                } else {
-                    current.0.clear();
-                }
-            }
-        }
-        if current.is_valid() {
-            records.push(current);
-        }
-        records
+            })
+            .collect()
     }
 }
 
@@ -150,7 +108,7 @@ pub struct RunResult {
     pub signal: Option<i32>,
     pub stdout: Vec<u8>,
     pub stderr: String,
-    pub traps: Vec<TrapRecord>,
+    pub traps: Vec<MonitorRecord>,
 }
 
 impl RunResult {
@@ -163,12 +121,12 @@ impl RunResult {
         String::from_utf8_lossy(&self.stdout).into_owned()
     }
 
-    pub fn has_trap(&self, pred: impl Fn(&TrapRecord) -> bool) -> bool {
+    pub fn has_event(&self, pred: impl Fn(&MonitorRecord) -> bool) -> bool {
         self.traps.iter().any(&pred) || self.stderr_traps().iter().any(&pred)
     }
 
-    pub fn stderr_traps(&self) -> Vec<TrapRecord> {
-        TrapRecord::parse_stream(&self.stderr)
+    pub fn stderr_traps(&self) -> Vec<MonitorRecord> {
+        MonitorRecord::parse_stream(&self.stderr)
     }
 }
 
@@ -356,39 +314,20 @@ impl SandboxContext {
 
         match responder {
             ResponderMode::None => None,
-            ResponderMode::ObserveFd => {
-                let trap_file = stage.join("trap.stanzas");
-                let file = std::fs::OpenOptions::new()
-                    .create(true)
-                    .write(true)
-                    .truncate(true)
-                    .open(&trap_file)
-                    .ok()?;
-                let owned: OwnedFd = file.into();
-                cmd.args(["--trap", "3"]);
-                unsafe {
-                    cmd.pre_exec(move || {
-                        if libc::dup2(owned.as_raw_fd(), 3) < 0
-                            || libc::fcntl(3, libc::F_SETFD, 0) < 0
-                        {
-                            return Err(std::io::Error::last_os_error());
-                        }
-                        Ok(())
-                    });
-                }
-                Some(TrapCollector::File(trap_file))
-            }
-            ResponderMode::ObserveSocket | ResponderMode::GrantAllow | ResponderMode::GrantDeny => {
+            ResponderMode::ObserveFd
+            | ResponderMode::ObserveSocket
+            | ResponderMode::GrantAllow
+            | ResponderMode::GrantDeny => {
                 let action = match responder {
                     ResponderMode::GrantAllow => Some("allow"),
                     ResponderMode::GrantDeny => Some("deny"),
                     _ => None,
                 };
                 if responder == ResponderMode::ObserveSocket {
-                    let sock_path = stage.join("trap.sock");
+                    let sock_path = stage.join("monitor.sock");
                     let listener = UnixListener::bind(&sock_path).ok()?;
                     let _ = listener.set_nonblocking(false);
-                    cmd.arg("--trap").arg(&sock_path);
+                    cmd.arg("--socket").arg(&sock_path);
                     let handle = std::thread::spawn(move || {
                         let mut records = Vec::new();
                         let mut pfd = libc::pollfd {
@@ -414,8 +353,11 @@ impl SandboxContext {
                 } else {
                     let (mut host_end, child_end) = UnixStream::pair().ok()?;
                     let _ = host_end.set_read_timeout(Some(Duration::from_secs(10)));
+                    if action.is_none() {
+                        let _ = host_end.shutdown(std::net::Shutdown::Write);
+                    }
                     let owned: OwnedFd = child_end.into();
-                    cmd.args(["--trap", "3"]);
+                    cmd.args(["--socket", "3"]);
                     unsafe {
                         cmd.pre_exec(move || {
                             if libc::dup2(owned.as_raw_fd(), 3) < 0
@@ -447,41 +389,41 @@ impl SandboxContext {
         stream: &mut std::os::unix::net::UnixStream,
         action: Option<&str>,
         rename_on_query: &mut Option<(PathBuf, PathBuf)>,
-        records: &mut Vec<TrapRecord>,
+        records: &mut Vec<MonitorRecord>,
     ) {
         use std::io::{BufRead, BufReader};
         let Ok(cloned) = stream.try_clone() else {
             return;
         };
-        let reader = BufReader::new(cloned);
-        let mut current = TrapRecord::default();
-        for line in reader.lines() {
-            let Ok(line) = line else {
+        let mut reader = BufReader::new(cloned);
+        loop {
+            let mut frame = Vec::new();
+            if reader
+                .by_ref()
+                .take(1024 * 1024)
+                .read_until(0, &mut frame)
+                .is_err()
+                || frame.last() != Some(&0)
+            {
                 break;
-            };
-            if line.is_empty() {
-                if current.is_valid() {
-                    if current.get("state") == Some("query")
-                        && let Some(reply_action) = action
-                        && let Some(query_id) = current.get("query_id")
-                    {
-                        if let Some((from, to)) = rename_on_query.take() {
-                            let _ = std::fs::rename(from, to);
-                        }
-                        let _ = write!(stream, "query_id={query_id}\naction={reply_action}\n\n");
-                        let _ = stream.flush();
-                    }
-                    records.push(std::mem::take(&mut current));
-                } else {
-                    current.0.clear();
+            }
+            let text = std::str::from_utf8(&frame).require("UTF-8 monitor frame");
+            let mut parsed = MonitorRecord::parse_stream(text);
+            assert_eq!(parsed.len(), 1, "invalid monitor call: {text}");
+            let current = parsed.remove(0);
+            if current.get("state") == Some("query")
+                && let Some(reply_action) = action
+                && let Some(id) = current.get("query_id")
+            {
+                if let Some((from, to)) = rename_on_query.take() {
+                    std::fs::rename(from, to).require("rename queried path");
                 }
-                continue;
+                let reply = varlink::Reply::parameters(Some(serde_json::json!({
+                    "id": id, "verdict": reply_action,
+                })));
+                crate::protocol::write_reply(stream, &reply).require("answer monitor question");
+                stream.flush().require("flush monitor reply");
             }
-            if !current.insert_line(&line) {
-                current.0.clear();
-            }
-        }
-        if current.is_valid() {
             records.push(current);
         }
     }
@@ -587,21 +529,16 @@ impl SandboxContext {
 
 enum TrapCollector {
     #[cfg(unix)]
-    File(PathBuf),
-    #[cfg(unix)]
-    Thread(std::thread::JoinHandle<Vec<TrapRecord>>),
+    Thread(std::thread::JoinHandle<Vec<MonitorRecord>>),
 }
 
 impl TrapCollector {
-    fn finish(self) -> Vec<TrapRecord> {
+    fn finish(self) -> Vec<MonitorRecord> {
         match self {
             #[cfg(unix)]
-            Self::File(path) => {
-                let text = std::fs::read_to_string(path).unwrap_or_default();
-                TrapRecord::parse_stream(&text)
-            }
-            #[cfg(unix)]
-            Self::Thread(handle) => handle.join().unwrap_or_default(),
+            Self::Thread(handle) => handle
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
         }
     }
 }

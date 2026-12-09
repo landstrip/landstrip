@@ -17,6 +17,7 @@ const { domainToASCII } = require('node:url');
 
 const ipaddr = require('ipaddr.js');
 const { compileRe, parse } = require('picomatch');
+const { VarlinkError, parseCommandReply } = require('./protocol.js');
 
 function isRecord(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -141,358 +142,21 @@ function allowsAllDomains(allowedDomains) {
   return allowedDomains.includes('*');
 }
 
-const LANDSTRIP_INTERNAL_CODES = new Set([
-  'POLICY_PARSE_FAILED',
-  'POLICY_IO_FAILED',
-  'POLICY_UNRESTRICTED_READ',
-  'POLICY_DENY_READ_ALWAYS_UNSUPPORTED',
-  'POLICY_DENY_WRITE_ALWAYS_UNSUPPORTED',
-  'POLICY_LOCAL_BINDING_UNSUPPORTED',
-  'POLICY_APP_CONTAINER_TCP_PORTS_UNSUPPORTED',
-  'POLICY_UNIX_SOCKET_UNSUPPORTED',
-  'POLICY_UNIX_SOCKET_PATH',
-  'POLICY_INVALID_PORT',
-  'POLICY_EMPTY_PATH',
-  'POLICY_INVALID_MACH_LOOKUP',
-  'POLICY_INVALID_LOG_TAG',
-  'POLICY_HOME_UNAVAILABLE',
-  'POLICY_TRAVERSAL_DEPTH',
-  'POLICY_GLOB_TOO_LONG',
-  'POLICY_SELECTOR_LIMIT',
-  'SANDBOX_SETUP_FAILED',
-  'SUPERVISE_FAILED',
-  'HOST_JOB_INCOMPATIBLE',
-  'PLATFORM_UNSUPPORTED',
-  'INTEGER_TOO_LARGE',
-  'INTERNAL_ERROR',
-]);
-
-const TrapStanza = {
-  escape(value) {
-    return String(value).replaceAll('\\', '\\\\').replaceAll('\n', '\\n').replaceAll('\r', '\\r');
-  },
-
-  unescape(raw) {
-    let out = '';
-    for (let i = 0; i < raw.length; i += 1) {
-      const ch = raw[i];
-      if (ch === '\\') {
-        i += 1;
-        if (i >= raw.length) return null;
-        const next = raw[i];
-        if (next === '\\') out += '\\';
-        else if (next === 'n') out += '\n';
-        else if (next === 'r') out += '\r';
-        else return null;
-      } else {
-        out += ch;
-      }
-    }
-    return out;
-  },
-
-  isValidQueryId(value) {
-    return (
-      typeof value === 'string' &&
-      /^[1-9][0-9]{0,19}$/.test(value) &&
-      BigInt(value) <= 18446744073709551615n
-    );
-  },
-
-  parsePid(value) {
-    if (typeof value === 'number') {
-      return Number.isInteger(value) && value >= 0 && value <= 4294967295 ? value : null;
-    }
-    if (typeof value === 'string' && /^(0|[1-9][0-9]{0,9})$/.test(value)) {
-      const parsed = Number(value);
-      return parsed <= 4294967295 ? parsed : null;
-    }
-    return null;
-  },
-
-  parseFlags(value) {
-    if (value === undefined) return [];
-    if (typeof value === 'string') {
-      if (value.length === 0) return [];
-      const items = value.split(',');
-      return items.every((item) => item.length > 0) ? items : null;
-    }
-    if (Array.isArray(value)) {
-      return value.every(
-        (item) => typeof item === 'string' && item.length > 0 && !item.includes(','),
-      )
-        ? [...value]
-        : null;
-    }
-    return null;
-  },
-
-  decodeDenialBase(value) {
-    const pid = TrapStanza.parsePid(value.pid);
-    if (pid === null) return null;
-    if (typeof value.syscall !== 'string' || typeof value.errno !== 'string') return null;
-    if (value.exe !== undefined && typeof value.exe !== 'string') return null;
-    if (value.cwd !== undefined && typeof value.cwd !== 'string') return null;
-    if (value.state === 'query') {
-      if (!TrapStanza.isValidQueryId(value.query_id)) return null;
-      return { state: 'query', query_id: value.query_id, pid };
-    }
-    return { state: 'info', query_id: undefined, pid };
-  },
-
-  parseLine(line) {
-    const eq = line.indexOf('=');
-    if (eq <= 0) return null;
-    const key = line.slice(0, eq);
-    if (!/^[a-z][a-z_]*$/.test(key)) return null;
-    const value = TrapStanza.unescape(line.slice(eq + 1));
-    if (value === null) return null;
-    return [key, value];
-  },
-
-  formatField(key, value) {
-    return `${key}=${TrapStanza.escape(value)}\n`;
-  },
-
-  parseStanza(stanza) {
-    if (typeof stanza !== 'string') return null;
-    const record = {};
-    let hasProperty = false;
-    for (const line of stanza.replaceAll('\r\n', '\n').split('\n')) {
-      if (line.length === 0) {
-        if (hasProperty) break;
-        continue;
-      }
-      const entry = TrapStanza.parseLine(line);
-      if (!entry) return null;
-      const [key, value] = entry;
-      if (Object.hasOwn(record, key)) return null;
-      record[key] = value;
-      hasProperty = true;
-    }
-    return hasProperty ? decodeLandstripTrap(record) : null;
-  },
-
-  parseStream(output) {
-    if (typeof output !== 'string') return [];
-    const traps = [];
-    let current = null;
-    let invalid = false;
-    const flush = () => {
-      if (current && !invalid) {
-        const trap = decodeLandstripTrap(current);
-        if (trap) traps.push(trap);
-      }
-      current = null;
-      invalid = false;
-    };
-    for (const line of output.replaceAll('\r\n', '\n').split('\n')) {
-      if (line.length === 0) {
-        flush();
-        continue;
-      }
-      const entry = TrapStanza.parseLine(line);
-      if (!entry) {
-        flush();
-        continue;
-      }
-      const [key, value] = entry;
-      if (key === 'kind' && current !== null) {
-        flush();
-      }
-      current ??= {};
-      if (Object.hasOwn(current, key)) {
-        invalid = true;
-        continue;
-      }
-      current[key] = value;
-    }
-    flush();
-    return traps;
-  },
-
-  serialize(trap) {
-    const decoded = decodeLandstripTrap(trap);
-    if (!decoded) throw new TypeError('Invalid Landstrip trap');
-    let out = TrapStanza.formatField('kind', decoded.kind);
-    out += TrapStanza.formatField('code', decoded.code);
-    switch (decoded.kind) {
-      case 'filesystem':
-        out += TrapStanza.formatField('state', decoded.state);
-        if (decoded.query_id !== undefined) {
-          out += TrapStanza.formatField('query_id', decoded.query_id);
-        }
-        out += TrapStanza.formatField('operation', decoded.operation);
-        out += TrapStanza.formatField('path', decoded.path);
-        if (decoded.requested_path !== undefined) {
-          out += TrapStanza.formatField('requested_path', decoded.requested_path);
-        }
-        out += TrapStanza.formatField('syscall', decoded.syscall);
-        out += TrapStanza.formatField('errno', decoded.errno);
-        if (decoded.flags && decoded.flags.length > 0) {
-          out += TrapStanza.formatField('flags', decoded.flags.join(','));
-        }
-        out += TrapStanza.formatField('reason', decoded.reason);
-        out += TrapStanza.formatField('pid', decoded.pid);
-        if (decoded.exe !== undefined) out += TrapStanza.formatField('exe', decoded.exe);
-        if (decoded.cwd !== undefined) out += TrapStanza.formatField('cwd', decoded.cwd);
-        break;
-      case 'network':
-        out += TrapStanza.formatField('state', decoded.state);
-        if (decoded.query_id !== undefined) {
-          out += TrapStanza.formatField('query_id', decoded.query_id);
-        }
-        out += TrapStanza.formatField('operation', decoded.operation);
-        out += TrapStanza.formatField('target', decoded.target);
-        out += TrapStanza.formatField('syscall', decoded.syscall);
-        out += TrapStanza.formatField('errno', decoded.errno);
-        out += TrapStanza.formatField('pid', decoded.pid);
-        if (decoded.exe !== undefined) out += TrapStanza.formatField('exe', decoded.exe);
-        if (decoded.cwd !== undefined) out += TrapStanza.formatField('cwd', decoded.cwd);
-        break;
-      case 'launch':
-        out += TrapStanza.formatField('program', decoded.program);
-        if (decoded.errno !== undefined) out += TrapStanza.formatField('errno', decoded.errno);
-        out += TrapStanza.formatField('message', decoded.message);
-        break;
-      case 'usage':
-        out += TrapStanza.formatField('message', decoded.message);
-        break;
-      case 'internal':
-        out += TrapStanza.formatField('message', decoded.message);
-        break;
-    }
-    return `${out}\n`;
-  },
-};
-
-function decodeLandstripTrap(value) {
-  if (!isRecord(value)) return null;
-
-  switch (value.kind) {
-    case 'filesystem': {
-      if (
-        value.code !== 'FILESYSTEM_DENIED' ||
-        (value.operation !== 'read' && value.operation !== 'write') ||
-        typeof value.path !== 'string' ||
-        (value.requested_path !== undefined && typeof value.requested_path !== 'string') ||
-        (value.reason !== 'allow_miss' && value.reason !== 'deny_match')
-      ) {
-        return null;
-      }
-      const flags = TrapStanza.parseFlags(value.flags);
-      const base = TrapStanza.decodeDenialBase(value);
-      if (!flags || !base) return null;
-      const result = {
-        ...value,
-        kind: 'filesystem',
-        code: 'FILESYSTEM_DENIED',
-        state: base.state,
-        operation: value.operation,
-        path: value.path,
-        syscall: value.syscall,
-        errno: value.errno,
-        reason: value.reason,
-        pid: base.pid,
-      };
-      if (base.query_id !== undefined) result.query_id = base.query_id;
-      else delete result.query_id;
-      if (value.requested_path !== undefined && value.requested_path !== value.path) {
-        result.requested_path = value.requested_path;
-      } else {
-        delete result.requested_path;
-      }
-      if (flags.length > 0) result.flags = flags;
-      else delete result.flags;
-      return result;
-    }
-    case 'network': {
-      if (
-        value.code !== 'NETWORK_DENIED' ||
-        (value.operation !== 'connect' && value.operation !== 'bind') ||
-        typeof value.target !== 'string'
-      ) {
-        return null;
-      }
-      const base = TrapStanza.decodeDenialBase(value);
-      if (!base) return null;
-      const result = {
-        ...value,
-        kind: 'network',
-        code: 'NETWORK_DENIED',
-        state: base.state,
-        operation: value.operation,
-        target: value.target,
-        syscall: value.syscall,
-        errno: value.errno,
-        pid: base.pid,
-      };
-      if (base.query_id !== undefined) result.query_id = base.query_id;
-      else delete result.query_id;
-      return result;
-    }
-    case 'launch':
-      return value.code === 'LAUNCH_FAILED' &&
-        typeof value.program === 'string' &&
-        typeof value.message === 'string' &&
-        (value.errno === undefined || typeof value.errno === 'string')
-        ? { ...value }
-        : null;
-    case 'usage':
-      return value.code === 'USAGE_ERROR' && typeof value.message === 'string'
-        ? { ...value }
-        : null;
-    case 'internal':
-      return typeof value.message === 'string' && LANDSTRIP_INTERNAL_CODES.has(value.code)
-        ? { ...value }
-        : null;
-    default:
-      return null;
-  }
-}
-
-function parseTrapStanza(stanza) {
-  return TrapStanza.parseStanza(stanza);
-}
-
-function parseLandstripTraps(output) {
-  return TrapStanza.parseStream(output);
-}
-
-function serializeTrapStanza(trap) {
-  return TrapStanza.serialize(trap);
-}
-
-function isFilesystemTrap(trap) {
-  return trap.kind === 'filesystem';
-}
-
-function isDenialTrap(trap) {
-  return trap.kind === 'filesystem' || trap.kind === 'network';
-}
-
-function isQueryTrap(trap) {
-  return isDenialTrap(trap) && trap.state === 'query' && typeof trap.query_id === 'string';
-}
-
-function formatLandstripTrap(trap) {
-  switch (trap.kind) {
-    case 'filesystem':
-      return `landstrip: filesystem ${trap.operation} denied (${trap.path})`;
-    case 'network':
-      return `landstrip: network ${trap.operation} denied (${trap.target})`;
-    case 'launch':
-      return `landstrip: launch failed (${trap.program})${trap.message ? `: ${trap.message}` : ''}`;
-    case 'usage':
-      return `landstrip: usage error: ${trap.message}`;
-    case 'internal':
-      return `landstrip: ${trap.code}: ${trap.message}`;
-  }
-}
-
-function formatLandstripTraps(traps) {
-  return [...new Set(traps.map(formatLandstripTrap))].join('\n');
-}
+const {
+  decodeMonitorCall,
+  parseMonitorFrame,
+  parseMonitorEvents,
+  serializeMonitorEvent,
+  isFilesystemDenial,
+  isDenial,
+  isQuestion,
+  formatMonitorEvent,
+  formatMonitorEvents,
+  decisionReply,
+  VarlinkDecoder,
+  MonitorDecoder,
+  createMonitorPair,
+} = require('./monitor.js');
 
 // Relative entries (notably ".") resolve against the caller-supplied base
 // directory — the command's working directory that landstrip itself uses as
@@ -582,16 +246,6 @@ function globToRegExp(globPattern) {
   const result = new ByteGlobRegExp(`${regex.source}(?![\\s\\S])`, regex.flags);
   globRegExpCache.set(globPattern, result);
   return result;
-}
-
-function controlResponseStanza(queryId, action) {
-  if (!TrapStanza.isValidQueryId(queryId)) {
-    throw new TypeError('queryId must be a nonzero decimal u64 string');
-  }
-  if (action !== 'allow' && action !== 'deny') {
-    throw new TypeError('action must be allow or deny');
-  }
-  return `query_id=${queryId}\naction=${action}\n\n`;
 }
 
 function resolvePathSelector(entry, baseDirectory) {
@@ -1680,13 +1334,13 @@ function extractNativeWriteDeniedPath(output, cwd = process.cwd(), command) {
   return null;
 }
 
-function extractTrapBlockedPath(trapOutput, cwd = process.cwd(), operation) {
+function extractMonitorBlockedPath(trapOutput, cwd = process.cwd(), operation) {
   if (typeof trapOutput !== 'string') return null;
-  const traps = parseLandstripTraps(trapOutput);
+  const traps = parseMonitorEvents(trapOutput);
   for (const trap of traps) {
     if (
-      isFilesystemTrap(trap) &&
-      trap.state === 'info' &&
+      isFilesystemDenial(trap) &&
+      !isQuestion(trap) &&
       (!operation || trap.operation === operation)
     ) {
       return normalizeBlockedPath(trap.path, cwd);
@@ -1700,8 +1354,8 @@ function extractDeniedPath(output, options) {
   const cwd = typeof options?.cwd === 'string' ? options.cwd : process.cwd();
   const command = typeof options?.command === 'string' ? options.command : undefined;
   // 1. Structured traps
-  const landstripTraps = parseLandstripTraps(output);
-  const trapped = extractTrapBlockedPath(output, cwd);
+  const landstripMonitors = parseMonitorEvents(output);
+  const trapped = extractMonitorBlockedPath(output, cwd);
   if (trapped) return trapped;
 
   // 2. Native shell/tool error messages
@@ -1711,8 +1365,8 @@ function extractDeniedPath(output, options) {
   // 3. Fallback: if landstrip trapped but path wasn't specified, inspect command candidates
   if (
     command &&
-    landstripTraps.some(
-      (trap) => (trap.kind === 'filesystem' && trap.state === 'info') || trap.kind === 'internal',
+    landstripMonitors.some(
+      (trap) => (trap.kind === 'filesystem' && !isQuestion(trap)) || trap.kind === 'failure',
     )
   ) {
     for (const candidate of extractCandidatePaths(command)) {
@@ -1907,7 +1561,12 @@ function findReportedSeatbeltDenial(denials, output, operation) {
 }
 
 module.exports = {
+  VarlinkDecoder,
+  MonitorDecoder,
+  createMonitorPair,
   isRecord,
+  VarlinkError,
+  parseCommandReply,
   expandHomePath,
   expandPath,
   canonicalizePath,
@@ -1921,16 +1580,16 @@ module.exports = {
   domainMatchesPattern,
   domainMatchesAny,
   allowsAllDomains,
-  decodeLandstripTrap,
-  parseTrapStanza,
-  parseLandstripTraps,
-  serializeTrapStanza,
-  isFilesystemTrap,
-  isDenialTrap,
-  isQueryTrap,
-  formatLandstripTrap,
-  formatLandstripTraps,
-  controlResponseStanza,
+  decodeMonitorCall,
+  parseMonitorFrame,
+  parseMonitorEvents,
+  serializeMonitorEvent,
+  isFilesystemDenial,
+  isDenial,
+  isQuestion,
+  formatMonitorEvent,
+  formatMonitorEvents,
+  decisionReply,
   resolveFilesystemPatterns,
   resolveFilesystemPolicy,
   buildLandstripPolicy,
@@ -1955,7 +1614,7 @@ module.exports = {
   evaluateDomainAccess,
 
   normalizeBlockedPath,
-  extractTrapBlockedPath,
+  extractMonitorBlockedPath,
   extractDomainsFromCommand,
   extractCandidatePaths,
   extractNativeDeniedPath,

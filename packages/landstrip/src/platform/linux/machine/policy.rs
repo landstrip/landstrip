@@ -9,18 +9,18 @@
 //! to the kernel, which answers with the error the payload would have seen
 //! without a broker.
 
+use super::super::denial::QueryPermission;
+pub(crate) use super::super::mediation::{Access, Mutation};
+use super::super::mediation::{Refusal, Request, Target};
+pub(crate) use super::super::path_resolution::ResolveFlags;
+use super::super::path_resolution::{SymlinkMode, probe};
+use super::ErrnoExt;
 use crate::paths::PathExt;
 use crate::policy::exec_state::Rules;
-use crate::policy::{AccessPolicy, DenialReason};
-use crate::trap::ProcessContext;
+use crate::policy::{AccessPolicy, DenialReason, WriteTarget};
+use crate::protocol::monitor::ProcessContext;
 use anyhow::Result;
-use bitflags::bitflags;
-use linux_raw_sys::general::{
-    RESOLVE_BENEATH, RESOLVE_CACHED, RESOLVE_IN_ROOT, RESOLVE_NO_MAGICLINKS, RESOLVE_NO_SYMLINKS,
-    RESOLVE_NO_XDEV, open_how,
-};
-use nix::errno::Errno;
-use nix::fcntl::{AtFlags, readlinkat};
+use nix::fcntl::{AtFlags, OFlag, readlinkat};
 use nix::sys::stat::{fstat, fstatat};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -33,27 +33,10 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use syscalls::Errno;
 
 /// Error the guest sees when the policy refuses an access.
-pub(crate) const DENIED: syscalls::Errno = syscalls::Errno::EACCES;
-
-/// Kind of access a syscall asks for.
-#[derive(Clone, Copy)]
-pub(crate) enum Access {
-    Read,
-    Write,
-}
-
-impl Access {
-    pub(crate) const fn from_open_flags(flags: i32) -> Self {
-        const WRITES: i32 = libc::O_CREAT | libc::O_TRUNC | libc::O_APPEND;
-        if flags & libc::O_ACCMODE == libc::O_RDONLY && flags & WRITES == 0 {
-            Self::Read
-        } else {
-            Self::Write
-        }
-    }
-}
+pub(crate) const DENIED: Errno = Errno::EACCES;
 
 /// Whether a syscall reaches the rules when the entry it names is missing.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -64,19 +47,6 @@ pub(crate) enum Missing {
     /// The syscall creates or removes the entry, so the rules classify it
     /// whether or not it exists.
     Rules,
-}
-
-/// What a mutation does, in the terms the rules distinguish.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Mutation {
-    /// Creates a directory, which an existing name answers with `EEXIST`.
-    Mkdir,
-    /// Removes a name, which a missing one answers with `ENOENT`.
-    Removal,
-    /// Moves or links one name to another.
-    Reparent,
-    /// Rewrites the metadata of the name.
-    Metadata,
 }
 
 /// A guest path resolved to the forms the rules are written against.
@@ -90,6 +60,15 @@ pub(crate) struct Resolved {
     pub(crate) present: bool,
 }
 
+impl Resolved {
+    fn target(&self) -> Target<'_> {
+        Target {
+            label: &self.label,
+            lexical: &self.lexical,
+        }
+    }
+}
+
 pub(crate) enum Resolution {
     Kernel,
     Unclassified,
@@ -97,35 +76,7 @@ pub(crate) enum Resolution {
     Resolved(Resolved),
 }
 
-bitflags! {
-    #[derive(Clone, Copy, Default, PartialEq, Eq)]
-    pub(crate) struct ResolveFlags: u64 {
-        const NO_XDEV = RESOLVE_NO_XDEV as u64;
-        const NO_MAGICLINKS = RESOLVE_NO_MAGICLINKS as u64;
-        const NO_SYMLINKS = RESOLVE_NO_SYMLINKS as u64;
-        const BENEATH = RESOLVE_BENEATH as u64;
-        const IN_ROOT = RESOLVE_IN_ROOT as u64;
-        const CACHED = RESOLVE_CACHED as u64;
-    }
-}
-
 impl ResolveFlags {
-    pub(crate) const fn has_no_symlinks(self) -> bool {
-        self.contains(Self::NO_SYMLINKS)
-    }
-
-    const fn is_beneath(self) -> bool {
-        self.contains(Self::BENEATH)
-    }
-
-    const fn is_scoped(self) -> bool {
-        self.intersects(Self::BENEATH.union(Self::IN_ROOT))
-    }
-
-    pub(crate) const fn is_valid(self) -> bool {
-        Self::from_bits(self.bits()).is_some() && !self.contains(Self::BENEATH.union(Self::IN_ROOT))
-    }
-
     fn append_scoped(self, root_base: &Path, base: &Path, parts: &[&[u8]]) -> Option<PathBuf> {
         let mut stack: Vec<PathBuf> = Vec::new();
         if let Ok(rel) = base.strip_prefix(root_base) {
@@ -175,38 +126,22 @@ impl ProbeOpen {
     fn open(
         dirfd: RawFd,
         path: &Path,
-        follow: bool,
+        follow: SymlinkMode,
         directory: bool,
         resolve: ResolveFlags,
-    ) -> Result<super::fds::BrokerFd, i32> {
-        let cpath = CString::new(path.as_os_str().as_bytes()).map_err(|_| libc::EINVAL)?;
-        let mut open_flags = libc::O_PATH | libc::O_CLOEXEC;
-        if !follow {
-            open_flags |= libc::O_NOFOLLOW;
+    ) -> Result<super::fds::BrokerFd, Errno> {
+        let cpath = CString::new(path.as_os_str().as_bytes()).map_err(|_| Errno::EINVAL)?;
+        let mut flags = OFlag::empty();
+        if !follow.follows() {
+            flags |= OFlag::O_NOFOLLOW;
         }
         if directory {
-            open_flags |= libc::O_DIRECTORY;
+            flags |= OFlag::O_DIRECTORY;
         }
-        let how = open_how {
-            flags: u64::from(open_flags.cast_unsigned()),
-            mode: 0,
-            resolve: (resolve - ResolveFlags::CACHED).bits(),
-        };
         let _fd_lock = super::fds::GuestFd::read_fd_table();
-        let rc = unsafe {
-            syscalls::syscall!(
-                syscalls::Sysno::openat2,
-                dirfd.cast_unsigned() as usize,
-                cpath.as_ptr().expose_provenance(),
-                (&raw const how).expose_provenance(),
-                std::mem::size_of::<open_how>()
-            )
-        }
-        .map_err(syscalls::Errno::into_raw)?;
-        let raw = RawFd::try_from(rc).map_err(|_| libc::EMFILE)?;
-        let owned = unsafe { OwnedFd::from_raw_fd(raw) };
+        let owned = probe(dirfd, &cpath, flags, resolve - ResolveFlags::CACHED)?;
         super::fds::GuestFd::relocate_above(owned)
-            .map_err(|error| error.raw_os_error().unwrap_or(libc::EMFILE))
+            .map_err(|error| Errno::from_io(&error, Errno::EMFILE))
     }
 
     fn label_from_fd(fd: BorrowedFd<'_>, fallback: &Path) -> Result<PathBuf, PathBuf> {
@@ -224,23 +159,23 @@ impl ProbeOpen {
         dirfd: RawFd,
         path: &Path,
         resolve: ResolveFlags,
-    ) -> Result<Cow<'_, Path>, i32> {
+    ) -> Result<Cow<'_, Path>, Errno> {
         const MAX_SYMLINKS: usize = 40;
         let mut target = Cow::Borrowed(path);
         for _ in 0..=MAX_SYMLINKS {
-            let fd = match Self::open(dirfd, &target, false, false, resolve) {
+            let fd = match Self::open(dirfd, &target, SymlinkMode::NoFollow, false, resolve) {
                 Ok(fd) => fd,
-                Err(libc::ENOENT | libc::ENOTDIR) => return Ok(target),
+                Err(Errno::ENOENT | Errno::ENOTDIR) => return Ok(target),
                 Err(errno) => return Err(errno),
             };
-            let link = match readlinkat(&fd, "") {
+            let link = match readlinkat(&fd, "").map_err(Errno::from_nix) {
                 Ok(link) => PathBuf::from(link),
                 Err(Errno::EINVAL) => return Ok(target),
-                Err(errno) => return Err(errno as i32),
+                Err(errno) => return Err(errno),
             };
             if link.is_absolute() {
                 if resolve.is_beneath() {
-                    return Err(libc::EXDEV);
+                    return Err(Errno::EXDEV);
                 }
                 target = Cow::Owned(link);
             } else {
@@ -250,7 +185,7 @@ impl ProbeOpen {
                 target = Cow::Owned(Path::new(OsStr::from_bytes(parent)).join(link));
             }
         }
-        Err(libc::ELOOP)
+        Err(Errno::ELOOP)
     }
 
     fn resolve_missing(
@@ -279,7 +214,7 @@ impl ProbeOpen {
                 current = b".";
             }
             let probe_path = Path::new(OsStr::from_bytes(current));
-            match Self::open(dirfd, probe_path, true, true, resolve) {
+            match Self::open(dirfd, probe_path, SymlinkMode::Follow, true, resolve) {
                 Ok(opened) => {
                     let dir_label = match Self::label_from_fd(opened.as_fd(), root_base) {
                         Ok(label) => label,
@@ -306,10 +241,10 @@ impl ProbeOpen {
                     });
                 }
                 Err(errno)
-                    if (errno == libc::ENOENT || errno == libc::EACCES)
+                    if (errno == Errno::ENOENT || errno == Errno::EACCES)
                         && current != b"."
                         && current != b"/" => {}
-                Err(errno) if errno == libc::ENOENT || errno == libc::EACCES => {
+                Err(errno) if errno == Errno::ENOENT || errno == Errno::EACCES => {
                     tail.reverse();
                     let anchor = if current == b"/" && !resolve.is_scoped() {
                         Path::new("/")
@@ -391,7 +326,7 @@ impl ExecPolicy {
     }
 }
 
-/// A refused access, described the way a trap record reports it.
+/// A refused access, described the way a monitor call reports it.
 pub(crate) struct Denial {
     pub(crate) access: Access,
     pub(crate) path: PathBuf,
@@ -399,7 +334,7 @@ pub(crate) struct Denial {
     pub(crate) reason: DenialReason,
     /// Whether the refusal rests on a rule the payload cannot argue with. A
     /// denial that is not is offered to a responder before it stands.
-    pub(crate) queryable: bool,
+    pub(crate) query: QueryPermission,
 }
 
 impl Denial {
@@ -409,7 +344,17 @@ impl Denial {
             path: path.clone(),
             requested_path: path,
             reason: DenialReason::AllowMiss,
-            queryable: true,
+            query: QueryPermission::Ask,
+        }
+    }
+
+    pub(crate) fn refused(refusal: Refusal, target: Target<'_>) -> Self {
+        Self {
+            access: refusal.access,
+            path: target.label.to_path_buf(),
+            requested_path: target.lexical.to_path_buf(),
+            reason: refusal.reason,
+            query: refusal.query,
         }
     }
 }
@@ -481,7 +426,7 @@ impl Policy {
         dir: DirBase<'_>,
         path: &Path,
         access: Access,
-        follow: bool,
+        follow: SymlinkMode,
         missing: Missing,
     ) -> Option<Denial> {
         let resolved = match self.resolve_at(dir, path, follow, ResolveFlags::empty()) {
@@ -497,21 +442,16 @@ impl Policy {
                 path: resolved.label,
                 requested_path: resolved.lexical,
                 reason: DenialReason::DenyMatch,
-                queryable: false,
+                query: QueryPermission::Final,
             });
         }
         if missing == Missing::Kernel && !resolved.present {
             return None;
         }
-        let reason = self.reason(access, &resolved)?;
-        let queryable = !self.hard(access, &resolved);
-        Some(Denial {
-            access,
-            path: resolved.label,
-            requested_path: resolved.lexical,
-            reason,
-            queryable,
-        })
+        Request::Access(access, resolved.target())
+            .decide(&self.rules)
+            .first()
+            .map(|refusal| Denial::refused(refusal, resolved.target()))
     }
 
     pub(crate) fn open_denials_at(
@@ -519,13 +459,13 @@ impl Policy {
         dir: DirBase<'_>,
         path: &Path,
         flags: i32,
-        follow: bool,
+        follow: SymlinkMode,
         resolve: ResolveFlags,
         missing: Missing,
     ) -> Vec<Denial> {
         const WRITES: i32 = libc::O_WRONLY | libc::O_RDWR | libc::O_CREAT | libc::O_TRUNC;
         let access = Access::from_open_flags(flags);
-        let creating = follow && flags & libc::O_CREAT != 0;
+        let creating = follow.follows() && flags & libc::O_CREAT != 0;
         let resolution = if creating && !resolve.is_empty() {
             self.resolve_scoped_at(dir, path, follow, resolve, true)
         } else {
@@ -540,7 +480,9 @@ impl Policy {
             Resolution::Kernel | Resolution::Unclassified => return Vec::new(),
             Resolution::Unresolvable(unres) => {
                 let mut denial = Denial::unresolvable(access, unres);
-                denial.queryable = !creating && !self.is_broker_proc_self_fd(&denial.path);
+                denial.query = QueryPermission::unless_final(
+                    creating || self.is_broker_proc_self_fd(&denial.path),
+                );
                 return vec![denial];
             }
             Resolution::Resolved(resolved) => resolved,
@@ -553,66 +495,31 @@ impl Policy {
                 path: resolved.label,
                 requested_path: resolved.lexical,
                 reason: DenialReason::DenyMatch,
-                queryable: false,
+                query: QueryPermission::Final,
             }];
         }
         if missing == Missing::Kernel && !resolved.present {
             return Vec::new();
         }
-        let rules = &self.rules;
-        let wants_write = flags & WRITES != 0;
-        let wants_read = flags & libc::O_WRONLY == 0;
-        let hard_read = wants_read
-            && rules
-                .read_denials
-                .is_denied_always(&resolved.label, &resolved.lexical);
-        let hard_write = wants_write
-            && rules
-                .write_denials
-                .is_denied_always(&resolved.label, &resolved.lexical);
-        let queryable = !hard_read && !hard_write;
-        let mut denials = Vec::new();
-        if wants_read
-            && (!hard_write || hard_read)
-            && let Some(reason) = rules.read_access_reason(&resolved.label, &resolved.lexical)
-        {
-            denials.push(Denial {
-                access: Access::Read,
-                path: resolved.label.clone(),
-                requested_path: resolved.lexical.clone(),
-                reason,
-                queryable,
-            });
-            if !queryable {
-                return denials;
-            }
+        Request::Open {
+            target: resolved.target(),
+            read: flags & libc::O_WRONLY == 0,
+            write: flags & WRITES != 0,
+            write_target: WriteTarget::Named,
         }
-        if wants_write && let Some(reason) = rules.write_reason(&resolved.label, true) {
-            denials.push(Denial {
-                access: Access::Write,
-                path: resolved.label,
-                requested_path: resolved.lexical,
-                reason,
-                queryable,
-            });
-        }
-        denials
+        .decide(&self.rules)
+        .into_refusals()
+        .into_iter()
+        .map(|refusal| Denial::refused(refusal, resolved.target()))
+        .collect()
     }
 
-    fn hard(&self, access: Access, resolved: &Resolved) -> bool {
-        match access {
-            Access::Read => self
-                .rules
-                .read_denials
-                .is_denied_always(&resolved.label, &resolved.lexical),
-            Access::Write => self
-                .rules
-                .write_denials
-                .is_denied_always(&resolved.label, &resolved.lexical),
-        }
-    }
-
-    pub(crate) fn resolved(&self, dirfd: i64, path: &Path, follow: bool) -> Option<Resolved> {
+    pub(crate) fn resolved(
+        &self,
+        dirfd: i64,
+        path: &Path,
+        follow: SymlinkMode,
+    ) -> Option<Resolved> {
         match self.resolve_at(DirBase::Guest(dirfd), path, follow, ResolveFlags::empty()) {
             Resolution::Resolved(resolved) => Some(resolved),
             Resolution::Kernel | Resolution::Unclassified | Resolution::Unresolvable(_) => None,
@@ -623,7 +530,7 @@ impl Policy {
         &self,
         dir: DirBase<'_>,
         path: &Path,
-        follow: bool,
+        follow: SymlinkMode,
         resolve: ResolveFlags,
     ) -> Resolution {
         if !resolve.is_empty() {
@@ -673,10 +580,10 @@ impl Policy {
             }
             SpecialPath::Ordinary => {}
         }
-        if follow {
+        if follow.follows() {
             let label = fs::canonicalize(&lexical)
                 .unwrap_or_else(|_| lexical.canonicalize_existing_prefix());
-            let present = Resolved::exists_at(dir, path, true);
+            let present = Resolved::exists_at(dir, path, SymlinkMode::Follow);
             return Resolution::Resolved(Resolved {
                 label,
                 lexical,
@@ -684,7 +591,7 @@ impl Policy {
             });
         }
         let label = Resolved::without_follow(&lexical);
-        let present = Resolved::exists_at(dir, path, false);
+        let present = Resolved::exists_at(dir, path, SymlinkMode::NoFollow);
         Resolution::Resolved(Resolved {
             label,
             lexical,
@@ -696,7 +603,7 @@ impl Policy {
         &self,
         dir: DirBase<'_>,
         path: &Path,
-        follow: bool,
+        follow: SymlinkMode,
         resolve: ResolveFlags,
         creating: bool,
     ) -> Resolution {
@@ -743,7 +650,9 @@ impl Policy {
         }
         match ProbeOpen::open(raw_dirfd, path, follow, false, resolve) {
             Ok(fd) => {
-                if follow && matches!(FdLabel::resolve(fd.as_fd()), Ok(FdLabel::Anonymous)) {
+                if follow.follows()
+                    && matches!(FdLabel::resolve(fd.as_fd()), Ok(FdLabel::Anonymous))
+                {
                     return Resolution::Kernel;
                 }
                 match ProbeOpen::label_from_fd(fd.as_fd(), &lexical) {
@@ -755,16 +664,16 @@ impl Policy {
                     Err(unres) => Resolution::Unresolvable(unres),
                 }
             }
-            Err(libc::ENOENT) if creating => {
+            Err(Errno::ENOENT) if creating => {
                 let Ok(target) = ProbeOpen::creation_target(raw_dirfd, path, resolve) else {
                     return Resolution::Unresolvable(lexical);
                 };
                 ProbeOpen::resolve_missing(raw_dirfd, &root_base, &target, resolve, lexical)
             }
-            Err(errno) if errno == libc::ENOENT || errno == libc::EACCES => {
+            Err(errno) if errno == Errno::ENOENT || errno == Errno::EACCES => {
                 ProbeOpen::resolve_missing(raw_dirfd, &root_base, path, resolve, lexical)
             }
-            Err(libc::EMFILE | libc::ENFILE | libc::ENOMEM | libc::ENOSYS) => {
+            Err(Errno::EMFILE | Errno::ENFILE | Errno::ENOMEM | Errno::ENOSYS) => {
                 Resolution::Unresolvable(lexical)
             }
             Err(_) => Resolution::Kernel,
@@ -778,10 +687,20 @@ impl Policy {
     pub(crate) fn resolve_descriptor_at(&self, dir: DirBase<'_>) -> Resolution {
         let target = match dir {
             DirBase::Cwd => {
-                return self.resolve_at(DirBase::Cwd, Path::new("."), true, ResolveFlags::empty());
+                return self.resolve_at(
+                    DirBase::Cwd,
+                    Path::new("."),
+                    SymlinkMode::Follow,
+                    ResolveFlags::empty(),
+                );
             }
             DirBase::Guest(fd) if fd == i64::from(libc::AT_FDCWD) => {
-                return self.resolve_at(DirBase::Cwd, Path::new("."), true, ResolveFlags::empty());
+                return self.resolve_at(
+                    DirBase::Cwd,
+                    Path::new("."),
+                    SymlinkMode::Follow,
+                    ResolveFlags::empty(),
+                );
             }
             DirBase::Guest(fd) => DescriptorTarget::resolve(fd),
             DirBase::Pinned(fd) => DescriptorTarget::resolve_borrowed(fd),
@@ -804,19 +723,35 @@ impl Policy {
     pub(crate) fn descriptor_denial_at(&self, dir: DirBase<'_>, access: Access) -> Option<Denial> {
         let target = match dir {
             DirBase::Cwd => {
-                return self.denial_at(DirBase::Cwd, Path::new("."), access, true, Missing::Rules);
+                return self.denial_at(
+                    DirBase::Cwd,
+                    Path::new("."),
+                    access,
+                    SymlinkMode::Follow,
+                    Missing::Rules,
+                );
             }
             DirBase::Guest(fd) if fd == i64::from(libc::AT_FDCWD) => {
-                return self.denial_at(DirBase::Cwd, Path::new("."), access, true, Missing::Rules);
+                return self.denial_at(
+                    DirBase::Cwd,
+                    Path::new("."),
+                    access,
+                    SymlinkMode::Follow,
+                    Missing::Rules,
+                );
             }
             DirBase::Guest(fd) => DescriptorTarget::resolve(fd),
             DirBase::Pinned(fd) => DescriptorTarget::resolve_borrowed(fd),
             DirBase::Invalid => return None,
         };
         match target {
-            DescriptorTarget::Path(path) if path.is_absolute() => {
-                self.denial_at(DirBase::Cwd, &path, access, true, Missing::Rules)
-            }
+            DescriptorTarget::Path(path) if path.is_absolute() => self.denial_at(
+                DirBase::Cwd,
+                &path,
+                access,
+                SymlinkMode::Follow,
+                Missing::Rules,
+            ),
             DescriptorTarget::Invalid
             | DescriptorTarget::Unclassified
             | DescriptorTarget::Path(_) => None,
@@ -825,7 +760,7 @@ impl Policy {
                 path: path.clone(),
                 requested_path: path,
                 reason: DenialReason::AllowMiss,
-                queryable: true,
+                query: QueryPermission::Ask,
             }),
         }
     }
@@ -850,7 +785,7 @@ impl Policy {
                     DirBase::Cwd,
                     Path::new("."),
                     flags,
-                    true,
+                    SymlinkMode::Follow,
                     ResolveFlags::empty(),
                     Missing::Rules,
                 );
@@ -860,7 +795,7 @@ impl Policy {
                     DirBase::Cwd,
                     Path::new("."),
                     flags,
-                    true,
+                    SymlinkMode::Follow,
                     ResolveFlags::empty(),
                     Missing::Rules,
                 );
@@ -874,7 +809,7 @@ impl Policy {
                 DirBase::Cwd,
                 &path,
                 flags,
-                true,
+                SymlinkMode::Follow,
                 ResolveFlags::empty(),
                 Missing::Rules,
             ),
@@ -886,7 +821,7 @@ impl Policy {
                 path: path.clone(),
                 requested_path: path,
                 reason: DenialReason::AllowMiss,
-                queryable: true,
+                query: QueryPermission::Ask,
             }],
         }
     }
@@ -898,7 +833,7 @@ impl Policy {
         }
     }
 
-    /// The program the guest runs, as traps report it.
+    /// The program the guest runs, as monitor calls report it.
     pub(crate) fn exe(&self) -> PathBuf {
         self.exe
             .read()
@@ -989,11 +924,11 @@ impl Policy {
         &self,
         dir: DirBase<'_>,
         raw_path: &[u8],
-        follow: bool,
+        follow: SymlinkMode,
     ) -> bool {
         const MAX_SYMLINKS: usize = 40;
         let candidate = Path::new(OsStr::from_bytes(raw_path));
-        if !follow
+        if !follow.follows()
             && let Some(std::path::Component::Normal(name)) = candidate.components().next_back()
             && name != OsStr::new("exe")
         {
@@ -1002,7 +937,7 @@ impl Policy {
         let Some(mut current) = self.join_base(dir, candidate) else {
             return false;
         };
-        let limit = if follow { MAX_SYMLINKS } else { 0 };
+        let limit = if follow.follows() { MAX_SYMLINKS } else { 0 };
         for _ in 0..=limit {
             let Some(parent) = current.parent() else {
                 return false;
@@ -1013,7 +948,7 @@ impl Policy {
             if name == OsStr::new("exe") && self.is_self_proc_dir(parent) {
                 return true;
             }
-            if !follow {
+            if !follow.follows() {
                 return false;
             }
             let Ok(target) = fs::read_link(&current) else {
@@ -1034,7 +969,7 @@ impl Policy {
         &self,
         dir: DirBase<'_>,
         raw_path: &[u8],
-        follow: bool,
+        follow: SymlinkMode,
         entry: &str,
     ) -> bool {
         let Ok(cpath) = CString::new(raw_path) else {
@@ -1055,13 +990,17 @@ impl Policy {
                 DirBase::Invalid => return false,
             }
         };
-        let stat_flags = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
+        let stat_flags = if follow.follows() {
+            0
+        } else {
+            libc::AT_SYMLINK_NOFOLLOW
+        };
         let mut stat = MaybeUninit::<libc::stat>::uninit();
         if unsafe { libc::fstatat(raw_dirfd, cpath.as_ptr(), stat.as_mut_ptr(), stat_flags) } < 0 {
             return false;
         }
         let stat = unsafe { stat.assume_init() };
-        if !follow && (stat.st_mode & libc::S_IFMT) == libc::S_IFLNK {
+        if !follow.follows() && (stat.st_mode & libc::S_IFMT) == libc::S_IFLNK {
             return false;
         }
         if Self::proc_dev().is_some_and(|dev| stat.st_dev != dev) {
@@ -1090,7 +1029,7 @@ impl Policy {
         &self,
         dir: DirBase<'_>,
         path: &Path,
-        follow: bool,
+        follow: SymlinkMode,
     ) -> bool {
         match self.resolve_at(dir, path, follow, ResolveFlags::empty()) {
             Resolution::Resolved(resolved) => {
@@ -1204,7 +1143,10 @@ impl Policy {
     }
 
     fn is_broker_proc_self_fd(&self, lexical: &Path) -> bool {
-        matches!(self.classify_special(lexical, false), SpecialPath::BrokerFd)
+        matches!(
+            self.classify_special(lexical, SymlinkMode::NoFollow),
+            SpecialPath::BrokerFd
+        )
     }
 
     fn resolve_guest_fd_target(lexical: &Path, fd: i64, remainder: &Path) -> Resolution {
@@ -1220,7 +1162,7 @@ impl Policy {
                 let present = if remainder.as_os_str().is_empty() {
                     true
                 } else {
-                    Resolved::exists_at(DirBase::Cwd, &target, true)
+                    Resolved::exists_at(DirBase::Cwd, &target, SymlinkMode::Follow)
                 };
                 Resolution::Resolved(Resolved {
                     label: target,
@@ -1233,7 +1175,7 @@ impl Policy {
         }
     }
 
-    fn classify_special(&self, lexical: &Path, follow: bool) -> SpecialPath {
+    fn classify_special(&self, lexical: &Path, follow: SymlinkMode) -> SpecialPath {
         const MAX_SYMLINKS: usize = 40;
         let mut current: Cow<'_, Path> = Cow::Borrowed(lexical);
         for _ in 0..=MAX_SYMLINKS {
@@ -1244,7 +1186,7 @@ impl Policy {
                 {
                     return SpecialPath::BrokerFd;
                 }
-                if follow && !is_fdinfo {
+                if follow.follows() && !is_fdinfo {
                     return SpecialPath::GuestFd { fd, remainder };
                 }
                 return SpecialPath::Ordinary;
@@ -1262,7 +1204,7 @@ impl Policy {
                 {
                     return SpecialPath::BrokerFd;
                 }
-                if follow {
+                if follow.follows() {
                     let mut remainder = PathBuf::new();
                     for comp in rel.components().skip(1) {
                         remainder.push(comp.as_os_str());
@@ -1274,7 +1216,7 @@ impl Policy {
             let Some(parent) = current.parent() else {
                 return SpecialPath::Ordinary;
             };
-            if follow
+            if follow.follows()
                 && current.file_name() == Some(OsStr::new("exe"))
                 && self.is_self_proc_dir(parent)
             {
@@ -1340,131 +1282,48 @@ impl Policy {
         }
     }
 
-    /// Why the rules refuse `access` to a resolved path, if they do.
-    fn reason(&self, access: Access, resolved: &Resolved) -> Option<DenialReason> {
-        let rules = &self.rules;
-        match access {
-            Access::Read => rules.read_access_reason(&resolved.label, &resolved.lexical),
-            Access::Write => rules.write_reason(&resolved.label, true),
-        }
-    }
-}
-
-impl Mutation {
-    pub(crate) fn denial(
-        self,
-        policy: &Policy,
+    /// The refusal that stands for `mutation` of `paths`: the first that
+    /// `approved` does not grant.
+    pub(crate) fn mutation_denial(
+        &self,
+        mutation: Mutation,
         paths: &[Resolved],
         mut approved: impl FnMut(usize, &Denial) -> bool,
     ) -> Option<Denial> {
-        let rules = policy.rules();
-        let reparent = self == Self::Reparent;
-        let removal = self == Self::Removal;
-        let name_change = reparent || removal;
-        let source = paths.first()?;
-        let make_denial = |index: usize, access: Access, reason: DenialReason, queryable: bool| {
-            let target = &paths[index];
-            Denial {
-                access,
+        if let Some(target) = paths.iter().find(|target| {
+            Self::is_forbidden_proc_or_internal(&target.label)
+                || Self::is_forbidden_proc_or_internal(&target.lexical)
+        }) {
+            return Some(Denial {
+                access: Access::Write,
                 path: target.label.clone(),
                 requested_path: target.lexical.clone(),
-                reason,
-                queryable,
-            }
-        };
-        let deny =
-            |index, access, reason, queryable| Some(make_denial(index, access, reason, queryable));
-
-        if let Some(index) = paths.iter().position(|target| {
-            Policy::is_forbidden_proc_or_internal(&target.label)
-                || Policy::is_forbidden_proc_or_internal(&target.lexical)
-        }) {
-            return deny(index, Access::Write, DenialReason::DenyMatch, false);
+                reason: DenialReason::DenyMatch,
+                query: QueryPermission::Final,
+            });
         }
-        if name_change
-            && let Some(index) = paths.iter().position(|target| {
-                rules
-                    .read_denials
-                    .is_denied_always(&target.label, &target.lexical)
-                    || rules.read_denials.has_denied_always_under(&target.label)
+        let targets: Vec<_> = paths.iter().map(Resolved::target).collect();
+        Request::Mutation(mutation, &targets)
+            .decide(&self.rules)
+            .into_refusals()
+            .into_iter()
+            .find_map(|refusal| {
+                let denial = Denial::refused(refusal, targets[refusal.index]);
+                (!approved(refusal.index, &denial)).then_some(denial)
             })
-        {
-            return deny(index, Access::Read, DenialReason::DenyMatch, false);
-        }
-        if let Some(index) = paths.iter().position(|target| {
-            rules
-                .write_denials
-                .is_denied_always(&target.label, &target.lexical)
-                || (reparent && rules.write_denials.has_denied_always_under(&target.label))
-        }) {
-            return deny(index, Access::Write, DenialReason::DenyMatch, false);
-        }
-        if name_change
-            && let Some(index) = paths.iter().position(|target| {
-                rules.is_denied_link_always(&target.lexical)
-                    || (target.label != target.lexical
-                        && rules.is_denied_link_always(&target.label))
-            })
-        {
-            return deny(index, Access::Write, DenialReason::DenyMatch, false);
-        }
-        for (index, target) in paths.iter().enumerate() {
-            if let Some(reason) = rules.write_reason(&target.label, true) {
-                let denial = make_denial(index, Access::Write, reason, true);
-                if !approved(index, &denial) {
-                    return Some(denial);
-                }
-            }
-            if reparent && rules.write_denials.has_denied_under(&target.label) {
-                return deny(index, Access::Write, DenialReason::DenyMatch, true);
-            }
-        }
-        if name_change
-            && let Some(index) = paths.iter().position(|target| {
-                rules.is_denied_link(&target.lexical)
-                    || (target.label != target.lexical && rules.is_denied_link(&target.label))
-            })
-        {
-            return deny(index, Access::Write, DenialReason::DenyMatch, true);
-        }
-        if removal {
-            if !rules
-                .read_denials
-                .is_denied_pair(&source.label, &source.lexical)
-            {
-                return None;
-            }
-            return deny(0, Access::Read, DenialReason::DenyMatch, true);
-        }
-        if !reparent {
-            return None;
-        }
-        let unreadable = |target: &Resolved| {
-            rules.read_reason(&target.label).or_else(|| {
-                rules
-                    .read_denials
-                    .has_denied_under(&target.label)
-                    .then_some(DenialReason::DenyMatch)
-            })
-        };
-        if let Some(reason) = unreadable(source) {
-            let denial = make_denial(0, Access::Read, reason, true);
-            if !approved(0, &denial) {
-                return Some(denial);
-            }
-        }
-        let (index, target) = paths.iter().enumerate().nth(1)?;
-        let reason = unreadable(target)?;
-        deny(index, Access::Read, reason, true)
     }
 }
 
 impl Resolved {
-    fn exists_at(dir: DirBase<'_>, path: &Path, follow: bool) -> bool {
+    fn exists_at(dir: DirBase<'_>, path: &Path, follow: SymlinkMode) -> bool {
         let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
             return false;
         };
-        let flags = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
+        let flags = if follow.follows() {
+            0
+        } else {
+            libc::AT_SYMLINK_NOFOLLOW
+        };
         let dirfd = match dir {
             DirBase::Cwd => libc::AT_FDCWD,
             DirBase::Pinned(fd) => fd.as_raw_fd(),

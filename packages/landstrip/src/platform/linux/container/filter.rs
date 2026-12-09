@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::super::sockaddr;
 use crate::error::Error as LandstripError;
 use crate::policy::AccessPolicy;
 use anyhow::Result;
+use linux_raw_sys::ptrace::{AUDIT_ARCH_AARCH64, AUDIT_ARCH_X86_64};
 use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
     SeccompRule, TargetArch,
@@ -14,13 +16,10 @@ use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::ptr;
 use syscalls::Sysno;
 
-const SOCK_TYPE_MASK: u64 = 0x0f;
+const SOCK_TYPE_MASK: u64 = sockaddr::SOCK_TYPE_MASK.cast_unsigned() as u64;
 const SECCOMP_DATA_NR_OFFSET: u32 = 0;
 const SECCOMP_DATA_ARCH_OFFSET: u32 = 4;
 const SECCOMP_DATA_ARGS_OFFSET: u32 = 16;
-const AUDIT_ARCH_X86_64: u32 = 0xC000_003E;
-const AUDIT_ARCH_AARCH64: u32 = 0xC000_00B7;
-const X32_SYSCALL_BIT: u32 = 0x4000_0000;
 
 #[repr(C)]
 struct SockFilterProg {
@@ -393,6 +392,7 @@ impl FilterSet {
             .map_err(|_| LandstripError::IntegerTooLarge)?;
         let jump_eq = u16::try_from(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K)
             .map_err(|_| LandstripError::IntegerTooLarge)?;
+        #[cfg(target_arch = "x86_64")]
         let jump_ge = u16::try_from(libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K)
             .map_err(|_| LandstripError::IntegerTooLarge)?;
         let jump_set = u16::try_from(libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K)
@@ -407,8 +407,14 @@ impl FilterSet {
         program.push(Self::bpf_stmt(ret, libc::SECCOMP_RET_KILL_PROCESS));
 
         program.push(Self::bpf_stmt(load, SECCOMP_DATA_NR_OFFSET));
-        if arch == AUDIT_ARCH_X86_64 {
-            program.push(Self::bpf_jump(jump_ge, X32_SYSCALL_BIT, 0, 1));
+        #[cfg(target_arch = "x86_64")]
+        {
+            program.push(Self::bpf_jump(
+                jump_ge,
+                linux_raw_sys::general::__X32_SYSCALL_BIT,
+                0,
+                1,
+            ));
             program.push(Self::bpf_stmt(ret, libc::SECCOMP_RET_KILL_PROCESS));
         }
         let sendto_nr =

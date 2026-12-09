@@ -7,14 +7,14 @@ import {
   extractNativeWriteDeniedPath,
   extractDeniedPath,
   canonicalizePath,
-  controlResponseStanza,
+  decisionReply,
   createDarwinLogTag,
-  decodeLandstripTrap,
-  parseLandstripTraps,
+  decodeMonitorCall,
+  parseMonitorEvents,
   parseSeatbeltDenials,
-  parseTrapStanza,
+  parseMonitorFrame,
   querySeatbeltDenials,
-  serializeTrapStanza,
+  serializeMonitorEvent,
 } from '@landstrip/landstrip-api/shared';
 
 test('extractDomainsFromCommand extracts unique domains from URLs in commands', () => {
@@ -101,16 +101,14 @@ test('extractDeniedPath resolves structured traps, native errors, and candidate 
   const cwd = '/workspace/test';
 
   // Structured trap
-  const trapOutput = serializeTrapStanza({
+  const trapOutput = serializeMonitorEvent({
     kind: 'filesystem',
-    code: 'FILESYSTEM_DENIED',
-    state: 'info',
     operation: 'read',
     path: '/opt/data',
     syscall: 'openat',
-    errno: 'EACCES',
+    flags: [],
     reason: 'deny_match',
-    pid: 1,
+    process: { pid: 1 },
   });
   assert.equal(extractDeniedPath(trapOutput, { cwd }), canonicalizePath('/opt/data', cwd));
   // Native denial
@@ -121,7 +119,11 @@ test('extractDeniedPath resolves structured traps, native errors, and candidate 
   );
 
   // Command fallback when internal trap occurred
-  const internalTrap = 'kind=internal\ncode=INTERNAL_ERROR\nmessage=Access denied\n\n';
+  const internalTrap = serializeMonitorEvent({
+    kind: 'failure',
+    error: 'io.github.landstrip.Sandbox.InternalError',
+    parameters: { diagnostic: { message: 'Access denied' } },
+  });
   assert.equal(
     extractDeniedPath(internalTrap, { cwd, command: 'cat /workspace/test/secret.key' }),
     canonicalizePath('/workspace/test/secret.key', cwd),
@@ -131,135 +133,61 @@ test('extractDeniedPath resolves structured traps, native errors, and candidate 
   assert.equal(extractDeniedPath('command completed successfully', { cwd }), null);
 });
 
-test('decodeLandstripTrap aligns policy error codes with error.rs', () => {
-  assert.deepEqual(
-    decodeLandstripTrap({
-      kind: 'internal',
-      code: 'SANDBOX_SETUP_FAILED',
-      message: 'unshare failed',
-    }),
-    {
-      kind: 'internal',
-      code: 'SANDBOX_SETUP_FAILED',
-      message: 'unshare failed',
-    },
-  );
-  assert.deepEqual(
-    decodeLandstripTrap({
-      kind: 'internal',
-      code: 'POLICY_INVALID_MACH_LOOKUP',
-      message: 'wildcard mach lookup',
-    }),
-    {
-      kind: 'internal',
-      code: 'POLICY_INVALID_MACH_LOOKUP',
-      message: 'wildcard mach lookup',
-    },
-  );
-  assert.equal(
-    decodeLandstripTrap({
-      kind: 'internal',
-      code: 'POLICY_TCP_BIND_UNSUPPORTED',
-      message: 'retired',
-    }),
-    null,
-  );
-  assert.equal(
-    decodeLandstripTrap({
-      kind: 'internal',
-      code: 'POLICY_DENY_WRITE_SYMLINK_ANCESTOR',
-      message: 'retired',
-    }),
-    null,
-  );
-  assert.deepEqual(
-    decodeLandstripTrap({
-      kind: 'internal',
-      code: 'POLICY_GLOB_TOO_LONG',
-      message: 'glob pattern exceeds limit',
-    }),
-    {
-      kind: 'internal',
-      code: 'POLICY_GLOB_TOO_LONG',
-      message: 'glob pattern exceeds limit',
-    },
-  );
-  assert.deepEqual(
-    decodeLandstripTrap({
-      kind: 'internal',
-      code: 'POLICY_SELECTOR_LIMIT',
-      message: 'too many selectors',
-    }),
-    {
-      kind: 'internal',
-      code: 'POLICY_SELECTOR_LIMIT',
-      message: 'too many selectors',
-    },
+test('decodeMonitorCall preserves named failures and typed parameters', () => {
+  for (const [error, parameters] of [
+    ['SandboxSetupFailed', { diagnostic: { message: 'unshare failed' } }],
+    ['InvalidPolicy', { violation: 'invalidMachLookup' }],
+    ['InvalidPolicy', { violation: 'globTooLong' }],
+    ['InvalidPolicy', { violation: 'selectorLimit' }],
+  ]) {
+    const name = `io.github.landstrip.Sandbox.${error}`;
+    assert.deepEqual(
+      decodeMonitorCall({
+        method: 'io.github.landstrip.Monitor.Fail',
+        oneway: true,
+        parameters: { error: name, parameters },
+      }),
+      { kind: 'failure', error: name, parameters },
+    );
+  }
+  assert.throws(() => decodeMonitorCall({ kind: 'internal', code: 'INTERNAL_ERROR' }), TypeError);
+  assert.throws(
+    () =>
+      decodeMonitorCall({
+        method: 'io.github.landstrip.Monitor.Fail',
+        parameters: { error: 'invalid', parameters: {} },
+      }),
+    TypeError,
   );
 });
 
-test('stanza wire format round-trips escaped values, omitted fields, and replies', () => {
-  const queryStanza = serializeTrapStanza({
+test('Varlink round-trips escaped values, omitted fields, and replies', () => {
+  const question = {
     kind: 'filesystem',
-    code: 'FILESYSTEM_DENIED',
-    state: 'query',
-    query_id: '42',
+    question: '42',
     operation: 'write',
     path: '/tmp/dir\\name\nline2.txt',
-    requested_path: './rel.txt',
+    requestedPath: './rel.txt',
     syscall: 'openat',
-    errno: 'EACCES',
     flags: ['O_WRONLY', 'O_CREAT'],
     reason: 'allow_miss',
-    pid: 412,
-    exe: '/usr/bin/touch',
-  });
-  assert.ok(queryStanza.endsWith('\n\n'));
-  assert.ok(!queryStanza.includes('\ncwd='));
-  assert.deepEqual(parseTrapStanza(queryStanza), {
-    kind: 'filesystem',
-    code: 'FILESYSTEM_DENIED',
-    state: 'query',
-    query_id: '42',
-    operation: 'write',
-    path: '/tmp/dir\\name\nline2.txt',
-    requested_path: './rel.txt',
-    syscall: 'openat',
-    errno: 'EACCES',
-    flags: ['O_WRONLY', 'O_CREAT'],
-    reason: 'allow_miss',
-    pid: 412,
-    exe: '/usr/bin/touch',
-  });
-
-  const mixedStderr = [
-    'cat: /etc/shadow: Permission denied',
-    queryStanza.trimEnd(),
-    '',
-    'kind=usage\ncode=USAGE_ERROR\nmessage=missing -- COMMAND\\nhint=run --help\n',
-  ].join('\n');
-  const parsed = parseLandstripTraps(mixedStderr);
-  assert.equal(parsed.length, 2);
-  assert.equal(parsed[0].kind, 'filesystem');
-  assert.deepEqual(parsed[1], {
-    kind: 'usage',
-    code: 'USAGE_ERROR',
-    message: 'missing -- COMMAND\nhint=run --help',
-  });
-
-  assert.equal(controlResponseStanza('42', 'allow'), 'query_id=42\naction=allow\n\n');
-  assert.throws(() => controlResponseStanza('0', 'allow'), TypeError);
-
-  const setupFailure = serializeTrapStanza({
-    kind: 'internal',
-    code: 'SANDBOX_SETUP_FAILED',
-    message: 'landlock ABI unsupported',
-  });
-  assert.deepEqual(parseTrapStanza(setupFailure), {
-    kind: 'internal',
-    code: 'SANDBOX_SETUP_FAILED',
-    message: 'landlock ABI unsupported',
-  });
+    process: { pid: 412, exe: '/usr/bin/touch' },
+  };
+  const frame = serializeMonitorEvent(question);
+  assert.ok(frame.endsWith('\0'));
+  assert.ok(!frame.includes('"cwd"'));
+  assert.deepEqual(parseMonitorFrame(frame), question);
+  const failure = {
+    kind: 'failure',
+    error: 'io.github.landstrip.Sandbox.SandboxSetupFailed',
+    parameters: { diagnostic: { message: 'landlock ABI unsupported' } },
+  };
+  assert.deepEqual(parseMonitorEvents(frame + serializeMonitorEvent(failure)), [question, failure]);
+  assert.deepEqual(parseMonitorEvents('plain text\0' + frame), [question]);
+  assert.equal(decisionReply('42', 'allow'), '{"parameters":{"id":"42","verdict":"allow"}}\0');
+  assert.throws(() => decisionReply('0', 'allow'), TypeError);
+  assert.throws(() => parseMonitorFrame(frame.slice(0, -1)), TypeError);
+  assert.deepEqual(parseMonitorFrame(serializeMonitorEvent(failure)), failure);
 });
 
 test('createDarwinLogTag and querySeatbeltDenials correlate macOS Seatbelt log output', async () => {

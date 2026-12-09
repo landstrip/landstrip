@@ -8,6 +8,8 @@
 //! and the initial stack describes both images, so the interpreter can relocate
 //! the payload and map its libraries through the syscall broker.
 
+use super::super::path_resolution::SymlinkMode;
+use super::ErrnoExt;
 use super::fds::GuestFd;
 use super::handoff::{Inherited, SealedFile};
 use super::memory::GuestMemory;
@@ -33,6 +35,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use syscalls::Errno;
 
 /// `e_machine` of payloads the guest, which shares the host ABI, can run.
 #[cfg(target_arch = "x86_64")]
@@ -606,9 +609,13 @@ impl Payload {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
 pub(crate) enum LoadError {
+    #[error("program load denied: {0}")]
     Denied(syscalls::Errno),
-    Io(io::Error),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error(transparent)]
     InvalidElf(anyhow::Error),
 }
 
@@ -681,7 +688,7 @@ pub(crate) struct LoadRequest<'a> {
     cwd_dirfd: RawFd,
     invoked: &'a OsStr,
     arguments: &'a [OsString],
-    follow: bool,
+    follow: SymlinkMode,
     relocate_fds: bool,
     path_inaccessible: bool,
 }
@@ -696,7 +703,7 @@ impl<'a> LoadRequest<'a> {
             cwd_dirfd,
             invoked: path.as_os_str(),
             arguments,
-            follow: true,
+            follow: SymlinkMode::Follow,
             relocate_fds: false,
             path_inaccessible: false,
         }
@@ -713,7 +720,7 @@ impl<'a> LoadRequest<'a> {
             cwd_dirfd: libc::AT_FDCWD,
             invoked,
             arguments,
-            follow: true,
+            follow: SymlinkMode::Follow,
             relocate_fds: true,
             path_inaccessible: false,
         }
@@ -729,13 +736,13 @@ impl<'a> LoadRequest<'a> {
             cwd_dirfd: libc::AT_FDCWD,
             invoked,
             arguments,
-            follow: true,
+            follow: SymlinkMode::Follow,
             relocate_fds: true,
             path_inaccessible: false,
         }
     }
 
-    pub(crate) const fn follow_symlinks(mut self, follow: bool) -> Self {
+    pub(crate) const fn follow_symlinks(mut self, follow: SymlinkMode) -> Self {
         self.follow = follow;
         self
     }
@@ -751,10 +758,9 @@ impl<'a> LoadRequest<'a> {
     ) -> std::result::Result<LoadedProgram, LoadError> {
         let (mut bytes, mut canonical, mut comm) = match self.source {
             LoadSource::Path { dirfd, path } => {
-                Executable::open_path(dirfd, path, self.follow, self.relocate_fds)
-                    .map_err(LoadError::Io)?
+                Executable::open_path(dirfd, path, self.follow, self.relocate_fds)?
             }
-            LoadSource::Descriptor(fd) => Executable::read_fd(fd, false).map_err(LoadError::Io)?,
+            LoadSource::Descriptor(fd) => Executable::read_fd(fd, SymlinkMode::Follow)?,
         };
         if !canonical.as_os_str().is_empty()
             && let Some(errno) = authorize(&canonical)
@@ -768,10 +774,10 @@ impl<'a> LoadRequest<'a> {
                 break;
             };
             if depth == MAX_SHEBANG_DEPTH {
-                return Err(LoadError::Io(io::Error::from_raw_os_error(libc::ELOOP)));
+                return Err(LoadError::Io(Errno::ELOOP.into_io()));
             }
             if depth == 0 && self.path_inaccessible {
-                return Err(LoadError::Io(io::Error::from_raw_os_error(libc::ENOENT)));
+                return Err(LoadError::Io(Errno::ENOENT.into_io()));
             }
             let interpreter = PathBuf::from(OsString::from_vec(shebang.interpreter.to_vec()));
             let mut next_argv = vec![interpreter.as_os_str().to_os_string()];
@@ -790,9 +796,12 @@ impl<'a> LoadRequest<'a> {
             } else {
                 self.cwd_dirfd
             };
-            let (next_bytes, next_canonical, next_comm) =
-                Executable::open_path(base_fd, &interpreter, true, self.relocate_fds)
-                    .map_err(LoadError::Io)?;
+            let (next_bytes, next_canonical, next_comm) = Executable::open_path(
+                base_fd,
+                &interpreter,
+                SymlinkMode::Follow,
+                self.relocate_fds,
+            )?;
             bytes = next_bytes;
             canonical = next_canonical;
             comm = next_comm;
@@ -812,15 +821,18 @@ impl<'a> LoadRequest<'a> {
                 } else {
                     self.cwd_dirfd
                 };
-                let (interp_bytes, _, _) =
-                    Executable::open_path(base_fd, &interp_path, true, self.relocate_fds)
-                        .map_err(LoadError::Io)?;
+                let (interp_bytes, _, _) = Executable::open_path(
+                    base_fd,
+                    &interp_path,
+                    SymlinkMode::Follow,
+                    self.relocate_fds,
+                )?;
                 Some(Image::parse(interp_bytes, interpreter_base).map_err(LoadError::InvalidElf)?)
             }
             None => None,
         };
         if matches!(self.source, LoadSource::Path { .. }) {
-            comm = Executable::name(Path::new(self.invoked)).map_err(LoadError::Io)?;
+            comm = Executable::name(Path::new(self.invoked))?;
         }
         Ok(LoadedProgram {
             payload: Payload { image, interpreter },
@@ -837,13 +849,13 @@ impl Executable {
     fn open_path(
         dirfd: RawFd,
         path: &Path,
-        follow: bool,
+        follow: SymlinkMode,
         relocate: bool,
     ) -> io::Result<(Vec<u8>, PathBuf, CString)> {
-        let cpath = CString::new(path.as_os_str().as_bytes())
-            .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+        let cpath =
+            CString::new(path.as_os_str().as_bytes()).map_err(|_| Errno::EINVAL.into_io())?;
         let mut flags = libc::O_PATH | libc::O_CLOEXEC;
-        if !follow {
+        if !follow.follows() {
             flags |= libc::O_NOFOLLOW;
         }
         if relocate {
@@ -856,31 +868,31 @@ impl Executable {
                 let owned = unsafe { OwnedFd::from_raw_fd(raw) };
                 GuestFd::relocate_above(owned)?
             };
-            Self::read_fd(std::os::fd::AsFd::as_fd(&fd), !follow)
+            Self::read_fd(std::os::fd::AsFd::as_fd(&fd), follow)
         } else {
             let raw = unsafe { libc::openat(dirfd, cpath.as_ptr(), flags) };
             if raw < 0 {
                 return Err(io::Error::last_os_error());
             }
             let owned = unsafe { OwnedFd::from_raw_fd(raw) };
-            Self::read_fd(std::os::fd::AsFd::as_fd(&owned), !follow)
+            Self::read_fd(std::os::fd::AsFd::as_fd(&owned), follow)
         }
     }
 
     fn read_fd(
         fd: std::os::fd::BorrowedFd<'_>,
-        reject_symlink_loop: bool,
+        follow: SymlinkMode,
     ) -> io::Result<(Vec<u8>, PathBuf, CString)> {
         let mut stat = MaybeUninit::<libc::stat>::uninit();
         if unsafe { libc::fstat(fd.as_raw_fd(), stat.as_mut_ptr()) } < 0 {
             return Err(io::Error::last_os_error());
         }
         let stat = unsafe { stat.assume_init() };
-        if reject_symlink_loop && (stat.st_mode & libc::S_IFMT) == libc::S_IFLNK {
-            return Err(io::Error::from_raw_os_error(libc::ELOOP));
+        if !follow.follows() && (stat.st_mode & libc::S_IFMT) == libc::S_IFLNK {
+            return Err(Errno::ELOOP.into_io());
         }
         if (stat.st_mode & libc::S_IFMT) != libc::S_IFREG || (stat.st_mode & 0o111) == 0 {
-            return Err(io::Error::from_raw_os_error(libc::EACCES));
+            return Err(Errno::EACCES.into_io());
         }
         if let Err(errno) = unsafe {
             syscalls::syscall!(
@@ -892,7 +904,7 @@ impl Executable {
             )
         } && errno != syscalls::Errno::ENOSYS
         {
-            return Err(io::Error::from_raw_os_error(errno.into_raw()));
+            return Err(errno.into_io());
         }
         let proc_fd = format!("/proc/self/fd/{}", fd.as_raw_fd());
         let canonical = std::fs::read_link(&proc_fd).unwrap_or_default();

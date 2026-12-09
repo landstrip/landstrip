@@ -136,13 +136,18 @@ impl PtraceTable {
         }
     }
 
-    pub(super) fn syscall(&self, request: u64, pid: i32, data: u64) -> u64 {
+    pub(super) fn syscall(
+        &self,
+        request: u64,
+        pid: i32,
+        data: u64,
+    ) -> std::result::Result<u64, Errno> {
         let table = self.slots();
         if request == PTRACE_TRACEME {
             let child = unsafe { libc::getpid() };
             let parent = unsafe { libc::getppid() };
             if parent <= 1 || child <= 1 {
-                return Errno::EPERM.negated();
+                return Err(Errno::EPERM);
             }
             for slot in table {
                 let entry = slot.load(Ordering::Acquire);
@@ -153,7 +158,7 @@ impl PtraceTable {
                 if !Self::process_alive(existing) {
                     let _ = slot.compare_exchange(entry, 0, Ordering::AcqRel, Ordering::Relaxed);
                 } else if existing == child {
-                    return Errno::EPERM.negated();
+                    return Err(Errno::EPERM);
                 }
             }
             let packed = Self::pack(parent, child);
@@ -162,52 +167,50 @@ impl PtraceTable {
                     .compare_exchange(0, packed, Ordering::AcqRel, Ordering::Relaxed)
                     .is_ok()
                 {
-                    return 0;
+                    return Ok(0);
                 }
             }
-            return Errno::ENOMEM.negated();
+            return Err(Errno::ENOMEM);
         }
 
         let parent = unsafe { libc::getpid() };
         if pid <= 1 || !self.is_traced_by(pid, parent) {
-            return Errno::ESRCH.negated();
+            return Err(Errno::ESRCH);
         }
         if !Self::process_alive(pid) {
             self.forget_tracee(pid);
-            return Errno::ESRCH.negated();
+            return Err(Errno::ESRCH);
         }
         match request {
             PTRACE_CONT | PTRACE_SINGLESTEP | PTRACE_SYSCALL | PTRACE_DETACH => {
-                let Ok(sig) = i32::try_from(data) else {
-                    return Errno::EIO.negated();
-                };
+                let sig = i32::try_from(data).map_err(|_| Errno::EIO)?;
                 if !(0..=64).contains(&sig) {
-                    return Errno::EIO.negated();
+                    return Err(Errno::EIO);
                 }
                 if request == PTRACE_DETACH {
                     self.forget_tracee(pid);
                 }
                 if sig == libc::SIGSTOP {
                     if unsafe { libc::kill(pid, libc::SIGSTOP) } < 0 {
-                        return Errno::last_os(Errno::ESRCH).negated();
+                        return Err(Errno::last_os(Errno::ESRCH));
                     }
                 } else {
                     if unsafe { libc::kill(pid, libc::SIGCONT) } < 0 {
-                        return Errno::last_os(Errno::ESRCH).negated();
+                        return Err(Errno::last_os(Errno::ESRCH));
                     }
                     if sig != 0 && unsafe { libc::kill(pid, sig) } < 0 {
-                        return Errno::last_os(Errno::ESRCH).negated();
+                        return Err(Errno::last_os(Errno::ESRCH));
                     }
                 }
-                0
+                Ok(0)
             }
             PTRACE_KILL => {
                 if unsafe { libc::kill(pid, libc::SIGKILL) } < 0 {
-                    return Errno::last_os(Errno::ESRCH).negated();
+                    return Err(Errno::last_os(Errno::ESRCH));
                 }
-                0
+                Ok(0)
             }
-            _ => Errno::EIO.negated(),
+            _ => Err(Errno::EIO),
         }
     }
 }

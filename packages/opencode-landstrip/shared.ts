@@ -149,8 +149,7 @@ export function landstripBinaryPath(): string {
   }
 }
 
-export interface TrapSessionHello {
-  kind: 'opencode-landstrip-session';
+export interface MonitorSessionHello {
   sessionID: string;
 }
 
@@ -160,27 +159,26 @@ export interface SessionAllowances {
   targets: Set<string>;
 }
 
-export function trapSessionHelloStanza(sessionID: string): string {
-  const normalized = sessionID.trim();
-  if (!normalized || /[\r\n\\]/.test(normalized)) {
-    throw new Error('OpenCode session ID must be a single line');
-  }
-  return `kind=opencode-landstrip-session\nsession_id=${normalized}\n\n`;
+export function monitorSessionHello(sessionID: string): string {
+  if (!sessionID.trim()) throw new TypeError('OpenCode session ID must not be empty');
+  return JSON.stringify({
+    method: 'io.github.landstrip.OpenCode.Attach',
+    oneway: true,
+    parameters: { sessionID },
+  });
 }
 
-export function decodeTrapSessionHello(stanza: string): TrapSessionHello | null {
-  let kind: string | undefined;
-  let sessionID: string | undefined;
-  for (const line of stanza.replaceAll('\r\n', '\n').split('\n')) {
-    if (!line) continue;
-    const eq = line.indexOf('=');
-    if (eq <= 0) return null;
-    const key = line.slice(0, eq);
-    const value = line.slice(eq + 1);
-    if (key === 'kind') kind = value;
-    else if (key === 'session_id') sessionID = value.trim();
-  }
-  return kind === 'opencode-landstrip-session' && sessionID ? { kind, sessionID } : null;
+export function decodeMonitorSessionHello(call: unknown): MonitorSessionHello | null {
+  if (
+    !isRecord(call) ||
+    call.method !== 'io.github.landstrip.OpenCode.Attach' ||
+    call.oneway !== true ||
+    !isRecord(call.parameters) ||
+    typeof call.parameters.sessionID !== 'string' ||
+    !call.parameters.sessionID.trim()
+  )
+    return null;
+  return { sessionID: call.parameters.sessionID };
 }
 
 export function sessionAllowancesFor(
@@ -232,7 +230,7 @@ export function shouldRenderSandboxPermission(
 
 // The TUI publishes its query-response port for the server plugin to discover.
 // Hashing the directory realpath keeps different projects from colliding.
-export class TrapPortDiscovery {
+export class MonitorPortDiscovery {
   constructor(private readonly baseDirectory: string) {}
 
   get filePath(): string {

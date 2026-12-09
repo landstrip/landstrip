@@ -69,10 +69,11 @@ impl Network {
         );
         if cfg!(target_os = "linux") {
             assert!(
-                deny_conn_res.traps.iter().any(|t| {
-                    t.get("kind") == Some("network") && t.get("code") == Some("NETWORK_DENIED")
-                }),
-                "expected NETWORK_DENIED trap on Linux TCP denial: traps={:?}",
+                deny_conn_res
+                    .traps
+                    .iter()
+                    .any(|t| { t.get("kind") == Some("network") }),
+                "expected NETWORK_DENIED monitor on Linux TCP denial: traps={:?}",
                 deny_conn_res.traps
             );
             assert_eq!(&deny_conn_res.stderr, "");
@@ -89,10 +90,8 @@ impl Network {
                 "TCP Fast Open send must fail under DenyAll"
             );
             assert!(
-                res.traps
-                    .iter()
-                    .any(|t| t.get("code") == Some("NETWORK_DENIED")),
-                "expected NETWORK_DENIED trap on TCP Fast Open denial: traps={:?}",
+                res.traps.iter().any(|t| t.get("kind") == Some("network")),
+                "expected NETWORK_DENIED monitor on TCP Fast Open denial: traps={:?}",
                 res.traps
             );
             assert_eq!(&res.stderr, "");

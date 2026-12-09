@@ -64,7 +64,7 @@ Worker boundaries:
   grants do not cover parent directories.
 
 See [landstrip(1)](../landstrip/man/man1/landstrip.1) for policy rules, native
-traps, and platform limits.
+Varlink monitoring over `--socket`, and platform limits.
 
 ## Subagents
 

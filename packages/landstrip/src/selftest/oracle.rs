@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-//! Reference model of the filesystem policy. It mirrors `policy/resolver.rs`
+//! Reference model of the filesystem policy. It mirrors `policy/lowering.rs`
 //! on Linux: literal selectors are canonicalized, globs keep their lexical
 //! and canonical spellings, allow globs grant their existing matches, and an
 //! allow overrides a deny only when it is more specific.
