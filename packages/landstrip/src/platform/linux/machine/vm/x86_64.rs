@@ -22,6 +22,7 @@ use kvm_bindings::{
 };
 use kvm_ioctls::{Cap, SyncReg, VcpuExit, VcpuFd, VmFd};
 use std::mem::offset_of;
+use std::ops::Range;
 
 const PML4: u64 = 0x1000;
 const PDP: u64 = 0x2000;
@@ -361,6 +362,23 @@ impl Regs {
         self.raw.rflags = (flags & !RFLAGS_DIRECTION) | RFLAGS_RESERVED;
         self.in_kernel_stub = false;
         Ok(())
+    }
+}
+
+/// A 2 MiB block and the page-directory entry that maps it.
+struct HugeBlock {
+    base: u64,
+    entry_addr: u64,
+    entry: u64,
+    /// Page table that maps the block in 4 KiB pages once it is split.
+    table: u64,
+}
+
+impl HugeBlock {
+    const fn is_split(&self) -> bool {
+        self.entry & PAGE_PRESENT != 0
+            && self.entry & PAGE_HUGE == 0
+            && (self.entry & ADDR_MASK_4K) == self.table
     }
 }
 
@@ -758,31 +776,23 @@ impl Machine {
             let seg_end = end.min(block_end);
             let gib = block_base / GIB_BYTES;
             let pd_idx = (block_base % GIB_BYTES) / HUGE_PAGE_SIZE;
-            let pd_entry_addr = PD_BASE + gib * PAGE_BYTES + pd_idx * 8;
-            let pd_entry = self.memory.read_supervisor_u64(pd_entry_addr)?;
-            let pt_gpa = PT_ARENA_BASE + (block_base / HUGE_PAGE_SIZE) * PAGE_BYTES;
-            let is_split = pd_entry & PAGE_PRESENT != 0
-                && pd_entry & PAGE_HUGE == 0
-                && (pd_entry & ADDR_MASK_4K) == pt_gpa;
-            if !is_split && cursor == block_base && seg_end == block_base + HUGE_PAGE_SIZE {
+            let entry_addr = PD_BASE + gib * PAGE_BYTES + pd_idx * 8;
+            let block = HugeBlock {
+                base: block_base,
+                entry_addr,
+                entry: self.memory.read_supervisor_u64(entry_addr)?,
+                table: PT_ARENA_BASE + (block_base / HUGE_PAGE_SIZE) * PAGE_BYTES,
+            };
+            if !block.is_split() && cursor == block_base && seg_end == block_base + HUGE_PAGE_SIZE {
                 let block_entry = if leaf_flags == 0 {
                     0
                 } else {
                     block_base | leaf_flags | PAGE_HUGE
                 };
                 self.memory
-                    .write_supervisor_u64_atomic(pd_entry_addr, block_entry)?;
+                    .write_supervisor_u64_atomic(block.entry_addr, block_entry)?;
             } else {
-                self.update_split_pd(
-                    block_base,
-                    cursor,
-                    seg_end,
-                    pd_entry_addr,
-                    pd_entry,
-                    pt_gpa,
-                    is_split,
-                    leaf_flags,
-                )?;
+                self.update_split_pd(&block, cursor..seg_end, leaf_flags)?;
             }
             cursor = seg_end;
         }
@@ -790,21 +800,18 @@ impl Machine {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn update_split_pd(
-        &self,
-        block_base: u64,
-        cursor: u64,
-        seg_end: u64,
-        pd_entry_addr: u64,
-        pd_entry: u64,
-        pt_gpa: u64,
-        is_split: bool,
-        leaf_flags: u64,
-    ) -> Result<()> {
-        let first_page = (cursor - block_base) / PAGE_BYTES;
-        let last_page = (seg_end - block_base) / PAGE_BYTES;
-        if is_split {
+    /// Maps `range` inside `block` with `leaf_flags` through 4 KiB pages,
+    /// splitting the block first when it is still one huge page.
+    fn update_split_pd(&self, block: &HugeBlock, range: Range<u64>, leaf_flags: u64) -> Result<()> {
+        let HugeBlock {
+            base: block_base,
+            entry_addr: pd_entry_addr,
+            entry: pd_entry,
+            table: pt_gpa,
+        } = *block;
+        let first_page = (range.start - block_base) / PAGE_BYTES;
+        let last_page = (range.end - block_base) / PAGE_BYTES;
+        if block.is_split() {
             for page_idx in first_page..last_page {
                 let pte = if leaf_flags == 0 {
                     0

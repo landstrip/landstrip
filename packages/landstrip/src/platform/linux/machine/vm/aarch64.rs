@@ -30,6 +30,7 @@ use kvm_bindings::{
 };
 use kvm_ioctls::{VcpuExit, VcpuFd, VmFd};
 use std::mem::offset_of;
+use std::ops::Range;
 
 /// IPA range left outside the KVM memory slot. EL1 stores into it exit to the
 /// VMM, and it spans 64 KiB so the memory slot stays aligned to 4 KiB, 16 KiB,
@@ -422,6 +423,23 @@ impl Regs {
     }
 }
 
+/// A 2 MiB block and the level 2 descriptor that maps it.
+struct HugeBlock {
+    base: u64,
+    entry_addr: u64,
+    entry: u64,
+    /// Page table that maps the block in 4 KiB pages once it is split.
+    table: u64,
+}
+
+impl HugeBlock {
+    const fn is_split(&self) -> bool {
+        (self.entry & (DESCRIPTOR_VALID | DESCRIPTOR_TABLE))
+            == (DESCRIPTOR_VALID | DESCRIPTOR_TABLE)
+            && (self.entry & ADDR_MASK_4K) == self.table
+    }
+}
+
 pub(crate) struct Machine {
     pub(crate) memory: GuestMemory,
     pub(super) vm: super::BrokerHandle<VmFd>,
@@ -736,31 +754,23 @@ impl Machine {
             let seg_end = end.min(block_end);
             let gib = block_base / GIB_BYTES;
             let l2_idx = (block_base % GIB_BYTES) / HUGE_PAGE_SIZE;
-            let l2_entry_addr = L2_BASE + gib * PAGE_BYTES + l2_idx * 8;
-            let l2_entry = self.memory.read_supervisor_u64(l2_entry_addr)?;
-            let pt_gpa = PT_ARENA_BASE + (block_base / HUGE_PAGE_SIZE) * PAGE_BYTES;
-            let is_split = (l2_entry & (DESCRIPTOR_VALID | DESCRIPTOR_TABLE))
-                == (DESCRIPTOR_VALID | DESCRIPTOR_TABLE)
-                && (l2_entry & ADDR_MASK_4K) == pt_gpa;
-            if !is_split && cursor == block_base && seg_end == block_base + HUGE_PAGE_SIZE {
+            let entry_addr = L2_BASE + gib * PAGE_BYTES + l2_idx * 8;
+            let block = HugeBlock {
+                base: block_base,
+                entry_addr,
+                entry: self.memory.read_supervisor_u64(entry_addr)?,
+                table: PT_ARENA_BASE + (block_base / HUGE_PAGE_SIZE) * PAGE_BYTES,
+            };
+            if !block.is_split() && cursor == block_base && seg_end == block_base + HUGE_PAGE_SIZE {
                 let block_entry = if leaf_flags == 0 {
                     0
                 } else {
                     block_base | leaf_flags
                 };
                 self.memory
-                    .write_supervisor_u64_atomic(l2_entry_addr, block_entry)?;
+                    .write_supervisor_u64_atomic(block.entry_addr, block_entry)?;
             } else {
-                self.update_split_l2(
-                    block_base,
-                    cursor,
-                    seg_end,
-                    l2_entry_addr,
-                    l2_entry,
-                    pt_gpa,
-                    is_split,
-                    leaf_flags,
-                )?;
+                self.update_split_l2(&block, cursor..seg_end, leaf_flags)?;
             }
             cursor = seg_end;
         }
@@ -768,26 +778,23 @@ impl Machine {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn update_split_l2(
-        &self,
-        block_base: u64,
-        cursor: u64,
-        seg_end: u64,
-        l2_entry_addr: u64,
-        l2_entry: u64,
-        pt_gpa: u64,
-        is_split: bool,
-        leaf_flags: u64,
-    ) -> Result<()> {
-        let first_page = (cursor - block_base) / PAGE_BYTES;
-        let last_page = (seg_end - block_base) / PAGE_BYTES;
+    /// Maps `range` inside `block` with `leaf_flags` through 4 KiB pages,
+    /// splitting the block first when it is still one huge page.
+    fn update_split_l2(&self, block: &HugeBlock, range: Range<u64>, leaf_flags: u64) -> Result<()> {
+        let HugeBlock {
+            base: block_base,
+            entry_addr: l2_entry_addr,
+            entry: l2_entry,
+            table: pt_gpa,
+        } = *block;
+        let first_page = (range.start - block_base) / PAGE_BYTES;
+        let last_page = (range.end - block_base) / PAGE_BYTES;
         let leaf = if leaf_flags == 0 {
             0
         } else {
             leaf_flags | DESCRIPTOR_TABLE
         };
-        if is_split {
+        if block.is_split() {
             for page_idx in first_page..last_page {
                 let pte = if leaf == 0 {
                     0
