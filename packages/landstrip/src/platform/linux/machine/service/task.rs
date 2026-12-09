@@ -1,16 +1,199 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::super::abi::CapUserHeader;
 use super::super::cancel::Request as CancelRequest;
 use super::super::robust::{HEAD_BYTES as ROBUST_HEAD_BYTES, RobustMirror};
 #[cfg(target_arch = "x86_64")]
 use super::Arg;
 use super::signal::GuestSignals;
-use super::{GuestMemory, GuestReg, Process, Regs, SyscallArgs, ThreadState};
-use linux_raw_sys::general::{membarrier_cmd, membarrier_cmd_flag};
+use super::{GuestMemory, GuestReg, Process, Regs, SyscallArgs, TIMESPEC_BYTES, ThreadState};
+use linux_raw_sys::general::{
+    _LINUX_CAPABILITY_VERSION_1, _LINUX_CAPABILITY_VERSION_2, _LINUX_CAPABILITY_VERSION_3,
+    membarrier_cmd, membarrier_cmd_flag,
+};
 use std::sync::atomic::Ordering;
 use syscalls::{Errno, Sysno};
 
+enum ProcessQuery {
+    Usage {
+        who: u64,
+        output: u64,
+    },
+    Times {
+        output: u64,
+    },
+    Cpu {
+        cpu: u64,
+        node: u64,
+    },
+    RoundRobinInterval {
+        pid: u64,
+        output: u64,
+    },
+    Uname {
+        output: u64,
+    },
+    Sysinfo {
+        output: u64,
+    },
+    SchedulerParameter {
+        pid: u64,
+        parameter: u64,
+    },
+    SetScheduler {
+        pid: u64,
+        policy: u64,
+        parameter: u64,
+    },
+    SchedulerAttributes {
+        pid: u64,
+        output: u64,
+        size: u32,
+        flags: u64,
+    },
+    Affinity {
+        pid: u64,
+        size: u64,
+        mask: u64,
+    },
+    Capabilities {
+        header: u64,
+        data: u64,
+    },
+}
+
+impl ProcessQuery {
+    fn decode(syscall: Sysno, registers: &Regs) -> Option<Self> {
+        let [first, second, third, fourth, ..] = registers.arguments();
+        Some(match syscall {
+            Sysno::getrusage => Self::Usage {
+                who: first,
+                output: second,
+            },
+            Sysno::times => Self::Times { output: first },
+            Sysno::getcpu => Self::Cpu {
+                cpu: first,
+                node: second,
+            },
+            Sysno::sched_rr_get_interval => Self::RoundRobinInterval {
+                pid: first,
+                output: second,
+            },
+            Sysno::uname => Self::Uname { output: first },
+            Sysno::sysinfo => Self::Sysinfo { output: first },
+            Sysno::sched_getparam | Sysno::sched_setparam => Self::SchedulerParameter {
+                pid: first,
+                parameter: second,
+            },
+            Sysno::sched_setscheduler => Self::SetScheduler {
+                pid: first,
+                policy: second,
+                parameter: third,
+            },
+            Sysno::sched_getattr => Self::SchedulerAttributes {
+                pid: first,
+                output: second,
+                size: GuestReg(third).as_u32(),
+                flags: fourth,
+            },
+            Sysno::sched_getaffinity | Sysno::sched_setaffinity => Self::Affinity {
+                pid: first,
+                size: second,
+                mask: third,
+            },
+            Sysno::capget | Sysno::capset => Self::Capabilities {
+                header: first,
+                data: second,
+            },
+            _ => return None,
+        })
+    }
+
+    fn forward(self, syscall: Sysno, memory: &GuestMemory) -> Result<u64, Errno> {
+        let translate = |address, len| memory.translated_address(address, len);
+        let parameter_ptr = |address| translate(address, size_of::<libc::sched_param>() as u64);
+        let args = match self {
+            Self::Usage { who, output } => [
+                who,
+                translate(output, size_of::<libc::rusage>() as u64),
+                0,
+                0,
+                0,
+                0,
+            ],
+            Self::Times { output } => [
+                translate(output, size_of::<libc::tms>() as u64),
+                0,
+                0,
+                0,
+                0,
+                0,
+            ],
+            Self::Cpu { cpu, node } => [translate(cpu, 4), translate(node, 4), 0, 0, 0, 0],
+            Self::RoundRobinInterval { pid, output } => {
+                [pid, translate(output, TIMESPEC_BYTES), 0, 0, 0, 0]
+            }
+            Self::Uname { output } => [
+                translate(output, size_of::<libc::utsname>() as u64),
+                0,
+                0,
+                0,
+                0,
+                0,
+            ],
+            Self::Sysinfo { output } => [
+                translate(output, size_of::<libc::sysinfo>() as u64),
+                0,
+                0,
+                0,
+                0,
+                0,
+            ],
+            Self::SchedulerParameter { pid, parameter } => {
+                [pid, parameter_ptr(parameter), 0, 0, 0, 0]
+            }
+            Self::SetScheduler {
+                pid,
+                policy,
+                parameter,
+            } => [pid, policy, parameter_ptr(parameter), 0, 0, 0],
+            Self::SchedulerAttributes {
+                pid,
+                output,
+                size,
+                flags,
+            } => [
+                pid,
+                translate(output, u64::from(size)),
+                u64::from(size),
+                flags,
+                0,
+                0,
+            ],
+            Self::Affinity { pid, size, mask } => [pid, size, translate(mask, size), 0, 0, 0],
+            Self::Capabilities { header, data } => {
+                let size = memory
+                    .read_obj::<CapUserHeader>(header)
+                    .ok()
+                    .map_or(0, |hdr| match hdr.version {
+                        _LINUX_CAPABILITY_VERSION_1 => 12,
+                        _LINUX_CAPABILITY_VERSION_2 | _LINUX_CAPABILITY_VERSION_3 => 24,
+                        _ => 0,
+                    });
+                [
+                    translate(header, size_of::<CapUserHeader>() as u64),
+                    translate(data, size),
+                    0,
+                    0,
+                    0,
+                    0,
+                ]
+            }
+        };
+        SyscallArgs::invoke(syscall, &args)
+    }
+}
 pub(super) struct TaskCall<'a> {
     pub(super) process: &'a Process,
     pub(super) registers: &'a Regs,
@@ -75,7 +258,7 @@ impl TaskCall<'_> {
                 SyscallArgs::invoke(syscall, &arguments)
             }
             Sysno::rseq | Sysno::clone3 => Err(Errno::ENOSYS),
-            _ => return None,
+            _ => ProcessQuery::decode(syscall, registers)?.forward(syscall, memory),
         })
     }
 

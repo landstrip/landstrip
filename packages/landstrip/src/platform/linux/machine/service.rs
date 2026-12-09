@@ -19,6 +19,7 @@ mod signal;
 mod socket;
 mod task;
 mod timer;
+mod transfer;
 
 pub(super) use ipc::MqueueNamespace;
 pub(crate) use monitor::Channel;

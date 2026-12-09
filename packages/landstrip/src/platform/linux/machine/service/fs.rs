@@ -21,6 +21,7 @@ use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use syscalls::{Errno, Sysno};
 
+mod metadata;
 #[cfg(target_arch = "x86_64")]
 const UTIMBUF_BYTES: u64 = std::mem::size_of::<libc::utimbuf>() as u64;
 

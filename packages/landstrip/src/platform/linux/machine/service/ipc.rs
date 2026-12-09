@@ -4,7 +4,8 @@
 use super::super::ErrnoExt;
 use super::super::abi::Sigevent;
 use super::super::fds::BrokerFd;
-use super::{Arg, GuestFd, GuestMemory, GuestReg, SyscallArgs, TIMESPEC_BYTES, WORD_SIZE};
+use super::super::memory::HostCString;
+use super::{GuestFd, GuestMemory, GuestReg, Regs, SyscallArgs, TIMESPEC_BYTES, WORD_SIZE};
 use nix::sys::stat::fstat;
 use std::mem::size_of;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
@@ -73,72 +74,135 @@ impl MqueueNamespace {
     }
 }
 
-impl SyscallArgs {
-    pub(super) fn ipc_syscall(
-        self,
-        mqueue: MqueueNamespace,
-        memory: &GuestMemory,
-        syscall: Sysno,
-    ) -> Option<Result<u64, Errno>> {
-        const SEMBUF_BYTES: u64 = size_of::<libc::sembuf>() as u64;
-        const MQ_ATTR_BYTES: u64 = size_of::<libc::mq_attr>() as u64;
-        let specs: &[Arg<'_>] = match syscall {
-            Sysno::msgget | Sysno::semget | Sysno::shmget => {
-                return Some(self.forward_raw(syscall));
-            }
-            Sysno::msgctl => return Some(self.msgctl(memory)),
-            Sysno::semctl => return Some(self.semctl(memory)),
-            Sysno::shmctl => return Some(self.shmctl(memory)),
-            Sysno::msgsnd | Sysno::msgrcv => &[Arg::bytes(1, self.0[2].saturating_add(WORD_SIZE))],
-            Sysno::semop => &[Arg::bytes(
-                1,
-                u64::from(GuestReg(self.0[2]).as_u32()) * SEMBUF_BYTES,
-            )],
-            Sysno::semtimedop => &[
-                Arg::bytes(1, u64::from(GuestReg(self.0[2]).as_u32()) * SEMBUF_BYTES),
-                Arg::bytes(3, TIMESPEC_BYTES),
-            ],
-            Sysno::mq_open => {
-                let specs = &[Arg::cstr(0), Arg::bytes(3, MQ_ATTR_BYTES)];
-                return Some(super::GuestFd::guard_created(
-                    self.translate_and_forward(memory, syscall, specs),
-                ));
-            }
-            Sysno::mq_unlink => &[Arg::cstr(0)],
-            Sysno::mq_notify => return Some(self.mq_notify(mqueue, memory)),
-            Sysno::mq_getsetattr => {
-                return Some(self.mqueue_fd_call(
-                    mqueue,
-                    memory,
-                    syscall,
-                    &[Arg::bytes(1, MQ_ATTR_BYTES), Arg::bytes(2, MQ_ATTR_BYTES)],
-                ));
-            }
-            Sysno::mq_timedsend => {
-                return Some(self.mqueue_fd_call(
-                    mqueue,
-                    memory,
-                    syscall,
-                    &[Arg::bytes(1, self.0[2]), Arg::bytes(4, TIMESPEC_BYTES)],
-                ));
-            }
-            Sysno::mq_timedreceive => {
-                return Some(self.mqueue_fd_call(
-                    mqueue,
-                    memory,
-                    syscall,
-                    &[
-                        Arg::bytes(1, self.0[2]),
-                        Arg::bytes(3, size_of::<libc::c_uint>() as u64),
-                        Arg::bytes(4, TIMESPEC_BYTES),
-                    ],
-                ));
-            }
-            _ => return None,
-        };
-        Some(self.translate_and_forward(memory, syscall, specs))
-    }
+#[derive(Clone, Copy)]
+struct MessageBuffer {
+    id: u64,
+    buffer: u64,
+    size: u64,
+}
 
+impl MessageBuffer {
+    fn translated(self, memory: &GuestMemory) -> u64 {
+        memory.translated_address(self.buffer, self.size.saturating_add(WORD_SIZE))
+    }
+}
+
+struct SemOps {
+    id: u64,
+    operations: u64,
+    count: u32,
+}
+
+impl SemOps {
+    fn forward(self, syscall: Sysno, timeout: u64, memory: &GuestMemory) -> Result<u64, Errno> {
+        let count = u64::from(self.count);
+        let operations =
+            memory.translated_address(self.operations, count * size_of::<libc::sembuf>() as u64);
+        let timeout = memory.translated_address(timeout, TIMESPEC_BYTES);
+        SyscallArgs::invoke(syscall, &[self.id, operations, count, timeout, 0, 0])
+    }
+}
+
+#[derive(Clone, Copy)]
+struct MessageQueueBuffer {
+    data: u64,
+    size: u64,
+    timeout: u64,
+}
+
+#[derive(Clone, Copy)]
+enum MessageQueueCall {
+    Attributes {
+        new: u64,
+        old: u64,
+    },
+    Send {
+        buffer: MessageQueueBuffer,
+        priority: u64,
+    },
+    Receive {
+        buffer: MessageQueueBuffer,
+        priority_out: u64,
+    },
+}
+
+const MQ_ATTR_BYTES: u64 = size_of::<libc::mq_attr>() as u64;
+
+pub(super) fn dispatch(
+    mqueue: MqueueNamespace,
+    registers: &Regs,
+    memory: &GuestMemory,
+    syscall: Sysno,
+) -> Option<Result<u64, Errno>> {
+    let args = registers.arguments();
+    let [first, second, third, fourth, fifth, _] = args;
+    let message = || MessageBuffer {
+        id: first,
+        buffer: second,
+        size: third,
+    };
+    let operations = || SemOps {
+        id: first,
+        operations: second,
+        count: GuestReg(third).as_u32(),
+    };
+    let queue = || GuestFd::from_reg(first);
+    let buffer = || MessageQueueBuffer {
+        data: second,
+        size: third,
+        timeout: fifth,
+    };
+    Some(match syscall {
+        Sysno::msgget | Sysno::semget | Sysno::shmget => SyscallArgs::invoke(syscall, &args),
+        Sysno::msgctl => SyscallArgs(args).msgctl(memory),
+        Sysno::semctl => SyscallArgs(args).semctl(memory),
+        Sysno::shmctl => SyscallArgs(args).shmctl(memory),
+        Sysno::msgsnd => {
+            let msg = message();
+            SyscallArgs::invoke(
+                syscall,
+                &[msg.id, msg.translated(memory), msg.size, fourth, 0, 0],
+            )
+        }
+        Sysno::msgrcv => {
+            let msg = message();
+            SyscallArgs::invoke(
+                syscall,
+                &[msg.id, msg.translated(memory), msg.size, fourth, fifth, 0],
+            )
+        }
+        Sysno::semop => operations().forward(syscall, 0, memory),
+        Sysno::semtimedop => operations().forward(syscall, fourth, memory),
+        Sysno::mq_open => HostCString::read(memory, first).and_then(|name| {
+            let attr = memory.translated_address(fourth, MQ_ATTR_BYTES);
+            GuestFd::guard_created(SyscallArgs::invoke(
+                syscall,
+                &[name.host_ptr(), second, third, attr, 0, 0],
+            ))
+        }),
+        Sysno::mq_unlink => HostCString::read(memory, first)
+            .and_then(|name| SyscallArgs::invoke(syscall, &[name.host_ptr(), 0, 0, 0, 0, 0])),
+        Sysno::mq_notify => SyscallArgs(args).mq_notify(mqueue, memory),
+        Sysno::mq_getsetattr => MessageQueueCall::Attributes {
+            new: second,
+            old: third,
+        }
+        .forward(mqueue, queue(), memory),
+        Sysno::mq_timedsend => MessageQueueCall::Send {
+            buffer: buffer(),
+            priority: fourth,
+        }
+        .forward(mqueue, queue(), memory),
+        Sysno::mq_timedreceive => MessageQueueCall::Receive {
+            buffer: buffer(),
+            priority_out: fourth,
+        }
+        .forward(mqueue, queue(), memory),
+        _ => return None,
+    })
+}
+
+impl SyscallArgs {
     fn msgctl(self, memory: &GuestMemory) -> Result<u64, Errno> {
         const MSG_STAT_ANY: libc::c_int = 13;
         let size = match GuestReg(self.0[1]).as_i32() {
@@ -149,7 +213,9 @@ impl SyscallArgs {
             libc::IPC_INFO | libc::MSG_INFO => size_of::<libc::msginfo>(),
             _ => return Err(Errno::EINVAL),
         };
-        self.translate_and_forward(memory, Sysno::msgctl, &[Arg::bytes(2, size as u64)])
+        let [id, command, buffer, _, _, _] = self.0;
+        let buffer = memory.translated_address(buffer, size as u64);
+        Self::invoke(Sysno::msgctl, &[id, command, buffer, 0, 0, 0])
     }
 
     fn semctl(self, memory: &GuestMemory) -> Result<u64, Errno> {
@@ -165,7 +231,9 @@ impl SyscallArgs {
             libc::GETALL | libc::SETALL => return Err(Errno::EOPNOTSUPP),
             _ => return Err(Errno::EINVAL),
         };
-        self.translate_and_forward(memory, Sysno::semctl, &[Arg::bytes(3, size as u64)])
+        let [id, number, command, buffer, _, _] = self.0;
+        let buffer = memory.translated_address(buffer, size as u64);
+        Self::invoke(Sysno::semctl, &[id, number, command, buffer, 0, 0])
     }
 
     fn shmctl(self, memory: &GuestMemory) -> Result<u64, Errno> {
@@ -182,7 +250,9 @@ impl SyscallArgs {
             SHM_INFO => size_of::<[libc::c_ulong; 6]>(),
             _ => return Err(Errno::EINVAL),
         };
-        self.translate_and_forward(memory, Sysno::shmctl, &[Arg::bytes(2, size as u64)])
+        let [id, command, buffer, _, _, _] = self.0;
+        let buffer = memory.translated_address(buffer, size as u64);
+        Self::invoke(Sysno::shmctl, &[id, command, buffer, 0, 0, 0])
     }
 
     fn mq_notify(mut self, mqueue: MqueueNamespace, memory: &GuestMemory) -> Result<u64, Errno> {
@@ -225,24 +295,64 @@ impl SyscallArgs {
             .map_or(0, |event| (&raw mut *event).expose_provenance() as u64);
         self.forward_raw(Sysno::mq_notify)
     }
+}
 
-    fn mqueue_fd_call(
+impl MessageQueueCall {
+    fn forward(
         self,
         mqueue: MqueueNamespace,
+        fd: GuestFd,
         memory: &GuestMemory,
-        syscall: Sysno,
-        specs: &[Arg<'_>],
     ) -> Result<u64, Errno> {
-        let queue = match mqueue.pin(GuestFd::from_reg(self.0[0])) {
+        let queue = match mqueue.pin(fd) {
             Ok(queue) => Some(queue),
             Err(Errno::EBADF) => None,
             Err(errno) => return Err(errno),
         };
         // Let Linux order pointer and descriptor validation on an invalid fd.
-        let mut args = self;
-        args.0[0] = queue
+        let fd = queue
             .as_ref()
             .map_or(u64::MAX, |fd| u64::from(fd.as_raw_fd().cast_unsigned()));
-        args.translate_and_forward(memory, syscall, specs)
+        let (syscall, args) = match self {
+            Self::Attributes { new, old } => (
+                Sysno::mq_getsetattr,
+                [
+                    fd,
+                    memory.translated_address(new, MQ_ATTR_BYTES),
+                    memory.translated_address(old, MQ_ATTR_BYTES),
+                    0,
+                    0,
+                    0,
+                ],
+            ),
+            Self::Send { buffer, priority } => (
+                Sysno::mq_timedsend,
+                [
+                    fd,
+                    memory.translated_address(buffer.data, buffer.size),
+                    buffer.size,
+                    priority,
+                    memory.translated_address(buffer.timeout, TIMESPEC_BYTES),
+                    0,
+                ],
+            ),
+            Self::Receive {
+                buffer,
+                priority_out,
+            } => (
+                Sysno::mq_timedreceive,
+                [
+                    fd,
+                    memory.translated_address(buffer.data, buffer.size),
+                    buffer.size,
+                    memory.translated_address(priority_out, size_of::<libc::c_uint>() as u64),
+                    memory.translated_address(buffer.timeout, TIMESPEC_BYTES),
+                    0,
+                ],
+            ),
+        };
+        let result = SyscallArgs::invoke(syscall, &args);
+        drop(queue);
+        result
     }
 }

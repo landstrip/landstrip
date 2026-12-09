@@ -412,18 +412,16 @@ impl Process {
         info.code = code;
         info.addr = fault.address;
         let info: [u8; 128] = zerocopy::transmute!(info);
-        GuestSignals::deliver_frame(
-            &self.machine,
-            vcpu,
-            thread,
-            blocked,
-            blocked,
+        Delivery {
+            active_mask: blocked,
+            saved_mask: blocked,
             bit_index,
             action,
-            &info,
-            fault.address,
-            None,
-        )
+            siginfo: &info,
+            fault_addr: fault.address,
+            origin: None,
+        }
+        .deliver(&self.machine, vcpu, thread)
     }
 
     pub(super) fn sigaltstack(
@@ -875,35 +873,51 @@ impl GuestSignals {
                 }
                 return Ok(Some(ExitKind::Signaled(sig)));
             }
-            return Self::deliver_frame(
-                machine,
-                vcpu,
-                thread,
+            return Delivery {
                 active_mask,
                 saved_mask,
                 bit_index,
                 action,
-                &info,
-                0,
+                siginfo: &info,
+                fault_addr: 0,
                 origin,
-            );
+            }
+            .deliver(machine, vcpu, thread);
         }
         Ok(None)
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
-    fn deliver_frame(
+/// A signal ready to be delivered to a guest thread through a handler frame.
+struct Delivery<'a> {
+    /// Mask in effect when the signal was picked.
+    active_mask: u64,
+    /// Mask the handler frame restores on `rt_sigreturn`.
+    saved_mask: u64,
+    bit_index: u32,
+    action: SigAction,
+    siginfo: &'a [u8; 128],
+    fault_addr: u64,
+    /// Registers of the system call that just returned, if any.
+    origin: Option<&'a Regs>,
+}
+
+impl Delivery<'_> {
+    fn deliver(
+        self,
         machine: &Machine,
         vcpu: &mut VcpuFd,
         thread: &mut ThreadState,
-        active_mask: u64,
-        saved_mask: u64,
-        bit_index: u32,
-        action: SigAction,
-        siginfo: &[u8; 128],
-        fault_addr: u64,
-        origin: Option<&Regs>,
     ) -> Result<Option<ExitKind>> {
+        let Self {
+            active_mask,
+            saved_mask,
+            bit_index,
+            action,
+            siginfo,
+            fault_addr,
+            origin,
+        } = self;
         let memory = &machine.memory;
         let mut prior_regs = machine.regs(vcpu)?;
         let prior_state = machine.state(vcpu)?;
@@ -988,7 +1002,7 @@ impl GuestSignals {
         } else {
             0
         };
-        Self::set_thread_mask(active_mask | action.mask | defer_self);
+        GuestSignals::set_thread_mask(active_mask | action.mask | defer_self);
         machine.reset_fpu(vcpu)?;
         machine
             .set_regs(vcpu, &next_regs)

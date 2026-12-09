@@ -30,10 +30,13 @@ pub(super) fn serve(
                 registers,
                 memory,
             };
-            call.open_syscall().or_else(|| call.mutation_syscall())
+            call.open_syscall()
+                .or_else(|| call.mutation_syscall())
+                .or_else(|| call.metadata_syscall())
         })
         .or_else(|| MemoryCall { process, registers }.dispatch(syscall))
         .or_else(|| DescriptorCall { process, registers }.dispatch(syscall))
+        .or_else(|| super::descriptor::epoll(syscall, registers, memory, thread))
         .or_else(|| {
             TaskCall {
                 process,
@@ -43,6 +46,8 @@ pub(super) fn serve(
             .dispatch(syscall)
         })
         .or_else(|| process.timers.dispatch(syscall, registers, memory))
+        .or_else(|| super::transfer::dispatch(syscall, registers, memory))
+        .or_else(|| super::ipc::dispatch(process.mqueue, registers, memory, syscall))
         .or_else(|| SyscallArgs::plain_syscall(process, thread, syscall, registers, memory))
         .unwrap_or_else(|| {
             log::debug!("kvm: unhandled syscall {}", syscall.name());
