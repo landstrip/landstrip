@@ -54,7 +54,7 @@ clear-cache = "0.1"
 goblin = { version = "0.10", default-features = false, features = ["elf64", "elf32", "endian_fd", "std"] }
 kvm-bindings = { version = "0.14", features = ["fam-wrappers"] }
 kvm-ioctls = "0.25"
-linux-raw-sys = { version = "0.12", default-features = false, features = ["general", "ioctl", "mempolicy", "prctl"] }
+linux-raw-sys = { version = "0.12", default-features = false, features = ["elf_uapi", "general", "ioctl", "mempolicy", "prctl", "ptrace"] }
 memmap2 = "0.9.12"
 vm-memory = { version = "0.18", features = ["backend-mmap"] }
 zerocopy = { version = "0.8", features = ["derive"] }

@@ -3,6 +3,7 @@
 
 use crate::platform::unix::close_inherited_fds;
 use anyhow::{Context, Result, bail, ensure};
+use linux_raw_sys::general::_LINUX_CAPABILITY_VERSION_3;
 use nix::errno::Errno;
 use nix::mount::{MsFlags, mount};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -200,7 +201,7 @@ fn drop_capabilities() -> Result<()> {
     .context("clear namespace ambient capabilities")?;
 
     let header = CapHeader {
-        version: 0x2008_0522,
+        version: _LINUX_CAPABILITY_VERSION_3,
         pid: 0,
     };
     let data = [0_u32; 6];

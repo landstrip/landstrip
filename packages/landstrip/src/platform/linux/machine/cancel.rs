@@ -14,6 +14,13 @@ use super::ErrnoExt;
 use super::fds::{BrokerHandle, GuestFd};
 use super::robust::NativeHead;
 use anyhow::{Context, Result, bail};
+#[cfg(target_arch = "aarch64")]
+use linux_raw_sys::elf_uapi::{NT_ARM_SYSTEM_CALL, NT_PRSTATUS};
+use linux_raw_sys::general::{FUTEX_PRIVATE_FLAG, FUTEX_WAKE};
+use linux_raw_sys::ptrace::{
+    PTRACE_GET_SYSCALL_INFO, PTRACE_SYSCALL_INFO_ENTRY, PTRACE_SYSCALL_INFO_EXIT,
+    PTRACE_SYSCALL_INFO_NONE, ptrace_syscall_info,
+};
 use nix::sys::socket::{ControlMessage, ControlMessageOwned, MsgFlags, recvmsg, sendmsg};
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -22,6 +29,16 @@ use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixDatagram;
 use std::sync::Mutex;
 use syscalls::{Errno, Sysno};
+
+const KVM_RUN: u64 = {
+    let request = nix::request_code_none!(kvm_bindings::KVMIO, 0x80);
+    #[cfg(target_env = "musl")]
+    let request = request.cast_unsigned() as u64;
+    request
+};
+const FUTEX_OPCODE_MASK: u64 = (FUTEX_PRIVATE_FLAG - 1) as u64;
+// PTRACE_O_TRACESYSGOOD adds bit 7 to the syscall-stop signal.
+const SYSCALL_STOP_SIGNAL: i32 = libc::SIGTRAP | 0x80;
 
 #[cfg(target_arch = "x86_64")]
 core::arch::global_asm!(
@@ -240,7 +257,7 @@ impl Client {
         }
         let errno = i32::from_ne_bytes(reply);
         if errno != 0 {
-            return Err(io::Error::from_raw_os_error(errno)).context("cancel guest workers");
+            return Err(Errno::new(errno).into_io()).context("cancel guest workers");
         }
         Ok(())
     }
@@ -367,7 +384,7 @@ impl Supervisor {
         let entries = match std::fs::read_dir(tasks) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(io::Error::from_raw_os_error(libc::ESRCH).into());
+                return Err(Errno::ESRCH.into_io().into());
             }
             Err(error) => return Err(error.into()),
         };
@@ -395,7 +412,7 @@ impl Supervisor {
                 return Ok(entry.file_name().to_string_lossy().parse()?);
             }
         }
-        Err(io::Error::from_raw_os_error(libc::ESRCH).into())
+        Err(Errno::ESRCH.into_io().into())
     }
 
     pub(super) fn receive(&mut self) -> Result<()> {
@@ -699,7 +716,7 @@ impl Supervisor {
                 Err(error) => return Err(error.into()),
             }
         }
-        if signal == (libc::SIGTRAP | 0x80) || event == libc::PTRACE_EVENT_STOP {
+        if signal == SYSCALL_STOP_SIGNAL || event == libc::PTRACE_EVENT_STOP {
             if let Some(cancel) = self
                 .traced
                 .get_mut(&tid)
@@ -844,24 +861,30 @@ impl Supervisor {
         usize::try_from(copied).ok() == Some(length)
     }
 
-    fn syscall_phase(tid: i32) -> Result<u8> {
-        let mut info = [0u8; 88];
-        let result = unsafe { libc::ptrace(0x420e, tid, info.len(), info.as_mut_ptr()) };
+    fn syscall_phase(tid: i32) -> Result<u32> {
+        let mut info = [0u8; size_of::<ptrace_syscall_info>()];
+        let request = PTRACE_GET_SYSCALL_INFO;
+        #[cfg(target_env = "musl")]
+        let request = request.cast_signed();
+        // SAFETY: the writable buffer is sized for the kernel's syscall info.
+        let result = unsafe { libc::ptrace(request, tid, info.len(), info.as_mut_ptr()) };
         if result < 0 {
             return Err(io::Error::last_os_error().into());
         }
-        Ok(info[0])
+        Ok(u32::from(
+            info[std::mem::offset_of!(ptrace_syscall_info, op)],
+        ))
     }
     #[cfg(target_arch = "x86_64")]
-    fn interrupt_syscall(tid: i32, phase: u8, cancel: &Cancel) -> Result<bool> {
+    fn interrupt_syscall(tid: i32, phase: u32, cancel: &Cancel) -> Result<bool> {
         let mut registers: libc::user_regs_struct = unsafe { std::mem::zeroed() };
         if unsafe { libc::ptrace(libc::PTRACE_GETREGS, tid, 0usize, &raw mut registers) } < 0 {
             return Err(io::Error::last_os_error().into());
         }
         let broker = registers.rip == cancel.return_pc;
-        let kvm = registers.orig_rax == Sysno::ioctl as u64 && registers.rsi == 0xae80;
+        let kvm = registers.orig_rax == Sysno::ioctl as u64 && registers.rsi == KVM_RUN;
         let futex_wake = (registers.orig_rax == Sysno::futex as u64
-            && registers.rsi & 0x7f == libc::FUTEX_WAKE as u64)
+            && registers.rsi & FUTEX_OPCODE_MASK == u64::from(FUTEX_WAKE))
             || registers.orig_rax == Sysno::futex_wake as u64;
         let eligible = (broker && !futex_wake) || kvm;
         let restarting = matches!(
@@ -871,7 +894,9 @@ impl Supervisor {
                 | Errno::ERESTARTNOHAND
                 | Errno::ERESTART_RESTARTBLOCK))
         );
-        if phase == 2 && cancel.skipped || eligible && (phase == 1 || restarting) {
+        if phase == PTRACE_SYSCALL_INFO_EXIT && cancel.skipped
+            || eligible && (phase == PTRACE_SYSCALL_INFO_ENTRY || restarting)
+        {
             registers.orig_rax = u64::MAX;
             registers.rax = Errno::EINTR.negated();
             if unsafe { libc::ptrace(libc::PTRACE_SETREGS, tid, 0usize, &raw const registers) } < 0
@@ -879,27 +904,35 @@ impl Supervisor {
                 return Err(io::Error::last_os_error().into());
             }
         }
-        Ok(if phase == 0 {
+        Ok(if phase == PTRACE_SYSCALL_INFO_NONE {
             cancel.skipped
         } else {
-            eligible && phase == 1
+            eligible && phase == PTRACE_SYSCALL_INFO_ENTRY
         })
     }
 
     #[cfg(target_arch = "aarch64")]
-    fn interrupt_syscall(tid: i32, phase: u8, cancel: &Cancel) -> Result<bool> {
+    fn interrupt_syscall(tid: i32, phase: u32, cancel: &Cancel) -> Result<bool> {
         let mut registers: libc::user_regs_struct = unsafe { std::mem::zeroed() };
         let mut vector = libc::iovec {
             iov_base: (&raw mut registers).cast(),
             iov_len: std::mem::size_of_val(&registers),
         };
-        if unsafe { libc::ptrace(libc::PTRACE_GETREGSET, tid, 1usize, &raw mut vector) } < 0 {
+        if unsafe {
+            libc::ptrace(
+                libc::PTRACE_GETREGSET,
+                tid,
+                NT_PRSTATUS as usize,
+                &raw mut vector,
+            )
+        } < 0
+        {
             return Err(io::Error::last_os_error().into());
         }
         let broker = registers.pc == cancel.return_pc;
-        let kvm = registers.regs[8] == Sysno::ioctl as u64 && registers.regs[1] == 0xae80;
+        let kvm = registers.regs[8] == Sysno::ioctl as u64 && registers.regs[1] == KVM_RUN;
         let futex_wake = (registers.regs[8] == Sysno::futex as u64
-            && registers.regs[1] & 0x7f == libc::FUTEX_WAKE as u64)
+            && registers.regs[1] & FUTEX_OPCODE_MASK == u64::from(FUTEX_WAKE))
             || registers.regs[8] == Sysno::futex_wake as u64;
         let eligible = (broker && !futex_wake) || kvm;
         let restarting = matches!(
@@ -909,27 +942,43 @@ impl Supervisor {
                 | Errno::ERESTARTNOHAND
                 | Errno::ERESTART_RESTARTBLOCK))
         );
-        if phase == 2 && cancel.skipped || eligible && (phase == 1 || restarting) {
+        if phase == PTRACE_SYSCALL_INFO_EXIT && cancel.skipped
+            || eligible && (phase == PTRACE_SYSCALL_INFO_ENTRY || restarting)
+        {
             let mut number = -1i32;
             let mut syscall = libc::iovec {
                 iov_base: (&raw mut number).cast(),
                 iov_len: std::mem::size_of_val(&number),
             };
-            if unsafe { libc::ptrace(libc::PTRACE_SETREGSET, tid, 0x404usize, &raw mut syscall) }
-                < 0
+            if unsafe {
+                libc::ptrace(
+                    libc::PTRACE_SETREGSET,
+                    tid,
+                    NT_ARM_SYSTEM_CALL as usize,
+                    &raw mut syscall,
+                )
+            } < 0
             {
                 return Err(io::Error::last_os_error().into());
             }
             registers.regs[0] = Errno::EINTR.negated();
             vector.iov_base = (&raw mut registers).cast();
-            if unsafe { libc::ptrace(libc::PTRACE_SETREGSET, tid, 1usize, &raw mut vector) } < 0 {
+            if unsafe {
+                libc::ptrace(
+                    libc::PTRACE_SETREGSET,
+                    tid,
+                    NT_PRSTATUS as usize,
+                    &raw mut vector,
+                )
+            } < 0
+            {
                 return Err(io::Error::last_os_error().into());
             }
         }
-        Ok(if phase == 0 {
+        Ok(if phase == PTRACE_SYSCALL_INFO_NONE {
             cancel.skipped
         } else {
-            eligible && phase == 1
+            eligible && phase == PTRACE_SYSCALL_INFO_ENTRY
         })
     }
 }

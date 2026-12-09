@@ -20,6 +20,7 @@ use super::ErrnoExt;
 use super::memory::GuestMemory;
 use super::vm::RESERVED_END;
 use anyhow::{Context, Result};
+use linux_raw_sys::general::{FUTEX_OWNER_DIED, FUTEX_TID_MASK, FUTEX_WAITERS, ROBUST_LIST_LIMIT};
 use std::cell::UnsafeCell;
 use std::collections::BTreeSet;
 use syscalls::{Errno, Sysno};
@@ -27,10 +28,7 @@ use syscalls::{Errno, Sysno};
 /// The size of `struct robust_list_head`, the only length the kernel accepts.
 pub(crate) const HEAD_BYTES: u64 = 24;
 /// The kernel's `ROBUST_LIST_LIMIT`, which stops circular lists.
-const LIST_LIMIT: usize = 2048;
-const FUTEX_WAITERS: u32 = 0x8000_0000;
-const FUTEX_OWNER_DIED: u32 = 0x4000_0000;
-const FUTEX_TID_MASK: u32 = 0x3fff_ffff;
+const LIST_LIMIT: usize = ROBUST_LIST_LIMIT as usize;
 /// Distinguishes a broker head from one registered by the broker's libc.
 const TAG_KEY: u64 = 0x6c61_6e64_7374_7270;
 
