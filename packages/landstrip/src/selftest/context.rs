@@ -1,17 +1,11 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 use super::WorkerArgs;
 use super::machine::Require;
 use super::probe::Probe;
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 use crate::platform::LinuxBackend;
 use hegel::DefaultGenerator;
 use serde_json::Value;
@@ -47,10 +41,7 @@ pub enum ResponderMode {
 pub struct SandboxContext {
     pub exe: PathBuf,
     pub scratch_root: PathBuf,
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     pub backend: LinuxBackend,
 }
 
@@ -65,10 +56,7 @@ impl Default for SandboxContext {
         Self {
             exe,
             scratch_root,
-            #[cfg(all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ))]
+            #[cfg(linux_supported)]
             backend: LinuxBackend::default(),
         }
     }
@@ -222,10 +210,7 @@ impl<'a> RunSpec<'a> {
 }
 
 impl SandboxContext {
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     pub(super) fn with_backend(backend: LinuxBackend) -> Self {
         Self {
             backend,
@@ -247,10 +232,7 @@ impl SandboxContext {
         env_overrides: &[(&str, &str)],
     ) -> RunResult {
         let mut cmd = Command::new(&self.exe);
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
+        #[cfg(linux_supported)]
         if subcmd.first() != Some(&WorkerArgs::SUBCOMMAND) {
             cmd.args(["--backend", self.backend.as_str()]);
         }
@@ -273,10 +255,7 @@ impl SandboxContext {
         let _ = std::fs::create_dir_all(&stage);
         let mut cmd = Command::new(&self.exe);
         cmd.arg("run");
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
+        #[cfg(linux_supported)]
         cmd.args(["--backend", self.backend.as_str()]);
         for &(key, val) in spec.env_overrides {
             cmd.env(key, val);

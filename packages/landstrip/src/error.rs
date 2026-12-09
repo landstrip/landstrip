@@ -100,28 +100,12 @@ pub(crate) enum Error {
     SandboxSetupFailed {
         source: Cause,
     },
-    #[cfg_attr(
-        not(any(
-            all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ),
-            target_os = "windows"
-        )),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(any(linux_supported, target_os = "windows")), allow(dead_code))]
     SuperviseFailed {
         source: Cause,
     },
     #[cfg_attr(
-        not(any(
-            all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ),
-            target_os = "macos",
-            target_os = "windows"
-        )),
+        not(any(linux_supported, target_os = "macos", target_os = "windows")),
         allow(dead_code)
     )]
     LaunchFailed {
@@ -132,26 +116,10 @@ pub(crate) enum Error {
     HostJobIncompatible {
         source: Cause,
     },
-    #[cfg_attr(
-        not(any(
-            all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ),
-            target_os = "windows"
-        )),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(any(linux_supported, target_os = "windows")), allow(dead_code))]
     IntegerTooLarge,
     #[cfg_attr(
-        any(
-            all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ),
-            target_os = "macos",
-            target_os = "windows"
-        ),
+        any(linux_supported, target_os = "macos", target_os = "windows"),
         allow(dead_code)
     )]
     PlatformUnsupported,
@@ -170,39 +138,20 @@ impl Error {
         }
     }
 
-    #[cfg_attr(
-        not(any(
-            all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ),
-            target_os = "windows"
-        )),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(any(linux_supported, target_os = "windows")), allow(dead_code))]
     pub(crate) fn supervise(source: impl Into<Cause>) -> Self {
         Self::SuperviseFailed {
             source: source.into(),
         }
     }
 
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     pub(crate) fn supervise_errno(errno: nix::errno::Errno) -> Self {
         Self::supervise(io::Error::from_raw_os_error(errno as i32))
     }
 
     #[cfg_attr(
-        not(any(
-            all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ),
-            target_os = "macos",
-            target_os = "windows"
-        )),
+        not(any(linux_supported, target_os = "macos", target_os = "windows")),
         allow(dead_code)
     )]
     pub(crate) fn launch(tool: impl Into<PathBuf>, source: impl Into<Cause>) -> Self {

@@ -8,19 +8,13 @@ use crate::error::{Error, PolicyViolation};
 use crate::paths::{GlobPattern, NormalizePatterns, NormalizeRoots, OverridesDeny, PathExt};
 #[cfg(target_os = "linux")]
 use crate::policy::SupervisorSocketSet;
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 use crate::policy::exec_state::Rules;
 use crate::policy::settings::{
     AppContainerMode, PathSelector, PolicyFormat, SandboxDarwin, SandboxFilesystem, SandboxNetwork,
     SandboxWindows, SelectorMode, SelectorPath, Settings,
 };
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 use crate::policy::{
     AccessPolicy, DenialReason, DenialScope, ReadAccess, SessionBus, UnixPathAccess,
 };
@@ -28,10 +22,7 @@ use crate::policy::{
     Carveouts, DenialTier, DeniedLink, DeniedLinks, DenyRuleSet, IpBindAccess, NetworkAccess,
     UnixSocketAccess,
 };
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 use crate::trap::{
     FilesystemDenial, NetworkOperation, ProcessContext, Reply, ReplyAction, TrapOperation,
 };
@@ -47,10 +38,7 @@ use std::fs;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 use std::str::FromStr;
 
 const MAX_GLOB_PATTERN_BYTES: usize = 4096;
@@ -199,10 +187,7 @@ fn verify_stanza_framing(stanza: &str) -> TrapRecord {
     records.remove(0)
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 fn draw_exec_paths(tc: &TestCase) -> Vec<PathBuf> {
     tc.draw(gs::vecs(gs::from_regex(r"/sandbox(/[a-z0-9_-]{1,8}){1,3}")).max_size(4))
         .into_iter()
@@ -210,10 +195,7 @@ fn draw_exec_paths(tc: &TestCase) -> Vec<PathBuf> {
         .collect()
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 fn draw_exec_patterns(tc: &TestCase) -> Vec<GlobPattern> {
     let count = tc.draw(gs::integers::<usize>().min_value(0).max_value(3));
     let mut out = Vec::with_capacity(count);
@@ -238,10 +220,7 @@ fn draw_exec_patterns(tc: &TestCase) -> Vec<GlobPattern> {
     out
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 fn draw_exec_denial_scope(tc: &TestCase) -> DenialScope {
     DenialScope {
         roots: draw_exec_paths(tc),
@@ -255,10 +234,7 @@ fn draw_exec_denial_scope(tc: &TestCase) -> DenialScope {
     }
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 fn check_exec_state_roundtrip(tc: &TestCase) {
     let bracket_base = Path::new("/isolated").join_clean("pkg-[ab]");
     let bracket_glob = GlobPattern::under(&bracket_base, "*.txt")
@@ -363,10 +339,7 @@ fn check_exec_state_roundtrip(tc: &TestCase) {
     );
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 fn build_exec_policy(
     tc: &TestCase,
     write_denials: DenialScope,
@@ -404,10 +377,7 @@ fn build_exec_policy(
     }
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 fn check_linux_trap_and_reply(tc: &TestCase, program: &str, message: &str) {
     let path_text = format!(
         "/work/{}",
@@ -511,10 +481,7 @@ fn check_linux_trap_and_reply(tc: &TestCase, program: &str, message: &str) {
     }
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 fn check_supervisor_socket_mediation(tc: &TestCase) {
     let unrestricted_unix = tc.draw(gs::booleans());
     let allow_other = tc.draw(gs::booleans());
@@ -1010,10 +977,7 @@ impl Policy {
         let expected_vec: Vec<(PathBuf, DenialTier)> =
             expected.iter().map(|(k, v)| (k.clone(), *v)).collect();
         assert_eq!(collected, expected_vec);
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
+        #[cfg(linux_supported)]
         for probe in ["/a/link", "/b/link", "/c/link", "/missing"] {
             let p = Path::new(probe);
             assert_eq!(links.contains(p), expected.contains_key(p));
@@ -1064,10 +1028,7 @@ impl Policy {
                 vec![expected_path]
             );
         }
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
+        #[cfg(linux_supported)]
         check_supervisor_socket_mediation(&tc);
     }
 
@@ -1159,10 +1120,7 @@ impl Policy {
 
         #[cfg(not(target_os = "windows"))]
         check_always_dominance_and_symlink_tiers(&tc);
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
+        #[cfg(linux_supported)]
         check_exec_state_roundtrip(&tc);
     }
 
@@ -1199,10 +1157,7 @@ impl Policy {
         assert_eq!(parsed_internal.get("code"), Some("INTERNAL_ERROR"));
         assert_eq!(parsed_internal.get("message"), Some(message.as_str()));
 
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
+        #[cfg(linux_supported)]
         check_linux_trap_and_reply(&tc, &program, &message);
     }
 }

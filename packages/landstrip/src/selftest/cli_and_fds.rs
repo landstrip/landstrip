@@ -13,14 +13,7 @@ use crate::error::PolicyViolation;
 #[cfg(unix)]
 use crate::outcome::CommandOutcome;
 use crate::outcome::PolicyValidationReport;
-#[cfg(any(
-    all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ),
-    target_os = "macos",
-    target_os = "windows"
-))]
+#[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
 use crate::outcome::{DoctorReport, SandboxPlatform};
 #[cfg(target_os = "windows")]
 use crate::outcome::{WindowsBackend, WindowsStatusReport};
@@ -65,10 +58,7 @@ impl CliAndFds {
         assert!(res.success(), "landstrip doctor failed: {}", res.stderr);
         let doc: Value = serde_json::from_slice(&res.stdout).require("doctor JSON output");
         assert_eq!(doc.get("ok").and_then(Value::as_bool), Some(true));
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
+        #[cfg(linux_supported)]
         assert_eq!(
             doc.get("backend").and_then(Value::as_str),
             Some(self.state.ctx.backend.as_str())
@@ -97,24 +87,14 @@ impl CliAndFds {
         }
     }
 
-    #[cfg(any(
-        all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ),
-        target_os = "macos",
-        target_os = "windows"
-    ))]
+    #[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
     #[rule]
     #[allow(
         clippy::unused_self,
         reason = "Hegel state machine rules take &mut self"
     )]
     fn doctor_text_report(&mut self, tc: TestCase) {
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
+        #[cfg(linux_supported)]
         let platform = SandboxPlatform::Linux;
         #[cfg(target_os = "macos")]
         let platform = SandboxPlatform::Macos;

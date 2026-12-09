@@ -3,10 +3,7 @@
 
 #[allow(unused_imports)]
 use crate::error::Error;
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 use crate::platform::LinuxBackend;
 #[cfg(target_os = "windows")]
 use crate::platform::{RESTRICTED_USER_RUNNER, WindowsCommand};
@@ -32,10 +29,7 @@ const PROGRAM_NAME: &str = "landstrip";
 #[derive(Debug)]
 pub(super) struct Invocation {
     pub(super) debug: bool,
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     pub(super) backend: LinuxBackend,
     pub(super) command: Command,
 }
@@ -93,10 +87,7 @@ pub(super) struct PolicyRequest {
     pub(super) tool: Option<OsString>,
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 #[derive(Clone, Copy, Debug, Default, Args)]
 pub(crate) struct BackendArgs {
     /// Select the Linux sandbox backend (default: container).
@@ -109,20 +100,14 @@ struct CheckArgs {
     #[command(flatten)]
     request: PolicyRequest,
 
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     #[command(flatten)]
     backend: BackendArgs,
 }
 
 #[derive(Debug, Args)]
 struct DoctorArgs {
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     #[command(flatten)]
     backend: BackendArgs,
 }
@@ -149,10 +134,7 @@ struct Cli {
     #[arg(long, global = true)]
     debug: bool,
 
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     #[command(flatten)]
     backend: BackendArgs,
     #[command(subcommand)]
@@ -178,10 +160,7 @@ enum CliCommand {
     Windows(WindowsArgs),
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 impl CliCommand {
     fn backend(&self) -> Option<LinuxBackend> {
         match self {
@@ -199,10 +178,7 @@ struct RunArgs {
     #[command(flatten)]
     policy: PolicyInput,
 
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     #[command(flatten)]
     backend: BackendArgs,
 
@@ -340,17 +316,11 @@ impl ParseOutcome {
             }
         };
 
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
+        #[cfg(linux_supported)]
         let subcommand_backend = cli.command.backend();
         Ok(Self::Invocation(Invocation {
             debug: cli.debug,
-            #[cfg(all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ))]
+            #[cfg(linux_supported)]
             backend: subcommand_backend
                 .or(cli.backend.backend)
                 .unwrap_or_default(),

@@ -6,48 +6,22 @@
 //! Each target selects its implementation and re-exports its [`execute`] entry
 //! point, so callers use this module without naming an OS.
 
-#[cfg(not(any(
-    all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ),
-    target_os = "macos",
-    target_os = "windows"
-)))]
+#[cfg(not(any(linux_supported, target_os = "macos", target_os = "windows")))]
 mod fallback;
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 pub(crate) mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(any(
-    all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ),
-    target_os = "macos"
-))]
+#[cfg(any(linux_supported, target_os = "macos"))]
 mod unix;
 #[cfg(target_os = "windows")]
 mod windows;
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 pub(crate) use linux::{Backend as LinuxBackend, resume_if_requested};
 
 use crate::outcome::DoctorReport;
-#[cfg(any(
-    all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ),
-    target_os = "macos",
-    target_os = "windows"
-))]
+#[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
 use crate::outcome::SandboxPlatform;
 
 #[cfg(target_os = "windows")]
@@ -65,24 +39,14 @@ pub(crate) enum WindowsCommand {
     Uninstall,
 }
 
-#[cfg(not(any(
-    all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ),
-    target_os = "macos",
-    target_os = "windows"
-)))]
+#[cfg(not(any(linux_supported, target_os = "macos", target_os = "windows")))]
 pub(crate) use fallback::execute;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::execute;
 #[cfg(target_os = "windows")]
 pub(crate) use windows::{RESTRICTED_USER_RUNNER, execute, manage as manage_windows, run_worker};
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 #[allow(clippy::unnecessary_wraps, reason = "uniform platform validate API")]
 pub(crate) fn validate(_policy: &crate::policy::AccessPolicy) -> crate::error::Result<()> {
     Ok(())
@@ -98,22 +62,12 @@ pub(crate) fn validate(policy: &crate::policy::AccessPolicy) -> crate::error::Re
     windows::validate(policy)
 }
 
-#[cfg(not(any(
-    all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ),
-    target_os = "macos",
-    target_os = "windows"
-)))]
+#[cfg(not(any(linux_supported, target_os = "macos", target_os = "windows")))]
 pub(crate) fn validate(_policy: &crate::policy::AccessPolicy) -> crate::error::Result<()> {
     Err(crate::error::Error::PlatformUnsupported)
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 pub(crate) fn check(
     policy: &crate::policy::AccessPolicy,
     backend: LinuxBackend,
@@ -122,18 +76,12 @@ pub(crate) fn check(
     backend.check_host()
 }
 
-#[cfg(not(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-)))]
+#[cfg(not(linux_supported))]
 pub(crate) fn check(policy: &crate::policy::AccessPolicy) -> crate::error::Result<()> {
     validate(policy)
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 #[allow(clippy::unnecessary_wraps, reason = "uniform platform doctor API")]
 pub(crate) fn doctor(backend: LinuxBackend) -> anyhow::Result<DoctorReport> {
     Ok(doctor_report(SandboxPlatform::Linux, backend.doctor()).with_backend(backend))
@@ -151,25 +99,12 @@ pub(crate) fn doctor() -> anyhow::Result<DoctorReport> {
     Ok(DoctorReport::new(SandboxPlatform::Windows, status.error))
 }
 
-#[cfg(not(any(
-    all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ),
-    target_os = "macos",
-    target_os = "windows"
-)))]
+#[cfg(not(any(linux_supported, target_os = "macos", target_os = "windows")))]
 pub(crate) fn doctor() -> anyhow::Result<DoctorReport> {
     Err(crate::error::Error::PlatformUnsupported.into())
 }
 
-#[cfg(any(
-    all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ),
-    target_os = "macos"
-))]
+#[cfg(any(linux_supported, target_os = "macos"))]
 fn doctor_report(platform: SandboxPlatform, result: anyhow::Result<()>) -> DoctorReport {
     DoctorReport::new(platform, result.err().map(|error| format!("{error:#}")))
 }

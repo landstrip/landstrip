@@ -5,37 +5,22 @@
 //! event, carrying `kind` and the stable [`Error`] code of the event.
 
 use crate::error::Error;
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 use crate::policy::DenialReason;
 #[cfg(unix)]
 use crate::trap_fd::TrapFd;
 use std::fmt::{self, Write as _};
 use std::io::{self, Write};
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 use std::path::PathBuf;
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 use std::str::FromStr;
 
 /// The code reported for an error the landstrip code space cannot name.
 const INTERNAL_ERROR: &str = "INTERNAL_ERROR";
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 const FILESYSTEM_DENIED: &str = "FILESYSTEM_DENIED";
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 const NETWORK_DENIED: &str = "NETWORK_DENIED";
 
 struct Stanza<'a, 'b>(&'a mut fmt::Formatter<'b>);
@@ -62,10 +47,7 @@ impl Stanza<'_, '_> {
         Ok(())
     }
 
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     fn display(&mut self, key: &str, value: impl fmt::Display) -> fmt::Result {
         self.0.write_str(key)?;
         self.0.write_char('=')?;
@@ -73,10 +55,7 @@ impl Stanza<'_, '_> {
         self.0.write_char('\n')
     }
 
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     fn list(&mut self, key: &str, items: &[&str]) -> fmt::Result {
         if let Some((first, rest)) = items.split_first() {
             self.0.write_str(key)?;
@@ -96,30 +75,21 @@ impl Stanza<'_, '_> {
     }
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum TrapState {
     Query(u64),
     Info,
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 impl From<Option<u64>> for TrapState {
     fn from(query_id: Option<u64>) -> Self {
         query_id.map_or(Self::Info, Self::Query)
     }
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 impl TrapState {
     fn write_fields(self, stanza: &mut Stanza<'_, '_>) -> fmt::Result {
         match self {
@@ -132,10 +102,7 @@ impl TrapState {
     }
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, strum::IntoStaticStr)]
 #[strum(serialize_all = "lowercase")]
 pub(crate) enum TrapOperation {
@@ -143,10 +110,7 @@ pub(crate) enum TrapOperation {
     Write,
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, strum::IntoStaticStr)]
 #[strum(serialize_all = "lowercase")]
 pub(crate) enum NetworkOperation {
@@ -154,10 +118,7 @@ pub(crate) enum NetworkOperation {
     Bind,
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct ProcessContext {
     pub(crate) pid: u32,
@@ -165,10 +126,7 @@ pub(crate) struct ProcessContext {
     pub(crate) cwd: Option<String>,
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 impl ProcessContext {
     fn write_fields(&self, stanza: &mut Stanza<'_, '_>) -> fmt::Result {
         stanza.display("pid", self.pid)?;
@@ -177,10 +135,7 @@ impl ProcessContext {
     }
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 #[derive(Debug)]
 pub(crate) struct FilesystemTrap {
     pub(crate) code: &'static str,
@@ -196,10 +151,7 @@ pub(crate) struct FilesystemTrap {
 }
 
 /// The answer a responder writes back for a query trap.
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ReplyAction {
     Allow,
@@ -207,20 +159,14 @@ pub(crate) enum ReplyAction {
 }
 
 /// One responder answer stanza.
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct Reply {
     pub(crate) query_id: u64,
     pub(crate) action: ReplyAction,
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 impl Reply {
     fn unescape(raw: &str) -> Result<String, &'static str> {
         let mut out = String::with_capacity(raw.len());
@@ -241,10 +187,7 @@ impl Reply {
     }
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 impl FromStr for Reply {
     type Err = &'static str;
 
@@ -290,10 +233,7 @@ impl FromStr for Reply {
 
 /// A denied filesystem access, shared by the immediate query trap and the
 /// deferred denial record so both describe the event with the same fields.
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct FilesystemDenial {
     pub(crate) operation: TrapOperation,
@@ -305,10 +245,7 @@ pub(crate) struct FilesystemDenial {
     pub(crate) process: ProcessContext,
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 impl FilesystemDenial {
     pub(crate) fn to_trap(&self, query_id: Option<u64>) -> Trap {
         let path = self.path.to_string_lossy().into_owned();
@@ -347,10 +284,7 @@ impl FilesystemDenial {
     }
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 #[derive(Debug)]
 pub(crate) struct NetworkTrap {
     pub(crate) code: &'static str,
@@ -388,15 +322,9 @@ pub(crate) struct InternalTrap {
 
 #[derive(Debug)]
 pub(crate) enum Trap {
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     Filesystem(Box<FilesystemTrap>),
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     Network(Box<NetworkTrap>),
     Launch(LaunchTrap),
     Usage(UsageTrap),
@@ -404,10 +332,7 @@ pub(crate) enum Trap {
 }
 
 impl Trap {
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     pub(crate) fn network(
         operation: NetworkOperation,
         target: String,
@@ -449,10 +374,7 @@ impl Trap {
     }
 
     /// Writes a stanza that was formatted by another process of the payload.
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     pub(crate) fn emit_record(stanza: &str, trap_fd: Option<&TrapFd>) {
         if let Some(trap_fd) = trap_fd {
             match trap_fd.write_stanza(stanza) {
@@ -511,10 +433,7 @@ impl fmt::Display for Trap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut stanza = Stanza(f);
         match self {
-            #[cfg(all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ))]
+            #[cfg(linux_supported)]
             Self::Filesystem(trap) => {
                 stanza.field("kind", "filesystem")?;
                 stanza.field("code", trap.code)?;
@@ -528,10 +447,7 @@ impl fmt::Display for Trap {
                 stanza.field("reason", trap.reason.into())?;
                 trap.process.write_fields(&mut stanza)?;
             }
-            #[cfg(all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ))]
+            #[cfg(linux_supported)]
             Self::Network(trap) => {
                 stanza.field("kind", "network")?;
                 stanza.field("code", trap.code)?;

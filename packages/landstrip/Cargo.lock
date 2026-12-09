@@ -571,6 +571,7 @@ version = "0.22.14"
 dependencies = [
  "anyhow",
  "bitflags 2.13.2",
+ "cfg_aliases",
  "chacha20",
  "clap",
  "clear-cache",

@@ -22,48 +22,30 @@
 pub(crate) mod lowering;
 pub(crate) mod settings;
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 pub(crate) mod exec_state;
 
 #[cfg(target_os = "linux")]
 use crate::paths::NormalizeRoots;
 use crate::paths::{GlobPattern, OverridesDeny, PathExt};
 use crate::policy::settings::{AppContainerMode, SandboxDarwin};
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 use nix::sys::stat::fstat;
 use serde::Serialize;
 #[cfg(target_os = "linux")]
 use std::env;
 #[cfg(target_os = "linux")]
 use std::ffi::{OsStr, OsString};
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 use std::fs;
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 use std::os::fd::BorrowedFd;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 use walkdir::DirEntryExt as _;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
@@ -109,10 +91,7 @@ pub(crate) struct DenialScope {
     pub(crate) always_patterns: Vec<GlobPattern>,
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 impl DenialScope {
     pub(crate) fn denied(&self) -> DenyRuleSet<'_> {
         DenyRuleSet::with_carveouts(&self.roots, &self.patterns, &self.carveouts)
@@ -150,13 +129,7 @@ impl Carveouts {
         !self.patterns.is_empty()
     }
 
-    #[cfg_attr(
-        not(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        )),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(linux_supported), allow(dead_code))]
     pub(crate) fn matches_pattern(&self, path: &Path) -> bool {
         self.patterns
             .iter()
@@ -226,10 +199,7 @@ impl DeniedLinks {
         self.0.iter()
     }
 
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     fn find(&self, path: &Path) -> Option<&DeniedLink> {
         self.0
             .binary_search_by(|link| link.path.as_path().cmp(path))
@@ -237,28 +207,19 @@ impl DeniedLinks {
             .map(|index| &self.0[index])
     }
 
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     pub(crate) fn contains(&self, path: &Path) -> bool {
         self.find(path).is_some()
     }
 
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     pub(crate) fn contains_always(&self, path: &Path) -> bool {
         self.find(path)
             .is_some_and(|link| link.tier == DenialTier::Always)
     }
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum DenialReason {
@@ -267,10 +228,7 @@ pub(crate) enum DenialReason {
 }
 
 // The write broker that consults these lives on Linux.
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 impl AccessPolicy {
     pub(crate) fn is_denied_link(&self, path: &Path) -> bool {
         self.write_denied_links.contains(path)
@@ -375,14 +333,7 @@ pub(crate) enum IpBindAccess {
     Localhost,
 }
 
-#[cfg(any(
-    all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ),
-    target_os = "macos",
-    target_os = "windows"
-))]
+#[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
 impl NetworkAccess {
     pub(crate) fn is_unrestricted(&self) -> bool {
         matches!(self, Self::Unrestricted { .. })
@@ -416,10 +367,7 @@ impl NetworkAccess {
         )
     }
 
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     pub(crate) fn restricts_bind_ip(&self) -> bool {
         matches!(
             self,
@@ -430,10 +378,7 @@ impl NetworkAccess {
         )
     }
 
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     pub(crate) fn restricts_connect_tcp(&self) -> bool {
         matches!(self, Self::Restricted { .. })
     }
@@ -455,10 +400,7 @@ impl UnixSocketAccess {
 }
 
 /// Decision for a Unix socket `connect` or `bind` target.
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum UnixPathAccess<'a> {
     Allowed,
@@ -524,10 +466,7 @@ impl SupervisorSocketSet {
         }
     }
 
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     pub(crate) fn access(
         &self,
         target: &Path,
@@ -565,10 +504,7 @@ impl SupervisorSocketSet {
         })
     }
 
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     fn matches(candidate: &Path, target: &Path, object: Option<BorrowedFd<'_>>) -> bool {
         target.is_under(candidate) || object.is_some_and(|fd| Self::same_inode(fd, candidate))
     }
@@ -676,10 +612,7 @@ impl SupervisorSocketSet {
         Some(out)
     }
 
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     fn same_inode(left: BorrowedFd<'_>, right: &Path) -> bool {
         let Ok(stat) = fstat(left) else {
             return true;
@@ -709,10 +642,7 @@ impl SupervisorSocketSet {
     }
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 impl AccessPolicy {
     /// Service manager sockets stay denied whatever the unix socket policy
     /// says: raw access would start an unsandboxed process on the host.
@@ -759,13 +689,7 @@ impl<'a> DenyRuleSet<'a> {
         }
     }
 
-    #[cfg_attr(
-        not(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        )),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(linux_supported), allow(dead_code))]
     pub(crate) fn with_carveouts(
         roots: &'a [PathBuf],
         patterns: &'a [GlobPattern],
@@ -804,13 +728,7 @@ impl<'a> DenyRuleSet<'a> {
         })
     }
 
-    #[cfg_attr(
-        not(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        )),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(linux_supported), allow(dead_code))]
     pub(crate) fn has_denied_under(self, dir: &Path) -> bool {
         let root_denied = self
             .roots

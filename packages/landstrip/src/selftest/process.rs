@@ -231,7 +231,7 @@ impl Process {
         use std::process::{Command, Stdio};
 
         let mut cmd = Command::new(&ctx.exe);
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        #[cfg(linux_supported)]
         cmd.args(["--backend", ctx.backend.as_str()]);
         let mut child = cmd
             .args(["run", "-p"])

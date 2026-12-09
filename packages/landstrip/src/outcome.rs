@@ -11,10 +11,7 @@ use std::path::PathBuf;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum SandboxPlatform {
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     Linux,
     #[cfg(target_os = "macos")]
     Macos,
@@ -25,10 +22,7 @@ pub(crate) enum SandboxPlatform {
 impl fmt::Display for SandboxPlatform {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match *self {
-            #[cfg(all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ))]
+            #[cfg(linux_supported)]
             Self::Linux => "linux",
             #[cfg(target_os = "macos")]
             Self::Macos => "macos",
@@ -38,14 +32,7 @@ impl fmt::Display for SandboxPlatform {
     }
 }
 
-#[cfg(any(
-    all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ),
-    target_os = "macos",
-    target_os = "windows"
-))]
+#[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
 impl SandboxPlatform {
     fn capabilities(self) -> FeatureCapabilities {
         let capabilities = FeatureCapabilities {
@@ -62,10 +49,7 @@ impl SandboxPlatform {
             process_isolation: false,
         };
         match self {
-            #[cfg(all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ))]
+            #[cfg(linux_supported)]
             Self::Linux => FeatureCapabilities {
                 unix_socket_filtering: true,
                 process_isolation: true,
@@ -139,10 +123,7 @@ impl fmt::Display for PolicyValidationReport {
 pub(crate) struct DoctorReport {
     pub(crate) ok: bool,
     pub(crate) platform: SandboxPlatform,
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) backend: Option<crate::platform::LinuxBackend>,
     pub(crate) supported: FeatureCapabilities,
@@ -151,14 +132,7 @@ pub(crate) struct DoctorReport {
     pub(crate) error: Option<String>,
 }
 
-#[cfg(any(
-    all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ),
-    target_os = "macos",
-    target_os = "windows"
-))]
+#[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
 impl DoctorReport {
     pub(crate) fn new(platform: SandboxPlatform, error: Option<String>) -> Self {
         let ok = error.is_none();
@@ -171,10 +145,7 @@ impl DoctorReport {
         Self {
             ok,
             platform,
-            #[cfg(all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ))]
+            #[cfg(linux_supported)]
             backend: None,
             supported,
             available,
@@ -182,10 +153,7 @@ impl DoctorReport {
         }
     }
 
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     pub(crate) fn with_backend(mut self, backend: crate::platform::LinuxBackend) -> Self {
         self.backend = Some(backend);
         self
@@ -197,10 +165,7 @@ impl fmt::Display for DoctorReport {
         let mut row = |label: &str, value: &dyn fmt::Display| writeln!(f, "{label:<12}{value}");
         row("status", &if self.ok { "ok" } else { "failed" })?;
         row("platform", &self.platform)?;
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
+        #[cfg(linux_supported)]
         if let Some(backend) = self.backend {
             row("backend", &backend.as_str())?;
         }

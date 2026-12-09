@@ -3,10 +3,7 @@
 
 mod args;
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 pub(crate) use self::args::BackendArgs;
 use self::args::{Command, Invocation, ParseOutcome, PolicyRequest, RunCommand};
 use crate::error::Error;
@@ -20,10 +17,7 @@ use std::io;
 use std::process;
 
 pub fn execute() {
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     if let Some(result) = platform::resume_if_requested() {
         process::exit(result.unwrap_or_else(|error| {
             eprintln!("broker restart: {error:#}");
@@ -88,55 +82,28 @@ fn trap_descriptor(_invocation: &Invocation) -> Option<&()> {
 }
 
 fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     let backend = invocation.backend;
     match &mut invocation.command {
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
+        #[cfg(linux_supported)]
         Command::Run(command) => run(command, backend),
-        #[cfg(not(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        )))]
+        #[cfg(not(linux_supported))]
         Command::Run(command) => run(command),
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
+        #[cfg(linux_supported)]
         Command::Check(request) => check_policy(request, backend),
-        #[cfg(not(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        )))]
+        #[cfg(not(linux_supported))]
         Command::Check(request) => check_policy(request),
         Command::Resolve(request) => resolve_policy(request),
         Command::Doctor => {
-            #[cfg(all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ))]
+            #[cfg(linux_supported)]
             let report = platform::doctor(backend)?;
-            #[cfg(not(all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            )))]
+            #[cfg(not(linux_supported))]
             let report = platform::doctor()?;
             Ok(CommandOutcome::report(report.ok, report)?)
         }
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
+        #[cfg(linux_supported)]
         Command::Selftest(args) => Ok(args.run(backend)?),
-        #[cfg(not(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        )))]
+        #[cfg(not(linux_supported))]
         Command::Selftest(args) => Ok(args.run()?),
         Command::SelftestWorker(args) => Ok(args.run()),
         #[cfg(target_os = "windows")]
@@ -151,20 +118,13 @@ fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
 
 fn run(
     command: &mut RunCommand,
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
-    backend: platform::LinuxBackend,
+    #[cfg(linux_supported)] backend: platform::LinuxBackend,
 ) -> Result<CommandOutcome> {
     let policy = command
         .policy
         .resolve(&command.cwd, Some(command.tool.as_os_str()))?;
     platform::validate(&policy)?;
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     let result = backend.execute(
         &policy,
         &command.cwd,
@@ -177,13 +137,7 @@ fn run(
             .map(std::os::fd::AsRawFd::as_raw_fd)
             .collect::<Vec<_>>(),
     );
-    #[cfg(all(
-        unix,
-        not(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))
-    ))]
+    #[cfg(all(unix, not(linux_supported)))]
     let result = platform::execute(
         &policy,
         &command.cwd,
@@ -204,24 +158,14 @@ fn run(
 
 fn check_policy(
     request: &PolicyRequest,
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
-    backend: platform::LinuxBackend,
+    #[cfg(linux_supported)] backend: platform::LinuxBackend,
 ) -> Result<CommandOutcome> {
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     let result = request
         .policy
         .resolve(&request.cwd, request.tool.as_deref())
         .and_then(|policy| platform::check(&policy, backend));
-    #[cfg(not(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    )))]
+    #[cfg(not(linux_supported))]
     let result = request
         .policy
         .resolve(&request.cwd, request.tool.as_deref())

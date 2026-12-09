@@ -9,7 +9,7 @@ use super::context::{RunResult, RunSpec, SandboxContext};
 use super::machine::{Require, ScenarioMachine};
 use super::probe::{Probe, ProbeReply, SysCheck, SysProbe};
 use super::state::SandboxState;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(linux_supported)]
 use crate::platform::LinuxBackend;
 use hegel::TestCase;
 use serde_json::{Value, json};
@@ -71,7 +71,7 @@ impl Compat {
             let sandbox = sandbox.get(name).map_or("is not reported", String::as_str);
             let agrees = match Self::ANSWERS.iter().find(|(answered, _)| answered == name) {
                 Some((_, answer)) => sandbox == *answer,
-                #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+                #[cfg(linux_supported)]
                 None if name == "rseq" && self.state.ctx.backend == LinuxBackend::Machine => {
                     sandbox == "ENOSYS"
                 }

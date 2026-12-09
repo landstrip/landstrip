@@ -5,10 +5,7 @@
 //! across filesystem policy, CLI and descriptor contracts, network mediation,
 //! and process isolation, and compares ordinary system calls with the host.
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 mod broker;
 mod cli_and_fds;
 #[cfg(target_os = "linux")]
@@ -39,10 +36,7 @@ use self::probe::Probe;
 use self::process::Process;
 use crate::error::Error;
 use crate::outcome::CommandOutcome;
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
+#[cfg(linux_supported)]
 use crate::platform::LinuxBackend;
 use clap::ValueEnum;
 use clap::builder::PossibleValue;
@@ -54,10 +48,7 @@ use std::time::Instant;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Scenario {
     Policy,
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     Broker,
     CliAndFds,
     FsPolicy,
@@ -73,10 +64,7 @@ impl Scenario {
     fn default_cases(self) -> u32 {
         match self {
             Self::Policy => 48,
-            #[cfg(all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ))]
+            #[cfg(linux_supported)]
             Self::Broker => 40,
             Self::CliAndFds => 24,
             Self::FsPolicy => 80,
@@ -102,10 +90,7 @@ impl Scenario {
                 }
                 Machine::<Policy>::run(config, ctx, progress)
             }
-            #[cfg(all(
-                target_os = "linux",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ))]
+            #[cfg(linux_supported)]
             Self::Broker => broker::run(config, ctx, progress),
             Self::CliAndFds => Machine::<CliAndFds>::run(config, ctx, progress),
             Self::FsPolicy => Machine::<FsPolicy>::run(config, ctx, progress),
@@ -130,10 +115,7 @@ impl fmt::Display for Scenario {
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct SelftestArgs {
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+    #[cfg(linux_supported)]
     #[command(flatten)]
     pub(crate) backend: crate::cli::BackendArgs,
     /// Seed for case generation; every run prints the seed it used.
@@ -170,21 +152,11 @@ impl SelftestArgs {
 
     pub(crate) fn run(
         &self,
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
-        backend: LinuxBackend,
+        #[cfg(linux_supported)] backend: LinuxBackend,
     ) -> io::Result<CommandOutcome> {
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
+        #[cfg(linux_supported)]
         let ctx = SandboxContext::with_backend(backend);
-        #[cfg(not(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        )))]
+        #[cfg(not(linux_supported))]
         let ctx = SandboxContext::default();
         let seed = self
             .seed
@@ -236,15 +208,9 @@ impl SelftestArgs {
             if let Err(failure) = result {
                 passed = false;
                 write!(out, "{failure}")?;
-                #[cfg(all(
-                    target_os = "linux",
-                    any(target_arch = "x86_64", target_arch = "aarch64")
-                ))]
+                #[cfg(linux_supported)]
                 let backend_arg = format!("--backend {backend} ");
-                #[cfg(not(all(
-                    target_os = "linux",
-                    any(target_arch = "x86_64", target_arch = "aarch64")
-                )))]
+                #[cfg(not(linux_supported))]
                 let backend_arg = "";
                 if self.reproduce.is_none() {
                     writeln!(
