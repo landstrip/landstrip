@@ -10,10 +10,10 @@
 
 use super::fds::GuestFd;
 use super::handoff::{Inherited, SealedFile};
-use super::machine::{
+use super::memory::GuestMemory;
+use super::vm::{
     MAPPING_CEILING, Machine, PAGE_BYTES, RESERVED_END, STACK_TOP, USER_ADDRESS_BYTES,
 };
-use super::memory::GuestMemory;
 use anyhow::{Context, Result, bail, ensure};
 use goblin::container::{Container, Ctx, Endian};
 use goblin::elf::Elf;

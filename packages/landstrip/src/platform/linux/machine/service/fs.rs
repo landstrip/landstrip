@@ -3,11 +3,11 @@
 
 use super::super::ErrnoExt;
 use super::super::fds::{BrokerFd, GuestFd};
-use super::super::machine::{PAGE_BYTES, Regs};
 use super::super::memory::{GuestMemory, HostCString};
 use super::super::policy::{
     self, Access, DirBase, Missing, Mutation, Policy, Resolution, ResolveFlags, Resolved,
 };
+use super::super::vm::{PAGE_BYTES, Regs};
 #[cfg(target_arch = "x86_64")]
 use super::TIMEVAL_BYTES;
 use super::{Arg, Denials, Empty, GuestReg, Process, Request, SyscallArgs, TIMESPEC_BYTES};

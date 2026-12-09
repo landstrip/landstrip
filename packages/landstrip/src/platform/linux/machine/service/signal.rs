@@ -3,10 +3,10 @@
 
 use super::super::ErrnoExt;
 use super::super::abi::{SigAction, SigFault, SigInfo, StackT, Timespec};
-use super::super::machine::{
+use super::super::memory::GuestMemory;
+use super::super::vm::{
     GuestFault, Machine, RESERVED_END, Regs, SEGV_ACCERR, SEGV_MAPERR, VcpuState,
 };
-use super::super::memory::GuestMemory;
 use super::{
     Arg, ExitKind, GuestReg, Process, SIGINFO_BYTES, SyscallArgs, SysnoExt, ThreadState, WORD_SIZE,
 };

@@ -164,8 +164,8 @@ impl GuestMemory {
     /// without faulting untouched reservations into host physical memory.
     pub(crate) fn discard(&self, offset: u64, length: u64) -> Result<()> {
         let range = self.range(offset, length)?;
-        if offset.is_multiple_of(super::machine::PAGE_BYTES)
-            && length.is_multiple_of(super::machine::PAGE_BYTES)
+        if offset.is_multiple_of(super::vm::PAGE_BYTES)
+            && length.is_multiple_of(super::vm::PAGE_BYTES)
         {
             // SAFETY: `range` is page-aligned inside the private anonymous
             // mapping, where `MADV_DONTNEED` drops resident pages and leaves
@@ -189,8 +189,7 @@ impl GuestMemory {
     }
 
     pub(crate) fn size(&self) -> u64 {
-        self.allocation_size()
-            .min(super::machine::USER_ADDRESS_BYTES)
+        self.allocation_size().min(super::vm::USER_ADDRESS_BYTES)
     }
 
     pub(crate) fn protect_host(
@@ -421,7 +420,7 @@ impl GuestMemory {
     }
 
     fn range(&self, offset: u64, length: u64) -> Result<Range<usize>, GuestRangeError> {
-        if offset < super::machine::RESERVED_END {
+        if offset < super::vm::RESERVED_END {
             return Err(GuestRangeError::Reserved(offset));
         }
         Self::bounded_range(offset, length, self.size())
@@ -714,7 +713,7 @@ impl GuestMemory {
         limit: usize,
         include_nul: bool,
     ) -> std::result::Result<Vec<u8>, Errno> {
-        if offset < super::machine::RESERVED_END || offset >= self.size() {
+        if offset < super::vm::RESERVED_END || offset >= self.size() {
             return Err(Errno::EFAULT);
         }
         let (Ok(start), Ok(available)) = (
@@ -757,7 +756,7 @@ impl GuestMemory {
     }
 
     pub(crate) fn read_comm(&self, offset: u64) -> std::result::Result<[u8; 16], Errno> {
-        if offset < super::machine::RESERVED_END || offset >= self.size() {
+        if offset < super::vm::RESERVED_END || offset >= self.size() {
             return Err(Errno::EFAULT);
         }
         let (Ok(start), Ok(available)) = (

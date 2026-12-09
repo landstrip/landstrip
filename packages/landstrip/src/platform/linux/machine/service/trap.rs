@@ -4,9 +4,9 @@
 use super::super::ErrnoExt;
 use super::super::cancel::Client;
 use super::super::fds::{BrokerFd, GuestFd};
-use super::super::machine::Regs;
 use super::super::memory::HostCString;
 use super::super::policy::{self, Access, DirBase, Missing, Policy, ResolveFlags};
+use super::super::vm::Regs;
 use super::{AT_EMPTY_PATH, SyscallArgs, WORD_SIZE};
 use crate::policy::DenialReason;
 use crate::trap::{FilesystemDenial, NetworkOperation, Reply, ReplyAction, Trap, TrapOperation};

@@ -25,7 +25,6 @@ mod cancel;
 mod dbus;
 pub(crate) mod fds;
 mod handoff;
-pub(crate) mod machine;
 pub(crate) mod memory;
 pub(crate) mod network;
 pub(crate) mod payload;
@@ -34,6 +33,7 @@ mod ptrace;
 mod reaper;
 mod robust;
 pub(crate) mod service;
+pub(crate) mod vm;
 
 use super::namespace::{self, ForkResult, Launch};
 use super::signals::ForwardSignals;
@@ -54,7 +54,7 @@ use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
-const RAM_SIZE: usize = machine::ADDRESS_SPACE_SIZE;
+const RAM_SIZE: usize = vm::ADDRESS_SPACE_SIZE;
 
 fn send_error(mut stream: &UnixStream, error: &anyhow::Error) -> io::Result<()> {
     stream.write_all(Trap::from(error).to_string().as_bytes())
@@ -109,10 +109,10 @@ impl Sandbox {
     }
 
     pub(super) fn is_available() -> bool {
-        machine::Machine::is_available()
+        vm::Machine::is_available()
     }
     pub(super) fn probe() -> Result<()> {
-        machine::Machine::probe()
+        vm::Machine::probe()
     }
 
     pub(super) fn execute(
@@ -293,7 +293,7 @@ impl Sandbox {
             let _range = fds::Range::reserve(inherited)?;
             let mqueue = service::MqueueNamespace::probe();
             let memory = GuestMemory::new(RAM_SIZE)?;
-            let (machine, vcpu) = machine::Machine::create(memory).map_err(Self::kvm_error)?;
+            let (machine, vcpu) = vm::Machine::create(memory).map_err(Self::kvm_error)?;
             (machine, vcpu, mqueue)
         };
         let launch = loaded.payload.load(&machine.memory)?;
@@ -305,7 +305,7 @@ impl Sandbox {
         )?;
         machine.set_regs(
             vcpu.get_mut(),
-            &machine::Regs::start(launch.start, stack.pointer),
+            &vm::Regs::start(launch.start, stack.pointer),
         )?;
         nix::sys::prctl::set_name(&loaded.comm).context("set payload exec name")?;
         let broker = service::Broker::new(

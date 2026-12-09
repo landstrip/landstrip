@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 pub(crate) mod container;
-pub(crate) mod kvm;
+pub(crate) mod machine;
 mod namespace;
 mod signals;
 
@@ -36,7 +36,7 @@ impl Backend {
         match self {
             Self::Container => container::Sandbox::check_host().map_err(Into::into),
             Self::Machine => {
-                kvm::Sandbox::probe()?;
+                machine::Sandbox::probe()?;
                 namespace::probe()
             }
         }
@@ -46,7 +46,7 @@ impl Backend {
         match self {
             Self::Container => container::Sandbox::check_host(),
             Self::Machine => {
-                kvm::Sandbox::probe().map_err(|error| {
+                machine::Sandbox::probe().map_err(|error| {
                     crate::error::Error::sandbox_setup(error.into_boxed_dyn_error())
                 })?;
                 namespace::probe().map_err(|error| {
@@ -74,7 +74,9 @@ impl Backend {
                 trap_fd.as_deref(),
                 inherited_fds,
             ),
-            Self::Machine => kvm::Sandbox::execute(policy, cwd, tool, args, trap_fd, inherited_fds),
+            Self::Machine => {
+                machine::Sandbox::execute(policy, cwd, tool, args, trap_fd, inherited_fds)
+            }
         }
     }
 }
@@ -86,5 +88,5 @@ impl fmt::Display for Backend {
 }
 
 pub(crate) fn resume_if_requested() -> Option<Result<i32>> {
-    kvm::Sandbox::resume_if_requested()
+    machine::Sandbox::resume_if_requested()
 }

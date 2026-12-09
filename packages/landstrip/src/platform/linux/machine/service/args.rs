@@ -8,10 +8,10 @@ use super::super::abi::{
 };
 use super::super::cancel::Client;
 use super::super::fds::{BrokerFd, GuestFd};
-use super::super::machine::Regs;
 use super::super::memory::{GuestMemory, HostCString};
 use super::super::policy::{DirBase, Policy};
 use super::super::ptrace::PtraceTable;
+use super::super::vm::Regs;
 use super::{
     ARG_BYTES_LIMIT, GuestReg, ITIMERSPEC_BYTES, Process, SIGINFO_BYTES, TIMESPEC_BYTES,
     TIMEVAL_BYTES, ThreadState, WORD_SIZE,

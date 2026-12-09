@@ -17,8 +17,8 @@
 //! The kernel then releases the locks with its own atomic exit handling.
 
 use super::ErrnoExt;
-use super::machine::RESERVED_END;
 use super::memory::GuestMemory;
+use super::vm::RESERVED_END;
 use anyhow::{Context, Result};
 use std::cell::UnsafeCell;
 use std::collections::BTreeSet;

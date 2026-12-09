@@ -55,8 +55,8 @@ impl From<OwnedFd> for TrapFd {
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-impl From<crate::platform::linux::kvm::fds::BrokerFd> for TrapFd {
-    fn from(fd: crate::platform::linux::kvm::fds::BrokerFd) -> Self {
+impl From<crate::platform::linux::machine::fds::BrokerFd> for TrapFd {
+    fn from(fd: crate::platform::linux::machine::fds::BrokerFd) -> Self {
         Self {
             fd: std::mem::ManuallyDrop::new(fd.into_unregistered_owned()),
             broker_registered: true,
@@ -79,7 +79,7 @@ impl Drop for TrapFd {
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
         if self.broker_registered {
-            crate::platform::linux::kvm::fds::GuestFd::unregister_broker(raw);
+            crate::platform::linux::machine::fds::GuestFd::unregister_broker(raw);
         }
     }
 }
@@ -112,11 +112,11 @@ impl TrapFd {
         if moved < 0 {
             return Err(io::Error::last_os_error());
         }
-        crate::platform::linux::kvm::fds::GuestFd::register_broker(moved);
+        crate::platform::linux::machine::fds::GuestFd::register_broker(moved);
         // SAFETY: `self.fd` is replaced immediately below with `moved`.
         unsafe { std::mem::ManuallyDrop::drop(&mut self.fd) };
         if was_registered {
-            crate::platform::linux::kvm::fds::GuestFd::unregister_broker(old);
+            crate::platform::linux::machine::fds::GuestFd::unregister_broker(old);
         }
         // SAFETY: `fcntl` returned a new descriptor this process owns.
         self.fd = std::mem::ManuallyDrop::new(unsafe { OwnedFd::from_raw_fd(moved) });
@@ -137,7 +137,7 @@ impl TrapFd {
         if moved < 0 {
             return Err(io::Error::last_os_error());
         }
-        crate::platform::linux::kvm::fds::GuestFd::register_broker(moved);
+        crate::platform::linux::machine::fds::GuestFd::register_broker(moved);
         // SAFETY: `fcntl` returned a new descriptor this process owns.
         Ok(Self {
             fd: std::mem::ManuallyDrop::new(unsafe { OwnedFd::from_raw_fd(moved) }),
@@ -154,7 +154,7 @@ impl TrapFd {
         if raw >= 0 {
             unsafe { libc::close(raw) };
             if self.broker_registered {
-                crate::platform::linux::kvm::fds::GuestFd::unregister_broker(raw);
+                crate::platform::linux::machine::fds::GuestFd::unregister_broker(raw);
             }
         }
     }

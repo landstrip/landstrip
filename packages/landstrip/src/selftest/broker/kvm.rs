@@ -2,20 +2,22 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use crate::config::{PathSelector, SandboxFilesystem, SandboxNetwork, Settings};
-use crate::platform::linux::kvm::fds::{BrokerBitmap, DEFAULT_RESERVE_FLOOR, HIGH_SPAN, LOW_LIMIT};
-use crate::platform::linux::kvm::machine::{
-    MAPPING_CEILING, PAGE_BYTES, RESERVED_END, USER_ADDRESS_BYTES,
+use crate::platform::linux::machine::fds::{
+    BrokerBitmap, DEFAULT_RESERVE_FLOOR, HIGH_SPAN, LOW_LIMIT,
 };
-use crate::platform::linux::kvm::memory::{GuestMemory, HostCString};
-use crate::platform::linux::kvm::network::{Info, Kind, UnixTarget};
-use crate::platform::linux::kvm::payload::{
+use crate::platform::linux::machine::memory::{GuestMemory, HostCString};
+use crate::platform::linux::machine::network::{Info, Kind, UnixTarget};
+use crate::platform::linux::machine::payload::{
     INTERPRETER_FLOOR, Image, MACHINE, PAYLOAD_BASE, SHEBANG_LIMIT, Shebang,
 };
-use crate::platform::linux::kvm::policy::{
+use crate::platform::linux::machine::policy::{
     Access, DirBase, Missing, Policy, ProbeOpen, ResolveFlags,
 };
-use crate::platform::linux::kvm::service::mm::{
+use crate::platform::linux::machine::service::mm::{
     AddressSpace, ImageSource, MappingKind, MappingMeta,
+};
+use crate::platform::linux::machine::vm::{
+    MAPPING_CEILING, PAGE_BYTES, RESERVED_END, USER_ADDRESS_BYTES,
 };
 use crate::selftest::context::SandboxContext;
 use crate::selftest::machine::Require;

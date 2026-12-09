@@ -4,7 +4,7 @@
 //! Guest `RLIMIT_NOFILE` accounting and broker descriptor isolation.
 
 use super::ErrnoExt;
-use super::machine::{RESERVED_END, USER_ADDRESS_BYTES};
+use super::vm::{RESERVED_END, USER_ADDRESS_BYTES};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
