@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Jarkko Sakkinen
+#
+# CLI commands emit one final Varlink reply on stdout. Their arguments are
+# supplied through the command line; this interface describes their results
+# and the failures also reported by io.github.landstrip.Monitor.Fail.
+interface io.github.landstrip.Sandbox
+
+type SystemError (
+  origin: (linux, macos, windows, other),
+  code: int
+)
+
+type Diagnostic (
+  message: string,
+  system: ?SystemError
+)
+
+type PolicyViolation (
+  unrestrictedRead,
+  denyReadAlwaysUnsupported,
+  denyWriteAlwaysUnsupported,
+  localBindingUnsupported,
+  appContainerTcpPortsUnsupported,
+  unixSocketUnsupported,
+  unixSocketPath,
+  invalidPort,
+  emptyPath,
+  invalidMachLookup,
+  invalidLogTag,
+  homeUnavailable,
+  traversalDepth,
+  globTooLong,
+  selectorLimit
+)
+
+type Capabilities (
+  filesystemTiers: []string,
+  networkMediation: bool,
+  unixSocketFiltering: bool,
+  processIsolation: bool
+)
+
+method Check() -> ()
+method Resolve() -> (policy: object)
+method Doctor() -> (
+  ok: bool,
+  platform: (linux, macos, windows),
+  backend: ?(container, machine),
+  supported: Capabilities,
+  available: Capabilities,
+  error: ?string
+)
+method Windows() -> (
+  active: (appContainer, restrictedUser),
+  installed: bool,
+  healthy: bool,
+  version: ?int,
+  complete: ?bool,
+  restrictedAccounts: ?int,
+  unrestrictedAccounts: ?int,
+  proxyPortLow: ?int,
+  proxyPortHigh: ?int,
+  runner: ?string,
+  runnerHealthy: ?bool,
+  accountsHealthy: ?bool,
+  error: ?string
+)
+
+error InvalidArgument(message: string)
+error InvalidPolicy(violation: PolicyViolation)
+error PolicyParseFailed(context: ?string, diagnostic: Diagnostic)
+error PolicyIoFailed(context: ?string, diagnostic: Diagnostic)
+error SandboxSetupFailed(diagnostic: Diagnostic)
+error SuperviseFailed(diagnostic: Diagnostic)
+error LaunchFailed(program: string, diagnostic: Diagnostic)
+error HostJobIncompatible(diagnostic: Diagnostic)
+error IntegerTooLarge()
+error PlatformUnsupported()
+error InternalError(diagnostic: Diagnostic)

@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Jarkko Sakkinen
+
+import type { Socket } from 'node:net';
+
+export interface MonitorProcess {
+  pid: number;
+  exe?: string;
+  cwd?: string;
+}
+
+export interface FilesystemDenial {
+  kind: 'filesystem';
+  operation: 'read' | 'write';
+  path: string;
+  requestedPath?: string;
+  syscall: string;
+  flags: string[];
+  reason: 'deny_match' | 'allow_miss';
+  process: MonitorProcess;
+  /** Nonzero decimal u64; present only for Ask calls. */
+  question?: string;
+}
+
+export interface NetworkDenial {
+  kind: 'network';
+  operation: 'connect' | 'bind';
+  target: string;
+  syscall: string;
+  process: MonitorProcess;
+  question?: string;
+}
+
+export interface MonitorFailure {
+  kind: 'failure';
+  error: string;
+  parameters: Record<string, unknown>;
+}
+
+export type Denial = FilesystemDenial | NetworkDenial;
+export type Question = Denial & { question: string };
+export type MonitorEvent = Denial | MonitorFailure;
+export type Verdict = 'allow' | 'deny';
+
+/** Validate a Varlink envelope and project its typed parameters. */
+export function decodeMonitorCall(call: unknown): MonitorEvent;
+/** Encode a domain event as one NUL-terminated Varlink call. */
+export function serializeMonitorEvent(event: MonitorEvent): string;
+export function decisionReply(id: string, verdict: Verdict): string;
+/** Strict incremental framing with a 1 MiB per-frame limit. */
+export class VarlinkDecoder {
+  push(chunk: Uint8Array | string): unknown[];
+  end(): void;
+}
+export class MonitorDecoder extends VarlinkDecoder {
+  push(chunk: Uint8Array | string): MonitorEvent[];
+}
+export function parseMonitorFrame(frame: Uint8Array | string): MonitorEvent;
+/** Extract complete calls from captured diagnostic output. */
+export function parseMonitorEvents(output: string): MonitorEvent[];
+export function isFilesystemDenial(
+  event: MonitorEvent,
+): event is FilesystemDenial;
+export function isDenial(event: MonitorEvent): event is Denial;
+export function isQuestion(event: MonitorEvent): event is Question;
+export function formatMonitorEvent(event: MonitorEvent): string;
+export function formatMonitorEvents(events: MonitorEvent[]): string;
+/** Both connected endpoints are caller-owned; destroy both after use. */
+export function createMonitorPair(): Promise<[Socket, Socket]>;

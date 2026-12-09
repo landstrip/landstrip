@@ -22,6 +22,10 @@
       "types": "./lib/shared.d.ts",
       "default": "./lib/shared.js"
     },
+    "./monitor": {
+      "types": "./lib/monitor.d.ts",
+      "default": "./lib/monitor.js"
+    },
     "./proxy": {
       "types": "./lib/proxy.d.ts",
       "default": "./lib/proxy.js"
@@ -29,6 +33,7 @@
   },
   "files": [
     "lib",
+    "varlink",
     "README.md",
     "LICENSE"
   ],

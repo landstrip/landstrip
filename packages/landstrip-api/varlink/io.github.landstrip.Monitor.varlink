@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Receives what a sandbox refuses, and decides about the accesses a user may
+# approve. A monitor serves this interface on the stream that
+# `landstrip run --socket FD|PATH` is given, and landstrip calls it.
+#
+# Every message is a JSON object terminated by a NUL byte. `Report` and `Fail`
+# are called with "oneway": true and get no reply. `Ask` expects a reply; an
+# error reply to it ends all further questions for the run.
+interface io.github.landstrip.Monitor
+
+# The sandboxed process that made a request.
+type Process (
+  pid: int,
+  # The executable of the process, when it is known.
+  exe: ?string,
+  # The working directory of the process, when it is known.
+  cwd: ?string
+)
+
+# A refused filesystem access.
+type FilesystemAccess (
+  operation: (read, write),
+  # The resolved path.
+  path: string,
+  # The path the program named, when it differs from `path`.
+  requestedPath: ?string,
+  # The system call that made the request, such as "openat".
+  syscall: string,
+  # The open flags of the request, such as "O_RDONLY".
+  flags: []string,
+  # `deny_match` when a deny rule matched, `allow_miss` when no allow rule did.
+  reason: (deny_match, allow_miss)
+)
+
+# A refused network operation.
+type NetworkAccess (
+  operation: (connect, bind),
+  # An address and port, an absolute Unix socket path, or "abstract".
+  target: string,
+  syscall: string
+)
+
+# An access the policy refused. Exactly one of `filesystem` and `network` is
+# set.
+type Denial (
+  filesystem: ?FilesystemAccess,
+  network: ?NetworkAccess,
+  process: Process
+)
+
+# Reports an access the sandbox refused. A read that no allow rule granted is
+# reported only when the program fails, since only then does it explain
+# anything.
+method Report(denial: Denial) -> ()
+
+# Asks whether to allow an access the policy refused. `id` is unique within
+# the run and is returned unchanged, because processes forked inside the
+# sandbox share the stream. An access the monitor denies is reported
+# afterwards like any other.
+# IDs are nonzero decimal u64 strings, preserving precision in every client.
+method Ask(id: string, denial: Denial) -> (id: string, verdict: (allow, deny))
+
+# Reports that landstrip failed. `error` is an error name of
+# io.github.landstrip.Sandbox and `parameters` are its parameters.
+method Fail(error: string, parameters: object) -> ()

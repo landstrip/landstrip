@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Jarkko Sakkinen
+#
+# Identifies an OpenCode tool connection to its TUI monitor. This is a one-way
+# call, sent once before the sandbox's Monitor calls on the same stream.
+interface io.github.landstrip.OpenCode
+
+# Associate subsequent Monitor calls with this nonempty OpenCode session ID.
+method Attach(sessionID: string) -> ()
