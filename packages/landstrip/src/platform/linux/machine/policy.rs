@@ -13,14 +13,14 @@ use super::super::denial::QueryPermission;
 pub(crate) use super::super::mediation::{Access, Mutation};
 use super::super::mediation::{Refusal, Request, Target};
 pub(crate) use super::super::path_resolution::ResolveFlags;
-use super::super::path_resolution::{SymlinkMode, probe};
+use super::super::path_resolution::{LinkWalk, Lookup, SymlinkMode};
 use super::ErrnoExt;
 use crate::paths::PathExt;
 use crate::policy::exec_state::Rules;
 use crate::policy::{AccessPolicy, DenialReason, WriteTarget};
 use crate::protocol::monitor::ProcessContext;
 use anyhow::Result;
-use nix::fcntl::{AtFlags, OFlag, readlinkat};
+use nix::fcntl::AtFlags;
 use nix::sys::stat::{fstat, fstatat};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -76,50 +76,6 @@ pub(crate) enum Resolution {
     Resolved(Resolved),
 }
 
-impl ResolveFlags {
-    fn append_scoped(self, root_base: &Path, base: &Path, parts: &[&[u8]]) -> Option<PathBuf> {
-        let mut stack: Vec<PathBuf> = Vec::new();
-        if let Ok(rel) = base.strip_prefix(root_base) {
-            for comp in rel.components() {
-                stack.push(PathBuf::from(comp.as_os_str()));
-            }
-        }
-        for &part in parts {
-            match part {
-                b"" | b"." => {}
-                b".." => {
-                    if stack.pop().is_none() && self.is_beneath() {
-                        return None;
-                    }
-                }
-                other => stack.push(PathBuf::from(OsStr::from_bytes(other))),
-            }
-        }
-        let mut out = root_base.to_path_buf();
-        for item in stack {
-            out.push(item);
-        }
-        Some(out.clean_lexically())
-    }
-
-    fn lexical_path(self, root_base: &Path, path: &Path) -> Option<PathBuf> {
-        if self.is_scoped() {
-            let parts: Vec<&[u8]> = path
-                .as_os_str()
-                .as_bytes()
-                .split(|&byte| byte == b'/')
-                .collect();
-            return self.append_scoped(root_base, root_base, &parts);
-        }
-        let joined = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            root_base.join(path)
-        };
-        Some(joined.clean_lexically())
-    }
-}
-
 pub(crate) struct ProbeOpen;
 
 impl ProbeOpen {
@@ -130,16 +86,9 @@ impl ProbeOpen {
         directory: bool,
         resolve: ResolveFlags,
     ) -> Result<super::fds::BrokerFd, Errno> {
-        let cpath = CString::new(path.as_os_str().as_bytes()).map_err(|_| Errno::EINVAL)?;
-        let mut flags = OFlag::empty();
-        if !follow.follows() {
-            flags |= OFlag::O_NOFOLLOW;
-        }
-        if directory {
-            flags |= OFlag::O_DIRECTORY;
-        }
+        let lookup = Lookup::new(path, resolve)?;
         let _fd_lock = super::fds::GuestFd::read_fd_table();
-        let owned = probe(dirfd, &cpath, flags, resolve - ResolveFlags::CACHED)?;
+        let owned = lookup.pin(dirfd, follow, directory)?;
         super::fds::GuestFd::relocate_above(owned)
             .map_err(|error| Errno::from_io(&error, Errno::EMFILE))
     }
@@ -160,32 +109,18 @@ impl ProbeOpen {
         path: &Path,
         resolve: ResolveFlags,
     ) -> Result<Cow<'_, Path>, Errno> {
-        const MAX_SYMLINKS: usize = 40;
-        let mut target = Cow::Borrowed(path);
-        for _ in 0..=MAX_SYMLINKS {
-            let fd = match Self::open(dirfd, &target, SymlinkMode::NoFollow, false, resolve) {
+        Lookup::new(path, resolve)?.creation_target(|target| {
+            let fd = match Self::open(dirfd, target, SymlinkMode::NoFollow, false, resolve) {
                 Ok(fd) => fd,
-                Err(Errno::ENOENT | Errno::ENOTDIR) => return Ok(target),
+                Err(Errno::ENOENT | Errno::ENOTDIR) => return Ok(None),
                 Err(errno) => return Err(errno),
             };
-            let link = match readlinkat(&fd, "").map_err(Errno::from_nix) {
-                Ok(link) => PathBuf::from(link),
-                Err(Errno::EINVAL) => return Ok(target),
-                Err(errno) => return Err(errno),
-            };
-            if link.is_absolute() {
-                if resolve.is_beneath() {
-                    return Err(Errno::EXDEV);
-                }
-                target = Cow::Owned(link);
-            } else {
-                let raw = target.as_os_str().as_bytes();
-                let prefix = raw.iter().rposition(|&byte| byte == b'/');
-                let parent = prefix.map_or(b"".as_slice(), |index| &raw[..=index]);
-                target = Cow::Owned(Path::new(OsStr::from_bytes(parent)).join(link));
+            match LinkWalk::read(fd.as_fd()) {
+                Ok(link) => Ok(Some(link)),
+                Err(Errno::EINVAL) => Ok(None),
+                Err(errno) => Err(errno),
             }
-        }
-        Err(Errno::ELOOP)
+        })
     }
 
     fn resolve_missing(
@@ -214,63 +149,26 @@ impl ProbeOpen {
                 current = b".";
             }
             let probe_path = Path::new(OsStr::from_bytes(current));
-            match Self::open(dirfd, probe_path, SymlinkMode::Follow, true, resolve) {
-                Ok(opened) => {
-                    let dir_label = match Self::label_from_fd(opened.as_fd(), root_base) {
-                        Ok(label) => label,
-                        Err(unres) => return Resolution::Unresolvable(unres),
-                    };
-                    tail.reverse();
-                    let label = if resolve.is_scoped() {
-                        let Some(scoped) = resolve.append_scoped(root_base, &dir_label, &tail)
-                        else {
-                            return Resolution::Kernel;
-                        };
-                        scoped
-                    } else {
-                        let mut out = dir_label;
-                        for part in tail {
-                            out.push(OsStr::from_bytes(part));
-                        }
-                        out.clean_lexically()
-                    };
-                    return Resolution::Resolved(Resolved {
-                        label,
-                        lexical,
-                        present: false,
-                    });
-                }
-                Err(errno)
-                    if (errno == Errno::ENOENT || errno == Errno::EACCES)
-                        && current != b"."
-                        && current != b"/" => {}
-                Err(errno) if errno == Errno::ENOENT || errno == Errno::EACCES => {
-                    tail.reverse();
-                    let anchor = if current == b"/" && !resolve.is_scoped() {
-                        Path::new("/")
-                    } else {
-                        root_base
-                    };
-                    let label = if resolve.is_scoped() {
-                        let Some(scoped) = resolve.append_scoped(root_base, anchor, &tail) else {
-                            return Resolution::Kernel;
-                        };
-                        scoped
-                    } else {
-                        let mut out = anchor.to_path_buf();
-                        for part in tail {
-                            out.push(OsStr::from_bytes(part));
-                        }
-                        out.clean_lexically()
-                    };
-                    return Resolution::Resolved(Resolved {
-                        label,
-                        lexical,
-                        present: false,
-                    });
-                }
+            let base = match Self::open(dirfd, probe_path, SymlinkMode::Follow, true, resolve) {
+                Ok(opened) => match Self::label_from_fd(opened.as_fd(), root_base) {
+                    Ok(label) => label,
+                    Err(unres) => return Resolution::Unresolvable(unres),
+                },
+                Err(Errno::ENOENT | Errno::EACCES) => match current {
+                    b"/" if !resolve.is_scoped() => PathBuf::from("/"),
+                    b"/" | b"." => root_base.to_path_buf(),
+                    _ => continue,
+                },
                 Err(_) => return Resolution::Kernel,
-            }
+            };
+            return match resolve.label_suffix(root_base, base, tail.into_iter().rev()) {
+                Some(label) => Resolution::Resolved(Resolved {
+                    label,
+                    lexical,
+                    present: false,
+                }),
+                None => Resolution::Kernel,
+            };
         }
     }
 }
@@ -607,7 +505,7 @@ impl Policy {
         resolve: ResolveFlags,
         creating: bool,
     ) -> Resolution {
-        if !resolve.is_valid() || (resolve.is_beneath() && path.is_absolute()) {
+        if resolve.validate_path(path).is_err() {
             return Resolution::Kernel;
         }
         let (raw_dirfd, root_base) = if !resolve.is_scoped() && path.is_absolute() {

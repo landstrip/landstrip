@@ -3,7 +3,10 @@
 
 use super::super::errno::ErrnoExt;
 use super::super::mediation::Target;
-use super::super::path_resolution::{ResolveFlags, SymlinkMode, probe};
+pub(crate) use super::super::path_resolution::MissingTarget;
+use super::super::path_resolution::{
+    LinkTarget, LinkWalk, Lookup, ResolveFlags, SymlinkMode, WalkBase, WalkResult, probe,
+};
 use super::error::{BrokerError, SysResult};
 use super::procfs::{Anchor, ProcFd, ProcPath};
 use crate::paths::PathExt;
@@ -14,7 +17,6 @@ use nix::sys::stat::fstat;
 use nix::sys::statfs::{PROC_SUPER_MAGIC, fstatfs};
 use nix::sys::uio::{RemoteIoVec, process_vm_readv};
 use nix::unistd::Pid;
-use std::collections::VecDeque;
 use std::ffi::{CString, OsStr, OsString};
 use std::fs;
 use std::io::IoSliceMut;
@@ -288,13 +290,6 @@ impl TargetProcess {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MissingTarget {
-    Disallow,
-    File,
-    Directory,
-}
-
 pub(crate) struct ResolvedPath {
     pub(super) lexical: PathBuf,
     pub(crate) label: PathBuf,
@@ -321,98 +316,13 @@ impl ResolvedPath {
     }
 }
 
-struct DirStack {
-    dirs: Vec<OwnedFd>,
-    rooted: bool,
-    scoped: bool,
-}
-
-impl DirStack {
-    fn rooted(root: OwnedFd) -> Self {
-        Self {
-            dirs: vec![root],
-            rooted: true,
-            scoped: false,
-        }
-    }
-
-    fn rooted_vec(dirs: Vec<OwnedFd>) -> Self {
-        Self {
-            dirs,
-            rooted: true,
-            scoped: false,
-        }
-    }
-
-    fn unrooted(base: OwnedFd, scoped: bool) -> Self {
-        Self {
-            dirs: vec![base],
-            rooted: false,
-            scoped,
-        }
-    }
-
-    fn top(&self) -> SysResult<BorrowedFd<'_>> {
-        self.dirs
-            .last()
-            .map(AsFd::as_fd)
-            .ok_or_else(|| BrokerError::syscall(Errno::EIO))
-    }
-
-    fn into_top(mut self) -> SysResult<OwnedFd> {
-        self.dirs
-            .pop()
-            .ok_or_else(|| BrokerError::syscall(Errno::EIO))
-    }
-
-    fn push(&mut self, dir: OwnedFd) {
-        self.dirs.push(dir);
-    }
-
-    fn pop_parent(&mut self, fs: &TargetFilesystem<'_>, beneath: bool) -> SysResult<()> {
-        if self.dirs.len() > 1 {
-            self.dirs.pop();
-            return Ok(());
-        }
-        if self.scoped {
-            if beneath {
-                return Err(BrokerError::syscall(Errno::EXDEV));
-            }
-            return Ok(());
-        }
-        if !self.rooted {
-            let base = self.top()?;
-            self.dirs = fs.directory_stack(base)?;
-            self.rooted = true;
-            if self.dirs.len() > 1 {
-                self.dirs.pop();
-            }
-        }
-        Ok(())
-    }
-
-    fn reset_to_floor(&mut self, fs: &TargetFilesystem<'_>, beneath: bool) -> SysResult<()> {
-        if beneath {
-            return Err(BrokerError::syscall(Errno::EXDEV));
-        }
-        if self.scoped || self.rooted {
-            self.dirs.truncate(1);
-            return Ok(());
-        }
-        let root = fs.root.try_clone()?;
-        self.dirs.clear();
-        self.dirs.push(root);
-        self.rooted = true;
-        Ok(())
-    }
-}
-
 pub(crate) struct TargetFilesystem<'a> {
     process: &'a TargetProcess,
     pub(super) root: OwnedFd,
     pub(super) root_label: PathBuf,
 }
 
+#[cfg(feature = "selftest")]
 impl<'a> TargetFilesystem<'a> {
     pub(crate) fn for_root(process: &'a TargetProcess, root: OwnedFd, root_label: PathBuf) -> Self {
         Self {
@@ -430,13 +340,6 @@ impl TargetFilesystem<'_> {
 
     pub(super) fn label_opt(&self, fd: BorrowedFd<'_>) -> SysResult<Option<PathBuf>> {
         ProcFd::new(fd).label_under_root_opt(&self.root_label)
-    }
-
-    fn path_components(path: &[u8]) -> VecDeque<Vec<u8>> {
-        path.split(|byte| *byte == b'/')
-            .filter(|component| !component.is_empty())
-            .map(<[u8]>::to_vec)
-            .collect()
     }
 
     fn identity(fd: BorrowedFd<'_>) -> SysResult<(u64, u64)> {
@@ -558,10 +461,63 @@ impl TargetFilesystem<'_> {
         Ok(None)
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "path resolution keeps one component walk with TOCTOU-safe state"
-    )]
+    fn follow_link(
+        &self,
+        parent: BorrowedFd<'_>,
+        name: &[u8],
+        link: BorrowedFd<'_>,
+        resolve: ResolveFlags,
+    ) -> SysResult<LinkTarget> {
+        if fstatfs(parent)?.filesystem_type() == PROC_SUPER_MAGIC {
+            if matches!(name, b"self" | b"thread-self") {
+                if !Self::same_object(parent, self.proc_root()?.as_fd())? {
+                    return Err(BrokerError::syscall(Errno::ELOOP));
+                }
+                return Ok(LinkTarget::Path(OsString::from_vec(self.proc_alias(name)?)));
+            }
+            if resolve.is_scoped() || resolve.contains(ResolveFlags::NO_MAGICLINKS) {
+                return Err(BrokerError::syscall(Errno::ELOOP));
+            }
+            if let Some(target) = self.proc_magic(parent, name)? {
+                return Ok(LinkTarget::Descriptor(target));
+            }
+        }
+        let target = LinkWalk::read(link)?;
+        if target.len() >= libc::PATH_MAX as usize {
+            return Err(BrokerError::syscall(Errno::ENAMETOOLONG));
+        }
+        Ok(LinkTarget::Path(target))
+    }
+
+    fn resolve_anchor(
+        &self,
+        anchor: Anchor,
+        lexical: PathBuf,
+        trailing_slash: bool,
+        allow_anonymous: bool,
+    ) -> SysResult<ResolvedPath> {
+        let label = match &anchor.target {
+            Some(fd) if allow_anonymous => self.label_opt(fd.as_fd())?,
+            Some(fd) => Some(self.label(fd.as_fd())?),
+            None => None,
+        };
+        let anonymous = allow_anonymous && label.is_none();
+        let label = match label {
+            Some(label) => label,
+            None => self
+                .label(anchor.dir.as_fd())?
+                .join(OsStr::from_bytes(anchor.name.as_bytes())),
+        };
+        Ok(ResolvedPath {
+            lexical,
+            label,
+            trailing_slash,
+            anonymous,
+            anchor: Some(anchor),
+            root_label: self.root_label.clone(),
+        })
+    }
+
     pub(crate) fn resolve(
         &self,
         dirfd: RawFd,
@@ -570,204 +526,50 @@ impl TargetFilesystem<'_> {
         missing: MissingTarget,
         resolve: u64,
     ) -> SysResult<ResolvedPath> {
-        let resolve = ResolveFlags::from_bits_retain(resolve);
-        if !resolve.is_valid() {
-            return Err(BrokerError::syscall(Errno::EINVAL));
-        }
-        if resolve.contains(ResolveFlags::NO_XDEV) {
-            return Err(BrokerError::syscall(Errno::EOPNOTSUPP));
-        }
-        if resolve.contains(ResolveFlags::CACHED) {
-            return Err(BrokerError::syscall(Errno::EAGAIN));
-        }
-        if path.as_os_str().is_empty() {
-            return Err(BrokerError::syscall(Errno::ENOENT));
-        }
-        if path.is_absolute() && resolve.is_beneath() {
-            return Err(BrokerError::syscall(Errno::EXDEV));
-        }
-        let scoped = resolve.is_scoped();
-        let (lexical, mut dirs) = if path.is_absolute() && !scoped {
-            (
-                path.clean_lexically(),
-                DirStack::rooted(self.root.try_clone()?),
-            )
+        let flags = ResolveFlags::from_bits_retain(resolve);
+        let lookup = Lookup::for_walk(path, flags)?;
+        let (lexical, dir) = if path.is_absolute() && !flags.is_scoped() {
+            (path.clean_lexically(), None)
         } else {
             let base = self.process.open_dirfd(dirfd)?;
-            let base_label = self.label(base.as_fd())?;
-            let lexical = base_label
+            let lexical = self
+                .label(base.as_fd())?
                 .join(path.strip_prefix("/").unwrap_or(path))
                 .clean_lexically();
-            (lexical, DirStack::unrooted(base, scoped))
+            (lexical, Some(base))
         };
-        let mut pending = Self::path_components(path.as_os_str().as_bytes());
-        let trailing_slash = path.as_os_str().as_bytes().ends_with(b"/");
-        let mut links = 0;
-        loop {
-            let component = pending.pop_front().unwrap_or_else(|| b".".to_vec());
-            if component == b".." {
-                dirs.pop_parent(self, resolve.is_beneath())?;
-                if !pending.is_empty() {
-                    continue;
-                }
-            } else if component == b"." && !pending.is_empty() {
-                continue;
-            }
-            let name = CString::new(if component == b".." {
-                b".".as_slice()
-            } else {
-                &component
-            })?;
-            let parent = dirs.top()?;
-            let mut object = match probe(
-                parent.as_raw_fd(),
-                &name,
-                OFlag::O_NOFOLLOW,
-                ResolveFlags::NO_MAGICLINKS | ResolveFlags::BENEATH,
-            ) {
-                Ok(fd) => Some(fd),
-                Err(Errno::ENOENT) if missing != MissingTarget::Disallow => {
-                    if !pending.is_empty()
-                        || (trailing_slash && missing != MissingTarget::Directory)
-                    {
-                        let mut label = self.label(parent)?.join(OsStr::from_bytes(&component));
-                        for part in pending {
-                            label.push(OsStr::from_bytes(&part));
-                        }
-                        return Ok(ResolvedPath {
-                            lexical,
-                            label: label.clean_lexically(),
-                            trailing_slash,
-                            anonymous: false,
-                            anchor: None,
-                            root_label: self.root_label.clone(),
-                        });
-                    }
-                    None
-                }
-                Err(errno) => return Err(errno.into()),
-            };
-            if let Some(fd) = &object {
-                let stat = fstat(fd)?;
-                if stat.st_mode & libc::S_IFMT == libc::S_IFLNK
-                    && (!pending.is_empty()
-                        || follow.follows()
-                        || (trailing_slash && missing != MissingTarget::Directory))
-                {
-                    if resolve.has_no_symlinks() || links == 40 {
-                        return Err(BrokerError::syscall(Errno::ELOOP));
-                    }
-                    links += 1;
-                    let procfs = fstatfs(parent)?.filesystem_type() == PROC_SUPER_MAGIC;
-                    let alias_buf: Vec<u8>;
-                    let mut link_buf = [0_u8; libc::PATH_MAX as usize];
-                    let target: &[u8] = if procfs
-                        && (component == b"self" || component == b"thread-self")
-                    {
-                        if !Self::same_object(parent, self.proc_root()?.as_fd())? {
-                            return Err(BrokerError::syscall(Errno::ELOOP));
-                        }
-                        alias_buf = self.proc_alias(&component)?;
-                        &alias_buf
-                    } else {
-                        if procfs {
-                            if resolve.is_scoped() || resolve.contains(ResolveFlags::NO_MAGICLINKS)
-                            {
-                                return Err(BrokerError::syscall(Errno::ELOOP));
-                            }
-                            if let Some(target) = self.proc_magic(parent, &component)? {
-                                if !pending.is_empty() {
-                                    if fstat(&target)?.st_mode & libc::S_IFMT != libc::S_IFDIR {
-                                        return Err(BrokerError::syscall(Errno::ENOTDIR));
-                                    }
-                                    dirs =
-                                        DirStack::rooted_vec(self.directory_stack(target.as_fd())?);
-                                    continue;
-                                }
-                                if trailing_slash
-                                    && missing != MissingTarget::Directory
-                                    && fstat(&target)?.st_mode & libc::S_IFMT != libc::S_IFDIR
-                                {
-                                    return Err(BrokerError::syscall(Errno::ENOTDIR));
-                                }
-                                let (label, anonymous) = match self.label_opt(target.as_fd())? {
-                                    Some(label) => (label, false),
-                                    None => (
-                                        self.label(parent)?
-                                            .join(OsStr::from_bytes(name.as_bytes())),
-                                        true,
-                                    ),
-                                };
-                                return Ok(ResolvedPath {
-                                    lexical,
-                                    label,
-                                    trailing_slash,
-                                    anonymous,
-                                    anchor: Some(Anchor {
-                                        dir: dirs.into_top()?,
-                                        name,
-                                        target: Some(target),
-                                    }),
-                                    root_label: self.root_label.clone(),
-                                });
-                            }
-                        }
-                        let length = unsafe {
-                            libc::readlinkat(
-                                fd.as_raw_fd(),
-                                c"".as_ptr(),
-                                link_buf.as_mut_ptr().cast(),
-                                link_buf.len(),
-                            )
-                        };
-                        let length = NixErrno::result(length)?;
-                        let length = usize::try_from(length)?;
-                        if length == link_buf.len() {
-                            return Err(BrokerError::syscall(Errno::ENAMETOOLONG));
-                        }
-                        &link_buf[..length]
-                    };
-                    if target.starts_with(b"/") {
-                        dirs.reset_to_floor(self, resolve.is_beneath())?;
-                    }
-                    let mut expanded = Self::path_components(target);
-                    if target.ends_with(b"/") && pending.is_empty() {
-                        expanded.push_back(b".".to_vec());
-                    }
-                    expanded.append(&mut pending);
-                    pending = expanded;
-                    continue;
-                }
-                if !pending.is_empty() {
-                    if stat.st_mode & libc::S_IFMT != libc::S_IFDIR {
-                        return Err(BrokerError::syscall(Errno::ENOTDIR));
-                    }
-                    dirs.push(object.ok_or_else(|| BrokerError::syscall(Errno::EIO))?);
-                    continue;
-                }
-                if trailing_slash
-                    && missing != MissingTarget::Directory
-                    && stat.st_mode & libc::S_IFMT != libc::S_IFDIR
-                {
-                    return Err(BrokerError::syscall(Errno::ENOTDIR));
-                }
-            }
-            let label = match &object {
-                Some(fd) => self.label(fd.as_fd())?,
-                None => self.label(parent)?.join(OsStr::from_bytes(name.as_bytes())),
-            };
-            return Ok(ResolvedPath {
+        let trailing_slash = lookup.trailing_slash();
+        match lookup.walk(
+            WalkBase {
+                root: &self.root,
+                dir,
+            },
+            follow,
+            missing,
+            |base| self.directory_stack(base),
+            |parent, name, link| self.follow_link(parent, name, link, flags),
+        )? {
+            WalkResult::Entry(entry) => self.resolve_anchor(
+                Anchor {
+                    dir: entry.dir,
+                    name: entry.name,
+                    target: entry.target,
+                },
                 lexical,
-                label,
                 trailing_slash,
-                anonymous: false,
-                anchor: Some(Anchor {
-                    dir: dirs.into_top()?,
-                    name,
-                    target: object.take(),
-                }),
-                root_label: self.root_label.clone(),
-            });
+                entry.from_magic_link,
+            ),
+            WalkResult::Missing(suffix) => {
+                let parent = self.label(suffix.dir.as_fd())?;
+                Ok(ResolvedPath {
+                    lexical,
+                    label: suffix.label(parent),
+                    trailing_slash,
+                    anonymous: false,
+                    anchor: None,
+                    root_label: self.root_label.clone(),
+                })
+            }
         }
     }
 }
