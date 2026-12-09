@@ -1,6 +1,6 @@
 {
   "name": "@landstrip/landstrip-darwin-arm64",
-  "version": "0.22.14",
+  "version": "0.23.0",
   "description": "macOS arm64 binary for landstrip",
   "homepage": "https://github.com/landstrip/landstrip#readme",
   "license": "LGPL-2.1-or-later",
