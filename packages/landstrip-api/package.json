@@ -1,6 +1,6 @@
 {
   "name": "@landstrip/landstrip-api",
-  "version": "0.23.0",
+  "version": "0.23.1",
   "description": "TypeScript APIs for the Landstrip sandbox",
   "homepage": "https://github.com/landstrip/landstrip#readme",
   "bugs": {
@@ -41,7 +41,7 @@
     "access": "public"
   },
   "dependencies": {
-    "@landstrip/landstrip": "0.23.0",
+    "@landstrip/landstrip": "0.23.1",
     "ipaddr.js": "^2.5.0",
     "picomatch": "^4.0.7"
   },
