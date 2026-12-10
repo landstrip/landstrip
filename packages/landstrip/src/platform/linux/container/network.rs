@@ -257,11 +257,16 @@ impl UnixSocketOp<'_> {
                 }
             };
         }
-        denials.deny(
-            Denial::Network(self.operation(), "abstract".to_owned(), process.context()),
-            QueryPermission::Final,
-            None,
-        )
+        denials.record(Denial::Network(
+            self.operation(),
+            "abstract".to_owned(),
+            process.context(),
+        ));
+        match self {
+            // Make the hidden endpoint look absent so clients can try a pathname socket.
+            Self::Connect { .. } => Err(BrokerError::syscall(Errno::ECONNREFUSED)),
+            Self::Bind => Err(BrokerError::PolicyDenied),
+        }
     }
 
     fn handle(
@@ -656,15 +661,12 @@ impl NetBroker {
                 policy.network_access.unix_socket_access(),
                 UnixSocketAccess::Unrestricted
             ) {
-                return denials.deny(
-                    Denial::Network(
-                        NetworkOperation::Connect,
-                        "abstract".to_owned(),
-                        target.context(),
-                    ),
-                    QueryPermission::Final,
-                    None,
-                );
+                denials.record(Denial::Network(
+                    NetworkOperation::Connect,
+                    "abstract".to_owned(),
+                    target.context(),
+                ));
+                return Err(BrokerError::syscall(Errno::ECONNREFUSED));
             }
             let Some(name) = abstract_name(addr) else {
                 return Err(BrokerError::InvalidAddress);

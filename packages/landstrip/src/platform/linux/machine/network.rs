@@ -348,19 +348,19 @@ impl Verdict {
                 }
             }
             UnixTarget::Abstract(name) => {
-                if !unrestricted {
-                    return Self::refuse(
-                        Errno::EACCES,
-                        operation,
-                        Some("abstract".to_owned()),
-                        QueryPermission::Final,
-                    );
-                }
                 match operation {
-                    NetworkOperation::Bind => Self::allow(),
-                    NetworkOperation::Connect if policy.owns_abstract_socket(name) => Self::allow(),
-                    NetworkOperation::Connect => Self::refuse(
-                        Errno::EACCES,
+                    NetworkOperation::Bind if unrestricted => Self::allow(),
+                    NetworkOperation::Connect
+                        if unrestricted && policy.owns_abstract_socket(name) =>
+                    {
+                        Self::allow()
+                    }
+                    _ => Self::refuse(
+                        match operation {
+                            NetworkOperation::Bind => Errno::EACCES,
+                            // Clients can fall back to a pathname socket.
+                            NetworkOperation::Connect => Errno::ECONNREFUSED,
+                        },
                         operation,
                         Some("abstract".to_owned()),
                         QueryPermission::Final,
