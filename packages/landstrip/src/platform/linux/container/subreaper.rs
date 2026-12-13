@@ -6,7 +6,7 @@ use anyhow::Result;
 use nix::errno::Errno;
 use nix::sys::prctl;
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
-use nix::unistd::Pid;
+use nix::unistd::{Pid, getpid};
 use std::fs;
 use std::io;
 use std::mem;
@@ -66,18 +66,40 @@ impl Subreaper {
         cleanup.and(restore)
     }
 
+    /// The children of this process, including orphans reparented to it.
+    /// `/proc/<tid>/children` is per thread and needs `CONFIG_PROC_CHILDREN`,
+    /// so scan each process's parent instead.
     fn child_pids() -> Result<Vec<Pid>> {
-        let children =
-            fs::read_to_string("/proc/thread-self/children").map_err(LandstripError::supervise)?;
-        children
-            .split_whitespace()
-            .map(|pid| {
-                pid.parse::<i32>().map(Pid::from_raw).map_err(|error| {
-                    LandstripError::supervise(io::Error::new(io::ErrorKind::InvalidData, error))
-                        .into()
-                })
-            })
-            .collect()
+        let me = getpid();
+        let mut children = Vec::new();
+        for entry in fs::read_dir("/proc").map_err(LandstripError::supervise)? {
+            let entry = entry.map_err(LandstripError::supervise)?;
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse::<i32>().ok())
+                .map(Pid::from_raw)
+            else {
+                continue;
+            };
+            match Self::parent_of(pid) {
+                Ok(parent) if parent == me => children.push(pid),
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(LandstripError::supervise(error).into()),
+            }
+        }
+        Ok(children)
+    }
+
+    fn parent_of(pid: Pid) -> io::Result<Pid> {
+        let status = fs::read_to_string(format!("/proc/{pid}/status"))?;
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("PPid:"))
+            .and_then(|ppid| ppid.trim().parse::<i32>().ok())
+            .map(Pid::from_raw)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no PPid in status"))
     }
 
     fn cleanup_descendants() -> Result<()> {
