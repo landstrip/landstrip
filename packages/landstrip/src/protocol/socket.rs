@@ -4,6 +4,8 @@
 //! Owned monitor stream with bounded writes and broker descriptor isolation.
 
 use super::monitor::{Call, Monitor};
+#[cfg(linux_supported)]
+use crate::platform::linux::machine::fds::BrokerFd;
 use std::io;
 #[cfg(linux_supported)]
 use std::os::fd::FromRawFd;
@@ -19,55 +21,38 @@ const SOCKET_WRITE_TIMEOUT: Duration = Duration::from_millis(100);
 const MAX_REPLY_BYTES: usize = 4096;
 
 #[derive(Debug)]
-pub(crate) struct Socket {
-    fd: std::mem::ManuallyDrop<OwnedFd>,
+pub(crate) enum Socket {
+    Owned(OwnedFd),
     #[cfg(linux_supported)]
-    broker_registered: bool,
+    Broker(BrokerFd),
 }
 
 impl From<OwnedFd> for Socket {
     fn from(fd: OwnedFd) -> Self {
-        Self {
-            fd: std::mem::ManuallyDrop::new(fd),
-            #[cfg(linux_supported)]
-            broker_registered: false,
-        }
+        Self::Owned(fd)
     }
 }
 
 #[cfg(linux_supported)]
-impl From<crate::platform::linux::machine::fds::BrokerFd> for Socket {
-    fn from(fd: crate::platform::linux::machine::fds::BrokerFd) -> Self {
-        Self {
-            fd: std::mem::ManuallyDrop::new(fd.into_unregistered_owned()),
-            broker_registered: true,
-        }
-    }
-}
-
-impl Drop for Socket {
-    fn drop(&mut self) {
-        #[cfg(linux_supported)]
-        let raw = self.fd.as_raw_fd();
-        // SAFETY: `self.fd` is dropped once here before unregistering any
-        // broker ownership bit.
-        unsafe { std::mem::ManuallyDrop::drop(&mut self.fd) };
-        #[cfg(linux_supported)]
-        if self.broker_registered {
-            crate::platform::linux::machine::fds::GuestFd::unregister_broker(raw);
-        }
+impl From<BrokerFd> for Socket {
+    fn from(fd: BrokerFd) -> Self {
+        Self::Broker(fd)
     }
 }
 
 impl AsFd for Socket {
     fn as_fd(&self) -> BorrowedFd<'_> {
-        self.fd.as_fd()
+        match self {
+            Self::Owned(fd) => fd.as_fd(),
+            #[cfg(linux_supported)]
+            Self::Broker(fd) => fd.as_fd(),
+        }
     }
 }
 
 impl AsRawFd for Socket {
     fn as_raw_fd(&self) -> RawFd {
-        self.fd.as_raw_fd()
+        self.as_fd().as_raw_fd()
     }
 }
 
@@ -76,23 +61,7 @@ impl Socket {
     /// allocates.
     #[cfg(linux_supported)]
     pub(crate) fn hide(&mut self, base: RawFd) -> io::Result<()> {
-        let old = self.as_raw_fd();
-        let was_registered = self.broker_registered;
-        // SAFETY: the descriptor is open, and the returned descriptor is owned
-        // here.
-        let moved = unsafe { libc::fcntl(old, libc::F_DUPFD_CLOEXEC, base) };
-        if moved < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        crate::platform::linux::machine::fds::GuestFd::register_broker(moved);
-        // SAFETY: `self.fd` is replaced immediately below with `moved`.
-        unsafe { std::mem::ManuallyDrop::drop(&mut self.fd) };
-        if was_registered {
-            crate::platform::linux::machine::fds::GuestFd::unregister_broker(old);
-        }
-        // SAFETY: `fcntl` returned a new descriptor this process owns.
-        self.fd = std::mem::ManuallyDrop::new(unsafe { OwnedFd::from_raw_fd(moved) });
-        self.broker_registered = true;
+        *self = self.clone_above(base)?;
         Ok(())
     }
 
@@ -106,21 +75,18 @@ impl Socket {
         if moved < 0 {
             return Err(io::Error::last_os_error());
         }
-        crate::platform::linux::machine::fds::GuestFd::register_broker(moved);
         // SAFETY: `fcntl` returned a new descriptor this process owns.
-        Ok(Self {
-            fd: std::mem::ManuallyDrop::new(unsafe { OwnedFd::from_raw_fd(moved) }),
-            broker_registered: true,
-        })
+        let fd = unsafe { OwnedFd::from_raw_fd(moved) };
+        Ok(Self::Broker(BrokerFd::register(fd)))
     }
 
     #[cfg(linux_supported)]
     pub(crate) fn close_for_forked_parent(&self) {
-        let raw = self.as_raw_fd();
-        if raw >= 0 {
-            unsafe { libc::close(raw) };
-            if self.broker_registered {
-                crate::platform::linux::machine::fds::GuestFd::unregister_broker(raw);
+        match self {
+            Self::Broker(fd) => fd.close_for_forked_parent(),
+            Self::Owned(fd) => {
+                // SAFETY: the forked child forgets the parent state without dropping it.
+                unsafe { libc::close(fd.as_raw_fd()) };
             }
         }
     }

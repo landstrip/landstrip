@@ -276,18 +276,6 @@ impl<T: AsRawFd> BrokerHandle<T> {
     }
 }
 
-impl BrokerFd {
-    /// Transfers descriptor ownership to another RAII type (`Socket`) that
-    /// takes responsibility for unregistering the descriptor after close.
-    pub(crate) fn into_unregistered_owned(mut self) -> OwnedFd {
-        // SAFETY: `self` is forgotten so `Drop` does not run; the caller keeps
-        // the broker registration until closing the returned `OwnedFd`.
-        let inner = unsafe { ManuallyDrop::take(&mut self.0) };
-        std::mem::forget(self);
-        inner
-    }
-}
-
 impl<T: AsRawFd> Drop for BrokerHandle<T> {
     fn drop(&mut self) {
         let raw = self.0.as_raw_fd();
