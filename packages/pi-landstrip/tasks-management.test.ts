@@ -178,7 +178,7 @@ describe('Task Cancellation vs Deletion Lifecycle', () => {
       expect(cancelledTask?.deleted).toBeUndefined();
 
       // Deleting removes the task completely
-      const delCount = runtime.deleteTasks([taskId], ctx);
+      const delCount = await runtime.deleteTasks([taskId], ctx);
       expect(delCount).toBe(1);
       const tasksFinal = runtime.getTasks();
       expect(tasksFinal.find((t) => t.id === taskId)).toBeUndefined();
@@ -1735,7 +1735,7 @@ describe('Subagent Markdown Report and Log Formatting', () => {
     expect(readFileSync(join(wtPath, 'tracked.txt'), 'utf8')).toBe('updated:v2\n');
 
     // Deleting the task removes the git worktree cleanly
-    expect(runtime.deleteTasks([firstRun.details.taskId], ctx)).toBe(1);
+    expect(await runtime.deleteTasks([firstRun.details.taskId], ctx)).toBe(1);
     expect(existsSync(wtPath)).toBe(false);
     const worktreeList = execFileSync('git', ['worktree', 'list', '--porcelain'], {
       cwd: repoDir,

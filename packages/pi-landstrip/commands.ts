@@ -16,7 +16,7 @@ export interface CommandSubagentRuntime {
   getAgentCatalog(ctx: ExtensionContext): AgentCatalog;
   selectPrimaryAgent(name: string, ctx: ExtensionContext): Promise<boolean>;
   cancelTasks(taskIds: readonly string[], ctx: ExtensionContext): Promise<number>;
-  deleteTasks(taskIds: readonly string[], ctx: ExtensionContext): number;
+  deleteTasks(taskIds: readonly string[], ctx: ExtensionContext): Promise<number>;
   openLandstrip(args: string, ctx: ExtensionContext, scope: 'sandbox' | 'subagents'): Promise<void>;
   primaryAgentName(): string | undefined;
 }
@@ -329,7 +329,7 @@ const tasksSubcommand: Subcommand = {
         ctx.ui.notify(`Task ID prefix ${taskId} matches ${matched.length} tasks`, 'error');
         return;
       }
-      const deleted = runtime.deleteTasks([matched[0]!.id], ctx);
+      const deleted = await runtime.deleteTasks([matched[0]!.id], ctx);
       ctx.ui.notify(`Deleted ${deleted} task${deleted === 1 ? '' : 's'}`, 'info');
       return;
     }
