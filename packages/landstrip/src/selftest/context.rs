@@ -308,6 +308,7 @@ impl SandboxContext {
         responder: ResponderMode,
         mut rename_on_query: Option<(PathBuf, PathBuf)>,
     ) -> Option<TrapCollector> {
+        use std::ffi::OsString;
         use std::os::fd::{AsRawFd, OwnedFd};
         use std::os::unix::net::{UnixListener, UnixStream};
         use std::os::unix::process::CommandExt;
@@ -327,7 +328,9 @@ impl SandboxContext {
                     let sock_path = stage.join("monitor.sock");
                     let listener = UnixListener::bind(&sock_path).ok()?;
                     let _ = listener.set_nonblocking(false);
-                    cmd.arg("--socket").arg(&sock_path);
+                    let mut endpoint = OsString::from("unix:");
+                    endpoint.push(&sock_path);
+                    cmd.arg("--monitor").arg(endpoint);
                     let handle = std::thread::spawn(move || {
                         let mut records = Vec::new();
                         let mut pfd = libc::pollfd {
@@ -357,7 +360,7 @@ impl SandboxContext {
                         let _ = host_end.shutdown(std::net::Shutdown::Write);
                     }
                     let owned: OwnedFd = child_end.into();
-                    cmd.args(["--socket", "3"]);
+                    cmd.args(["--monitor", "fd:3"]);
                     unsafe {
                         cmd.pre_exec(move || {
                             if libc::dup2(owned.as_raw_fd(), 3) < 0

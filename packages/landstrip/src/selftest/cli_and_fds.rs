@@ -190,6 +190,13 @@ impl CliAndFds {
             !res.stderr.is_empty(),
             "missing usage diagnostic for {args:?}"
         );
+        if args.get(1) == Some(&"--socket") {
+            assert!(
+                res.stderr.contains("unexpected argument '--socket'"),
+                "expected the removed option to be unknown: {}",
+                res.stderr
+            );
+        }
         assert!(
             !res.stderr.contains('\0'),
             "usage diagnostic is not plain text"
@@ -319,7 +326,7 @@ impl CliAndFds {
         let inherit_arg = if can_use_high_fd { "4,6,5000" } else { "4,6" };
 
         let mut cmd = std::process::Command::new(&self.state.ctx.exe);
-        cmd.args(["run", "--socket", "3", "--inherit", inherit_arg, "-p"])
+        cmd.args(["run", "--monitor", "fd:3", "--inherit", inherit_arg, "-p"])
             .arg(&pol_path)
             .arg("--")
             .arg(&self.state.ctx.exe)
@@ -500,15 +507,25 @@ impl CliAndFds {
     #[cfg(unix)]
     const BAD_CLI_CASES: &[&[&str]] = &[
         &["run"],
-        &["run", "--socket", "0", "--", "/bin/true"],
-        &["run", "--socket", "1", "--", "/bin/true"],
-        &["run", "--socket", "2", "--", "/bin/true"],
-        &["run", "--socket", "-1", "--", "/bin/true"],
-        &["run", "--socket", "99", "--", "/bin/true"],
-        &["run", "--socket", "3,4", "--", "/bin/true"],
+        &["run", "--socket", "/legacy.sock", "--", "/bin/true"],
+        &["run", "--monitor", "unix:relative.sock", "--", "/bin/true"],
+        &["run", "--monitor", "fd:0", "--", "/bin/true"],
+        &["run", "--monitor", "fd:1", "--", "/bin/true"],
+        &["run", "--monitor", "fd:2", "--", "/bin/true"],
+        &["run", "--monitor", "fd:-1", "--", "/bin/true"],
+        &["run", "--monitor", "fd:99", "--", "/bin/true"],
+        &["run", "--monitor", "fd:3,4", "--", "/bin/true"],
         &["run", "--inherit", "0", "--", "/bin/true"],
         &["run", "--inherit", "4,4", "--", "/bin/true"],
-        &["run", "--socket", "4", "--inherit", "4", "--", "/bin/true"],
+        &[
+            "run",
+            "--monitor",
+            "fd:4",
+            "--inherit",
+            "4",
+            "--",
+            "/bin/true",
+        ],
     ];
 
     #[cfg(unix)]

@@ -44,16 +44,17 @@ parameters. The child program's output is not a Varlink reply.
 
 ## Monitoring a run
 
-[`/monitor`](lib/monitor.d.ts) reads calls from `run --socket`.
-`createMonitorPair()` returns two connected Unix sockets. Pass one to the child
-as fd 3 with `run --socket 3`. Close the parent's copy of that endpoint after
+[`/monitor`](lib/monitor.d.ts) reads calls from `run --monitor ENDPOINT`. On
+Linux and macOS, listen on a Unix socket and pass `unix:/absolute/path`, or use
+`createMonitorPair()` and pass one of its connected sockets as fd 3 with
+`--monitor fd:3`. Close the parent's copy of the inherited endpoint after
 spawning, and close the other endpoint when done.
 
-Pass data from the parent's socket to `MonitorDecoder.push()`. For each returned
-event, use `isQuestion(event)` to see if it needs a reply. Write
+Pass data from the connected stream to `MonitorDecoder.push()`. For each
+returned event, use `isQuestion(event)` to see if it needs a reply. Write
 `decisionReply(event.question, 'allow')` or
-`decisionReply(event.question, 'deny')` to the socket. Copy the decimal ID
-unchanged. Close the socket on a decoding error; a broken connection does not
+`decisionReply(event.question, 'deny')` to the stream. Copy the decimal ID
+unchanged. Close the stream on a decoding error; a broken connection does not
 grant access. Denied accesses are events, not exceptions.
 
 See the [Varlink interfaces](varlink) for message fields and

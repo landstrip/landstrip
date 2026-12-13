@@ -130,7 +130,17 @@ describe('sandbox config in pi-landstrip', () => {
         monitorFd: 3,
         platform: 'linux',
       }),
-    ).toEqual(['run', '-p', '/tmp/policy.json', '--socket', '3', '--', '/bin/sh', '-c', 'true']);
+    ).toEqual([
+      'run',
+      '-p',
+      '/tmp/policy.json',
+      '--monitor',
+      'fd:3',
+      '--',
+      '/bin/sh',
+      '-c',
+      'true',
+    ]);
 
     expect(
       buildLandstripRunArgs('/tmp/policy.json', '/bin/sh', ['-c', 'true'], {
@@ -147,8 +157,8 @@ describe('sandbox config in pi-landstrip', () => {
       'container',
       '--inherit',
       '4',
-      '--socket',
-      '3',
+      '--monitor',
+      'fd:3',
       '--',
       '/bin/sh',
       '-c',
@@ -161,6 +171,16 @@ describe('sandbox config in pi-landstrip', () => {
         monitorFd: 3,
         platform: 'darwin',
       }),
-    ).toEqual(['run', '-p', '/tmp/policy.json', '--socket', '3', '--', '/bin/sh', '-c', 'true']);
+    ).toEqual([
+      'run',
+      '-p',
+      '/tmp/policy.json',
+      '--monitor',
+      'fd:3',
+      '--',
+      '/bin/sh',
+      '-c',
+      'true',
+    ]);
   });
 });

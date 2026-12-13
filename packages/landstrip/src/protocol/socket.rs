@@ -119,6 +119,20 @@ impl Socket {
         }
     }
 
+    pub(crate) fn check_connected(&self) -> io::Result<()> {
+        let mut peer = std::mem::MaybeUninit::<libc::sockaddr_storage>::uninit();
+        let mut len =
+            libc::socklen_t::try_from(std::mem::size_of_val(&peer)).map_err(io::Error::other)?;
+        // SAFETY: The socket is owned and `peer` is writable for `len` bytes.
+        let status =
+            unsafe { libc::getpeername(self.as_raw_fd(), peer.as_mut_ptr().cast(), &raw mut len) };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
     pub(crate) fn write_record(&self, record: &str) -> io::Result<()> {
         let result = self.write_socket(record.as_bytes());
         if result.is_err() {

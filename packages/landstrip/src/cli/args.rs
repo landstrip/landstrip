@@ -13,6 +13,8 @@ use crate::policy::settings::{PolicyFormat, Settings};
 use crate::protocol::socket::Socket;
 #[cfg(feature = "selftest")]
 use crate::selftest::{SelftestArgs, WorkerArgs};
+#[cfg(unix)]
+use clap::builder::OsStringValueParser;
 use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::{Args, Parser, Subcommand, error::ErrorKind};
 use std::env;
@@ -21,8 +23,10 @@ use std::ffi::{OsStr, OsString};
 use std::num::NonZeroU16;
 #[cfg(unix)]
 use std::os::fd::{FromRawFd, OwnedFd};
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-#[cfg(any(unix, target_os = "windows"))]
+#[cfg(target_os = "windows")]
 use std::str::FromStr;
 
 const PROGRAM_NAME: &str = "landstrip";
@@ -200,8 +204,12 @@ struct RunArgs {
     cwd: PathBuf,
 
     #[cfg(unix)]
-    /// Connect to a Varlink monitor over an inherited stream socket or Unix path.
-    #[arg(long = "socket", value_name = "FD|PATH")]
+    /// Connect to a Varlink monitor at `unix:/absolute/path` or on a connected stream socket `fd:N`.
+    #[arg(
+        long,
+        value_name = "ENDPOINT",
+        value_parser = OsStringValueParser::new().try_map(|value| parse_monitor_socket(&value))
+    )]
     monitor: Option<SocketTarget>,
 
     #[cfg(unix)]
@@ -372,7 +380,7 @@ impl TryFrom<RunArgs> for RunCommand {
                 && fds.contains(&fd)
             {
                 return Err(Error::Usage {
-                    message: "--inherit must not include --socket".to_owned(),
+                    message: "--inherit must not include --monitor".to_owned(),
                 });
             }
             fds.into_iter()
@@ -384,7 +392,7 @@ impl TryFrom<RunArgs> for RunCommand {
                 .collect()
         };
         #[cfg(unix)]
-        let monitor_socket = args.monitor.map(Socket::try_from).transpose()?;
+        let monitor_socket = args.monitor.map(SocketTarget::connect).transpose()?;
         Ok(Self {
             policy: args.policy,
             cwd: args.cwd,
@@ -456,35 +464,46 @@ enum SocketTarget {
 }
 
 #[cfg(unix)]
-impl FromStr for SocketTarget {
-    type Err = String;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        if value.starts_with('/') {
-            return Ok(Self::Path(PathBuf::from(value)));
-        }
-        parse_fd(value).map(Self::Fd)
+fn parse_monitor_socket(value: &OsStr) -> Result<SocketTarget, String> {
+    let value = value.as_bytes();
+    if let Some(fd) = value.strip_prefix(b"fd:") {
+        return std::str::from_utf8(fd)
+            .map_err(|_| "fd must be an integer greater than or equal to 3".to_owned())
+            .and_then(parse_fd)
+            .map(SocketTarget::Fd);
     }
+    parse_unix_endpoint(value)
+        .map(SocketTarget::Path)
+        .ok_or_else(|| "monitor endpoint must be unix:/absolute/path or fd:N".to_owned())
 }
 
 #[cfg(unix)]
-impl TryFrom<SocketTarget> for Socket {
-    type Error = Error;
+fn parse_unix_endpoint(value: &[u8]) -> Option<PathBuf> {
+    value
+        .strip_prefix(b"unix:")
+        .filter(|path| path.starts_with(b"/"))
+        .map(|path| PathBuf::from(OsStr::from_bytes(path)))
+}
 
-    fn try_from(target: SocketTarget) -> Result<Self, Self::Error> {
-        match target {
-            SocketTarget::Fd(fd) => {
+#[cfg(unix)]
+impl SocketTarget {
+    fn connect(self) -> Result<Socket, Error> {
+        match self {
+            Self::Fd(fd) => {
                 // SAFETY: parse_fd established that the inherited descriptor is open,
-                // and --socket transfers unique ownership to this process.
-                let socket = Self::from(unsafe { OwnedFd::from_raw_fd(fd) });
+                // and the monitor option transfers unique ownership to this process.
+                let socket = Socket::from(unsafe { OwnedFd::from_raw_fd(fd) });
                 if !socket.is_stream_socket() {
                     return Err(Error::Usage {
-                        message: "--socket requires a stream socket".to_owned(),
+                        message: "--monitor requires a stream socket".to_owned(),
                     });
                 }
+                socket.check_connected().map_err(|error| Error::Usage {
+                    message: format!("--monitor requires a connected stream socket: {error}"),
+                })?;
                 Ok(socket)
             }
-            SocketTarget::Path(path) => Self::connect(&path).map_err(|error| Error::Usage {
+            Self::Path(path) => Socket::connect(&path).map_err(|error| Error::Usage {
                 message: format!("monitor socket {}: {error}", path.display()),
             }),
         }

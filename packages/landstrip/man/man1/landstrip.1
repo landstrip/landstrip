@@ -12,7 +12,7 @@
 .Op Fl p Ar file
 .Op Fl -policy-format Ar format
 .Op Fl -cwd Ar dir
-.Op Fl -socket Ar FD|PATH
+.Op Fl -monitor Ar ENDPOINT
 .Op Fl -inherit Ar FD[,FD...]
 .Op Fl -
 .Ar program
@@ -142,22 +142,27 @@ Include the policy attached to this program when running
 or
 .Cm resolve .
 .El
-.Ss Run descriptors
+.Ss Run monitoring and descriptors
 Linux and macOS only.
-Use open file descriptors numbered 3 or higher.
 .Bl -tag -width Ds
-.It Fl -socket Ar FD|PATH
-Use an open, connected stream socket or the absolute path to a listening
-Unix stream socket.
-With a path, Landstrip connects before setting up the sandbox.
-Use this option at most once.
-The sandboxed program does not inherit the socket.
-On Linux the caller can receive denial reports and answer permission requests.
-On macOS the socket reports setup and launch failures only and closes when
-execution starts.
+.It Fl -monitor Ar ENDPOINT
+Connect to a caller-owned Varlink monitor before starting the sandboxed
+program.
+If the connection fails, Landstrip does not start the program.
+Use
+.Li unix:/absolute/path
+for a listening Unix stream socket or
+.Li fd:N
+for an open, connected stream socket numbered 3 or higher.
+The monitor endpoint is not inherited by the sandboxed program.
+On Linux, Landstrip reports denials and requests permission over this
+endpoint.
+On macOS, monitors receive Landstrip failures only, and the socket closes
+when the program starts.
 See
 .Sx OUTPUT .
 .It Fl -inherit Ar FD[,FD...]
+Use descriptors numbered 3 or higher.
 Pass these open file descriptors to the program.
 Repeat to add more descriptors.
 Do not list the same descriptor twice or list the monitor socket.
@@ -320,8 +325,8 @@ or approved through the monitor goes through a proxy that exposes only
 Both modes need user, PID, and mount namespaces.
 Both check file and network system calls, block
 .Li io_uring ,
-and can ask the caller about a denied operation on
-.Fl -socket
+and can ask the caller about a denied operation through the endpoint set by
+.Fl -monitor
 without restarting the command.
 .Pp
 .Cm container
@@ -412,8 +417,8 @@ interface.
 System errors include the operating system and error code.
 Help, version, selftest progress, and command-line usage errors are plain text.
 Landstrip does not re-encode the sandboxed program's stdout or stderr.
-.Ss Monitor socket
-The socket uses the
+.Ss Monitor stream
+The monitor stream uses the
 .Li io.github.landstrip.Monitor
 interface.
 Each message is UTF-8 JSON followed by a NUL byte.
@@ -440,9 +445,9 @@ Do not reply.
 .El
 .Pp
 With
-.Fl -socket ,
-monitor messages go only to the socket.
-Without it, reports and errors go to stderr and Landstrip does not ask for
+.Fl -monitor ,
+monitor messages go only to the connected endpoint.
+Otherwise, reports and errors go to stderr and Landstrip does not ask for
 permission.
 Wrong IDs, malformed or incomplete replies, and disconnects do not grant
 access.

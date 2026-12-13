@@ -176,7 +176,7 @@ function shellModel(handlers, cwd, t) {
   };
 }
 
-test('structured traps are trusted only from the trap channel when --socket is active', async (t) => {
+test('structured traps are trusted only from the trap channel when --monitor is active', async (t) => {
   await withPlugin(
     {
       enabled: true,
@@ -248,7 +248,7 @@ test('structured traps are trusted only from the trap channel when --socket is a
         await handlers.tool['execute.before'](winEvent);
         t.mock.method(console, 'warn', (message) => warnings.push(message));
         t.mock.method(console, 'error', (message) => errors.push(message));
-        assert.ok(!winEvent.input.command.includes('--socket'));
+        assert.ok(!winEvent.input.command.includes('--monitor'));
         await handlers.tool['execute.after']({
           ...winEvent,
           status: 'completed',
@@ -517,7 +517,7 @@ test(
           await handlers.tool['execute.before'](event);
           const wrapped = event.input.command;
           assert.notEqual(wrapped, command, messages.join('\n'));
-          assert.deepEqual(parseShell(wrapped).slice(5, 8), ['run', '--socket', '3']);
+          assert.deepEqual(parseShell(wrapped).slice(5, 8), ['run', '--monitor', 'fd:3']);
           const invocation = {
             command: wrapped,
             cwd: tempDir,
@@ -574,7 +574,7 @@ test('headless sandbox denies protected file access without hanging', linuxOnly,
 
       try {
         await handlers.tool['execute.before'](event);
-        assert.deepEqual(parseShell(event.input.command).slice(5, 8), ['run', '--socket', '3']);
+        assert.deepEqual(parseShell(event.input.command).slice(5, 8), ['run', '--monitor', 'fd:3']);
         await assert.rejects(
           execFileAsync('/bin/bash', ['-c', event.input.command], {
             cwd: tempDir,
@@ -800,8 +800,8 @@ test(
         t.mock.method(console, 'error', (message) => errors.push(message));
         assert.deepEqual(parseShell(event.input.command).slice(5, 10), [
           'run',
-          '--socket',
-          '3',
+          '--monitor',
+          'fd:3',
           '--backend',
           'container',
         ]);

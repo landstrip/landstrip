@@ -269,7 +269,7 @@ export function buildLandstripRunArgs(
     runArgs.push('--backend', options.linuxBackend);
   }
   if (options.inheritFd !== undefined) runArgs.push('--inherit', String(options.inheritFd));
-  if (options.monitorFd !== undefined) runArgs.push('--socket', String(options.monitorFd));
+  if (options.monitorFd !== undefined) runArgs.push('--monitor', `fd:${options.monitorFd}`);
   runArgs.push('--', command, ...args);
   return runArgs;
 }

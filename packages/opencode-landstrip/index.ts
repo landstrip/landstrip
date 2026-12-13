@@ -376,8 +376,8 @@ function buildWrappedCommand(
   const trapped = quoteShell([
     landstripBinaryPath(),
     'run',
-    '--socket',
-    '3',
+    '--monitor',
+    'fd:3',
     ...backendArgs,
     '-p',
     policyPath,
