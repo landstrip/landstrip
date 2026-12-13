@@ -121,7 +121,10 @@ function canonicalizeHost(host) {
 }
 
 function domainMatchesPattern(domain, pattern) {
-  const normalizedDomain = canonicalizeHost(domain);
+  return matchesCanonicalDomain(canonicalizeHost(domain), pattern);
+}
+
+function matchesCanonicalDomain(normalizedDomain, pattern) {
   if (!normalizedDomain) return false;
   if (pattern === '*') return true;
 
@@ -135,7 +138,9 @@ function domainMatchesPattern(domain, pattern) {
 }
 
 function domainMatchesAny(domain, patterns) {
-  return patterns.some((pattern) => domainMatchesPattern(domain, pattern));
+  if (!patterns.length) return false;
+  const normalized = canonicalizeHost(domain);
+  return patterns.some((pattern) => matchesCanonicalDomain(normalized, pattern));
 }
 
 function allowsAllDomains(allowedDomains) {
@@ -528,9 +533,10 @@ function mergeArray(base, override) {
   if (!override) return base;
   const result = [];
   const seen = new Set();
-  for (const item of [...(base ?? []), ...override]) {
-    const key = typeof item === 'string' ? `s:${item}` : `o:${JSON.stringify(item)}`;
-    if (!seen.has(key)) {
+  for (const items of [base ?? [], override]) {
+    for (const item of items) {
+      const key = typeof item === 'string' ? `s:${item}` : `o:${JSON.stringify(item)}`;
+      if (seen.has(key)) continue;
       seen.add(key);
       result.push(item);
     }
@@ -1140,26 +1146,17 @@ function evaluateWriteAccess(filePath, filesystem = {}, options) {
 }
 
 function isDomainAllowed(domain, network = {}, allowedDomainsOverrides) {
-  if (network.allowNetwork) return true;
-  const denied = network.deniedDomains ?? [];
-  if (domainMatchesAny(domain, denied)) return false;
-  const effectiveAllowed =
-    Array.isArray(allowedDomainsOverrides) && allowedDomainsOverrides.length > 0
-      ? mergeArray(network.allowedDomains ?? [], allowedDomainsOverrides)
-      : (network.allowedDomains ?? []);
-  return domainMatchesAny(domain, effectiveAllowed);
+  return evaluateDomainAccess(domain, network, { allowedDomainsOverrides }) === 'allow';
 }
 
 function evaluateDomainAccess(domain, network = {}, options) {
   if (network.allowNetwork) return 'allow';
   const overrides = options?.allowedDomainsOverrides;
-  const denied = network.deniedDomains ?? [];
-  if (domainMatchesAny(domain, denied)) return 'deny';
-  const effectiveAllowed =
-    Array.isArray(overrides) && overrides.length > 0
-      ? mergeArray(network.allowedDomains ?? [], overrides)
-      : (network.allowedDomains ?? []);
-  if (domainMatchesAny(domain, effectiveAllowed)) return 'allow';
+  const normalized = canonicalizeHost(domain);
+  const matches = (pattern) => matchesCanonicalDomain(normalized, pattern);
+  if (network.deniedDomains?.some(matches)) return 'deny';
+  if (network.allowedDomains?.some(matches)) return 'allow';
+  if (Array.isArray(overrides) && overrides.some(matches)) return 'allow';
   return 'ask';
 }
 
@@ -1352,8 +1349,10 @@ function extractNativeWriteDeniedPath(output, cwd = process.cwd(), command) {
 }
 
 function extractMonitorBlockedPath(trapOutput, cwd = process.cwd(), operation) {
-  if (typeof trapOutput !== 'string') return null;
-  const traps = parseMonitorEvents(trapOutput);
+  return monitorBlockedPath(parseMonitorEvents(trapOutput), cwd, operation);
+}
+
+function monitorBlockedPath(traps, cwd, operation) {
   for (const trap of traps) {
     if (
       isFilesystemDenial(trap) &&
@@ -1372,7 +1371,7 @@ function extractDeniedPath(output, options) {
   const command = typeof options?.command === 'string' ? options.command : undefined;
   // 1. Structured traps
   const landstripMonitors = parseMonitorEvents(output);
-  const trapped = extractMonitorBlockedPath(output, cwd);
+  const trapped = monitorBlockedPath(landstripMonitors, cwd);
   if (trapped) return trapped;
 
   // 2. Native shell/tool error messages
