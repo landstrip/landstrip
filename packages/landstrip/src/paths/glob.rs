@@ -13,24 +13,6 @@ use std::path::{Component, MAIN_SEPARATOR_STR, Path, PathBuf, is_separator};
 
 const MAX_PATTERN_BYTES: usize = 4096;
 
-fn compile_pattern(pattern: &str) -> Result<(GlobSet, String)> {
-    let glob = GlobBuilder::new(pattern)
-        .literal_separator(true)
-        .case_insensitive(cfg!(windows))
-        .backslash_escape(false)
-        .allow_unclosed_class(true)
-        .build()
-        .map_err(Error::parse_failed)?;
-    let regex = glob.regex().to_owned();
-    // Use the fallible set builder, not Glob::compile_matcher(), which panics
-    // if regex compilation exceeds its resource limit.
-    let matcher = GlobSetBuilder::new()
-        .add(glob)
-        .build()
-        .map_err(Error::parse_failed)?;
-    Ok((matcher, regex))
-}
-
 fn is_glob_byte(byte: u8) -> bool {
     matches!(byte, b'*' | b'?' | b'[' | b']')
 }
@@ -120,9 +102,20 @@ impl GlobPattern {
         let suffix_offset = base_str.len() + sep.len();
         let escaped_base = globset::escape(&base_str);
         let compiled = format!("{escaped_base}{sep}{suffix}");
-        let (matcher, regex) = compile_pattern(&compiled)?;
-        #[cfg(not(target_os = "macos"))]
-        drop(regex);
+        let glob = GlobBuilder::new(&compiled)
+            .literal_separator(true)
+            .case_insensitive(cfg!(windows))
+            .backslash_escape(false)
+            .allow_unclosed_class(true)
+            .build()
+            .map_err(Error::parse_failed)?;
+        #[cfg(target_os = "macos")]
+        let regex = glob.regex().to_owned();
+        // Unlike compile_matcher(), the set builder returns resource limit errors.
+        let matcher = GlobSetBuilder::new()
+            .add(glob)
+            .build()
+            .map_err(Error::parse_failed)?;
         Ok(Self {
             pattern,
             base,
@@ -180,16 +173,20 @@ impl GlobPattern {
         if !root.is_under(&self.base) {
             return false;
         }
-        let mut matches = Vec::new();
-        self.collect_matches(root, &mut matches, 0).is_err()
-            || matches.iter().any(|candidate| is_denied(candidate))
+        self.any_match(root, |candidate| is_denied(&candidate))
+            .unwrap_or(true)
     }
 
     pub(crate) fn expand(&self) -> Result<Vec<PathBuf>> {
         let mut matches = Vec::new();
 
         match fs::symlink_metadata(&self.base) {
-            Ok(_) => self.collect_matches(&self.base, &mut matches, 0)?,
+            Ok(_) => {
+                self.any_match(&self.base, |candidate| {
+                    matches.push(candidate);
+                    false
+                })?;
+            }
             Err(error) if error.is_opaque() => {}
             Err(source) => return Err(Error::policy_io(source)),
         }
@@ -197,14 +194,9 @@ impl GlobPattern {
         Ok(matches)
     }
 
-    fn collect_matches(&self, path: &Path, matches: &mut Vec<PathBuf>, depth: u32) -> Result<()> {
-        const LIMIT: u32 = 40;
-
-        if depth >= LIMIT {
-            return Err(PolicyViolation::TraversalDepth.into());
-        }
-
-        let remaining_depth = (LIMIT - depth) as usize;
+    /// Stop at the first matching path accepted by the visitor.
+    fn any_match(&self, path: &Path, mut accept: impl FnMut(PathBuf) -> bool) -> Result<bool> {
+        const LIMIT: usize = 40;
         let mut walker = walkdir::WalkDir::new(path)
             .follow_links(false)
             .follow_root_links(false);
@@ -213,7 +205,7 @@ impl GlobPattern {
         {
             let pattern_depth = Path::new(self.suffix()).components().count();
             let Some(max_depth) = pattern_depth.checked_sub(relative.components().count()) else {
-                return Ok(());
+                return Ok(false);
             };
             walker = walker.max_depth(max_depth);
         }
@@ -229,13 +221,13 @@ impl GlobPattern {
                         error.path().is_some() && error.path() == previous_directory.as_deref();
                     let metadata_failed = error.path().is_some() && !opening_directory;
                     if metadata_failed {
-                        if error.depth() >= remaining_depth {
+                        if error.depth() >= LIMIT {
                             return Err(PolicyViolation::TraversalDepth.into());
                         }
                         if let Some(path) = error.path() {
                             let candidate = path.clean_lexically();
-                            if self.matches_path(&candidate) {
-                                matches.push(candidate);
+                            if self.matches_path(&candidate) && accept(candidate) {
+                                return Ok(true);
                             }
                         }
                     }
@@ -250,12 +242,12 @@ impl GlobPattern {
                     return Err(Error::policy_io(error.into()));
                 }
             };
-            if entry.depth() >= remaining_depth {
+            if entry.depth() >= LIMIT {
                 return Err(PolicyViolation::TraversalDepth.into());
             }
             let candidate = entry.path().clean_lexically();
-            if self.matches_path(&candidate) {
-                matches.push(candidate);
+            if self.matches_path(&candidate) && accept(candidate) {
+                return Ok(true);
             }
 
             let metadata = match fs::symlink_metadata(entry.path()) {
@@ -277,7 +269,7 @@ impl GlobPattern {
             }
         }
 
-        Ok(())
+        Ok(false)
     }
 
     #[cfg(target_os = "macos")]
