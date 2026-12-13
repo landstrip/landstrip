@@ -138,6 +138,12 @@ selects or deselects a task. Filtering removes hidden tasks from the selection.
 Clear finished (`R`) only removes matching tasks. If cancelling a parent would
 also cancel a hidden task, clear the filter first.
 
+In the Log tab, press `/` to search the full transcript, including tool output
+hidden from the preview. Matches appear as you type. Press Enter, then `n` for
+the next match or Shift+N for the previous one. Search pauses automatic
+scrolling but includes new output. Esc restores the previous view and follow
+setting. After applying a search, press `F` to follow the latest output.
+
 The `model` thinking level can be `off`, `minimal`, `low`, `medium`, `high`,
 `xhigh`, or `max`. When omitted, Pi checks `modelThinkingLevels[provider/model]`
 and `defaultThinkingLevel` in `~/.pi/agent/settings.json`, then uses `medium`.

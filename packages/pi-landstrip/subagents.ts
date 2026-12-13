@@ -90,6 +90,7 @@ import {
   setMaxSubagentsConfigForScope,
 } from './config.ts';
 import type { LandstripIntegration, LandstripRpcWorkerLaunch } from './index.ts';
+import { LogSearch } from './log-search.ts';
 import { type ExtensionUiRequest, type ExtensionUiResult, RpcProcess } from './rpc-process.ts';
 import { resolveWorkerAuth, workerAuthHost, workerAuthResolver } from './worker-auth.ts';
 import { serveWorkerAuth } from './worker-auth-channel.ts';
@@ -230,7 +231,8 @@ const SANDBOX_HELP_ROWS = [
 const AGENTS_HELP_ROWS = [
   ['Tab', 'Next tab'],
   ['Up / Down', 'Select item or scroll task log (auto-pauses follow)'],
-  ['/', 'Filter tasks and agent names'],
+  ['/', 'Filter tasks or search logs and agent names'],
+  ['n / Shift+N', 'Next or previous log match after Enter'],
   ['D', 'Inspect the selected agent without editing'],
   ['Page Up / Down', 'Page through tasks, logs or agent details'],
   ['Home / End', 'Jump to the beginning or end'],
@@ -2147,6 +2149,13 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     let scroll = 0;
     let lastMaxScroll = 0;
     let logPageSize = INSPECTOR_BODY_LINES;
+    let logSearch: LogSearch | undefined;
+    const clearLogSearch = (): void => {
+      if (!logSearch) return;
+      follow = logSearch.previousFollow;
+      scroll = logSearch.previousScroll;
+      logSearch = undefined;
+    };
     let steering: Input | undefined;
     let logTaskId = tasks[selectedTask]?.id;
     const openLog = (): void => {
@@ -2894,13 +2903,19 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             const task = logTaskId ? this.tasks.get(logTaskId) : undefined;
             if (!task) return pane([tabs, '', 'No task selected. Esc returns to Tasks.']);
             const logKey = taskLogCacheKey(task, contentWidth);
-            if (cachedTaskLog?.key !== logKey) {
-              cachedTaskLog = {
-                key: logKey,
-                lines: renderFormattedTaskLog(task, contentWidth, theme),
-              };
+            const search = logSearch;
+            let transcript: readonly string[];
+            if (search) {
+              transcript = search.update(logKey, contentWidth, () => taskTranscript(task));
+            } else {
+              if (cachedTaskLog?.key !== logKey) {
+                cachedTaskLog = {
+                  key: logKey,
+                  lines: renderFormattedTaskLog(task, contentWidth, theme),
+                };
+              }
+              transcript = cachedTaskLog.lines;
             }
-            const transcript = cachedTaskLog.lines;
             const usage = formatTaskUsage(task.usage);
             const baseChrome = 7 + (usage ? 1 : 0);
             const rawBodyLines =
@@ -2914,8 +2929,12 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             const maxScroll = Math.max(0, transcript.length - bodyLines);
             lastMaxScroll = maxScroll;
             logPageSize = bodyLines;
+            if (search) scroll = search.position(scroll, bodyLines);
             scroll = follow ? maxScroll : Math.min(scroll, maxScroll);
             const shown = transcript.slice(scroll, scroll + bodyLines);
+            if (search) {
+              for (let i = 0; i < shown.length; i++) shown[i] = search.highlight(theme, scroll + i);
+            }
             const duration = taskDuration(taskDetails(task));
             const metrics = [
               task.id,
@@ -2925,6 +2944,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
                 : `${task.toolCalls} tool call${task.toolCalls === 1 ? '' : 's'}`,
               duration,
             ].filter(Boolean);
+            const followLabel = search ? 'paused' : follow ? 'on' : 'off';
             const tag = task.kind === 'command' ? '$ bash' : `@${task.agent}`;
             const modeBadge = theme.fg(
               task.background ? 'accent' : 'muted',
@@ -2934,9 +2954,9 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               tabs,
               '',
               `${theme.fg('accent', theme.bold(tag))} ${modeBadge} ${theme.fg('text', task.description)}`,
-              `${taskState(theme, task)} ${theme.fg(follow ? 'accent' : 'muted', `Follow: ${follow ? 'on' : 'off'}`)} · ${theme.fg('dim', metrics.join(' · '))}`,
+              `${taskState(theme, task)} ${theme.fg(follow ? 'accent' : 'muted', `Follow: ${followLabel}`)} · ${theme.fg('dim', metrics.join(' · '))}`,
               ...(usage ? [theme.fg('dim', usage)] : []),
-              '',
+              search ? search.prompt(theme, contentWidth) : '',
               ...shown,
             ];
             const headerAndBodyTarget = (usage ? 6 : 5) + bodyLines;
@@ -2950,8 +2970,25 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               const input =
                 steering.render(Math.max(2, contentWidth - visibleWidth('Steer ')))[0] ?? '';
               lines.push(`${theme.fg('accent', 'Steer')} ${input.replace(/^>/, '›')}`);
+            } else if (search) {
+              lines.push(
+                dialogKeys(
+                  theme,
+                  search.input.focused
+                    ? [
+                        ['Enter', 'apply'],
+                        ['Esc', 'clear'],
+                      ]
+                    : [
+                        ['n', 'next'],
+                        ['Shift+N', 'previous'],
+                        ['/', 'edit'],
+                        ['Esc', 'clear'],
+                      ],
+                ),
+              );
             } else {
-              const keys: Array<[string, string]> = [['↑ / ↓', 'scroll']];
+              const keys: Array<[string, string]> = [['/', 'search']];
               if (
                 (task.state === 'queued' || task.state === 'running') &&
                 task.kind !== 'command'
@@ -3210,12 +3247,24 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           },
           log: (data) => {
             const task = logTaskId ? this.tasks.get(logTaskId) : undefined;
-            if (matchesKey(data, 'escape')) {
+            if (logSearch?.input.focused) {
+              logSearch.input.handleInput(data);
+            } else if (logSearch && matchesKey(data, 'escape')) {
+              clearLogSearch();
+            } else if (matchesKey(data, 'escape')) {
               tab = 'tasks';
               follow = false;
               scroll = 0;
             } else if (!task) return;
-            else if (data.toLowerCase() === 'c' && isActive(task)) {
+            else if (matchesKey(data, '/')) {
+              logSearch ??= new LogSearch(follow, scroll, clearLogSearch);
+              logSearch.input.focused = true;
+              follow = false;
+            } else if (logSearch && matchesKey(data, 'n')) {
+              logSearch.move(1);
+            } else if (logSearch && matchesKey(data, 'shift+n')) {
+              logSearch.move(-1);
+            } else if (data.toLowerCase() === 'c' && isActive(task)) {
               refreshTasks();
               if (!canCancel([task.id])) return;
               void this.cancelTasks([task.id], ctx).then((count) => {
@@ -3229,7 +3278,8 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             } else if (matchesKey(data, 'return') && isActive(task) && task.kind !== 'command') {
               startSteering(task);
             } else if (data.toLowerCase() === 'f') {
-              follow = !follow;
+              follow = !!logSearch || !follow;
+              logSearch = undefined;
             } else if (matchesKey(data, 'up') || matchesKey(data, 'pageUp')) {
               const step = matchesKey(data, 'up') ? 1 : logPageSize;
               scroll = Math.max(0, (follow ? lastMaxScroll : scroll) - step);
@@ -3237,15 +3287,16 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             } else if (matchesKey(data, 'down') || matchesKey(data, 'pageDown')) {
               if (!follow) {
                 scroll += matchesKey(data, 'down') ? 1 : logPageSize;
-                if (scroll >= lastMaxScroll) follow = true;
+                if (!logSearch && scroll >= lastMaxScroll) follow = true;
               }
             } else if (matchesKey(data, 'home')) {
               follow = false;
               scroll = 0;
             } else if (matchesKey(data, 'end')) {
-              follow = true;
+              follow = !logSearch;
               scroll = Number.MAX_SAFE_INTEGER;
             } else if (matchesKey(data, 'backspace')) {
+              logSearch = undefined;
               if (task.parentTaskId && this.tasks.has(task.parentTaskId)) {
                 logTaskId = task.parentTaskId;
                 const parentIndex = tasks.findIndex((candidate) => candidate.id === logTaskId);
@@ -3345,6 +3396,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               agentInspector = undefined;
               filteringAgents = false;
               taskFilter.focused = false;
+              logSearch = undefined;
               if (tab === 'log') openLog();
               else {
                 follow = false;
