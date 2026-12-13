@@ -105,6 +105,7 @@ import {
   type SubagentLogEntry,
   upsertSubagentReportComponent,
 } from './markdown-view.ts';
+import { PermissionPanel } from './permission-panel.ts';
 import {
   colorizeAgentText,
   combineAbortSignals,
@@ -1370,20 +1371,20 @@ class PermissionBroker {
         () => (pending().length === 0 ? true : undefined),
         async (promptSignal) => {
           const requested = pending();
-          const choice = await ctx.ui.select(
-            `${task}: permission required\n${requested
-              .map(({ permission, resource }) => `${permission}: ${resource}`)
-              .join('\n')}`,
-            ['Allow once', 'Allow for this session', 'Keep blocked'],
-            { signal: promptSignal },
-          );
+          const choice = await new PermissionPanel({
+            title: 'Agent permission',
+            label: task,
+            requests: requested,
+            once: 'call',
+            limit: 'session',
+          }).ask(ctx, promptSignal);
           if (promptSignal.aborted) throw new Error('Permission request cancelled');
-          if (choice === 'Allow for this session') {
+          if (choice === 'session') {
             for (const { permission, resource } of requested) {
               this.grants.add(`${permission}\u0000${resource}`);
             }
           }
-          if (choice !== 'Allow once' && choice !== 'Allow for this session') {
+          if (choice !== 'once' && choice !== 'session') {
             const request = requested[0]!;
             throw new Error(`Permission denied: ${request.permission} ${request.resource}`);
           }

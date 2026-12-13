@@ -84,7 +84,6 @@ import {
   querySeatbeltDenials,
   type SeatbeltDenial,
   serializeMonitorEvent,
-  sessionScopeFor,
   writeLandstripPolicyFile,
   shouldPromptForWrite,
   writeGrantScopesFor,
@@ -133,6 +132,7 @@ import {
 } from './subagents.ts';
 import { Type, type Static } from 'typebox';
 import { getPiConfigPaths, isProjectTrusted } from './config.ts';
+import { type GrantChoice, PermissionPanel } from './permission-panel.ts';
 import {
   appendDiagnosticTail,
   DIAGNOSTIC_LIMIT_BYTES,
@@ -317,45 +317,7 @@ const SUPPORTED_PLATFORMS = new Set<NodeJS.Platform>(['linux', 'darwin', 'win32'
 const EXIT_STDIO_GRACE_MS = 100;
 
 const packageDir = dirname(fileURLToPath(import.meta.url));
-type PermissionChoice = 'abort' | 'once' | 'session' | 'project' | 'global';
 type NotificationLevel = Parameters<ExtensionContext['ui']['notify']>[1];
-
-interface PromptOption {
-  label: string;
-  action: PermissionChoice;
-  confirm?: boolean;
-  hint?: string;
-}
-
-function permissionOptionsFor(ctx: ExtensionContext): PromptOption[] {
-  const options: PromptOption[] = [
-    { label: 'Allow once', action: 'once' },
-    { label: 'Allow for this session', action: 'session' },
-  ];
-  if (isProjectTrusted(ctx)) {
-    options.push({
-      label: 'Allow for this project',
-      action: 'project',
-      confirm: true,
-      hint: 'save to .pi/sandbox.json',
-    });
-  }
-  options.push(
-    {
-      label: 'Allow for all projects',
-      action: 'global',
-      confirm: true,
-      hint: 'save to ~/.pi/agent/sandbox.json',
-    },
-    { label: 'Keep blocked', action: 'abort' },
-  );
-  return options;
-}
-const NETWORK_PERMISSION_OPTIONS: PromptOption[] = [
-  { label: 'Allow once', action: 'once' },
-  { label: 'Allow for this session', action: 'session' },
-  { label: 'Keep blocked', action: 'abort' },
-];
 
 type LoadedSandboxConfig = SandboxConfig & {
   explicitDenyRead: string[];
@@ -475,7 +437,7 @@ class SandboxConfigStore {
   }
 
   async persistGrant(
-    choice: Exclude<PermissionChoice, 'abort'>,
+    choice: GrantChoice,
     includeProject: boolean,
     field: SandboxGrantField,
     values: readonly string[],
@@ -505,8 +467,6 @@ class SandboxConfigStore {
     }
   }
 }
-
-type GrantChoice = Exclude<PermissionChoice, 'abort'>;
 
 class SessionGrants {
   private readonly domains: string[] = [];
@@ -884,54 +844,6 @@ async function stopChild(child: ChildProcess | undefined): Promise<void> {
 
   child.kill('SIGKILL');
   await waitForExit(1_000);
-}
-
-async function showPermissionPrompt(
-  ctx: ExtensionContext,
-  title: string,
-  options: PromptOption[],
-  signal?: AbortSignal,
-  label?: string,
-): Promise<PermissionChoice> {
-  if (!ctx.hasUI) return 'abort';
-
-  const labels = options.map((option) =>
-    option.hint ? `${option.label} — ${option.hint}` : option.label,
-  );
-  const selected = await ctx.ui.select(label ? `${label}\n${title}` : title, labels, { signal });
-  if (signal?.aborted) return 'abort';
-  const index = selected === undefined ? -1 : labels.indexOf(selected);
-  const option = options[index];
-  if (!option) return 'abort';
-  if (option.confirm) {
-    const confirmed = await ctx.ui.confirm(
-      label ? `${label}\nSave this permission?` : 'Save this permission?',
-      `${title}\n\n${option.hint ?? 'This changes persisted sandbox policy.'}`,
-      { signal },
-    );
-    if (!confirmed || signal?.aborted) return 'abort';
-  }
-  return option.action;
-}
-
-function promptFilesystemBlock(
-  ctx: ExtensionContext,
-  operation: 'read' | 'write',
-  filePath: string,
-  reason?: string,
-  signal?: AbortSignal,
-  label?: string,
-  onceOnly = false,
-): Promise<PermissionChoice> {
-  const [verb, denyField, allowField] =
-    operation === 'read' ? ['Read', 'denyRead', 'allowRead'] : ['Write', 'denyWrite', 'allowWrite'];
-  const title = reason
-    ? `${verb} blocked: "${filePath}" is in ${denyField} (${reason})`
-    : `${verb} blocked: "${filePath}" is not in ${allowField}`;
-  const options = permissionOptionsFor(ctx).filter(
-    ({ action }) => !onceOnly || action === 'once' || action === 'abort',
-  );
-  return showPermissionPrompt(ctx, title, options, signal, label);
 }
 
 // Write the full environment to a temporary shell file.
@@ -1393,111 +1305,54 @@ function createLandstripIntegrationWithPrompts(
     };
   }
 
-  async function applyDomainChoice(
+  async function askFilesystem(
     ctx: ExtensionContext,
-    choice: Exclude<PermissionChoice, 'abort'>,
-    domain: string,
     cwd: string,
-    allowances?: ExecutionAllowances,
-  ): Promise<void> {
-    await new SandboxConfigStore(cwd).persistGrant(
-      choice,
-      isProjectConfigTrusted(ctx),
-      'allowedDomains',
-      [domain],
-    );
-    sessionGrants.grantDomain(choice, domain, allowances);
-  }
-
-  async function applyUnixSocketChoice(
-    ctx: ExtensionContext,
-    choice: Exclude<PermissionChoice, 'abort'>,
-    socketPath: string,
-    key: string,
-    cwd: string,
-    allowances?: ExecutionAllowances,
-  ): Promise<void> {
-    await new SandboxConfigStore(cwd).persistGrant(
-      choice,
-      isProjectConfigTrusted(ctx),
-      'allowUnixSockets',
-      [socketPath],
-    );
-    sessionGrants.grantUnixSocket(choice, socketPath, key, allowances);
-  }
-
-  // Breadth-first: approve the broadest reasonable ancestor of the blocked file
-  // (see sessionScopeFor) instead of the exact path, so the still-running
-  // command stops prompting for sibling files under the same tree. When the
-  // scope widens beyond the file, tell the user what was actually granted.
-  function noteScope(
-    ctx: ExtensionContext,
-    verb: string,
-    choice: Exclude<PermissionChoice, 'abort'>,
-    filePath: string,
-    scopes: readonly string[],
-  ): void {
-    if (scopes.length !== 1 || scopes[0] !== filePath) {
-      notify(ctx, `${verb} allowed (${choice}): ${scopes.join(', ')}`, 'info');
+    config: SandboxConfig,
+    accesses: readonly FilesystemToolAccess[],
+    signal: AbortSignal,
+    options: {
+      allowances?: ExecutionAllowances;
+      scope?: string;
+      onceOnly?: boolean;
+      note?: string;
+    },
+  ): Promise<boolean> {
+    const { allowances, scope, onceOnly, note } = options;
+    const store = new SandboxConfigStore(cwd);
+    const { denyRead, denyWrite } = config.filesystem;
+    const explicit = allowances?.explicitDenyRead;
+    const effectiveDenyRead = explicit
+      ? mergeArray(denyRead, [...explicit.patterns, ...[...explicit.globRoots.values()].flat()])
+      : denyRead;
+    const reads = sessionGrants.effectiveAllowRead(config, cwd, allowances);
+    const writes = sessionGrants.effectiveAllowWrite(config, allowances);
+    const requests = accesses.map(({ operation, path }) => {
+      const scopes =
+        operation === 'read'
+          ? readGrantScopesFor(path, reads, effectiveDenyRead, cwd, scope)
+          : writeGrantScopesFor(path, writes, denyWrite, cwd, scope);
+      const allowed = operation === 'read' ? reads : writes;
+      allowed.push(...scopes);
+      return { permission: operation, resource: path, scopes };
+    });
+    const choice = await new PermissionPanel({
+      title: 'Filesystem permission',
+      label: allowances?.permissionPromptLabel,
+      requests,
+      note,
+      once: allowances ? 'run' : 'call',
+      limit: onceOnly ? 'once' : store,
+    }).ask(ctx, signal);
+    if (choice === 'abort' || signal.aborted) return false;
+    if (onceOnly || (choice === 'once' && !allowances)) return true;
+    for (const { permission, scopes } of requests) {
+      const field = permission === 'read' ? 'allowRead' : 'allowWrite';
+      await store.persistGrant(choice, isProjectConfigTrusted(ctx), field, scopes);
+      if (permission === 'read') sessionGrants.grantRead(choice, scopes, allowances);
+      else sessionGrants.grantWrite(choice, scopes, allowances);
     }
-  }
-
-  async function applyReadChoice(
-    ctx: ExtensionContext,
-    choice: Exclude<PermissionChoice, 'abort'>,
-    filePath: string,
-    cwd: string,
-    allowances?: ExecutionAllowances,
-    scope = sessionScopeFor(filePath, cwd),
-  ): Promise<void> {
-    const config = loadConfig(cwd, ctx);
-    const effectiveDenyRead = allowances?.explicitDenyRead
-      ? mergeArray(config.filesystem.denyRead, [
-          ...allowances.explicitDenyRead.patterns,
-          ...[...allowances.explicitDenyRead.globRoots.values()].flat(),
-        ])
-      : config.filesystem.denyRead;
-    const scopes = readGrantScopesFor(
-      filePath,
-      sessionGrants.effectiveAllowRead(config, cwd, allowances),
-      effectiveDenyRead,
-      cwd,
-      scope,
-    );
-    await new SandboxConfigStore(cwd).persistGrant(
-      choice,
-      isProjectConfigTrusted(ctx),
-      'allowRead',
-      scopes,
-    );
-    sessionGrants.grantRead(choice, scopes, allowances);
-    noteScope(ctx, 'Read', choice, filePath, scopes);
-  }
-
-  async function applyWriteChoice(
-    ctx: ExtensionContext,
-    choice: Exclude<PermissionChoice, 'abort'>,
-    filePath: string,
-    cwd: string,
-    allowances?: ExecutionAllowances,
-    scope?: string,
-  ): Promise<void> {
-    const config = loadConfig(cwd, ctx);
-    const scopes = writeGrantScopesFor(
-      filePath,
-      sessionGrants.effectiveAllowWrite(config, allowances),
-      config.filesystem.denyWrite,
-      cwd,
-      scope,
-    );
-    await new SandboxConfigStore(cwd).persistGrant(
-      choice,
-      isProjectConfigTrusted(ctx),
-      'allowWrite',
-      scopes,
-    );
-    sessionGrants.grantWrite(choice, scopes, allowances);
-    noteScope(ctx, 'Write', choice, filePath, scopes);
+    return true;
   }
 
   async function authorizeFilesystemToolAccess(
@@ -1573,26 +1428,20 @@ function createLandstripIntegrationWithPrompts(
     return permissionPrompts.resolve(
       current,
       async (promptSignal) => {
-        const blocked = blockedAccesses(loadConfig(ctx.cwd, ctx));
-        const paths = blocked.map(({ operation, path }) => `${operation}: ${path}`).join('\n');
-        const note = options.authorizationNote ? `\n\n${options.authorizationNote}` : '';
-        const choice = await showPermissionPrompt(
+        const config = loadConfig(ctx.cwd, ctx);
+        const allowed = await askFilesystem(
           ctx,
-          `Filesystem policy blocked this tool call:\n${paths}${note}`,
-          permissionOptionsFor(ctx),
+          ctx.cwd,
+          config,
+          blockedAccesses(config),
           promptSignal,
+          {
+            note: options.authorizationNote,
+          },
         );
-        if (choice === 'abort' || promptSignal.aborted) {
-          return { allowed: false, prompted: true, reason: 'Filesystem access denied' };
-        }
-        for (const access of blocked) {
-          if (access.operation === 'read') {
-            await applyReadChoice(ctx, choice, access.path, ctx.cwd);
-          } else {
-            await applyWriteChoice(ctx, choice, access.path, ctx.cwd);
-          }
-        }
-        return { allowed: true, prompted: true };
+        return allowed
+          ? { allowed, prompted: true }
+          : { allowed, prompted: true, reason: 'Filesystem access denied' };
       },
       options.signal,
     );
@@ -1619,15 +1468,17 @@ function createLandstripIntegrationWithPrompts(
     return permissionPrompts.resolve(
       current,
       async (promptSignal) => {
-        const choice = await showPermissionPrompt(
-          ctx,
-          `Network blocked: "${domain}" is not in the allowed domains list`,
-          permissionOptionsFor(ctx),
-          promptSignal,
-          allowances?.permissionPromptLabel,
-        );
+        const store = new SandboxConfigStore(cwd);
+        const choice = await new PermissionPanel({
+          title: 'Network permission',
+          label: allowances?.permissionPromptLabel,
+          requests: [{ permission: 'domain', resource: domain }],
+          once: 'run',
+          limit: store,
+        }).ask(ctx, promptSignal);
         if (choice === 'abort' || promptSignal.aborted) return false;
-        await applyDomainChoice(ctx, choice, domain, cwd, allowances);
+        await store.persistGrant(choice, isProjectConfigTrusted(ctx), 'allowedDomains', [domain]);
+        sessionGrants.grantDomain(choice, domain, allowances);
         return true;
       },
       signal,
@@ -1756,22 +1607,24 @@ function createLandstripIntegrationWithPrompts(
       return permissionPrompts.resolve(
         current,
         async (promptSignal) => {
-          const choice = await showPermissionPrompt(
-            ctx,
-            isUnixSocket
-              ? `Unix socket blocked: ${trap.operation} "${socketPath}"`
-              : `Network blocked: ${trap.operation} "${trap.target}"`,
-            isUnixSocket ? permissionOptionsFor(ctx) : NETWORK_PERMISSION_OPTIONS,
-            promptSignal,
-            allowances.permissionPromptLabel,
-          );
+          const store = isUnixSocket ? new SandboxConfigStore(cwd) : undefined;
+          const choice = await new PermissionPanel({
+            title: isUnixSocket ? 'Unix socket permission' : 'Network permission',
+            label: allowances.permissionPromptLabel,
+            requests: [{ permission: trap.operation, resource: socketPath }],
+            once: 'run',
+            limit: store ?? 'session',
+          }).ask(ctx, promptSignal);
           if (choice === 'abort' || promptSignal.aborted) {
             if (!promptSignal.aborted) (allowances.rejectedTargets ??= new Set()).add(key);
             return { action: 'deny', reason: 'rejected' };
           }
-          if (isUnixSocket) {
+          if (store) {
             try {
-              await applyUnixSocketChoice(ctx, choice, socketPath, key, cwd, allowances);
+              await store.persistGrant(choice, isProjectConfigTrusted(ctx), 'allowUnixSockets', [
+                socketPath,
+              ]);
+              sessionGrants.grantUnixSocket(choice, socketPath, key, allowances);
             } catch (error) {
               (allowances.rejectedTargets ??= new Set()).add(key);
               throw error;
@@ -1865,38 +1718,33 @@ function createLandstripIntegrationWithPrompts(
       current,
       async (promptSignal) => {
         const config = loadConfig(cwd, ctx);
-        const reason =
-          trap.operation === 'read'
-            ? matchesPattern(path, config.filesystem.denyRead, cwd)
-              ? 'granting allowRead will override it'
-              : undefined
-            : matchesWriteDenyPattern(
-                  path,
-                  config.filesystem.denyWrite,
-                  cwd,
-                  sessionGrants.effectiveAllowWrite(config, allowances),
-                )
-              ? onceOnly
-                ? 'approval overrides it for this run only'
-                : 'granting allowWrite will override it'
-              : undefined;
-        const choice = await promptFilesystemBlock(
+        const read = trap.operation === 'read';
+        const denied = read
+          ? matchesPattern(path, config.filesystem.denyRead, cwd)
+          : matchesWriteDenyPattern(
+              path,
+              config.filesystem.denyWrite,
+              cwd,
+              sessionGrants.effectiveAllowWrite(config, allowances),
+            );
+        const allowed = await askFilesystem(
           ctx,
-          trap.operation,
-          path,
-          reason,
+          cwd,
+          config,
+          [{ operation: trap.operation, path }],
           promptSignal,
-          allowances.permissionPromptLabel,
-          onceOnly,
+          {
+            allowances,
+            scope: isBind ? path : readScope,
+            onceOnly,
+            note: denied
+              ? `Approval overrides ${read ? 'denyRead' : 'denyWrite'}${onceOnly ? ' for this run only' : ''}.`
+              : `Not in ${read ? 'allowRead' : 'allowWrite'}.`,
+          },
         );
-        if (choice === 'abort' || promptSignal.aborted)
-          return { action: 'deny', reason: 'rejected' };
-        if (trap.operation === 'read') {
-          await applyReadChoice(ctx, choice, path, cwd, allowances, readScope);
-        } else if (!onceOnly) {
-          await applyWriteChoice(ctx, choice, path, cwd, allowances, isBind ? path : undefined);
-        }
-        return { action: 'allow', granted: true };
+        return allowed
+          ? { action: 'allow', granted: true }
+          : { action: 'deny', reason: 'rejected' };
       },
       signal,
     );

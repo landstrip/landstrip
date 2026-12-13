@@ -32,6 +32,13 @@ OS sandbox. The primary agent's file tools run outside it: the extension checks
 their paths against the policy before letting them run. Approving a tool call
 does not override a sandbox rule that forbids approval.
 
+Use the up and down arrow keys to preview permission options. Press Enter to
+select an option or Esc to deny access. When access extends beyond the requested
+path, **Grants** shows the directory or pattern that would be allowed. **Allow
+once** covers one primary tool call or the current sandbox run. Saving a rule
+requires a separate confirmation. Use Page Up and Page Down to review long
+requests.
+
 The extension reads configuration in this order. Later files add to lists and
 replace values such as booleans and strings:
 
