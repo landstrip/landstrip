@@ -7,6 +7,7 @@ pub(crate) use super::super::path_resolution::MissingTarget;
 use super::super::path_resolution::{
     LinkTarget, LinkWalk, Lookup, ResolveFlags, SymlinkMode, WalkBase, WalkResult, probe,
 };
+use super::super::remote_memory::RemoteMemory;
 use super::error::{BrokerError, SysResult};
 use super::procfs::{Anchor, ProcFd, ProcPath};
 use crate::paths::PathExt;
@@ -15,11 +16,9 @@ use nix::errno::Errno as NixErrno;
 use nix::fcntl::OFlag;
 use nix::sys::stat::fstat;
 use nix::sys::statfs::{PROC_SUPER_MAGIC, fstatfs};
-use nix::sys::uio::{RemoteIoVec, process_vm_readv};
 use nix::unistd::Pid;
 use std::ffi::{CString, OsStr, OsString};
 use std::fs;
-use std::io::IoSliceMut;
 use std::mem;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -74,13 +73,21 @@ impl TargetProcess {
         if addr == 0 {
             return Err(BrokerError::BadAddress);
         }
-        let len = buf.len();
-        let mut local = [IoSliceMut::new(buf)];
-        let target = [RemoteIoVec { base: addr, len }];
-        if process_vm_readv(self.pid, &mut local, &target)? != len {
+        if self.read_memory(addr, buf)? != buf.len() {
             return Err(BrokerError::BadAddress);
         }
         Ok(())
+    }
+
+    /// Reads target memory at `addr`, returning the bytes copied before the
+    /// first unreadable page.
+    fn read_memory(&self, addr: usize, buf: &mut [u8]) -> SysResult<usize> {
+        RemoteMemory::new(self.pid.as_raw())
+            .read(addr, buf)
+            .map_err(|errno| match errno {
+                Errno::EFAULT => BrokerError::BadAddress,
+                errno => BrokerError::syscall(errno),
+            })
     }
 
     pub(super) fn read_vec(&self, addr: usize, len: usize) -> SysResult<Vec<u8>> {
@@ -100,18 +107,7 @@ impl TargetProcess {
         while remaining > 0 {
             let step = remaining.min(4096 - (cursor & 4095));
             let chunk = &mut page[..step];
-            let mut local = [IoSliceMut::new(chunk)];
-            let target = [RemoteIoVec {
-                base: cursor,
-                len: step,
-            }];
-            let n = process_vm_readv(self.pid, &mut local, &target).map_err(|errno| {
-                if errno == NixErrno::EFAULT {
-                    BrokerError::BadAddress
-                } else {
-                    BrokerError::from(errno)
-                }
-            })?;
+            let n = self.read_memory(cursor, chunk)?;
             if let Some(end) = chunk[..n].iter().position(|byte| *byte == 0) {
                 if out.is_empty() {
                     return Ok(chunk[..end].to_vec());

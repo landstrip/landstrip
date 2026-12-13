@@ -6,6 +6,7 @@
 //! Guest physical addresses are offsets into this mapping, so the host address
 //! of a guest buffer is the mapping base plus the guest address.
 
+use super::super::remote_memory::RemoteMemory;
 use super::ErrnoExt;
 use anyhow::{Context, Result, bail};
 use std::ffi::{CStr, CString, OsStr, OsString};
@@ -449,18 +450,8 @@ impl GuestMemory {
             self.copy_into(range.start, dest);
             return Ok(());
         }
-        let local = libc::iovec {
-            iov_base: dest.as_mut_ptr().cast(),
-            iov_len: dest.len(),
-        };
-        let remote = libc::iovec {
-            iov_base: unsafe { self.pointer.add(range.start) }.cast(),
-            iov_len: dest.len(),
-        };
-        let copied = unsafe {
-            libc::process_vm_readv(self.pid, &raw const local, 1, &raw const remote, 1, 0)
-        };
-        if copied < 0 || usize::try_from(copied).ok() != Some(dest.len()) {
+        let remote = unsafe { self.pointer.add(range.start) }.addr();
+        if RemoteMemory::new(self.pid).read(remote, dest) != Ok(dest.len()) {
             bail!("guest buffer read faulted");
         }
         Ok(())
@@ -471,18 +462,8 @@ impl GuestMemory {
             self.copy_in(range, bytes);
             return Ok(());
         }
-        let local = libc::iovec {
-            iov_base: bytes.as_ptr().cast_mut().cast(),
-            iov_len: bytes.len(),
-        };
-        let remote = libc::iovec {
-            iov_base: unsafe { self.pointer.add(range.start) }.cast(),
-            iov_len: bytes.len(),
-        };
-        let copied = unsafe {
-            libc::process_vm_writev(self.pid, &raw const local, 1, &raw const remote, 1, 0)
-        };
-        if copied < 0 || usize::try_from(copied).ok() != Some(bytes.len()) {
+        let remote = unsafe { self.pointer.add(range.start) }.addr();
+        if RemoteMemory::new(self.pid).write(remote, bytes) != Ok(bytes.len()) {
             bail!("guest buffer write faulted");
         }
         Ok(())

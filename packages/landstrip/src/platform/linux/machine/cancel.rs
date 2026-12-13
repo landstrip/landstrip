@@ -10,6 +10,7 @@
 //! The supervisor also watches the exit of each thread with a robust list,
 //! without tracing its syscalls, to release the guest locks of a thread
 //! killed by a fatal signal. A retiring worker then keeps its watch.
+use super::super::remote_memory::RemoteMemory;
 use super::ErrnoExt;
 use super::fds::{BrokerHandle, GuestFd};
 use super::robust::NativeHead;
@@ -845,23 +846,19 @@ impl Supervisor {
         let Ok(address) = usize::try_from(remote) else {
             return false;
         };
-        let local = libc::iovec {
-            iov_base: local,
-            iov_len: length,
-        };
-        let remote = libc::iovec {
-            iov_base: std::ptr::without_provenance_mut(address),
-            iov_len: length,
-        };
-        // SAFETY: `local` is valid for `length` bytes; the kernel checks `remote`.
-        let copied = unsafe {
+        let memory = RemoteMemory::new(tid);
+        // SAFETY: callers pass `local` valid for `length` bytes.
+        let moved = unsafe {
             if write {
-                libc::process_vm_writev(tid, &raw const local, 1, &raw const remote, 1, 0)
+                memory.write(address, std::slice::from_raw_parts(local.cast(), length))
             } else {
-                libc::process_vm_readv(tid, &raw const local, 1, &raw const remote, 1, 0)
+                memory.read(
+                    address,
+                    std::slice::from_raw_parts_mut(local.cast(), length),
+                )
             }
         };
-        usize::try_from(copied).ok() == Some(length)
+        moved == Ok(length)
     }
 
     fn syscall_phase(tid: i32) -> Result<u32> {

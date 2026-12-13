@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::super::denial::{Denial, QueryPermission, QuerySubject};
+use super::super::remote_memory::RemoteMemory;
 use super::grant::Grant;
 use crate::error::Error as LandstripError;
 use crate::protocol::monitor::Call;
@@ -107,7 +108,10 @@ impl<'a> NotificationChannel<'a> {
         Self::probe(
             libc::SECCOMP_GET_NOTIF_SIZES,
             ptr::addr_of_mut!(sizes).cast::<libc::c_void>(),
-        )
+        )?;
+        // Serving a request reads its arguments from the target's memory.
+        RemoteMemory::probe()
+            .map_err(|error| LandstripError::sandbox_setup(error.into_boxed_dyn_error()))
     }
 
     fn probe(operation: libc::c_uint, data: *mut libc::c_void) -> crate::error::Result<()> {

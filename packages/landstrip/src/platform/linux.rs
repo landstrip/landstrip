@@ -9,6 +9,7 @@ pub(crate) mod machine;
 mod mediation;
 mod namespace;
 pub(crate) mod path_resolution;
+mod remote_memory;
 mod signals;
 pub(crate) mod sockaddr;
 

@@ -37,6 +37,7 @@ pub(crate) mod vm;
 
 use super::errno::ErrnoExt;
 use super::namespace::{self, ForkResult, Launch};
+use super::remote_memory::RemoteMemory;
 use super::signals::ForwardSignals;
 use crate::error::Error;
 use crate::platform::{Sandbox as SandboxBackend, doctor_report};
@@ -91,6 +92,7 @@ impl Sandbox {
 
     fn probe() -> Result<()> {
         vm::Machine::probe()?;
+        RemoteMemory::probe()?;
         namespace::probe()
     }
 }

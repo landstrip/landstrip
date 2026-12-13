@@ -16,7 +16,7 @@
 //! translates mirror nodes to the host addresses of the guest futex words.
 //! The kernel then releases the locks with its own atomic exit handling.
 
-use super::ErrnoExt;
+use super::super::remote_memory::RemoteMemory;
 use super::memory::GuestMemory;
 use super::vm::RESERVED_END;
 use anyhow::{Context, Result};
@@ -173,32 +173,22 @@ impl RobustMirror {
         if head == 0 {
             return Ok(0);
         }
-        let mut fields = [0u64; 2];
-        let local = libc::iovec {
-            iov_base: fields.as_mut_ptr().cast(),
-            iov_len: size_of_val(&fields),
+        let mut fields = [[0_u8; 8]; 2];
+        let address = usize::try_from(head + HEAD_BYTES).unwrap_or(0);
+        let copied = match RemoteMemory::new(tid).read(address, fields.as_flattened_mut()) {
+            Ok(copied) => copied,
+            // A forbidden head must not be guessed.
+            Err(Errno::EPERM) => return Err(Errno::EPERM),
+            // An exited thread has no head.
+            Err(_) => return Ok(0),
         };
-        let remote = libc::iovec {
-            iov_base: std::ptr::without_provenance_mut(
-                usize::try_from(head + HEAD_BYTES).unwrap_or(0),
-            ),
-            iov_len: size_of_val(&fields),
-        };
-        // SAFETY: the kernel validates the remote range and writes only `fields`.
-        let copied =
-            unsafe { libc::process_vm_readv(tid, &raw const local, 1, &raw const remote, 1, 0) };
-        if copied < 0 {
-            // An exited thread has no head; a forbidden one must not be guessed.
-            let errno = Errno::last_os(Errno::EIO);
-            return if errno == Errno::EPERM {
-                Err(errno)
-            } else {
-                Ok(0)
-            };
-        }
-        let registered = usize::try_from(copied).ok() == Some(size_of_val(&fields))
-            && fields[1] == head ^ TAG_KEY;
-        Ok(if registered { fields[0] } else { 0 })
+        let registered = copied == size_of_val(&fields);
+        let [entry, tag] = fields.map(u64::from_ne_bytes);
+        Ok(if registered && tag == head ^ TAG_KEY {
+            entry
+        } else {
+            0
+        })
     }
 }
 
