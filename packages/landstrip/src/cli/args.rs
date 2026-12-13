@@ -294,17 +294,13 @@ impl ParseOutcome {
     pub(super) fn parse() -> Result<Self, Error> {
         let mut args = env::args_os();
         let program = args.next().unwrap_or_else(|| OsString::from(PROGRAM_NAME));
-        let args = args.collect::<Vec<_>>();
 
         #[cfg(target_os = "windows")]
         if is_restricted_user_runner()? {
-            return Invocation::try_from_worker_args(&args).map(Self::Invocation);
+            return Invocation::try_from_worker_args(&args.collect::<Vec<_>>())
+                .map(Self::Invocation);
         }
 
-        Self::parse_from(program, args)
-    }
-
-    fn parse_from(program: OsString, args: Vec<OsString>) -> Result<Self, Error> {
         let cli = match Cli::try_parse_from(std::iter::once(program).chain(args)) {
             Ok(cli) => cli,
             Err(error)

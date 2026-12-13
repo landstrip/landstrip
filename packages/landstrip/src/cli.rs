@@ -133,13 +133,14 @@ fn check_policy(
 }
 
 fn resolve_policy(request: &PolicyRequest) -> Result<CommandOutcome> {
+    #[derive(serde::Serialize)]
+    struct ResolvedPolicy {
+        policy: crate::policy::AccessPolicy,
+    }
     let policy = request
         .policy
         .resolve(&request.cwd, request.tool.as_deref())?;
-    Ok(CommandOutcome::report(
-        true,
-        serde_json::json!({ "policy": policy }),
-    )?)
+    Ok(CommandOutcome::report(true, ResolvedPolicy { policy })?)
 }
 
 fn exit_with_error(error: &anyhow::Error, invocation: Option<&Invocation>) -> ! {
