@@ -50,7 +50,7 @@ impl PolicyFormat {
             let resolved = deserialize_strings(services.take()).map_err(Error::parse_failed)?;
             *services = serde_json::to_value(resolved).map_err(Error::parse_failed)?;
         }
-        serde_json::from_value::<Settings>(value.clone()).map_err(Error::parse_failed)?;
+        Settings::deserialize(&value).map_err(Error::parse_failed)?;
         Ok(value)
     }
 
