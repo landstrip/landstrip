@@ -26,9 +26,9 @@ use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::{
-    DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER,
-    ERROR_INVALID_PARAMETER, ERROR_NOT_FOUND, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE,
-    INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_TIMEOUT,
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER,
+    ERROR_NOT_FOUND, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    WAIT_FAILED, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::NetworkManagement::WindowsFirewall::{
     NetworkIsolationGetAppContainerConfig, NetworkIsolationSetAppContainerConfig,
@@ -98,13 +98,11 @@ pub(crate) fn execute(
 ) -> Result<i32> {
     validate_policy(policy)?;
     let moniker = appcontainer_moniker(tool, policy, policy.windows.allow_loopback);
-    let profile = AppContainerProfile::new(&moniker, !policy.windows.allow_loopback)?;
-    let loopback = if policy.windows.allow_loopback {
+    let mut profile = AppContainerProfile::new(&moniker)?;
+    if policy.windows.allow_loopback {
         log::warn!("windows: AppContainer loopback exemption permits all local loopback services");
-        Some(LoopbackExemption::new(&moniker, profile.sid())?)
-    } else {
-        None
-    };
+        profile.enable_loopback()?;
+    }
     let grants = GrantedAccess::new(policy, profile.sid())?;
 
     let exit_code = create_process_in_appcontainer(
@@ -120,7 +118,6 @@ pub(crate) fn execute(
     // before returning its status. Grants go first because revoking an ACE needs
     // the SID owned by the profile.
     drop(grants);
-    drop(loopback);
     drop(profile);
 
     Ok(exit_code?.cast_signed())
@@ -135,7 +132,7 @@ pub(super) fn validate_policy(policy: &AccessPolicy) -> crate::error::Result<()>
 
 fn appcontainer_moniker(tool: &OsStr, policy: &AccessPolicy, loopback: bool) -> String {
     let mut hasher = DefaultHasher::new();
-    PathBuf::from(tool).hash(&mut hasher);
+    Path::new(tool).hash(&mut hasher);
     policy.hash(&mut hasher);
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -156,21 +153,21 @@ fn appcontainer_moniker(tool: &OsStr, policy: &AccessPolicy, loopback: bool) -> 
     }
 }
 
-pub(super) struct AppContainerProfile {
+pub(super) struct AppContainerProfile<'a> {
     sid: OwnedSid,
-    moniker: Vec<u16>,
-    delete_on_drop: bool,
+    moniker: &'a str,
+    loopback_marker: Option<PathBuf>,
 }
 
-impl AppContainerProfile {
-    fn new(moniker: &str, delete_on_drop: bool) -> Result<Self> {
-        let moniker = moniker.to_wide_nul();
+impl<'a> AppContainerProfile<'a> {
+    fn new(moniker: &'a str) -> Result<Self> {
+        let name = moniker.to_wide_nul();
         let display = "landstrip".to_wide_nul();
         let description = "landstrip sandbox".to_wide_nul();
         let mut sid = ptr::null_mut();
         let hr = unsafe {
             CreateAppContainerProfile(
-                moniker.as_ptr(),
+                name.as_ptr(),
                 display.as_ptr(),
                 description.as_ptr(),
                 ptr::null_mut(),
@@ -179,20 +176,7 @@ impl AppContainerProfile {
             )
         };
 
-        if hr == 0 {
-            return Ok(Self {
-                sid: OwnedSid(sid),
-                moniker,
-                delete_on_drop,
-            });
-        }
-
-        if hresult_win32(hr).map(u32::from) != Some(ERROR_ALREADY_EXISTS) {
-            return Err(LandstripError::sandbox_setup(hresult_cause(hr)).into());
-        }
-
-        let hr =
-            unsafe { DeriveAppContainerSidFromAppContainerName(moniker.as_ptr(), &raw mut sid) };
+        // Each run owns a fresh profile. Never adopt or delete a colliding profile.
         if hr != 0 {
             return Err(LandstripError::sandbox_setup(hresult_cause(hr)).into());
         }
@@ -200,32 +184,15 @@ impl AppContainerProfile {
         Ok(Self {
             sid: OwnedSid(sid),
             moniker,
-            delete_on_drop,
+            loopback_marker: None,
         })
     }
 
     fn sid(&self) -> PSID {
         self.sid.0
     }
-}
 
-impl Drop for AppContainerProfile {
-    fn drop(&mut self) {
-        if self.delete_on_drop && !self.moniker.is_empty() {
-            unsafe { DeleteAppContainerProfile(self.moniker.as_ptr()) };
-        }
-    }
-}
-
-struct LoopbackExemption {
-    marker: PathBuf,
-    moniker: String,
-    sid: PSID,
-    active: bool,
-}
-
-impl LoopbackExemption {
-    fn new(moniker: &str, sid: PSID) -> Result<Self> {
+    fn enable_loopback(&mut self) -> Result<()> {
         let _mutex =
             NamedMutex::lock(LOOPBACK_MUTEX_NAME).map_err(LandstripError::sandbox_setup)?;
         let state_dir = dirs::data_local_dir()
@@ -235,41 +202,39 @@ impl LoopbackExemption {
         fs::create_dir_all(&state_dir).map_err(LandstripError::sandbox_setup)?;
         cleanup_stale_loopback_profiles(&state_dir)?;
 
-        let marker = state_dir.join(moniker);
+        let marker = state_dir.join(self.moniker);
         OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&marker)
             .map_err(LandstripError::sandbox_setup)?;
-        update_loopback_config(Some(sid), &[])?;
-
-        Ok(Self {
-            marker,
-            moniker: moniker.to_owned(),
-            sid,
-            active: true,
-        })
+        if let Err(error) = update_loopback_config(Some(self.sid()), &[]) {
+            if let Err(cleanup) = remove_marker(&marker) {
+                log::warn!("windows: could not roll back loopback marker: {cleanup:#}");
+            }
+            return Err(error);
+        }
+        self.loopback_marker = Some(marker);
+        Ok(())
     }
 
-    fn remove(&mut self) -> Result<()> {
-        if !self.active {
-            return Ok(());
-        }
+    fn remove(&self) -> Result<()> {
+        let Some(marker) = &self.loopback_marker else {
+            return delete_appcontainer_profile(self.moniker);
+        };
 
         let _mutex =
             NamedMutex::lock(LOOPBACK_MUTEX_NAME).map_err(LandstripError::sandbox_setup)?;
-        update_loopback_config(None, &[self.sid])?;
-        delete_appcontainer_profile(&self.moniker)?;
-        remove_marker(&self.marker)?;
-        self.active = false;
-        Ok(())
+        update_loopback_config(None, &[self.sid()])?;
+        delete_appcontainer_profile(self.moniker)?;
+        remove_marker(marker)
     }
 }
 
-impl Drop for LoopbackExemption {
+impl Drop for AppContainerProfile<'_> {
     fn drop(&mut self) {
         if let Err(error) = self.remove() {
-            log::warn!("windows: could not remove AppContainer loopback exemption: {error:#}");
+            log::warn!("windows: could not remove AppContainer profile: {error:#}");
         }
     }
 }

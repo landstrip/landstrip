@@ -48,7 +48,7 @@ pub(in crate::platform::windows) fn probe_null_device() -> Result<()> {
 fn probe(mode: AppContainerMode) -> Result<()> {
     let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let moniker = format!("landstrip.doctor.{}.{timestamp}", std::process::id());
-    let profile = AppContainerProfile::new(&moniker, true)?;
+    let profile = AppContainerProfile::new(&moniker)?;
     let job = SandboxJob::new()?;
     let mut job_handle = job.as_raw();
     let mut attributes =
