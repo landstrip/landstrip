@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) Jarkko Sakkinen 2026
 
-import { type AddressInfo, createServer, type Socket as NetSocket } from 'node:net';
+import { createServer, type Socket as NetSocket } from 'node:net';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
@@ -66,38 +66,33 @@ const promptBorderChars = {
   rightT: '',
 };
 
-// A landstrip filesystem query (read or write) held pending over the fd-3
-// socket. Filesystem and network queries share one queue so only one toolchain
-// prompt is active at a time.
-interface FsQueryEntry {
-  kind: 'fs-query';
-  id: string;
+// Each socket deduplicates question IDs before adding queries to the shared queue.
+interface PendingQuery {
   socket: NetSocket;
   queryId: string;
-  operation: 'read' | 'write';
   sessionID: string;
   sourceSessionID: string;
   directory: string;
+  notified?: boolean;
+}
+
+interface FsQueryEntry extends PendingQuery {
+  kind: 'fs-query';
+  operation: 'read' | 'write';
   path: string;
 }
 
-// A landstrip network query (connect or bind) held pending over the same
-// fd-3 socket. The broker only knows `address:port`, so — unlike FsQueryEntry
-// — there is no project/global persistence option: no policy field can
-// express "allow this address:port".
-interface NetworkQueryEntry {
+interface NetworkQueryEntry extends PendingQuery {
   kind: 'net-query';
-  id: string;
-  socket: NetSocket;
-  queryId: string;
   operation: string;
-  sessionID: string;
-  sourceSessionID: string;
-  directory: string;
   target: string;
 }
 
 type QueueEntry = FsQueryEntry | NetworkQueryEntry;
+
+function withGrants(paths: string[], grants?: ReadonlySet<string>): string[] {
+  return grants?.size ? [...paths, ...grants] : paths;
+}
 
 function formatPath(input: string, base: string): string {
   const absolute = path.isAbsolute(input) ? input : path.resolve(base, input);
@@ -324,19 +319,10 @@ const tui: TuiPlugin.Definition = {
       });
     }
 
-    const resolved = new Set<string>();
-    const queue: QueueEntry[] = [];
+    let queue: QueueEntry[] = [];
     const [activeEntry, setActiveEntry] = createSignal<QueueEntry>();
     const [permissionRevision, setPermissionRevision] = createSignal(0);
-    let activeId: string | undefined;
-    let refreshSandboxStatus: (() => void) | undefined;
-
     const sessionAllowances = new Map<string, SessionAllowances>();
-    const notified = new Set<string>();
-
-    // Filesystem and network queries still awaiting a response, so cleanup can
-    // release held syscalls instead of letting the child hang.
-    const liveQueries = new Set<FsQueryEntry | NetworkQueryEntry>();
 
     function nativePermissionPending(entry: QueueEntry): boolean {
       if ((context.data.session.permission.list(entry.sessionID)?.length ?? 0) > 0) return true;
@@ -347,54 +333,37 @@ const tui: TuiPlugin.Definition = {
     }
 
     function pump(): void {
+      const active = activeEntry();
+      if (!active && queue.length === 0) return;
       const route = context.ui.router.current();
       const routeSessionID = route.type === 'session' ? route.sessionID : undefined;
 
-      const active = activeEntry();
-      if (activeId !== undefined) {
-        if (active && active.sessionID === routeSessionID && !nativePermissionPending(active)) {
-          return;
-        }
-        if (active && !resolved.has(active.id)) queue.unshift(active);
-        activeId = undefined;
+      if (active) {
+        if (active.sessionID === routeSessionID && !nativePermissionPending(active)) return;
+        queue.unshift(active);
         setActiveEntry(undefined);
       }
       if (!routeSessionID) return;
 
-      for (let index = queue.length - 1; index >= 0; index -= 1) {
-        const entry = queue[index];
-        if (entry && resolved.has(entry.id)) queue.splice(index, 1);
-      }
-
       const index = nextSandboxPermissionIndex(queue, routeSessionID, nativePermissionPending);
       if (index === -1) return;
       const [next] = queue.splice(index, 1);
-      if (!next) return;
-      activeId = next.id;
       setActiveEntry(next);
     }
 
     function enqueueEntry(entry: QueueEntry): void {
-      if (!entry.id || resolved.has(entry.id)) return;
-      if (activeId === entry.id) return;
-      if (queue.some((item) => item.id === entry.id)) return;
       queue.push(entry);
       pump();
     }
 
-    function finishActive(id: string): void {
-      resolved.add(id);
-      notified.delete(id);
-      if (activeId === id) {
-        activeId = undefined;
-        setActiveEntry(undefined);
-      }
+    function finishActive(): void {
+      setActiveEntry(undefined);
       queueMicrotask(pump);
     }
 
     function notifyQuery(entry: QueueEntry): void {
-      if (notified.has(entry.id)) return;
-      notified.add(entry.id);
+      if (entry.notified) return;
+      entry.notified = true;
       void context.attention
         .notify({
           title: `Sandbox ${entry.operation} blocked`,
@@ -471,8 +440,7 @@ const tui: TuiPlugin.Definition = {
     function canAnswerPrompt(entry: QueueEntry): boolean {
       const route = context.ui.router.current();
       return (
-        activeId === entry.id &&
-        !resolved.has(entry.id) &&
+        activeEntry() === entry &&
         route.type === 'session' &&
         route.sessionID === entry.sessionID &&
         !nativePermissionPending(entry)
@@ -486,20 +454,18 @@ const tui: TuiPlugin.Definition = {
       const directory = entry.directory;
       const store = configStore.forDirectory(directory);
       const config = store.load();
-      const allowances = sessionAllowancesFor(sessionAllowances, entry.sessionID);
-      const sessionPaths =
-        entry.operation === 'read' ? allowances.readPaths : allowances.writePaths;
+      const allowances = sessionAllowances.get(entry.sessionID);
       const scopes =
         entry.operation === 'read'
           ? readGrantScopesFor(
               entry.path,
-              [...config.filesystem.allowRead, ...allowances.readPaths],
+              withGrants(config.filesystem.allowRead, allowances?.readPaths),
               config.filesystem.denyRead,
               directory,
             )
           : writeGrantScopesFor(
               entry.path,
-              [...config.filesystem.allowWrite, ...allowances.writePaths],
+              withGrants(config.filesystem.allowWrite, allowances?.writePaths),
               config.filesystem.denyWrite,
               directory,
             );
@@ -513,6 +479,8 @@ const tui: TuiPlugin.Definition = {
             });
           }
           if (choice !== 'once') {
+            const grants = sessionAllowancesFor(sessionAllowances, entry.sessionID);
+            const sessionPaths = entry.operation === 'read' ? grants.readPaths : grants.writePaths;
             for (const scope of scopes) sessionPaths.add(scope);
           }
         }
@@ -531,8 +499,7 @@ const tui: TuiPlugin.Definition = {
           variant: responseAction === 'deny' ? 'warning' : 'success',
         });
       } finally {
-        liveQueries.delete(entry);
-        finishActive(entry.id);
+        finishActive();
       }
     }
 
@@ -567,8 +534,7 @@ const tui: TuiPlugin.Definition = {
           variant: responseAction === 'deny' ? 'warning' : 'success',
         });
       } finally {
-        liveQueries.delete(entry);
-        finishActive(entry.id);
+        finishActive();
       }
     }
 
@@ -578,11 +544,8 @@ const tui: TuiPlugin.Definition = {
     let socketServer: ReturnType<typeof createServer> | undefined;
 
     if (process.platform === 'linux') {
-      let socketSeq = 0;
-
       socketServer = createServer((socket) => {
         sockets.add(socket);
-        const socketId = ++socketSeq;
         const seen = new Set<string>();
         const decoder = new VarlinkDecoder();
         let sourceSessionID: string | undefined;
@@ -610,7 +573,6 @@ const tui: TuiPlugin.Definition = {
                 continue;
               }
 
-              const allowances = sessionAllowancesFor(sessionAllowances, routeSessionID);
               const trap = decodeMonitorCall(call);
               if (!isQuestion(trap)) continue;
               if (seen.has(trap.question)) continue;
@@ -622,22 +584,24 @@ const tui: TuiPlugin.Definition = {
                 continue;
               }
 
+              const allowances = sessionAllowances.get(routeSessionID);
               if (trap.kind === 'filesystem') {
+                const { filesystem } = config;
                 const sessionAllowed =
                   trap.operation === 'read'
                     ? evaluateReadAccess(
                         trap.path,
                         {
-                          ...config.filesystem,
-                          allowRead: [...config.filesystem.allowRead, ...allowances.readPaths],
+                          ...filesystem,
+                          allowRead: withGrants(filesystem.allowRead, allowances?.readPaths),
                         },
                         { baseDirectory: sessionDirectory, requireAllowMatch: true },
                       ) === 'allow'
                     : evaluateWriteAccess(
                         trap.path,
                         {
-                          ...config.filesystem,
-                          allowWrite: [...config.filesystem.allowWrite, ...allowances.writePaths],
+                          ...filesystem,
+                          allowWrite: withGrants(filesystem.allowWrite, allowances?.writePaths),
                         },
                         { baseDirectory: sessionDirectory },
                       ) === 'allow';
@@ -645,9 +609,8 @@ const tui: TuiPlugin.Definition = {
                   respondQuery(socket, trap.question, 'allow');
                   continue;
                 }
-                const entry: FsQueryEntry = {
+                enqueueEntry({
                   kind: 'fs-query',
-                  id: `landstrip-${trap.operation}:${socketId}:${trap.question}`,
                   socket,
                   queryId: trap.question,
                   operation: trap.operation,
@@ -655,12 +618,10 @@ const tui: TuiPlugin.Definition = {
                   sessionID: routeSessionID,
                   sourceSessionID,
                   directory: sessionDirectory,
-                };
-                liveQueries.add(entry);
-                enqueueEntry(entry);
+                });
               } else {
                 const socketAllowed =
-                  allowances.targets.has(trap.target) ||
+                  allowances?.targets.has(trap.target) ||
                   (path.isAbsolute(trap.target) &&
                     (config.network.allowAllUnixSockets ||
                       matchesPathPattern(
@@ -672,9 +633,8 @@ const tui: TuiPlugin.Definition = {
                   respondQuery(socket, trap.question, 'allow');
                   continue;
                 }
-                const entry: NetworkQueryEntry = {
+                enqueueEntry({
                   kind: 'net-query',
-                  id: `landstrip-net:${socketId}:${trap.question}`,
                   socket,
                   queryId: trap.question,
                   operation: trap.operation,
@@ -682,9 +642,7 @@ const tui: TuiPlugin.Definition = {
                   sessionID: routeSessionID,
                   sourceSessionID,
                   directory: sessionDirectory,
-                };
-                liveQueries.add(entry);
-                enqueueEntry(entry);
+                });
               }
             }
           } catch (error) {
@@ -702,17 +660,18 @@ const tui: TuiPlugin.Definition = {
         });
 
         const cleanup = () => {
-          sockets.delete(socket);
-          // The child is gone; drop our holds for this socket so the queue moves on.
-          // Deleting the current entry mid-iteration is well-defined for a Set.
-          for (const entry of liveQueries) {
-            if (entry.socket !== socket) continue;
-            liveQueries.delete(entry);
-            finishActive(entry.id);
-          }
+          if (!sockets.delete(socket)) return;
+          if (!socket.destroyed) socket.destroy();
+          if (seen.size === 0) return;
+          seen.clear();
+          // Drop queued queries even when there is no session route to pump.
+          const queued = queue.length;
+          queue = queue.filter((entry) => entry.socket !== socket);
+          if (activeEntry()?.socket === socket) finishActive();
+          else if (queue.length !== queued) queueMicrotask(pump);
         };
         socket.on('error', cleanup);
-        socket.on('close', cleanup);
+        socket.once('close', cleanup);
       });
 
       socketServer.on('error', () => {
@@ -724,7 +683,7 @@ const tui: TuiPlugin.Definition = {
       });
 
       socketServer.listen(0, '127.0.0.1', () => {
-        const address = socketServer?.address() as AddressInfo | null;
+        const address = socketServer?.address();
         if (address && typeof address === 'object') {
           try {
             discovery.publish(address.port);
@@ -779,7 +738,7 @@ const tui: TuiPlugin.Definition = {
       setConfirmingDisable(false);
       const enabled = !config.enabled;
       const scope = configStore.setEnabled(enabled);
-      refreshSandboxStatus?.();
+      setSandboxRevision((revision) => revision + 1);
       context.ui.toast.show({
         title: 'Landstrip',
         message: `Sandbox ${enabled ? 'enabled' : 'disabled'} (${scope} config)`,
@@ -947,7 +906,6 @@ const tui: TuiPlugin.Definition = {
       append: 'session.composer.top',
       render: (props) => renderSessionPrompt(props),
     });
-    refreshSandboxStatus = () => setSandboxRevision((revision) => revision + 1);
 
     // First-run onboarding: a single quiet pointer to the default-strict policy
     // and the inspector command.
@@ -978,12 +936,13 @@ const tui: TuiPlugin.Definition = {
       sessionAllowances.clear();
       // Deny any still-held queries so the sandboxed children don't hang, then
       // tear down the socket server and drop the discovery file.
-      for (const entry of liveQueries) {
-        respondQuery(entry.socket, entry.queryId, 'deny');
-        liveQueries.delete(entry);
-        finishActive(entry.id);
-      }
+      const active = activeEntry();
+      setActiveEntry(undefined);
+      if (active) respondQuery(active.socket, active.queryId, 'deny');
+      for (const entry of queue) respondQuery(entry.socket, entry.queryId, 'deny');
+      queue.length = 0;
       for (const socket of sockets) socket.destroy();
+      sockets.clear();
       if (socketServer) {
         socketServer.close();
         try {
