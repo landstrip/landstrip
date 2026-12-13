@@ -813,38 +813,20 @@ function formatTaskUsageSummary(usage: TaskUsage | undefined): string | undefine
   return parts.length > 0 ? parts.join(' ') : undefined;
 }
 
-function findFilesRecursively(dir: string): string[] {
-  const results: string[] = [];
-  try {
-    const entries = readdirSync(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      const fullPath = join(dir, entry.name);
-      if (entry.isDirectory()) {
-        results.push(...findFilesRecursively(fullPath));
-      } else if (entry.isFile()) {
-        results.push(fullPath);
-      }
-    }
-  } catch {
-    // Ignore read errors
-  }
-  return results;
-}
-
 function extractCwdFromSessionFile(filePath: string): string | undefined {
+  const fd = openSync(filePath, 'r');
   try {
-    const content = readFileSync(filePath, 'utf8');
-    const firstNewline = content.indexOf('\n');
-    const firstLine = firstNewline >= 0 ? content.slice(0, firstNewline) : content;
-    if (!firstLine.trim()) return undefined;
-    const header = JSON.parse(firstLine) as { cwd?: unknown };
-    if (typeof header.cwd === 'string') {
-      return header.cwd;
-    }
-  } catch {
-    // Ignore parse errors
+    const { size } = fstatSync(fd);
+    const prefix = readRange(fd, 0, Math.min(size, 64 * 1024));
+    const newline = prefix.indexOf('\n');
+    if (newline < 0 && size > 64 * 1024) return undefined;
+    const header: unknown = JSON.parse(newline < 0 ? prefix : prefix.slice(0, newline));
+    return isRecord(header) && header.type === 'session' && typeof header.cwd === 'string'
+      ? header.cwd
+      : undefined;
+  } finally {
+    closeSync(fd);
   }
-  return undefined;
 }
 
 function extractCwdFromTaskJsonFile(filePath: string): {
@@ -852,8 +834,9 @@ function extractCwdFromTaskJsonFile(filePath: string): {
   parentSessionFile?: string;
 } {
   try {
-    const content = readFileSync(filePath, 'utf8');
-    const data = JSON.parse(content) as { cwd?: unknown; parentSessionFile?: unknown };
+    if (lstatSync(filePath).size > MAX_TASK_OUTPUT_BYTES) return {};
+    const data: unknown = JSON.parse(readFileSync(filePath, 'utf8'));
+    if (!isRecord(data)) return {};
     return {
       cwd: typeof data.cwd === 'string' ? data.cwd : undefined,
       parentSessionFile:
@@ -865,51 +848,41 @@ function extractCwdFromTaskJsonFile(filePath: string): {
 }
 
 function isSubagentSessionDirForCwd(parentSessionDir: string, targetCwd: string): boolean {
-  const files = findFilesRecursively(parentSessionDir);
-  if (files.length === 0) {
-    return true;
-  }
-
   const resolvedTarget = resolve(targetCwd);
   const safePath = `--${resolvedTarget.replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`;
   const targetSessionDir = resolve(join(getAgentDir(), 'sessions', safePath));
-  let hasTargetCwd = false;
-  let hasOtherCwd = false;
-
-  for (const file of files) {
-    if (file.endsWith('.jsonl')) {
-      const cwd = extractCwdFromSessionFile(file);
-      if (cwd) {
-        if (resolve(cwd) === resolvedTarget) {
-          hasTargetCwd = true;
+  // A sibling's session header cannot establish ownership of a different task.
+  const tasks = readdirSync(parentSessionDir, { withFileTypes: true });
+  if (!tasks.length) return false;
+  for (const task of tasks) {
+    if (!task.isDirectory()) return false;
+    const taskDir = join(parentSessionDir, task.name);
+    let owned = false;
+    for (const entry of readdirSync(taskDir, { withFileTypes: true })) {
+      // Do not descend into or implicitly delete a task worktree.
+      if (!entry.isFile()) return false;
+      const file = join(taskDir, entry.name);
+      if (file.endsWith('.jsonl')) {
+        const cwd = extractCwdFromSessionFile(file);
+        if (!cwd || resolve(cwd) !== resolvedTarget) return false;
+        owned = true;
+      } else if (file.endsWith('.json')) {
+        const { cwd, parentSessionFile } = extractCwdFromTaskJsonFile(file);
+        if (cwd) {
+          if (resolve(cwd) !== resolvedTarget) return false;
+        } else if (parentSessionFile) {
+          const parent = resolve(parentSessionFile);
+          if (parent !== targetSessionDir && !parent.startsWith(`${targetSessionDir}${sep}`)) {
+            return false;
+          }
         } else {
-          hasOtherCwd = true;
+          return false;
         }
-      }
-    } else if (file.endsWith('.json')) {
-      const { cwd, parentSessionFile } = extractCwdFromTaskJsonFile(file);
-      if (cwd) {
-        if (resolve(cwd) === resolvedTarget) {
-          hasTargetCwd = true;
-        } else {
-          hasOtherCwd = true;
-        }
-      } else if (parentSessionFile) {
-        const resolvedParent = resolve(parentSessionFile);
-        if (
-          resolvedParent === targetSessionDir ||
-          resolvedParent.startsWith(`${targetSessionDir}${sep}`)
-        ) {
-          hasTargetCwd = true;
-        } else {
-          hasOtherCwd = true;
-        }
+        owned = true;
       }
     }
+    if (!owned) return false;
   }
-
-  if (hasOtherCwd) return false;
-  if (hasTargetCwd) return true;
   return true;
 }
 
@@ -5055,10 +5028,9 @@ export class SubagentRuntime implements CommandSubagentRuntime {
 
       const sessionFile = ctx.sessionManager.getSessionFile();
       const sessionDir = sessionFile ? dirname(sessionFile) : undefined;
-      const cwdSessions = sessionDir
-        ? await SessionManager.list(ctx.cwd, sessionDir).catch(() => [])
-        : await SessionManager.list(ctx.cwd).catch(() => []);
-      const allSessions = await SessionManager.listAll().catch(() => []);
+      // An incomplete inventory cannot establish that a session is orphaned.
+      const cwdSessions = await SessionManager.list(ctx.cwd, sessionDir);
+      const allSessions = await SessionManager.listAll();
 
       const existingParentSessionIds = new Set<string>();
       for (const s of cwdSessions) {
