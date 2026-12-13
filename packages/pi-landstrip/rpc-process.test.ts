@@ -78,7 +78,7 @@ it.runIf(['linux', 'darwin', 'win32'].includes(process.platform))(
     });
     try {
       await rpc.start();
-      const state = await rpc.request<{ sessionId: string }>('get_state');
+      const state = await rpc.getState();
       expect(state.sessionId).toBeTruthy();
     } finally {
       await rpc.stop();

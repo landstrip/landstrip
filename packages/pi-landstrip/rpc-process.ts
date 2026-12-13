@@ -11,13 +11,23 @@ import { WORKER_AUTH_FD } from './worker-auth-channel.ts';
 
 export type RpcRecord = Readonly<Record<string, unknown>>;
 
-export interface RpcResponse extends RpcRecord {
+export type RpcResponse = RpcRecord & {
   readonly type: 'response';
   readonly id: string;
   readonly command: string;
-  readonly success: boolean;
-  readonly data?: unknown;
-  readonly error?: string;
+} & (
+    | { readonly success: true; readonly data?: unknown }
+    | { readonly success: false; readonly error?: string }
+  );
+
+function isRpcResponse(value: RpcRecord): value is RpcResponse {
+  return (
+    value.type === 'response' &&
+    typeof value.id === 'string' &&
+    typeof value.command === 'string' &&
+    typeof value.success === 'boolean' &&
+    (value.success || value.error === undefined || typeof value.error === 'string')
+  );
 }
 
 export interface ExtensionUiRequest extends RpcRecord {
@@ -238,10 +248,10 @@ export class RpcProcess {
     return this.stderr.toString('utf8');
   }
 
-  public async request<T = unknown>(
+  public async request(
     type: string,
     fields: Readonly<Record<string, unknown>> = {},
-  ): Promise<T> {
+  ): Promise<unknown> {
     if (!type) throw new Error('RPC request type must not be empty');
     if (!this.canWrite(this.session)) throw this.notRunningError();
     if (this.fatalError) throw this.fatalError;
@@ -264,7 +274,24 @@ export class RpcProcess {
     });
 
     if (!response.success) throw new Error(response.error ?? `${type} request failed`);
-    return response.data as T;
+    return response.data;
+  }
+
+  public async getState() {
+    const data = await this.request('get_state');
+    if (
+      !isRecord(data) ||
+      typeof data.isStreaming !== 'boolean' ||
+      typeof data.sessionId !== 'string' ||
+      (data.sessionFile !== undefined && typeof data.sessionFile !== 'string')
+    ) {
+      throw new Error('Invalid get_state response');
+    }
+    return {
+      isStreaming: data.isStreaming,
+      sessionId: data.sessionId,
+      sessionFile: data.sessionFile,
+    };
   }
 
   public prompt(message: string): Promise<void> {
@@ -282,7 +309,7 @@ export class RpcProcess {
     void settled.promise.catch(() => undefined);
     try {
       await this.request('prompt', { message });
-      const state = await this.request<{ isStreaming: boolean }>('get_state');
+      const state = await this.getState();
       if (!state.isStreaming) {
         settled.cancel();
         return;
@@ -295,7 +322,10 @@ export class RpcProcess {
   }
 
   public async getLastAssistantText(): Promise<string | null> {
-    const data = await this.request<{ text: string | null }>('get_last_assistant_text');
+    const data = await this.request('get_last_assistant_text');
+    if (!isRecord(data) || (data.text !== null && typeof data.text !== 'string')) {
+      throw new Error('Invalid get_last_assistant_text response');
+    }
     return data.text;
   }
 
@@ -555,7 +585,7 @@ export class RpcProcess {
       return;
     }
 
-    const event = value as RpcRecord;
+    const event: RpcRecord = value;
     if (event.type === 'agent_settled') this.resolveSettledWaiters();
     for (const listener of this.eventListeners) listener(event);
     if (event.type === 'extension_ui_request') {
@@ -564,11 +594,7 @@ export class RpcProcess {
   }
 
   private handleResponse(value: Record<string, unknown>): void {
-    if (
-      typeof value.id !== 'string' ||
-      typeof value.command !== 'string' ||
-      typeof value.success !== 'boolean'
-    ) {
+    if (!isRpcResponse(value)) {
       this.failProtocol(new Error('Invalid RPC response'));
       return;
     }
@@ -584,7 +610,7 @@ export class RpcProcess {
       );
       return;
     }
-    pending.resolve(value as unknown as RpcResponse);
+    pending.resolve(value);
   }
 
   private async handleExtensionUiRequest(session: ChildSession, event: RpcRecord): Promise<void> {

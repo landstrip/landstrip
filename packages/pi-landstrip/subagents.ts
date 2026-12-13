@@ -4483,7 +4483,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       signal.addEventListener('abort', abortWorker, { once: true });
       if (signal.aborted) throw new Error('Task cancelled');
       await rpc.start();
-      const state = await rpc.request<{ sessionFile?: string }>('get_state');
+      const state = await rpc.getState();
       if (state.sessionFile) {
         task.sessionFile = state.sessionFile;
         this.persist(task);
