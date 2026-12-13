@@ -7,9 +7,9 @@
 .Sh SYNOPSIS
 .Nm
 .Op Fl -debug
-.Op Fl -backend Ar container|machine
 .Cm run
-.Op Fl p Ar file
+.Op Fl -backend Ar backend
+.Oo Fl p Ar file Oc Ns ...
 .Op Fl -policy-format Ar format
 .Op Fl -cwd Ar dir
 .Op Fl -monitor Ar ENDPOINT
@@ -26,29 +26,70 @@
 .Op Fl -monitor Ar ENDPOINT
 .Op Fl -inherit Ar FD
 .Op Fl -
-.Ar /app/bin/program
+.Ar program
 .Op Ar args ...
 .Nm
 .Op Fl -debug
-.Op Fl -backend Ar container|machine
-.Ar command
+.Cm check
+.Op Fl -backend Ar backend
+.Oo Fl p Ar file Oc Ns ...
+.Op Fl -policy-format Ar format
+.Op Fl -cwd Ar dir
+.Op Fl -tool Ar program
+.Nm
+.Op Fl -debug
+.Cm resolve
+.Oo Fl p Ar file Oc Ns ...
+.Op Fl -policy-format Ar format
+.Op Fl -cwd Ar dir
+.Op Fl -tool Ar program
+.Nm
+.Op Fl -debug
+.Cm doctor
+.Op Fl -backend Ar backend
+.Nm
+.Op Fl -debug
+.Cm serve
+.Op Fl -backend Ar backend
+.Fl -listen Ar ENDPOINT
+.Nm
+.Op Fl -debug
+.Cm selftest
+.Op Fl -backend Ar backend
+.Op Fl -seed Ar seed
+.Op Fl -cases Ar n
+.Op Fl -reproduce Ar blob
+.Op Ar scenario ...
+.Nm
+.Op Fl -debug
+.Cm windows
+.Ar subcommand
 .Op Ar options
 .Sh DESCRIPTION
 .Nm
-runs commands in an OS sandbox on Linux, macOS, and Windows.
-Each run uses its own policy; Landstrip does not save it for the next run.
-Policy files are JSON or YAML and use fields from Anthropic Sandbox Runtime
-with Landstrip extensions.
-What can be enforced depends on the platform.
+runs a command in a new sandbox on Linux, macOS and Windows.
+No background service is required.
+A JSON or YAML policy specifies which files the command may read or write
+and which network connections it may make.
+The format extends the policy used by Anthropic Sandbox Runtime.
+The rules the sandbox can enforce depend on the operating system.
 .Pp
+On Linux, a policy run can pause a system call and ask the caller for
+permission over a Varlink connection supplied with
+.Fl -monitor .
+If the caller grants access, the command continues without a restart.
+.Nm
+retains neither the policy nor the caller's answers for the next run.
+.Pp
+.Cm run
+passes the standard input, output, and error streams to the program.
 Use
-.Cm check
-to validate a policy and
 .Cm doctor
-to check the host before running a command.
-Use
-.Nm Ar command Fl -help
-for command help.
+to check the host and
+.Cm check
+to validate a policy before running a command.
+Both write a Varlink reply to standard output (see
+.Sx OUTPUT ) .
 .Sh COMMANDS
 .Bl -tag -width "windows prepare-appcontainer"
 .It Cm run
@@ -56,24 +97,29 @@ Run a program under the policy for this invocation.
 On Linux, the container backend can instead run with a private app and runtime
 layout.
 .It Cm check
-Read and resolve the policy and check whether the platform can enforce it.
-Do not start the program.
+Read and resolve the policy and check platform support without starting the
+program.
+On Linux,
+.Nm
+checks for the required cgroup controllers at launch.
 .It Cm resolve
 Return the merged policy with paths resolved, without checking platform
 support.
 .It Cm doctor
 Check whether the sandbox can run on this host.
-Report the selected Linux backend, which features are available, and the
-cgroup placement a run would use (see
+On Linux, report the selected backend, available features and cgroup
+controllers (see
 .Sx Resource limits ) .
 .It Cm serve Fl -listen Ar ENDPOINT
 Linux only.
-Serve the host check and the caller's running sandboxes over Varlink (see
+Allow Varlink clients to check the host and list, inspect, identify or stop
+the user's running sandboxes (see
 .Sx Varlink service ) .
-.It Cm selftest Oo Fl -seed Ar seed Oc Oo Fl -cases Ar n Oc Oo Fl -reproduce Ar blob Oc Op Ar scenario ...
+This service is independent of the per-run monitor.
+.It Cm selftest
 Test the installed executable with generated inputs.
 Available only in builds with the selftest feature, not in release packages.
-Scenarios are
+The available scenarios depend on the platform and may include
 .Cm policy ,
 .Cm broker ,
 .Cm cli-and-fds ,
@@ -87,11 +133,15 @@ The
 .Cm compat
 scenario compares system calls inside and outside the sandbox where the
 policy should not affect their behavior.
+Use
+.Fl -seed
+to set the seed for case generation and
+.Fl -cases
+to set the number of cases per scenario.
 The report prints the seed and commands to rerun each failure.
 Use
 .Fl -reproduce
 with a saved counterexample and one scenario.
-Exits 0 when every scenario passes and 1 otherwise.
 .It Cm windows install
 Install isolation under separate Windows accounts.
 Elevate as the requesting user, not as a different administrator.
@@ -111,7 +161,7 @@ Remove restricted-user isolation and return to AppContainer.
 .Bl -tag -width Ds
 .It Fl -debug
 Enable debug logging.
-.It Fl -backend Ar container|machine
+.It Fl -backend Ar backend
 Linux only.
 Choose
 .Cm container
@@ -124,7 +174,7 @@ See
 .It Fl V , Fl -version
 Print the version.
 .It Fl h , Fl -help
-Print help.
+Print help for the program or the specified command.
 .El
 .Ss Policy input
 For
@@ -296,6 +346,9 @@ Each
 call checks the backend selected at startup and returns the same parameters
 as
 .Cm doctor .
+If the host check fails, the reply contains
+.Va ok
+set to false and an error message.
 .Pp
 .Li io.github.landstrip.Instances
 covers the runs of the caller's user.
@@ -350,15 +403,26 @@ An empty or null value does not remove earlier entries.
 .Pp
 The following policy for Linux and macOS allows writes in the working directory
 except to files named
-.Pa .env .
-It leaves direct TCP and UDP access blocked.
+.Pa .env
+or ending in
+.Pa .pem .
+It allows reads of
+.Pa ~/.ssh/config
+but not other files under
+.Pa ~/.ssh .
+It blocks direct TCP and UDP access.
 .Bd -literal -offset indent
 {
   "filesystem": {
     "allowWrite": ["."],
-    "denyWrite": [{"glob": "**/.env"}]
+    "denyWrite": ["**/.env", "**/*.pem"],
+    "denyRead": ["~/.ssh"],
+    "allowRead": ["~/.ssh/config"]
   },
-  "network": { "allowNetwork": false }
+  "network": {
+    "allowNetwork": false,
+    "allowLocalBinding": false
+  }
 }
 .Ed
 .Pp
@@ -609,8 +673,8 @@ is true.
 .Cm check ,
 .Cm resolve ,
 .Cm doctor ,
-and the Windows management commands write one Varlink reply to stdout,
-even on a terminal.
+and the Windows management commands write one Varlink reply to standard
+output, even on a terminal.
 The reply is UTF-8 JSON followed by a NUL byte.
 Successful replies contain
 .Va parameters .
@@ -622,8 +686,8 @@ from the
 .Li io.github.landstrip.Sandbox
 interface.
 System errors include the operating system and error code.
-Help, version, selftest progress, and command-line usage errors are plain text.
-Landstrip does not re-encode the sandboxed program's stdout or stderr.
+Help, version information, selftest progress, and command-line parsing
+errors are plain text.
 .Ss Monitor stream
 The monitor stream uses the
 .Li io.github.landstrip.Monitor
@@ -654,8 +718,9 @@ Do not reply.
 With
 .Fl -monitor ,
 monitor messages go only to the connected endpoint.
-Otherwise, reports and errors go to stderr and Landstrip does not ask for
-permission.
+Otherwise, reports and errors go to standard error and
+.Nm
+does not ask for permission.
 Wrong IDs, malformed or incomplete replies, and disconnects do not grant
 access.
 A reply may be at most 4096 bytes including the NUL byte.
@@ -668,21 +733,60 @@ It reports write and network denials and reads blocked by explicit deny rules
 as they occur, even if the command later exits with status 0.
 It reports denied reads of unlisted paths only if the command exits nonzero.
 .Sh EXIT STATUS
+If the program starts,
 .Cm run
-returns the program's exit status.
+returns its exit status.
 On Linux, Landstrip first terminates and reaps any remaining sandbox
 processes.
-Landstrip errors, including invalid policies or a failed host check, return 1.
-Command-line usage errors return 2.
+.Pp
+For other commands and for errors before launch, the exit status is:
+.Bl -tag -width Ds -compact
+.It 0
+The command succeeded.
+.It 1
+A Landstrip error occurred, a host check failed, or a selftest failed.
+.It 2
+Invalid command-line usage.
+.El
+.Sh NOTES
+Landstrip is experimental.
+Do not rely on it as the sole security boundary for untrusted code.
+The policy format and interfaces may change between 0.x releases.
 .Sh EXAMPLES
+Check the host and the policy, then run the test suite:
 .Bd -literal -offset indent
+landstrip doctor
+landstrip check -p policy.json
 landstrip run -p policy.json -- cargo test
+.Ed
+.Pp
+Read a YAML policy from standard input:
+.Bd -literal -offset indent
 landstrip check -p - --policy-format yaml < policy.yaml
-landstrip serve --listen unix:$XDG_RUNTIME_DIR/landstrip.sock &
-varlinkctl call $XDG_RUNTIME_DIR/landstrip.sock \e
+.Ed
+.Pp
+Run a headless application with a private runtime on Linux:
+.Bd -literal -offset indent
+landstrip run --runtime /path/to/runtime --app /path/to/app \e
+    -- /app/bin/demo
+.Ed
+.Pp
+Start the Varlink service on Linux:
+.Bd -literal -offset indent
+landstrip serve --listen "unix:$XDG_RUNTIME_DIR/landstrip.sock"
+.Ed
+.Pp
+From another terminal, check the host and list running sandboxes:
+.Bd -literal -offset indent
+varlinkctl call "$XDG_RUNTIME_DIR/landstrip.sock" \e
     io.github.landstrip.Diagnostics.Doctor '{}'
-varlinkctl call $XDG_RUNTIME_DIR/landstrip.sock \e
+varlinkctl call "$XDG_RUNTIME_DIR/landstrip.sock" \e
     io.github.landstrip.Instances.List '{}'
 .Ed
 .Sh SEE ALSO
+.Xr varlinkctl 1 ,
+.Xr xdg-dbus-proxy 1 ,
+.Xr cgroups 7 ,
+.Xr landlock 7
+.Pp
 .Lk https://github.com/landstrip/landstrip#readme
