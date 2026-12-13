@@ -317,6 +317,16 @@ function pipeSockets(client, upstream, initialData) {
 
 function startFilterProxy(options) {
   const { isDomainAllowed, authorization, portRange } = options;
+  if (
+    portRange !== undefined &&
+    (!Number.isInteger(portRange?.low) ||
+      !Number.isInteger(portRange.high) ||
+      portRange.low < 1 ||
+      portRange.high > 65535 ||
+      portRange.low > portRange.high)
+  ) {
+    throw new RangeError('portRange must be an inclusive range of ports from 1 to 65535');
+  }
   const globalAllowedMethods = normalizeMethodAllowlist(options.allowedMethods, 'allowedMethods');
   const headerRules = normalizeHeaderRules(options.headerRules);
   const upstreamRoutes = normalizeUpstreams(options.upstreams);
@@ -749,35 +759,36 @@ function startFilterProxy(options) {
   let stopped = false;
 
   return new Promise((resolve, reject) => {
-    const listen = (port) => {
-      server.once('error', (error) => {
-        if (error.code === 'EADDRINUSE' && portRange && port < portRange.high) {
-          listen(port + 1);
-          return;
-        }
-        reject(error);
+    let port = portRange?.low ?? 0;
+    function onError(error) {
+      if (error.code === 'EADDRINUSE' && portRange && port < portRange.high) {
+        server.listen(++port, '127.0.0.1');
+        return;
+      }
+      server.off('listening', onListening);
+      server.off('error', onError);
+      reject(error);
+    }
+    function onListening() {
+      server.off('error', onError);
+      boundPort = server.address().port;
+      let closing;
+      resolve({
+        port: boundPort,
+        stop() {
+          if (closing) return closing;
+          stopped = true;
+          closing = new Promise((done) => {
+            for (const socket of sockets) socket.destroy();
+            server.close(() => done());
+          });
+          return closing;
+        },
       });
-      server.listen(port, '127.0.0.1', () => {
-        server.removeAllListeners('error');
-        const address = server.address();
-        boundPort = address.port;
-
-        resolve({
-          port: address.port,
-          stop: () =>
-            new Promise((done) => {
-              if (stopped) {
-                done();
-                return;
-              }
-              stopped = true;
-              for (const socket of sockets) socket.destroy();
-              server.close(() => done());
-            }),
-        });
-      });
-    };
-    listen(portRange ? portRange.low : 0);
+    }
+    server.on('error', onError);
+    server.once('listening', onListening);
+    server.listen(port, '127.0.0.1');
   });
 }
 
