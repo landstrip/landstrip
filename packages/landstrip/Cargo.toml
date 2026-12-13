@@ -84,6 +84,11 @@ linux-raw-sys = { version = "0.12", default-features = false, features = [
 memmap2 = "0.9.12"
 vm-memory = { version = "0.18", features = ["backend-mmap"] }
 zerocopy = { version = "0.8", features = ["derive"] }
+zbus = { version = "6.6", default-features = false, features = [
+    "default-rt",
+] }
+zruntime = { version = "0.2", default-features = false, features = ["helper"] }
+futures-core = "0.3"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 chacha20 = { version = "0.10", features = ["rng", "zeroize"] }

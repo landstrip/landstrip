@@ -86,6 +86,9 @@ pub(super) enum Failure {
     },
     #[strum(serialize = "io.github.landstrip.Sandbox.HostJobIncompatible")]
     HostJobIncompatible { diagnostic: Diagnostic },
+    #[strum(serialize = "io.github.landstrip.Sandbox.ResourceLimitsUnavailable")]
+    #[cfg_attr(not(linux_supported), allow(dead_code))]
+    ResourceLimitsUnavailable { diagnostic: Diagnostic },
     #[strum(serialize = "io.github.landstrip.Sandbox.IntegerTooLarge")]
     IntegerTooLarge {},
     #[strum(serialize = "io.github.landstrip.Sandbox.PlatformUnsupported")]
@@ -127,6 +130,10 @@ impl From<&anyhow::Error> for Failure {
                 diagnostic,
             },
             Some(Error::HostJobIncompatible { .. }) => Self::HostJobIncompatible { diagnostic },
+            #[cfg(linux_supported)]
+            Some(Error::ResourceLimitsUnavailable { .. }) => {
+                Self::ResourceLimitsUnavailable { diagnostic }
+            }
             Some(Error::IntegerTooLarge) => Self::IntegerTooLarge {},
             Some(Error::PlatformUnsupported) => Self::PlatformUnsupported {},
             None => Self::InternalError { diagnostic },

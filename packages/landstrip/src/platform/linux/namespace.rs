@@ -5,19 +5,20 @@ use crate::platform::unix::close_inherited_fds;
 use anyhow::{Context, Result, bail, ensure};
 use linux_raw_sys::general::_LINUX_CAPABILITY_VERSION_3;
 use nix::errno::Errno;
+use nix::fcntl::OFlag;
 use nix::mount::{MsFlags, mount};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::prctl;
 use nix::sys::signal::{self, SaFlags, SigAction, SigHandler, SigSet, SigmaskHow, Signal};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
-use nix::unistd::{Pid, getgid, getpid, getuid};
+use nix::unistd::{Pid, getgid, getpid, getuid, pipe2};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 
 pub(super) enum ForkResult {
-    Parent { child: Pid },
+    Parent { child: Pid, gate: LaunchGate },
     Child(NamespaceChild),
 }
 
@@ -25,6 +26,8 @@ pub(super) struct Launch {
     uid: libc::uid_t,
     gid: libc::gid_t,
     broker: OwnedFd,
+    latch: LaunchLatch,
+    gate: LaunchGate,
 }
 
 impl Launch {
@@ -34,10 +37,13 @@ impl Launch {
             return Err(std::io::Error::last_os_error()).context("open broker pidfd");
         }
         let broker = unsafe { OwnedFd::from_raw_fd(RawFd::try_from(fd)?) };
+        let (latch, gate) = pipe2(OFlag::O_CLOEXEC).context("create launch gate")?;
         Ok(Self {
             uid: getuid().as_raw(),
             gid: getgid().as_raw(),
             broker,
+            latch: LaunchLatch(latch.into()),
+            gate: LaunchGate(gate.into()),
         })
     }
 
@@ -62,16 +68,51 @@ impl Launch {
             return Err(std::io::Error::last_os_error()).context("clone sandbox namespaces");
         }
         if pid == 0 {
+            drop(self.gate);
             Ok(ForkResult::Child(NamespaceChild {
                 uid: self.uid,
                 gid: self.gid,
                 broker: self.broker,
+                latch: self.latch,
             }))
         } else {
+            drop(self.latch);
             Ok(ForkResult::Parent {
                 child: Pid::from_raw(libc::pid_t::try_from(pid)?),
+                gate: self.gate,
             })
         }
+    }
+}
+
+/// The launcher's hold on namespace init, which does not fork the tool until
+/// the gate opens. Init thus stays the only process in the sandbox while the
+/// launcher places it in a cgroup. Dropping the gate unopened makes init fail.
+pub(super) struct LaunchGate(File);
+
+impl LaunchGate {
+    const OPEN: [u8; 1] = [0];
+
+    /// Let init fork the tool. Init that has already exited reports its
+    /// failure through the backend's own channel.
+    pub(super) fn open(mut self) {
+        if let Err(error) = self.0.write_all(&Self::OPEN) {
+            log::debug!("open launch gate: {error}");
+        }
+    }
+}
+
+/// Namespace init's end of the launch gate.
+struct LaunchLatch(File);
+
+impl LaunchLatch {
+    fn pass(mut self) -> Result<()> {
+        let mut byte = [0];
+        self.0
+            .read_exact(&mut byte)
+            .context("wait for the launcher to place the sandbox")?;
+        ensure!(byte == LaunchGate::OPEN, "invalid launch gate signal");
+        Ok(())
     }
 }
 
@@ -79,6 +120,7 @@ pub(super) struct NamespaceChild {
     uid: libc::uid_t,
     gid: libc::gid_t,
     broker: OwnedFd,
+    latch: LaunchLatch,
 }
 
 impl NamespaceChild {
@@ -93,7 +135,7 @@ impl NamespaceChild {
         nix::unistd::setsid().context("isolate sandbox session and process group")?;
         self.configure_id_maps()?;
         // Neither the reaper nor the tool needs the launcher pidfd after setup.
-        drop(self);
+        let Self { latch, .. } = self;
         make_mounts_private()?;
         setup_mounts()?;
         drop_capabilities()?;
@@ -101,6 +143,7 @@ impl NamespaceChild {
         prctl::set_dumpable(false).context("protect namespace init from ptrace")?;
 
         let signals = InitSignals::install()?;
+        latch.pass()?;
         // SAFETY: namespace init is single-threaded; the tool child execs or _exits.
         match unsafe { nix::unistd::fork() }.context("fork namespace tool")? {
             nix::unistd::ForkResult::Child => {
@@ -326,10 +369,11 @@ pub(super) fn probe_with<T>(
             };
             unsafe { libc::_exit(code) }
         }
-        ForkResult::Parent { child } => {
+        ForkResult::Parent { child, gate } => {
             drop(writer);
             drop(setup_mounts);
             drop(tool);
+            gate.open();
             let outcome = broker();
             let mut message = String::new();
             let received = reader.read_to_string(&mut message);

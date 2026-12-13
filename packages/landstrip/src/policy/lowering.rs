@@ -57,6 +57,8 @@ impl Settings {
             network_access: PolicyResolver::lower_network_policy(&self.network, unix_socket_paths)?,
             #[cfg(target_os = "linux")]
             supervisor_sockets,
+            #[cfg(target_os = "linux")]
+            resources: self.linux.resources.filter(|limits| !limits.is_empty()),
             #[cfg(target_os = "macos")]
             macos: MacosPolicy {
                 read_symlinks: read.symlinks,

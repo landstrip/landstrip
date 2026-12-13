@@ -7,6 +7,7 @@
 //! not distinguish system sockets from session buses, and a printed glob
 //! does not identify its literal base. A restart must not lower policy again.
 
+use super::resources::ResourceLimits;
 use super::{
     AccessPolicy, Carveouts, DenialScope, DenialTier, DeniedLink, DeniedLinks, GlobPattern,
     IpBindAccess, NetworkAccess, ReadAccess, SessionBus, SupervisorSocketSet, UnixSocketAccess,
@@ -27,6 +28,7 @@ pub(crate) struct Rules {
     supervisor_paths: Vec<OsString>,
     system_sockets: Vec<OsString>,
     session_buses: Vec<(OsString, bool)>,
+    resources: Option<ResourceLimits>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -196,6 +198,7 @@ impl Rules {
                 .iter()
                 .map(|bus| (bus.path.as_os_str().to_owned(), bus.allowed))
                 .collect(),
+            resources: policy.resources,
         }
     }
 
@@ -243,6 +246,7 @@ impl Rules {
                     })
                     .collect(),
             },
+            resources: self.resources,
         })
     }
 }

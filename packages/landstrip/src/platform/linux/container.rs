@@ -16,7 +16,9 @@ mod subreaper;
 pub(crate) mod supervise;
 
 use super::errno::ErrnoExt;
+use super::instance::{Instance, PlacementRequest};
 use super::namespace::{self, ForkResult, Launch};
+use super::placement::PlacementReport;
 use super::signals::ForwardSignals;
 use crate::error::Error as LandstripError;
 use crate::platform::{Sandbox as SandboxBackend, doctor_report, unix::close_inherited_fds};
@@ -271,7 +273,8 @@ impl SandboxBackend for Sandbox {
             SandboxPlatform::Linux,
             Self::check_host().map_err(Into::into),
         )
-        .with_backend(super::Backend::Container))
+        .with_backend(super::Backend::Container)
+        .with_placement(PlacementReport::probe()))
     }
 
     fn execute(
@@ -335,22 +338,32 @@ impl Sandbox {
                 drop(parent);
                 Self::exec_child(child, filesystem, &filters, child_sock, command)
             }
-            ForkResult::Parent { child } => {
+            ForkResult::Parent { child, gate } => {
                 subreaper.track_descendants();
                 drop(child_sock);
                 let mut signals = ForwardSignals::new(child)
                     .map_err(|error| LandstripError::supervise(error.into_boxed_dyn_error()))?;
-                let result = Self::supervise_child(
-                    policy,
-                    child,
-                    parent,
-                    &mut subreaper,
-                    &mut signals,
-                    needs_filesystem,
-                    command.monitor_socket,
-                );
-                subreaper.finish()?;
-                result
+                let request = PlacementRequest::Best(policy.resources.as_ref());
+                let result = Instance::admit(child, gate, request)
+                    .map_err(Into::into)
+                    .and_then(|_instance| {
+                        Self::supervise_child(
+                            policy,
+                            child,
+                            parent,
+                            &mut subreaper,
+                            &mut signals,
+                            needs_filesystem,
+                            command.monitor_socket,
+                        )
+                    });
+                let finished = subreaper.finish();
+                if result.is_err()
+                    && let Err(error) = &finished
+                {
+                    log::error!("subreaper teardown: {error:#}");
+                }
+                result.and_then(|status| finished.map(|()| status))
             }
         }
     }

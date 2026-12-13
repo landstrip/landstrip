@@ -63,6 +63,9 @@ pub(crate) struct DoctorReport {
     #[cfg(linux_supported)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) backend: Option<crate::platform::LinuxBackend>,
+    #[cfg(linux_supported)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) placement: Option<crate::platform::linux::placement::PlacementReport>,
     pub(crate) supported: FeatureCapabilities,
     pub(crate) available: FeatureCapabilities,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -84,6 +87,8 @@ impl DoctorReport {
             platform,
             #[cfg(linux_supported)]
             backend: None,
+            #[cfg(linux_supported)]
+            placement: None,
             supported,
             available,
             error,
@@ -93,6 +98,15 @@ impl DoctorReport {
     #[cfg(linux_supported)]
     pub(crate) fn with_backend(mut self, backend: crate::platform::LinuxBackend) -> Self {
         self.backend = Some(backend);
+        self
+    }
+
+    #[cfg(linux_supported)]
+    pub(crate) fn with_placement(
+        mut self,
+        placement: crate::platform::linux::placement::PlacementReport,
+    ) -> Self {
+        self.placement = Some(placement);
         self
     }
 }

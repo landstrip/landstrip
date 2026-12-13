@@ -9,8 +9,8 @@ use crate::paths::{GlobPattern, NormalizePatterns, NormalizeRoots, OverridesDeny
 #[cfg(linux_supported)]
 use crate::policy::exec_state::Rules;
 use crate::policy::settings::{
-    AppContainerMode, PathSelector, PolicyFormat, SandboxDarwin, SandboxFilesystem, SandboxNetwork,
-    SandboxWindows, SelectorMode, SelectorPath, Settings,
+    AppContainerMode, PathSelector, PolicyFormat, SandboxDarwin, SandboxFilesystem, SandboxLinux,
+    SandboxNetwork, SandboxWindows, SelectorMode, SelectorPath, Settings,
 };
 #[cfg(linux_supported)]
 use crate::policy::{
@@ -104,6 +104,7 @@ fn draw_settings(tc: &TestCase) -> Settings {
                 .draw(gs::booleans())
                 .then(|| tc.draw(gs::integers::<u16>().min_value(1))),
         },
+        linux: SandboxLinux::default(),
         macos: SandboxDarwin {
             allow_trustd: tc.draw(gs::booleans()),
             allow_mach_lookup: services,
@@ -355,6 +356,7 @@ fn build_exec_policy(
         read_denials: draw_exec_denial_scope(tc),
         network_access,
         supervisor_sockets,
+        resources: None,
     }
 }
 
@@ -517,6 +519,7 @@ fn check_supervisor_socket_mediation(tc: &TestCase) {
                 },
             ],
         },
+        resources: None,
     };
 
     assert_eq!(

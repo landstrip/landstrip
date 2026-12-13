@@ -36,7 +36,9 @@ pub(crate) mod service;
 pub(crate) mod vm;
 
 use super::errno::ErrnoExt;
+use super::instance::{Instance, PlacementRequest};
 use super::namespace::{self, ForkResult, Launch};
+use super::placement::PlacementReport;
 use super::remote_memory::RemoteMemory;
 use super::signals::ForwardSignals;
 use crate::error::Error;
@@ -109,7 +111,8 @@ impl SandboxBackend for Sandbox {
 
     fn doctor(&self) -> Result<DoctorReport> {
         Ok(doctor_report(SandboxPlatform::Linux, Self::probe())
-            .with_backend(super::Backend::Machine))
+            .with_backend(super::Backend::Machine)
+            .with_placement(PlacementReport::probe()))
     }
 
     fn execute(
@@ -178,12 +181,20 @@ impl SandboxBackend for Sandbox {
                 .unwrap_or(127);
                 unsafe { libc::_exit(code) }
             }
-            ForkResult::Parent { child } => {
+            ForkResult::Parent { child, gate } => {
                 drop(cwd_fd);
                 drop(writer);
                 drop(cancellation);
                 drop(vm_reaper);
                 let mut supervisor = cancel::Supervisor::new(supervisor, child.as_raw());
+                let request = PlacementRequest::Best(policy.resources.as_ref());
+                let _instance = match Instance::admit(child, gate, request) {
+                    Ok(instance) => instance,
+                    Err(error) => {
+                        Self::wait_code(child, &mut supervisor)?;
+                        return Err(error.into());
+                    }
+                };
                 let code = Self::wait_code(child, &mut supervisor)?;
                 let mut message = String::new();
                 reader

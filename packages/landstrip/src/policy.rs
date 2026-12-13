@@ -22,6 +22,7 @@
 #[cfg(linux_supported)]
 pub(crate) mod exec_state;
 mod lowering;
+pub(crate) mod resources;
 pub(crate) mod settings;
 
 #[cfg(target_os = "linux")]
@@ -61,6 +62,9 @@ pub(crate) struct AccessPolicy {
     pub(crate) network_access: NetworkAccess,
     #[cfg(target_os = "linux")]
     pub(crate) supervisor_sockets: SupervisorSocketSet,
+    #[cfg(target_os = "linux")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) resources: Option<resources::ResourceLimits>,
     #[cfg(target_os = "macos")]
     pub(crate) macos: MacosPolicy,
     #[cfg(target_os = "windows")]

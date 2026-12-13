@@ -50,7 +50,9 @@ Return the merged policy with paths resolved, without checking platform
 support.
 .It Cm doctor
 Check whether the sandbox can run on this host.
-Report the selected Linux backend and which features are available.
+Report the selected Linux backend, which features are available, and the
+cgroup placement a run would use (see
+.Sx Resource limits ) .
 .It Cm selftest Oo Fl -seed Ar seed Oc Oo Fl -cases Ar n Oc Oo Fl -reproduce Ar blob Oc Op Ar scenario ...
 Test the installed executable with generated inputs.
 Available only in builds with the selftest feature, not in release packages.
@@ -328,6 +330,61 @@ is installed, a user session bus connection listed in
 .Va allowUnixSockets
 or approved through the monitor goes through a proxy that exposes only
 .Li org.freedesktop.secrets .
+.Ss Resource limits
+On Linux,
+.Va linux.resources
+limits the whole sandbox together:
+.Va memory
+in bytes, or as a string with a
+.Sq K ,
+.Sq M ,
+.Sq G ,
+or
+.Sq T
+suffix (powers of 1024);
+.Va cpu
+as CPUs' worth of time per second, at least 0.001;
+and
+.Va pids
+as the number of processes and threads at once.
+Other platforms validate and ignore the section.
+.Bd -literal -offset indent
+{ "linux": { "resources": { "memory": "2G", "cpu": 1.5, "pids": 256 } } }
+.Ed
+.Pp
+Before the program starts, Landstrip places the sandbox in the first cgroup
+tier that works:
+.Bl -tag -width delegatedCgroup
+.It Cm systemdScope
+A transient
+.Pa landstrip-*.scope
+of the caller's systemd service manager: the system instance on the system
+bus for root, the user instance on the session bus otherwise.
+.It Cm delegatedCgroup
+A
+.Pa landstrip-*
+cgroup under the caller's cgroup or its parent, if that cgroup is delegated:
+marked with the
+.Li user.delegate
+or
+.Li trusted.delegate
+attribute on a systemd host, or owned and writable by the caller elsewhere.
+To enable controllers in a cgroup where Landstrip is the only process,
+Landstrip first moves itself into a
+.Pa launcher
+child.
+Landstrip removes the cgroup after the run.
+.It Cm namespace
+The PID namespace alone, which provides no accounting or limits.
+.El
+.Pp
+Without
+.Va linux.resources ,
+a failed tier falls through to the next one.
+With it, a run that gets no cgroup with the needed controllers fails with
+.Li ResourceLimitsUnavailable
+before the program starts.
+The PID namespace ends the sandbox in every tier.
 .Ss Platform limits
 .Bl -tag -width Windows
 .It Linux
