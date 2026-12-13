@@ -15,16 +15,14 @@ const FORWARDED_SIGNALS: [Signal; 4] = [
     Signal::SIGQUIT,
 ];
 
-/// Forwards termination signals to the payload. The signalfd also receives
-/// `SIGCHLD`, which only wakes the caller for child and tracee stops.
-pub(super) struct ForwardSignals {
-    child: Pid,
+/// Blocks launcher signals until the parent can cancel setup or forward them.
+pub(super) struct PendingSignals {
     sfd: SignalFd,
-    old_mask: SigSet,
+    old_mask: Option<SigSet>,
 }
 
-impl ForwardSignals {
-    pub(super) fn new(child: Pid) -> Result<Self> {
+impl PendingSignals {
+    pub(super) fn block() -> Result<Self> {
         let mut mask = SigSet::empty();
         for &sig in &FORWARDED_SIGNALS {
             mask.add(sig);
@@ -45,9 +43,8 @@ impl ForwardSignals {
             .context("create signalfd")?;
 
         Ok(Self {
-            child,
             sfd,
-            old_mask,
+            old_mask: Some(old_mask),
         })
     }
 
@@ -55,23 +52,64 @@ impl ForwardSignals {
         self.sfd.as_fd()
     }
 
-    pub(super) fn process_pending(&mut self) -> Result<()> {
+    pub(super) fn next_termination(&mut self) -> Result<Option<Signal>> {
         while let Some(info) = self.sfd.read_signal().map_err(Error::supervise)? {
             if let Ok(sig) = Signal::try_from(info.ssi_signo.cast_signed())
                 && FORWARDED_SIGNALS.contains(&sig)
             {
-                let _ = signal::kill(self.child, sig);
+                return Ok(Some(sig));
             }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn forward_to(&mut self, child: Pid) -> Result<()> {
+        while let Some(sig) = self.next_termination()? {
+            let _ = signal::kill(child, sig);
+        }
+        Ok(())
+    }
+
+    pub(super) fn restore(mut self) -> Result<()> {
+        self.restore_mask().context("restore forwarded signal mask")
+    }
+
+    fn restore_mask(&mut self) -> nix::Result<()> {
+        if let Some(old_mask) = self.old_mask.take() {
+            signal::sigprocmask(SigmaskHow::SIG_SETMASK, Some(&old_mask), None)?;
         }
         Ok(())
     }
 }
 
-impl Drop for ForwardSignals {
+impl Drop for PendingSignals {
     fn drop(&mut self) {
-        if let Err(error) = signal::sigprocmask(SigmaskHow::SIG_SETMASK, Some(&self.old_mask), None)
-        {
+        if let Err(error) = self.restore_mask() {
             log::error!("restore forwarded signal mask: {error}");
         }
+    }
+}
+
+/// Forwards termination signals to the payload. The signalfd also receives
+/// `SIGCHLD`, which only wakes the caller for child and tracee stops.
+pub(super) struct ForwardSignals {
+    child: Pid,
+    pending: PendingSignals,
+}
+
+impl ForwardSignals {
+    pub(super) fn new(child: Pid) -> Result<Self> {
+        Ok(Self {
+            child,
+            pending: PendingSignals::block()?,
+        })
+    }
+
+    pub(super) fn as_fd(&self) -> BorrowedFd<'_> {
+        self.pending.as_fd()
+    }
+
+    pub(super) fn process_pending(&mut self) -> Result<()> {
+        self.pending.forward_to(self.child)
     }
 }

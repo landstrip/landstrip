@@ -268,7 +268,7 @@ fn resolve_executable(tool: &OsStr, cwd: &Path) -> Result<Option<PathBuf>> {
 /// supplements. A sysadmin who wants it root-only protects the executable
 /// itself, the same way they would protect a `sandbox.json`.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-const EXECUTABLE_POLICY_XATTR: &str = "user.landstrip.policy";
+pub(crate) const EXECUTABLE_POLICY_XATTR: &str = "user.landstrip.policy";
 
 /// The alternate data stream carrying the same policy on Windows.
 #[cfg(target_os = "windows")]

@@ -10,11 +10,13 @@ mod landlock;
 mod mounts;
 pub(crate) mod network;
 pub(crate) mod notify;
+mod private;
 pub(crate) mod process;
 pub(crate) mod procfs;
 mod subreaper;
 pub(crate) mod supervise;
 
+pub(crate) use self::private::PrivateLaunch;
 use super::errno::ErrnoExt;
 use super::instance::{Instance, PlacementRequest};
 use super::namespace::{self, ForkResult, Launch};
@@ -28,7 +30,7 @@ use crate::protocol::outcome::{DoctorReport, SandboxPlatform};
 use crate::protocol::socket::Socket;
 use anyhow::Result;
 use filter::FilterSet;
-use landlock::{Grant, LandlockRuleset};
+use landlock::LandlockRuleset;
 use nix::errno::Errno;
 use nix::mount::MsFlags;
 use nix::sys::socket::{ControlMessageOwned, MsgFlags, recvmsg, setsockopt, sockopt};
@@ -186,38 +188,10 @@ impl NotifySocket {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Filesystem<'a> {
-    Inherited(&'a AccessPolicy),
-    Private {
-        readonly: &'a [(&'a Path, &'a Path)],
-        grants: &'a [Grant<'a>],
-    },
-}
-
-impl Filesystem<'_> {
-    fn mount(self) -> Result<()> {
-        match self {
-            Self::Inherited(_) => namespace::mount_procfs("/proc", MsFlags::MS_RDONLY),
-            Self::Private { readonly, .. } => mounts::enter(readonly),
-        }
-    }
-
-    fn restrict(self) -> Result<()> {
-        let ruleset = match self {
-            Self::Inherited(policy) => LandlockRuleset::try_from(policy)?,
-            Self::Private { grants, .. } => LandlockRuleset::from_grants(grants)
-                .map_err(|error| LandstripError::sandbox_setup(error.into_boxed_dyn_error()))?,
-        };
-        ruleset.enforce()
-    }
-}
-
 pub(super) struct Sandbox;
 
 impl Sandbox {
     fn check_host() -> crate::error::Result<()> {
-        LandlockRuleset::probe()?;
         let seccomp_error = |error: anyhow::Error| match error.downcast::<LandstripError>() {
             Ok(LandstripError::SuperviseFailed { source }) => LandstripError::sandbox_setup(source),
             Ok(error) => error,
@@ -225,21 +199,10 @@ impl Sandbox {
         };
         NotificationChannel::ensure_supported()?;
         let (mut parent, mut child) = NotifySocket::pair().map_err(seccomp_error)?;
-        let toolchain = Path::new("/usr");
-        let filesystem = Filesystem::Private {
-            readonly: &[(toolchain, toolchain)],
-            grants: &[
-                Grant::Read(toolchain),
-                Grant::Execute(Path::new("/usr/bin")),
-                Grant::Write(Path::new("/tmp")),
-            ],
-        };
         namespace::probe_with(
-            || filesystem.mount(),
+            || namespace::mount_procfs("/proc", MsFlags::MS_RDONLY),
             move || {
-                let listener = filesystem
-                    .restrict()
-                    .and_then(|()| FilterSet::probe_listener());
+                let listener = LandlockRuleset::probe().and_then(|()| FilterSet::probe_listener());
                 let result = match listener {
                     Ok(listener) => child.send_listener(listener.as_fd()),
                     Err(error) => child.send_call(&Call::from(&error)),
@@ -286,9 +249,7 @@ impl SandboxBackend for Sandbox {
         monitor_socket: Option<&mut Socket>,
         inherited_fds: &[RawFd],
     ) -> Result<i32> {
-        // Keep the existing policy until the brokerless cutover.
-        Self::execute_with_filesystem(
-            Filesystem::Inherited(policy),
+        Self::execute_policy(
             policy,
             &ToolCommand {
                 cwd,
@@ -311,11 +272,7 @@ struct ToolCommand<'a> {
 }
 
 impl Sandbox {
-    fn execute_with_filesystem(
-        filesystem: Filesystem<'_>,
-        policy: &AccessPolicy,
-        command: &ToolCommand<'_>,
-    ) -> Result<i32> {
+    fn execute_policy(policy: &AccessPolicy, command: &ToolCommand<'_>) -> Result<i32> {
         NotificationChannel::ensure_supported()?;
 
         let needs_filesystem = !policy.write_roots.is_empty()
@@ -336,7 +293,7 @@ impl Sandbox {
         match fork_result {
             ForkResult::Child(child) => {
                 drop(parent);
-                Self::exec_child(child, filesystem, &filters, child_sock, command)
+                Self::exec_child(child, policy, &filters, child_sock, command)
             }
             ForkResult::Parent { child, gate } => {
                 subreaper.track_descendants();
@@ -372,7 +329,7 @@ impl Sandbox {
     /// failure to the parent before exiting.
     fn exec_child(
         child: namespace::NamespaceChild,
-        filesystem: Filesystem<'_>,
+        policy: &AccessPolicy,
         filters: &FilterSet,
         mut child_sock: NotifySocket,
         command: &ToolCommand<'_>,
@@ -382,7 +339,7 @@ impl Sandbox {
 
         let result = (|| -> Result<()> {
             child
-                .spawn_tool(&[], || filesystem.mount())
+                .spawn_tool(&[], || namespace::mount_procfs("/proc", MsFlags::MS_RDONLY))
                 .map_err(|error| LandstripError::sandbox_setup(error.into_boxed_dyn_error()))?;
             std::env::set_current_dir(command.cwd)
                 .map_err(|error| LandstripError::launch(command.tool, error))?;
@@ -394,7 +351,7 @@ impl Sandbox {
             };
             close_inherited_fds(excluded, command.inherited_fds)
                 .map_err(LandstripError::supervise)?;
-            filesystem.restrict()?;
+            LandlockRuleset::try_from(policy)?.enforce()?;
 
             {
                 let notify = filters.install()?;

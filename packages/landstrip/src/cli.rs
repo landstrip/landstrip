@@ -79,7 +79,13 @@ fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
     #[cfg(not(linux_supported))]
     let sandbox: &dyn platform::Sandbox = &platform::NativeSandbox;
     match &mut invocation.command {
-        Command::Run(command) => run(command, sandbox),
+        Command::Run(command) => {
+            #[cfg(linux_supported)]
+            if command.runtime.is_some() || command.app.is_some() {
+                return run_private(command, backend);
+            }
+            run(command, sandbox)
+        }
         Command::Check(request) => check_policy(request, sandbox),
         Command::Resolve(request) => resolve_policy(request),
         Command::Doctor => {
@@ -123,6 +129,46 @@ fn run(command: &mut RunCommand, sandbox: &dyn platform::Sandbox) -> Result<Comm
                 .collect::<Vec<_>>(),
         )
         .map(CommandOutcome::Exit)
+}
+
+#[cfg(linux_supported)]
+fn run_private(
+    command: &mut RunCommand,
+    backend: platform::LinuxBackend,
+) -> Result<CommandOutcome> {
+    use platform::linux::container::PrivateLaunch;
+    use std::path::Path;
+
+    let usage = |message: &str| Error::Usage {
+        message: message.to_owned(),
+    };
+    let (Some(runtime), Some(app)) = (&command.runtime, &command.app) else {
+        return Err(usage("--runtime and --app must be specified together").into());
+    };
+    if backend != platform::LinuxBackend::Container {
+        return Err(usage("--runtime and --app require the container backend").into());
+    }
+    if !command.policy.paths.is_empty() || command.policy.format.is_some() {
+        return Err(usage("--runtime and --app do not support --policy or --policy-format").into());
+    }
+    if command.inherited_fds.len() > 1 {
+        return Err(usage("--runtime and --app allow at most one --inherit descriptor").into());
+    }
+    if !runtime.is_absolute() || !app.is_absolute() {
+        return Err(usage("--runtime and --app require absolute source paths").into());
+    }
+    if !command.cwd.is_absolute() || !Path::new(&command.tool).is_absolute() {
+        return Err(usage("--cwd and PROGRAM must be absolute guest paths").into());
+    }
+    PrivateLaunch {
+        runtime,
+        app,
+        cwd: &command.cwd,
+        tool: &command.tool,
+        args: &command.tool_args,
+    }
+    .execute(command.monitor_socket.as_ref(), command.inherited_fds.pop())
+    .map(CommandOutcome::Exit)
 }
 
 fn check_policy(

@@ -42,6 +42,9 @@ impl InstanceName {
 pub(super) enum PlacementRequest<'a> {
     /// Use the best tier; limits make a cgroup mandatory.
     Best(Option<&'a ResourceLimits>),
+    /// Stay in the launcher's cgroup, for launches that take no limits and
+    /// must start fast.
+    Inherit,
 }
 
 /// A sandbox its launcher has placed. Dropping it removes a cgroup Landstrip
@@ -76,6 +79,7 @@ impl Instance {
         let id = InstanceName::generate().map_err(Error::supervise)?;
         let placement = match request {
             PlacementRequest::Best(limits) => Placement::new(&id, init, limits)?,
+            PlacementRequest::Inherit => Placement::Namespace,
         };
         log::debug!("sandbox is instance {}", id.as_str());
         Ok(Self {

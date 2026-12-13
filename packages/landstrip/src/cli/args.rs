@@ -69,6 +69,10 @@ pub(super) enum Command {
 pub(super) struct RunCommand {
     pub(super) policy: PolicyInput,
     pub(super) cwd: PathBuf,
+    #[cfg(linux_supported)]
+    pub(super) runtime: Option<PathBuf>,
+    #[cfg(linux_supported)]
+    pub(super) app: Option<PathBuf>,
     #[cfg(unix)]
     pub(super) monitor_socket: Option<Socket>,
     #[cfg(target_os = "windows")]
@@ -131,7 +135,7 @@ pub(super) struct PolicyInput {
 
     /// Policy format. Required when a policy is read from standard input.
     #[arg(long = "policy-format", value_enum, value_name = "FORMAT")]
-    format: Option<PolicyFormat>,
+    pub(super) format: Option<PolicyFormat>,
 }
 
 #[derive(Debug, Parser)]
@@ -198,7 +202,24 @@ struct RunArgs {
     #[command(flatten)]
     backend: BackendArgs,
 
+    #[cfg(linux_supported)]
+    #[arg(long, value_name = "DIR", help = "Read-only source for guest /usr")]
+    runtime: Option<PathBuf>,
+
+    #[cfg(linux_supported)]
+    #[arg(long, value_name = "DIR", help = "Read-only source for guest /app")]
+    app: Option<PathBuf>,
+
+    #[cfg(linux_supported)]
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Working directory (default: . or guest /app)"
+    )]
+    cwd: Option<PathBuf>,
+
     /// Working directory for execution and relative path resolution.
+    #[cfg(not(linux_supported))]
     #[arg(
         long,
         value_name = "DIR",
@@ -376,6 +397,16 @@ impl TryFrom<RunArgs> for RunCommand {
     type Error = Error;
 
     fn try_from(args: RunArgs) -> Result<Self, Self::Error> {
+        #[cfg(linux_supported)]
+        let cwd = if args.runtime.is_some() || args.app.is_some() {
+            args.cwd.unwrap_or_else(|| PathBuf::from("/app"))
+        } else {
+            std::path::absolute(args.cwd.as_deref().unwrap_or_else(|| Path::new("."))).map_err(
+                |error| Error::Usage {
+                    message: format!("--cwd: {error}"),
+                },
+            )?
+        };
         #[cfg(unix)]
         let inherited_fds = {
             let mut fds = args.inherited_fds;
@@ -413,7 +444,14 @@ impl TryFrom<RunArgs> for RunCommand {
             .transpose()?;
         Ok(Self {
             policy: args.policy,
+            #[cfg(linux_supported)]
+            cwd,
+            #[cfg(not(linux_supported))]
             cwd: args.cwd,
+            #[cfg(linux_supported)]
+            runtime: args.runtime,
+            #[cfg(linux_supported)]
+            app: args.app,
             #[cfg(unix)]
             monitor_socket,
             #[cfg(target_os = "windows")]

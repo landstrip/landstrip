@@ -63,7 +63,21 @@ npx landstrip doctor
 `run` leaves the command's stdout and stderr alone. `check` and `doctor` write
 Varlink replies: JSON followed by a NUL byte. Use `run --monitor ENDPOINT` to
 send run events to a caller-owned Unix socket or Windows named pipe. Linux
-runs can also request permission over this endpoint.
+policy runs can also request permission over this endpoint.
+
+The Linux container backend can run an app against a caller-supplied runtime
+instead of the host filesystem:
+
+```sh
+landstrip run --runtime /path/to/runtime --app /path/to/app -- /app/bin/demo
+```
+
+This mode mounts the runtime at `/usr` and the app at `/app`, both read-only,
+and provides a fresh writable `/tmp` on each launch. To exchange bytes with the
+program, pass one already-connected Unix stream socket with `--inherit FD`. The
+program gets the same descriptor number; ancillary messages, including file
+descriptor passing, are blocked. `--monitor` remains for diagnostics only. This
+mode does not replace Bubblewrap for desktop apps.
 
 See [landstrip(1)](packages/landstrip/man/man1/landstrip.1) for policy rules,
 platform limits, and the monitor protocol.

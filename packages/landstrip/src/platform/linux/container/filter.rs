@@ -217,6 +217,12 @@ impl FilterBuilder {
     }
 }
 
+#[derive(Clone, Copy)]
+enum EpermMode {
+    Policy,
+    Private { inherited_stream: bool },
+}
+
 pub(super) struct FilterSet {
     errno: Option<BpfProgram>,
     enosys: BpfProgram,
@@ -292,6 +298,32 @@ impl FilterSet {
         Sysno::lsm_list_modules,
     ];
 
+    const STATIC_EPERM_SYSCALLS: &[Sysno] = &[
+        Sysno::socket,
+        Sysno::socketpair,
+        Sysno::fchmod,
+        Sysno::fchmodat,
+        Sysno::fchmodat2,
+        Sysno::fchown,
+        Sysno::fchownat,
+        Sysno::utimensat,
+        Sysno::setxattr,
+        Sysno::lsetxattr,
+        Sysno::fsetxattr,
+        Sysno::setxattrat,
+        Sysno::removexattr,
+        Sysno::lremovexattr,
+        Sysno::fremovexattr,
+        Sysno::removexattrat,
+        Sysno::file_setattr,
+        #[cfg(target_arch = "x86_64")]
+        Sysno::chmod,
+        #[cfg(target_arch = "x86_64")]
+        Sysno::chown,
+        #[cfg(target_arch = "x86_64")]
+        Sysno::lchown,
+    ];
+
     pub(super) fn new(
         policy: &AccessPolicy,
         notify_syscalls: impl IntoIterator<Item = i64>,
@@ -299,13 +331,9 @@ impl FilterSet {
         let restricted = !policy.network_access.is_unrestricted();
         let allow_local_binding = policy.network_access.allows_local_binding();
         let errno = Self::build_errno_filter(restricted, allow_local_binding)?;
-        let mut clone3_builder = FilterBuilder::new();
-        clone3_builder.add_unconditional(libc::SYS_clone3);
-        let enosys_code =
-            u32::try_from(libc::ENOSYS).map_err(|_| LandstripError::IntegerTooLarge)?;
-        let enosys = clone3_builder.build(SeccompAction::Errno(enosys_code))?;
+        let enosys = Self::build_enosys_filter()?;
         let notify = Self::build_notify_filter(notify_syscalls)?;
-        let eperm = Self::build_eperm_filter()?;
+        let eperm = Self::build_eperm_filter(EpermMode::Policy)?;
 
         Ok(Self {
             errno,
@@ -323,6 +351,23 @@ impl FilterSet {
         let listener = Self::load_listener(&self.notify)?;
         Self::load_program(&self.eperm, 0)?;
         Ok(listener)
+    }
+
+    pub(super) fn install_static(inherited_stream: bool) -> Result<()> {
+        let enosys = Self::build_enosys_filter()?;
+        let arch_guard = Self::build_notify_filter([])?;
+        let eperm = Self::build_eperm_filter(EpermMode::Private { inherited_stream })?;
+        Self::load_program(&enosys, 0)?;
+        Self::load_program(&arch_guard, 0)?;
+        Self::load_program(&eperm, 0)?;
+        Ok(())
+    }
+
+    fn build_enosys_filter() -> Result<BpfProgram> {
+        let mut builder = FilterBuilder::new();
+        builder.add_unconditional(libc::SYS_clone3);
+        let enosys = u32::try_from(libc::ENOSYS).map_err(|_| LandstripError::IntegerTooLarge)?;
+        builder.build(SeccompAction::Errno(enosys))
     }
 
     pub(super) fn probe_listener() -> Result<OwnedFd> {
@@ -350,10 +395,51 @@ impl FilterSet {
         builder.build(SeccompAction::Errno(eafnosupport)).map(Some)
     }
 
-    fn build_eperm_filter() -> Result<BpfProgram> {
+    fn build_eperm_filter(mode: EpermMode) -> Result<BpfProgram> {
         let mut builder = FilterBuilder::new();
         for &syscall in Self::EPERM_SYSCALLS {
             builder.add_unconditional(i64::from(syscall.id()));
+        }
+        if let EpermMode::Private { inherited_stream } = mode {
+            for &syscall in Self::STATIC_EPERM_SYSCALLS {
+                builder.add_unconditional(i64::from(syscall.id()));
+            }
+            let terminal_queries = [libc::TCGETS, libc::TIOCGWINSZ, libc::FIONREAD]
+                .into_iter()
+                .map(|request| {
+                    let code =
+                        u32::try_from(request).map_err(|_| LandstripError::IntegerTooLarge)?;
+                    FilterBuilder::cond(1, SeccompCmpArgLen::Dword, SeccompCmpOp::Ne, code.into())
+                })
+                .collect::<Result<Vec<_>>>()?;
+            builder.add_conditional_rule(libc::SYS_ioctl, terminal_queries)?;
+            if inherited_stream {
+                for syscall in [
+                    Sysno::sendmsg,
+                    Sysno::recvmsg,
+                    Sysno::sendmmsg,
+                    Sysno::recvmmsg,
+                ] {
+                    builder.add_unconditional(i64::from(syscall.id()));
+                }
+                builder.add_conditional_rule(
+                    libc::SYS_getsockopt,
+                    vec![
+                        FilterBuilder::cond(
+                            1,
+                            SeccompCmpArgLen::Dword,
+                            SeccompCmpOp::Eq,
+                            libc::SOL_SOCKET.cast_unsigned().into(),
+                        )?,
+                        FilterBuilder::cond(
+                            2,
+                            SeccompCmpArgLen::Dword,
+                            SeccompCmpOp::Eq,
+                            libc::SO_PEERPIDFD.cast_unsigned().into(),
+                        )?,
+                    ],
+                )?;
+            }
         }
         for flag in [
             libc::CLONE_NEWUSER,

@@ -19,6 +19,17 @@
 .Op Ar args ...
 .Nm
 .Op Fl -debug
+.Cm run
+.Fl -runtime Ar dir
+.Fl -app Ar dir
+.Op Fl -cwd Ar dir
+.Op Fl -monitor Ar ENDPOINT
+.Op Fl -inherit Ar FD
+.Op Fl -
+.Ar /app/bin/program
+.Op Ar args ...
+.Nm
+.Op Fl -debug
 .Op Fl -backend Ar container|machine
 .Ar command
 .Op Ar options
@@ -42,6 +53,8 @@ for command help.
 .Bl -tag -width "windows prepare-appcontainer"
 .It Cm run
 Run a program under the policy for this invocation.
+On Linux, the container backend can instead run with a private app and runtime
+layout.
 .It Cm check
 Read and resolve the policy and check whether the platform can enforce it.
 Do not start the program.
@@ -144,6 +157,79 @@ Include the policy attached to this program when running
 or
 .Cm resolve .
 .El
+.Ss Private app and runtime layout
+For
+.Cm run
+with the Linux container backend only:
+.Bl -tag -width Ds
+.It Fl -runtime Ar dir
+Mount an absolute host directory read-only at
+.Pa /usr
+inside a fresh root.
+Requires
+.Fl -app .
+.It Fl -app Ar dir
+Mount an absolute host directory read-only at
+.Pa /app
+inside the same root.
+Requires
+.Fl -runtime .
+.El
+.Pp
+Use separate, non-overlapping source directories with no symlinks in their
+host paths.
+Supported source filesystems are Btrfs, EROFS, ext2/3/4, F2FS, NFS, OverlayFS,
+SquashFS, tmpfs, and XFS.
+Use the original paths rather than bind aliases on the same filesystem.
+Nested host mounts are not included.
+These are read-only views, not snapshots; keep their contents stable for the
+lifetime of the launch.
+.Pp
+The program and
+.Fl -cwd
+must be absolute guest paths.
+The program must be a native ELF executable without an attached policy.
+The working directory defaults to
+.Pa /app .
+.Pa /lib
+and
+.Pa /lib64
+point into the supplied runtime.
+.Pa /tmp
+is writable and empty at each launch.
+There is no inherited host root or guest
+.Pa /proc
+or
+.Pa /dev .
+The environment contains only
+.Ev PATH
+(set to
+.Pa /usr/bin:/app/bin )
+and
+.Ev TMPDIR
+(set to
+.Pa /tmp ) .
+.Pp
+Standard input, output, and error must be regular files, character devices,
+or pipes.
+Only pass standard streams the application should access.
+Socket creation is blocked.
+There are no live approvals; the monitor receives startup failures only.
+This mode cannot be combined with
+.Fl -policy
+or
+.Fl -policy-format .
+.Pp
+.Fl -inherit Ar FD
+optionally passes one open, connected Unix stream socket to the program
+at the same descriptor number (3 or higher).
+Only byte-stream I/O is supported; ancillary messages, including file
+descriptor passing, are blocked.
+This endpoint must be separate from
+.Fl -monitor .
+.Pp
+This mode is intended for headless applications, not as a drop-in replacement
+for Bubblewrap.
 .Ss Run monitoring and descriptors
 .Bl -tag -width Ds
 .It Fl -monitor Ar ENDPOINT
@@ -165,8 +251,7 @@ periods, excluding
 and
 .Ql \&.. .
 The monitor endpoint is not inherited by the sandboxed program.
-On Linux, Landstrip reports denials and requests permission over this
-endpoint.
+Linux policy runs can report denials and request permission over this endpoint.
 On macOS and Windows, monitors receive Landstrip failures only.
 On macOS, the socket closes when the program starts.
 See
@@ -175,7 +260,7 @@ See
 Linux and macOS only.
 Use descriptors numbered 3 or higher.
 Pass these open file descriptors to the program.
-Repeat to add more descriptors.
+For policy runs, repeat to add more descriptors.
 Do not list the same descriptor twice or list the monitor socket.
 The program can use the resources behind these descriptors regardless of the
 sandbox's path and network rules.
@@ -389,7 +474,7 @@ The PID namespace ends the sandbox in every tier.
 .Bl -tag -width Windows
 .It Linux
 Both modes need user, PID, and mount namespaces.
-Both check file and network system calls, block
+With a policy, both check file and network system calls, block
 .Li io_uring ,
 and can ask the caller about a denied operation through the endpoint set by
 .Fl -monitor

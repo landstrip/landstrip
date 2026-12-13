@@ -129,6 +129,16 @@ impl NamespaceChild {
         retained: &[RawFd],
         setup_mounts: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
+        self.spawn_tool_with_gate(retained, &mut None, setup_mounts, || Ok(()))
+    }
+
+    pub(super) fn spawn_tool_with_gate(
+        self,
+        retained: &[RawFd],
+        inherited: &mut Option<OwnedFd>,
+        setup_mounts: impl FnOnce() -> Result<()>,
+        await_launcher: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         ensure!(getpid() == Pid::from_raw(1), "namespace child is not PID 1");
         prctl::set_pdeathsig(Signal::SIGKILL).context("set namespace parent-death signal")?;
         self.wait_for_broker()?;
@@ -144,6 +154,7 @@ impl NamespaceChild {
 
         let signals = InitSignals::install()?;
         latch.pass()?;
+        await_launcher()?;
         // SAFETY: namespace init is single-threaded; the tool child execs or _exits.
         match unsafe { nix::unistd::fork() }.context("fork namespace tool")? {
             nix::unistd::ForkResult::Child => {
@@ -155,6 +166,7 @@ impl NamespaceChild {
                 Ok(())
             }
             nix::unistd::ForkResult::Parent { child } => {
+                drop(inherited.take());
                 close_inherited_fds(retained, &[]).context("close namespace init descriptors")?;
                 signals.reap(child)
             }

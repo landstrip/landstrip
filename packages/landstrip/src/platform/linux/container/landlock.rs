@@ -54,12 +54,12 @@ impl TryFrom<&AccessPolicy> for LandlockRuleset {
 }
 
 impl LandlockRuleset {
-    pub(super) fn probe() -> crate::error::Result<()> {
-        Self::create(
+    pub(super) fn probe() -> Result<()> {
+        Self(Self::create(
             AccessFs::from_all(REQUIRED_ABI),
             AccessNet::ConnectTcp | AccessNet::BindTcp,
-        )?;
-        Ok(())
+        )?)
+        .enforce()
     }
 
     pub(super) fn from_grants(grants: &[Grant<'_>]) -> Result<Self> {
@@ -82,7 +82,10 @@ impl LandlockRuleset {
             *roots.entry(path).or_default() |= access;
         }
 
-        let mut ruleset = Self::create(AccessFs::from_all(REQUIRED_ABI), BitFlags::empty())?;
+        let mut ruleset = Self::create(
+            AccessFs::from_all(REQUIRED_ABI),
+            AccessNet::ConnectTcp | AccessNet::BindTcp,
+        )?;
         let mut objects = HashSet::with_capacity(roots.len());
         for (path, mut access) in roots {
             let fd = openat2(
