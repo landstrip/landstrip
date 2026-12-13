@@ -981,6 +981,7 @@ describe('Pi client task model', () => {
     const editor = vi.fn(async (_title: string, document: string) => document);
     let onEdit: ((message: string, level: string) => void) | undefined;
     Object.assign(ctx.ui, {
+      theme: { fg: (_color: string, text: string) => text },
       custom(
         factory: (
           tui: unknown,

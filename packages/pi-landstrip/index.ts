@@ -789,11 +789,6 @@ function hasTuiStatus(ctx: ExtensionContext): boolean {
   return mode === undefined || mode === 'tui';
 }
 
-function setTuiStatus(ctx: ExtensionContext, key: string, value: string | undefined): void {
-  if (!hasTuiStatus(ctx)) return;
-  ctx.ui.setStatus(key, value);
-}
-
 function patchProcessGroupKill(child: ChildProcess): void {
   const kill = child.kill.bind(child);
   child.kill = (signal?: NodeJS.Signals | number): boolean => {
@@ -2881,42 +2876,24 @@ function createLandstripIntegrationWithPrompts(
 
   function enableStatus(ctx: ExtensionContext, config: SandboxConfig): void {
     if (!hasTuiStatus(ctx)) return;
-    const theme = ctx.ui.theme;
-    const dot = theme.fg('success', '●');
-    const label = theme.fg('text', 'Sandbox');
-
-    const windowsImplementation = process.platform === 'win32' ? windowsStatus().active : undefined;
-    let networkLabel: string;
-    let networkColor: 'warning' | 'accent';
-    if (config.network.allowNetwork) {
-      networkLabel = 'unrestricted';
-      networkColor = 'warning';
-    } else if (windowsImplementation === 'appContainer' && !config.windows.allowLoopback) {
-      networkLabel = 'blocked';
-      networkColor = 'accent';
-    } else if (allowsAllDomains(config.network.allowedDomains)) {
-      networkLabel = 'any domain';
-      networkColor = 'warning';
+    const { theme } = ctx.ui;
+    const { allowNetwork, allowedDomains } = config.network;
+    let network: string;
+    if (allowNetwork) {
+      network = theme.fg('warning', 'OPEN');
+    } else if (
+      process.platform === 'win32' &&
+      !config.windows.allowLoopback &&
+      windowsStatus().active === 'appContainer'
+    ) {
+      network = theme.fg('accent', 'BLOCK');
+    } else if (allowsAllDomains(allowedDomains)) {
+      network = theme.fg('warning', '*D');
     } else {
-      networkLabel = `${config.network.allowedDomains.length} domains`;
-      networkColor = 'accent';
+      network = theme.fg('accent', `${allowedDomains.length}D`);
     }
-
-    const sep = theme.fg('dim', '·');
-    const net = theme.fg(networkColor, networkLabel);
-    const write = theme.fg('accent', `${config.filesystem.allowWrite.length} write paths`);
-    const fields = [`${dot} ${label}`, net, write];
-    if (windowsImplementation !== undefined) {
-      const standard =
-        windowsImplementation === 'appContainer' && config.windows.appContainerMode === 'standard';
-      const implementationLabel =
-        windowsImplementation === 'restrictedUser'
-          ? 'restricted user'
-          : `${config.windows.appContainerMode} AppContainer`;
-      fields.splice(1, 0, theme.fg(standard ? 'warning' : 'accent', implementationLabel));
-    }
-
-    setTuiStatus(ctx, 'sandbox', fields.join(`  ${sep}  `));
+    const write = theme.fg('accent', `${config.filesystem.allowWrite.length}W`);
+    ctx.ui.setStatus('sandbox', `${theme.fg('success', 'LDSP')}:${network}:${write}`);
   }
 
   const headlessWarnings = new Set<string>();
@@ -2965,7 +2942,7 @@ function createLandstripIntegrationWithPrompts(
     sandboxEnabled = false;
     sandboxReady = false;
     setSandboxState('disabled', ctx);
-    setTuiStatus(ctx, 'sandbox', undefined);
+    if (hasTuiStatus(ctx)) ctx.ui.setStatus('sandbox', ctx.ui.theme.fg('error', 'LDSP:OFF'));
   }
 
   function ensureSandboxState(ctx: ExtensionContext): boolean {

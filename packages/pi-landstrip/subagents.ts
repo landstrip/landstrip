@@ -4872,10 +4872,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     const tasks = [...this.tasks.values()];
     const active = tasks.filter((task) => task.state === 'queued' || task.state === 'running');
     const activeBg = active.filter((task) => task.background);
-    ctx.ui.setStatus?.(
-      'landstrip-tasks',
-      activeBg.length > 0 ? `⚙ ${activeBg.length} bg` : undefined,
-    );
+    ctx.ui.setStatus?.('landstrip-tasks', activeBg.length > 0 ? `${activeBg.length}BG` : undefined);
     if (active.length === 0 && this.recentCompletions.size === 0) {
       ctx.ui.setWidget(TASK_WIDGET, undefined);
       return;

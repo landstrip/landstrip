@@ -25,6 +25,14 @@ commands run without Landstrip.
 - Press `S` in `Tasks` or `Enter` in an active task log to send a message to the
   worker.
 
+In the footer, `@build 3BG LDSP:0D:2W` means `build` is the primary agent, three
+background tasks are queued or running, and the sandbox has zero allowed domains
+and two writable paths. The counts reflect configured rules, not session grants.
+`BG` disappears when no background tasks are active.
+
+`*D` allows any domain, `OPEN` means unrestricted network access, and `BLOCK`
+means network access is blocked. `LDSP:OFF` means the sandbox is disabled.
+
 ## Permissions and configuration
 
 With sandboxing enabled, Bash (`bash`, `!`, `!!`) and worker processes run in an
