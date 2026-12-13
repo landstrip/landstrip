@@ -1,7 +1,9 @@
 # pi-landstrip
 
-This extension runs Pi shell commands and subagent processes under Landstrip. It
-requires Pi 0.82.0 or newer and Node.js 22.19.0 or newer.
+This extension runs Pi shell commands and subagent workers in a Landstrip
+sandbox. The primary agent's file tools run outside the sandbox. The extension
+checks their paths against the policy before they run. It requires Pi 0.82.0 or
+newer and Node.js 22.19.0 or newer.
 
 ## Install
 
@@ -35,15 +37,16 @@ means network access is blocked. `LDSP:OFF` means the sandbox is disabled.
 
 ## Permissions and configuration
 
-With sandboxing enabled, Bash (`bash`, `!`, `!!`) and worker processes run in an
-OS sandbox. The primary agent's file tools run outside it: the extension checks
-their paths against the policy before letting them run. Approving a tool call
-does not override a sandbox rule that forbids approval.
+Each Bash command (`bash`, `!`, `!!`) and worker gets its own sandbox. On Linux,
+Pi can prompt for access while the command runs. On macOS and Windows the
+sandbox cannot ask for permission after launch. Pi checks primary file tools and
+proxy requests separately. Approving a tool call cannot override a rule that
+forbids access.
 
 Use the up and down arrow keys to preview permission options. Press Enter to
-select an option or Esc to deny access. When access extends beyond the requested
-path, **Grants** shows the directory or pattern that would be allowed. **Allow
-once** covers one primary tool call or the current sandbox run. Saving a rule
+select an option or Esc to deny access. If a grant covers more than the
+requested path, the Grants field shows the directory or pattern it covers. Allow
+once applies to one primary tool call or the current sandbox run. Saving a rule
 requires a separate confirmation. Use Page Up and Page Down to review long
 requests.
 
@@ -71,9 +74,15 @@ Linux or macOS, set:
 { "shell": { "readAccess": "policy" } }
 ```
 
-On Linux, set `linux.backend` to `"machine"` to use KVM instead of the default
-`"container"` mode. This requires access to `/dev/kvm`. Remove an old `"auto"`
-setting to use the default.
+By default, the extension blocks direct network access. The HTTP proxy checks
+`network.allowedDomains` and `network.deniedDomains`. Pi can ask about an
+unlisted domain. In Windows AppContainer mode the proxy requires
+`windows.allowLoopback: true`, which also allows access to other local loopback
+services.
+
+On Linux, `linux.backend` selects `container` (the default) or `machine`. The
+latter requires read and write access to `/dev/kvm`. Run `landstrip doctor` with
+`--backend machine` to check the host.
 
 Worker startup and file access:
 
