@@ -1013,12 +1013,12 @@ function taskTranscript(task: TaskRecord): string[] {
 }
 
 function taskLogCacheKey(task: TaskRecord, contentWidth: number): string {
-  let fileStamp = 0;
+  let fileStamp = '';
   const filePath = task.kind === 'command' ? task.outputFile : task.sessionFile;
   if (filePath) {
     try {
       const st = lstatSync(filePath);
-      fileStamp = st.mtimeMs * 1_000_000 + st.size;
+      fileStamp = `${st.mtimeMs}:${st.size}`;
     } catch {}
   }
   return [
