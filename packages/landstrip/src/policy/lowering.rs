@@ -248,6 +248,7 @@ impl ResolvedDenyPaths {
         self.concrete.normalize_roots();
     }
 
+    #[cfg(target_os = "windows")]
     fn uncarved_roots(&self, allow: &[PathBuf]) -> Vec<PathBuf> {
         self.concrete
             .iter()
@@ -323,7 +324,7 @@ impl LoweredReadAccess {
         read_allow: &[PathBuf],
         read_deny: &[PathBuf],
         read_denied_patterns: &[GlobPattern],
-        read_denied_roots: &[PathBuf],
+        #[cfg(target_os = "windows")] read_denied_roots: &[PathBuf],
     ) -> Result<Self> {
         let fs_root = Path::new("/").normalize();
         #[cfg(target_os = "windows")]
@@ -352,7 +353,12 @@ impl LoweredReadAccess {
                 symlinks: Vec::new(),
             })
         } else {
-            Self::restricted(read_allow, read_deny, read_denied_roots)
+            Self::restricted(
+                read_allow,
+                read_deny,
+                #[cfg(target_os = "windows")]
+                read_denied_roots,
+            )
         }
     }
 
@@ -398,11 +404,7 @@ impl LoweredReadAccess {
         clippy::unnecessary_wraps,
         reason = "uniform with macOS and Windows read lowering"
     )]
-    fn restricted(
-        read_allow: &[PathBuf],
-        read_deny: &[PathBuf],
-        _read_denied_roots: &[PathBuf],
-    ) -> Result<Self> {
+    fn restricted(read_allow: &[PathBuf], read_deny: &[PathBuf]) -> Result<Self> {
         let mut denied_roots = read_deny.to_vec();
         denied_roots.normalize_roots();
         let mut allow_roots: Vec<PathBuf> = read_allow
@@ -420,11 +422,7 @@ impl LoweredReadAccess {
     }
 
     #[cfg(target_os = "macos")]
-    fn restricted(
-        read_allow: &[PathBuf],
-        read_deny: &[PathBuf],
-        _read_denied_roots: &[PathBuf],
-    ) -> Result<Self> {
+    fn restricted(read_allow: &[PathBuf], read_deny: &[PathBuf]) -> Result<Self> {
         let fs_root = Path::new("/").normalize();
         if !read_deny.contains(&fs_root) {
             // Seatbelt evaluates the deny filters on each access. Do not turn
@@ -574,7 +572,6 @@ impl PolicyResolver {
         let mut resolved_deny =
             Self::lower_deny_selectors(self.resolve_selectors(&filesystem.deny_read)?, true)?;
         resolved_deny.merge_expanded();
-        let uncarved_roots = resolved_deny.uncarved_roots(&allow);
 
         let mut resolved_always = Self::lower_deny_selectors(
             self.resolve_selectors(&filesystem.deny_read_always)?,
@@ -585,36 +582,35 @@ impl PolicyResolver {
             roots: resolved_deny.read_carveouts(&resolved_always, &allow, &fs_root),
             patterns: resolved_deny.carveout_patterns(&resolved_allow.patterns),
         };
-        let mut denied_roots = if cfg!(target_os = "windows") {
-            uncarved_roots.clone()
-        } else {
-            resolved_deny
-                .concrete
-                .iter()
-                .filter(|deny| {
-                    if deny.as_path() == fs_root {
-                        !allow.iter().any(|grant| grant.is_under(deny))
-                    } else {
-                        !carveouts.roots.contains(deny)
-                    }
-                })
-                .cloned()
-                .collect()
-        };
+        #[cfg(target_os = "windows")]
+        let mut denied_roots = resolved_deny.uncarved_roots(&allow);
+        #[cfg(not(target_os = "windows"))]
+        let mut denied_roots: Vec<_> = resolved_deny
+            .concrete
+            .iter()
+            .filter(|deny| {
+                if deny.as_path() == fs_root {
+                    !allow.iter().any(|grant| grant.is_under(deny))
+                } else {
+                    !carveouts.roots.contains(deny)
+                }
+            })
+            .cloned()
+            .collect();
         resolved_deny
             .concrete
             .retain(|deny| deny.as_path() == fs_root || !carveouts.roots.contains(deny));
         resolved_deny.merge_always(&resolved_always, &mut allow);
 
-        #[cfg(target_os = "windows")]
-        denied_roots.retain_windows_deny_roots();
-
         let lowered = LoweredReadAccess::lower(
             &allow,
             &resolved_deny.concrete,
             &resolved_deny.patterns,
-            &uncarved_roots,
+            #[cfg(target_os = "windows")]
+            &denied_roots,
         )?;
+        #[cfg(target_os = "windows")]
+        denied_roots.retain_windows_deny_roots();
         denied_roots.extend(resolved_always.concrete.iter().cloned());
         denied_roots.normalize_roots();
 

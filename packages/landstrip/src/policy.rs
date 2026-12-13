@@ -201,6 +201,7 @@ impl DeniedLinks {
         Self(links)
     }
 
+    #[cfg(any(linux_supported, target_os = "macos", feature = "selftest"))]
     pub(crate) fn iter(&self) -> impl Iterator<Item = &DeniedLink> {
         self.0.iter()
     }
@@ -710,6 +711,7 @@ impl<'a> DenyRuleSet<'a> {
         }
     }
 
+    #[cfg(any(linux_supported, feature = "selftest"))]
     pub(crate) fn with_carveouts(
         roots: &'a [PathBuf],
         patterns: &'a [GlobPattern],
