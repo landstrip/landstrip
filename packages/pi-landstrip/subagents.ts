@@ -523,8 +523,6 @@ export interface BaseTaskRecord {
   errorFile?: string;
   output?: string;
   error?: string;
-  command?: string;
-  exitCode?: number | null;
   currentTool?: string;
   toolCalls?: number;
   retryAttempt?: number;
@@ -547,6 +545,7 @@ export interface CommandTaskRecord extends BaseTaskRecord {
   kind: 'command';
   agent: 'bash';
   command: string;
+  exitCode?: number | null;
   description: string;
   cwd: string;
   outputFile: string;
@@ -598,7 +597,7 @@ function taskDetails(task: TaskRecord, state: TaskState = task.state): TaskDetai
     agent: task.agent,
     kind: task.kind ?? 'subagent',
     mode: task.background ? 'background' : 'foreground',
-    command: task.command,
+    command: task.kind === 'command' ? task.command : undefined,
     description: task.description,
     background: Boolean(task.background),
     currentTool: task.currentTool,
@@ -611,7 +610,7 @@ function taskDetails(task: TaskRecord, state: TaskState = task.state): TaskDetai
     error: task.error,
     outputFile: task.outputFile,
     errorFile: task.errorFile,
-    exitCode: task.exitCode,
+    exitCode: task.kind === 'command' ? task.exitCode : undefined,
     parentTaskId: task.parentTaskId,
     depth: task.depth,
     worktreePath: task.kind !== 'command' ? task.worktreePath : undefined,
@@ -1119,7 +1118,7 @@ interface WorkerHandle {
 
 type CatalogLoader = typeof loadAgentCatalog;
 type WorkerFactory = (
-  task: TaskRecord,
+  task: SubagentTaskRecord,
   agent: AgentDefinition,
   rules: PermissionRules,
   ctx: ExtensionContext,
@@ -3874,10 +3873,11 @@ export class SubagentRuntime implements CommandSubagentRuntime {
 
     const depth = (parentTask?.depth ?? -1) + 1;
     if (depth > MAX_DEPTH) throw new Error(`Maximum subagent depth (${MAX_DEPTH}) exceeded`);
-    let task: TaskRecord;
+    let task: SubagentTaskRecord;
     if (input.task_id) {
       const continued = this.tasks.get(input.task_id);
       if (!continued) throw new Error(`Unknown task: ${input.task_id}`);
+      if (continued.kind === 'command') throw new Error('Cannot resume a shell command task');
       task = continued;
       if (task.parentSessionId !== ctx.sessionManager.getSessionId()) {
         throw new Error(`Task ${task.id} does not belong to this session`);
@@ -3895,13 +3895,13 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       ) {
         throw new Error(`Task ${task.id} session is unavailable`);
       }
-      if (task.kind !== 'command' && task.worktreePath && !existsSync(task.worktreePath)) {
+      if (task.worktreePath && !existsSync(task.worktreePath)) {
         throw new Error(`Task ${task.id} worktree is unavailable`);
       }
     } else {
       task = this.createRecord(input, ctx, parentTask, baseAgent, depth, requestedOverride);
     }
-    const override = task.kind === 'command' ? undefined : task.modelOverride;
+    const override = task.modelOverride;
     // A resumed task re-checks its stored override: credentials may have gone.
     if (input.task_id && override) assertOverrideModelUsable(ctx, override.model);
     const agent: AgentDefinition = override
@@ -4062,7 +4062,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     agent: AgentDefinition,
     depth: number,
     modelOverride?: { model: string; variant?: string },
-  ): TaskRecord {
+  ): SubagentTaskRecord {
     const parentSession = parentTask?.sessionFile ?? ctx.sessionManager.getSessionFile();
     const id = randomUUID();
     const sessionDir = join(
@@ -4082,7 +4082,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         throw error;
       }
     }
-    const task: TaskRecord = {
+    const task: SubagentTaskRecord = {
       version: 1,
       id,
       parentSessionId: ctx.sessionManager.getSessionId(),
@@ -4106,7 +4106,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
   }
 
   private async runTask(
-    task: TaskRecord,
+    task: SubagentTaskRecord,
     agent: AgentDefinition,
     prompt: string,
     catalog: AgentCatalog,
@@ -4240,10 +4240,9 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         const output = await promise;
         if (workerError) throw new Error(workerError);
         if (signal.aborted) throw new Error('Task cancelled');
-        const worktreeNote =
-          task.kind !== 'command' && task.worktreePath
-            ? summarizeTaskWorktree(task.worktreePath)
-            : undefined;
+        const worktreeNote = task.worktreePath
+          ? summarizeTaskWorktree(task.worktreePath)
+          : undefined;
         const fullOutput = worktreeNote
           ? output
             ? `${output}\n\n${worktreeNote}`
@@ -4290,7 +4289,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
   }
 
   private async defaultWorker(
-    task: TaskRecord,
+    task: SubagentTaskRecord,
     agent: AgentDefinition,
     rules: PermissionRules,
     ctx: ExtensionContext,
@@ -4307,7 +4306,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     const thinking =
       agent.variant && PI_THINKING_LEVELS.has(agent.variant)
         ? agent.variant
-        : task.kind !== 'command' && task.modelOverride
+        : task.modelOverride
           ? resolveOverrideThinkingLevel(this.pi.getSettings(), endpoint.model)
           : this.pi.getThinkingLevel();
     if (agent.variant && !PI_THINKING_LEVELS.has(agent.variant)) {
@@ -4380,10 +4379,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       const modelsStorePath = join(agentDir, 'models-store.json');
       const cliEntry = invocation.args[0] ?? invocation.command;
       const workerCwd = task.cwd ?? ctx.cwd;
-      const worktreeGit =
-        task.kind !== 'command' && task.worktreePath
-          ? resolveWorktreeGitDirs(task.worktreePath)
-          : undefined;
+      const worktreeGit = task.worktreePath ? resolveWorktreeGitDirs(task.worktreePath) : undefined;
       launch = await this.integration.prepareRpcWorker({
         permissionPromptLabel: workerDialogTitle(task),
         command: invocation.command,
