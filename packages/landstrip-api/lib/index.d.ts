@@ -13,8 +13,8 @@ export type {
 
 export type LandstripPathSelector =
   | string
-  | { literal: string }
-  | { glob: string };
+  | { literal: string; glob?: never }
+  | { glob: string; literal?: never };
 
 export interface LandstripFilesystemPolicy {
   denyRead?: LandstripPathSelector[];
@@ -58,9 +58,27 @@ export interface LandstripWindowsPolicy {
   allowAdditiveGrants?: boolean;
 }
 
+export interface LandstripResourceLimits {
+  /** Bytes, or a string with a K, M, G or T suffix (powers of 1024). */
+  memory?: number | string;
+  /** CPUs' worth of time per second, at least 0.001. */
+  cpu?: number;
+  /** Processes and threads at once. */
+  pids?: number;
+}
+
+export interface LandstripLinuxPolicy {
+  /**
+   * Limits for the whole sandbox, enforced through a cgroup. A launch fails
+   * with ResourceLimitsUnavailable when the host offers none.
+   */
+  resources?: LandstripResourceLimits;
+}
+
 export interface LandstripPolicy {
   filesystem?: LandstripFilesystemPolicy;
   network?: LandstripNetworkPolicy;
+  linux?: LandstripLinuxPolicy;
   macos?: LandstripDarwinPolicy;
   windows?: LandstripWindowsPolicy;
 }
@@ -68,20 +86,29 @@ export interface LandstripPolicy {
 export type SandboxPlatform = 'linux' | 'macos' | 'windows';
 
 export interface FeatureCapabilities {
-  filesystemTiers: string[];
+  filesystemTiers: (keyof LandstripFilesystemPolicy)[];
   networkMediation: boolean;
   unixSocketFiltering: boolean;
   processIsolation: boolean;
 }
 
-export interface DoctorReport {
-  ok: boolean;
-  platform: SandboxPlatform;
-  backend?: 'container' | 'machine';
+export interface PlacementReport {
+  tier: 'systemdScope' | 'delegatedCgroup' | 'namespace';
+  controllers: ('cpu' | 'memory' | 'pids')[];
+}
+
+export type DoctorReport = {
   supported: FeatureCapabilities;
   available: FeatureCapabilities;
-  error?: string;
-}
+} & ({ ok: true; error?: never } | { ok: false; error: string }) &
+  (
+    | {
+        platform: 'linux';
+        backend?: LandstripLinuxBackend;
+        placement?: PlacementReport;
+      }
+    | { platform: 'macos' | 'windows'; backend?: never; placement?: never }
+  );
 
 export interface SandboxFilesystemConfig {
   denyRead: string[];
