@@ -1,34 +1,23 @@
 # Landstrip
 
-Landstrip runs commands in an OS-level sandbox for Linux, macOS and Windows:
+Landstrip runs a command in an operating system sandbox on Linux, macOS and
+Windows. Like [Bubblewrap](https://github.com/containers/bubblewrap), it sets up
+a new sandbox for each invocation. No background service is required.
 
-1. Comparable to [Bubblewrap](https://github.com/containers/bubblewrap), and
-   similar command-line sandbox tools.
-2. Does not carry a persistent state, which makes it fluid and robust. Every
-   single run must be parametrized.
-3. Has a JSON/YML sandbox policy format, which is a superset of
-   [srt](https://github.com/anthropics/sandbox-runtime)'s (Anthropic Sandbox
-   Runtime) policy schema.
-4. Landstrip uses a [Varlink](https://varlink.org/) protocol for communicating
-   with the host.
-5. On Linux, Landstrip can trap syscalls without exit. E.g., an AI coding agent
-   prompt permissions within the run, and continue, instead of restarting the
-   tool command.
-6. Security is a process and not a feature. Landstrip is by definition unstable
-   and insecure up until 1.0. This also means that backwards compatibility can
-   regularly break between the 0.x releases.
-7. LGPL-2.1 license for sweet spot governance for the sandbox itself, while
-   being compatible with proprietary app stores, when distributed as a binary
-   (e.g., iOS App Store).
+A JSON or YAML policy specifies which files the command may read or write and
+which network connections it may make. The format extends the policy used by
+[Anthropic Sandbox Runtime](https://github.com/anthropics/sandbox-runtime). The
+rules Landstrip can enforce depend on the operating system.
 
-It is not very user-forwarding to list OS-features that are being used, and that
-type of promotion is mostly just a sign of a sandbox that you never should use
-for anything.
+On Linux, Landstrip can pause a system call and ask the program that launched it
+for permission over [Varlink](https://varlink.org/). A coding agent, for
+example, can ask the user before letting a build write outside the project. If
+the user agrees, the build continues without a restart. Neither the policy nor
+the decision carries over to the next run.
 
-What I can say, however, is that I'm continuisly seeking for the best sauce
-instead of ingredients because that is the best service for the users. Linux
-backend is also a test lab for me to see how kernel features work in a real
-environment, as I'm also a Linux kernel hacker and maintainer.
+Landstrip 0.24 is experimental. Do not rely on it as the sole security boundary
+for untrusted code. The policy format and interfaces may change between 0.x
+releases.
 
 ## Install
 
