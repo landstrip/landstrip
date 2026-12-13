@@ -72,6 +72,7 @@ import {
   deleteProjectAgent,
   prepareProjectAgentEditor,
 } from './agent-files.ts';
+import { AgentInspector } from './agent-inspector.ts';
 import {
   type CommandSubagentRuntime,
   matchingTasksById,
@@ -129,9 +130,7 @@ const AGENT_LIST_ROWS = 7;
 const TASK_LIST_ROWS = 11;
 /** Must match the overlayOptions maxHeight the landstrip dialog is opened with. */
 const OVERLAY_HEIGHT_RATIO = 0.7;
-/** Measured rows the agents tab draws around its list: title, tabs, table header,
- * selection details with a typical permission block, and the key hints. */
-const AGENT_TAB_CHROME_ROWS = 15;
+const AGENT_TAB_CHROME_ROWS = 10;
 /** Measured rows the tasks tab draws around its list. */
 const TASK_TAB_CHROME_ROWS = 8;
 /** Grow a list to fill the overlay on tall terminals, never below its floor. */
@@ -234,6 +233,7 @@ const SANDBOX_HELP_ROWS = [
 const AGENTS_HELP_ROWS = [
   ['Tab', 'Next tab'],
   ['↑ / ↓', 'Select item or scroll task log (auto-pauses follow)'],
+  ['D', 'Inspect the selected agent without editing'],
   ['Enter', 'Activate: set primary, open log, steer, confirm'],
   ['Esc', 'Back one level, or close from a top-level tab'],
   ['Ctrl+C', 'Close'],
@@ -2254,18 +2254,28 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           };
           steering = input;
         };
+        let agentInspector: AgentInspector | undefined;
         const renderAgentsTab = (frame: TabFrame): string[] => {
-          const { tabs, pane, contentWidth, pad } = frame;
+          const { tabs, pane, contentWidth, pad, paneHeight } = frame;
+          if (agentInspector) {
+            const height = paneHeight === undefined ? INSPECTOR_BODY_LINES : paneHeight - 2;
+            return pane([tabs, ...agentInspector.render(contentWidth, height)]);
+          }
           const listedAgents = agentsForTab();
-          const agentRows = listRowBudget(
-            (tui as Partial<TUI>).terminal?.rows,
-            AGENT_LIST_ROWS,
-            AGENT_TAB_CHROME_ROWS,
-          );
+          const diagnostics = catalog.diagnostics.length;
+          const agentRows =
+            paneHeight === undefined
+              ? AGENT_LIST_ROWS
+              : Math.max(1, paneHeight - AGENT_TAB_CHROME_ROWS - (diagnostics ? 1 : 0));
           const { shown, start, status } = listWindow(listedAgents, selectedAgent, agentRows);
           const nameWidth = Math.min(
             20,
-            Math.max(5, ...listedAgents.map((agent) => visibleWidth(`@${agent.name}`))),
+            Math.max(
+              5,
+              ...listedAgents.map((agent) =>
+                visibleWidth(`@${PermissionPanel.display(agent.name)}`),
+              ),
+            ),
           );
           const modelWidth = Math.max(10, Math.min(24, Math.floor((contentWidth - 2) / 3)));
           const enabledWidth = 13;
@@ -2284,18 +2294,18 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             const queued = byState('queued');
             if (running > 0) parts.push(`${running} running`);
             if (queued > 0) parts.push(`${queued} queued`);
-            const rules = [...catalog.permissions, ...agent.permissions].length;
+            const rules = catalog.permissions.length + agent.permissions.length;
             parts.push(rules > 0 ? `${rules} rules` : 'ask by default');
             return parts.length > 0 ? parts.join(' · ') : '—';
           };
-          const lines = [tabs, ''];
+          const lines = [tabs];
           if (filteringAgents || agentFilter) {
             lines.push(
               `${theme.fg('accent', 'Filter')} ${agentFilter}${
                 filteringAgents ? theme.fg('accent', '\u2588') : ''
               }`,
             );
-          }
+          } else lines.push('');
           lines.push(
             theme.fg(
               'dim',
@@ -2318,7 +2328,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
                 ? 'disabled'
                 : 'enabled';
             const color = deleting ? 'error' : disabled ? 'muted' : 'text';
-            const plainName = pad(`@${agent.name}`, nameWidth);
+            const plainName = pad(`@${PermissionPanel.display(agent.name)}`, nameWidth);
             const name = deleting
               ? theme.fg('error', plainName)
               : disabled
@@ -2329,7 +2339,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             const runtime = runtimeFor(agent);
             const line = `${cursor} ${name} ${theme.fg(
               color,
-              pad(agent.model ?? 'current model', modelWidth),
+              pad(PermissionPanel.display(agent.model ?? 'current model'), modelWidth),
             )} ${theme.fg(
               deleting ? 'error' : disabled ? 'warning' : color,
               pad(enabled, enabledWidth),
@@ -2352,47 +2362,32 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           if (agent) {
             lines.push(
               '',
-              theme.fg(agent.disabled ? 'muted' : 'text', agent.description ?? 'No description'),
+              theme.fg(
+                agent.disabled ? 'muted' : 'text',
+                PermissionPanel.display(agent.description ?? 'No description'),
+              ),
             );
-            const details = [
-              agent.source,
-              agent.variant ? `variant ${agent.variant}` : undefined,
-              agent.steps ? `${agent.steps} steps` : undefined,
-            ].filter(Boolean);
-            if (details.length > 0) lines.push(theme.fg('dim', details.join(' · ')));
-            const permissions = [...catalog.permissions, ...agent.permissions];
-            lines.push(theme.fg('dim', 'Permissions'));
-            if (permissions.length === 0) lines.push(`  ${theme.fg('muted', 'default: ask')}`);
-            for (const rule of permissions.slice(0, 4)) {
-              const color =
-                rule.action === 'deny' ? 'error' : rule.action === 'allow' ? 'success' : 'warning';
-              lines.push(
-                `  ${theme.fg('text', `${rule.permission}:${rule.pattern}`)} ${theme.fg('dim', '→')} ${theme.fg(color, rule.action)}`,
-              );
+            const summary: string[] = [
+              agent.source === 'local' ? 'project' : agent.source,
+              agent.mode,
+            ];
+            if (agent.variant) summary.push(`variant ${PermissionPanel.display(agent.variant)}`);
+            if (agent.steps) summary.push(`${agent.steps} worker turns`);
+            if (
+              Object.keys(agent.providerOptions).length ||
+              (agent.variant && !PI_THINKING_LEVELS.has(agent.variant))
+            ) {
+              summary.push(theme.fg('warning', 'Unsupported options'));
             }
-            if (permissions.length > 4) {
-              lines.push(`  ${theme.fg('muted', `… ${permissions.length - 4} more`)}`);
-            }
-            const unsupported = Object.keys(agent.providerOptions);
-            if (agent.variant && !PI_THINKING_LEVELS.has(agent.variant)) {
-              unsupported.push(`variant=${agent.variant}`);
-            }
-            if (unsupported.length > 0) {
-              lines.push(
-                `${theme.fg('dim', 'Unsupported RPC options:')} ${theme.fg('text', unsupported.join(', '))}`,
-              );
-            }
+            lines.push(theme.fg('dim', summary.join(' · ')));
           }
-          if (catalog.diagnostics.length > 0) {
-            lines.push(theme.fg('error', 'Catalog diagnostics'));
-            for (const diagnostic of catalog.diagnostics.slice(0, 3)) {
-              lines.push(`  ${theme.fg('error', diagnostic)}`);
-            }
-          }
+          if (diagnostics) lines.push(theme.fg('error', `Catalog diagnostics: ${diagnostics}`));
           if (confirmingDeleteAgent) {
             lines.push(
-              '',
-              theme.fg('error', `Delete @${confirmingDeleteAgent}? This removes its project file.`),
+              theme.fg(
+                'error',
+                `Delete @${PermissionPanel.display(confirmingDeleteAgent)}? This removes its project file.`,
+              ),
               dialogKeys(theme, [
                 ['Enter', 'confirm'],
                 ['Esc', 'cancel'],
@@ -2400,31 +2395,44 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             );
           } else if (saving) {
             lines.push('', theme.fg('dim', 'Saving…'));
-          } else if (agent) {
-            // Only advertise what this selection actually accepts: I is a silent
-            // no-op without a project override, and Enter sets primary on that tab.
+          } else if (filteringAgents) {
             lines.push(
-              '',
               dialogKeys(theme, [
-                ...(tab === 'primary' ? ([['Enter', 'set primary']] as const) : ([] as const)),
-                ...(projectTrusted
-                  ? ([
-                      ['Space', 'toggle enabled'],
-                      ['E', 'edit'],
-                    ] as const)
-                  : ([] as const)),
-                ...(deletableAgents.has(agent.name) ? ([['X', 'delete']] as const) : ([] as const)),
-                ...(projectTrusted && disabledOverrides.project.has(agent.name)
-                  ? ([['I', 'inherit global']] as const)
-                  : ([] as const)),
-                ['/', 'filter'],
-                ['Esc', agentFilter ? 'clear filter' : 'close'],
+                ['Enter', 'apply'],
+                ['Esc', 'clear filter'],
               ]),
             );
+          } else {
+            const keys: Array<[string, string]> = [];
+            if (agent || diagnostics) keys.push(['D', agent ? 'details' : 'diagnostics']);
+            if (tab === 'primary' && agent && !agent.disabled && isPrimaryAgent(agent))
+              keys.push(['Enter', 'set primary']);
+            keys.push(['/', 'filter'], ['Esc', agentFilter ? 'clear filter' : 'close']);
+            lines.push(dialogKeys(theme, keys));
+            if (agent && projectTrusted) {
+              lines.push(
+                dialogKeys(theme, [
+                  ['Space', 'toggle enabled'],
+                  ['E', 'edit'],
+                  ...(deletableAgents.has(agent.name)
+                    ? ([['X', 'delete']] as const)
+                    : ([] as const)),
+                  ...(disabledOverrides.project.has(agent.name)
+                    ? ([['I', 'inherit global']] as const)
+                    : ([] as const)),
+                ]),
+              );
+            }
           }
           return pane(lines);
         };
         const handleAgentsInput = (data: string): void => {
+          if (agentInspector) {
+            if (matchesKey(data, 'escape')) agentInspector = undefined;
+            else agentInspector.handleInput(data);
+            tui.requestRender();
+            return;
+          }
           if (filteringAgents) {
             // While typing a query the letter keys spell it out instead of running
             // the actions they are bound to, so only these four keys are special.
@@ -2443,6 +2451,15 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           }
           const listedAgents = agentsForTab();
           const agent = listedAgents[selectedAgent];
+          if (
+            (matchesKey(data, 'd') || matchesKey(data, 'shift+d')) &&
+            (agent || catalog.diagnostics.length)
+          ) {
+            const model = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : 'current model';
+            agentInspector = new AgentInspector(theme, agent, catalog, model, PI_THINKING_LEVELS);
+            tui.requestRender();
+            return;
+          }
           if (data === '/') {
             filteringAgents = true;
             tui.requestRender();
@@ -3197,6 +3214,8 @@ export class SubagentRuntime implements CommandSubagentRuntime {
                   Math.min(nextSelected < 0 ? 0 : nextSelected, listedAgents.length - 1),
                 );
               }
+              agentInspector = undefined;
+              filteringAgents = false;
               if (tab === 'log' && tasks.length > 0) follow = true;
               else follow = false;
               scroll = 0;

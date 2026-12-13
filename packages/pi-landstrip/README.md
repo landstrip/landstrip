@@ -106,6 +106,14 @@ in trusted projects:
 `maxSubagents` accepts `0`–`16`. Agent definitions can override model, prompt,
 mode, options, and permissions.
 
+In the Primary or Subagent tab, press `D` to inspect the selected agent without
+activating or editing it. The view shows its model, source, full prompt, and
+permissions in evaluation order. Catalog rules come first, then agent rules. The
+last matching rule wins. If no rule matches, Pi asks for permission.
+
+Use the up and down arrow keys or Page Up and Page Down to scroll. Home and End
+jump to the beginning and end. Esc returns to the same selection and filter.
+
 The `task` tool takes these options:
 
 - `model`: use `provider/model[:level]` for this run. The model must be known to

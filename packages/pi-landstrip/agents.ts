@@ -23,6 +23,7 @@ export interface AgentOrigin {
   readonly kind: 'built-in' | 'config' | 'pi-markdown';
   readonly source: AgentSource;
   readonly path?: string;
+  readonly overridePath?: string;
 }
 
 export interface AgentDefinition {
@@ -223,15 +224,12 @@ export function loadAgentCatalog(
         const source = agentSources.get(name) ?? imported.source;
         normalized.set(
           name,
-          normalizeAgent(
-            name,
-            { ...imported.raw, ...value },
-            source,
-            imported.origin ?? {
-              kind: 'pi-markdown',
-              source: imported.source,
-            },
-          ),
+          normalizeAgent(name, { ...imported.raw, ...value }, source, {
+            kind: 'pi-markdown',
+            source: imported.source,
+            path: imported.origin?.path,
+            overridePath: agentPaths.get(name),
+          }),
         );
       } catch (error) {
         diagnostics.push(formatError(error));
