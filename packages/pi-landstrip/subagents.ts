@@ -128,19 +128,13 @@ const MAX_DEPTH = 3;
 const packageDir = dirname(fileURLToPath(import.meta.url));
 const MAX_TASK_OUTPUT_BYTES = 64 * 1024;
 const INSPECTOR_BODY_LINES = 16;
-/** Fewest list rows each tab shows; taller terminals get more via listRowBudget. */
 const AGENT_LIST_ROWS = 7;
 const TASK_LIST_ROWS = 11;
 /** Must match the overlayOptions maxHeight the landstrip dialog is opened with. */
 const OVERLAY_HEIGHT_RATIO = 0.7;
 const AGENT_TAB_CHROME_ROWS = 10;
 /** Measured rows the tasks tab draws around its list. */
-const TASK_TAB_CHROME_ROWS = 8;
-/** Grow a list to fill the overlay on tall terminals, never below its floor. */
-function listRowBudget(terminalRows: number | undefined, floor: number, chrome: number): number {
-  if (!terminalRows) return floor;
-  return Math.max(floor, Math.floor(terminalRows * OVERLAY_HEIGHT_RATIO) - chrome);
-}
+const TASK_TAB_CHROME_ROWS = 6;
 
 export function dialogTabs(theme: Theme, tabs: readonly string[], active: string): string {
   return tabs
@@ -235,10 +229,13 @@ const SANDBOX_HELP_ROWS = [
 ] as const;
 const AGENTS_HELP_ROWS = [
   ['Tab', 'Next tab'],
-  ['↑ / ↓', 'Select item or scroll task log (auto-pauses follow)'],
+  ['Up / Down', 'Select item or scroll task log (auto-pauses follow)'],
+  ['/', 'Filter tasks and agent names'],
   ['D', 'Inspect the selected agent without editing'],
+  ['Page Up / Down', 'Page through tasks, logs or agent details'],
+  ['Home / End', 'Jump to the beginning or end'],
   ['Enter', 'Activate: set primary, open log, steer, confirm'],
-  ['Esc', 'Back one level, or close from a top-level tab'],
+  ['Esc', 'Clear filter, go back or close'],
   ['Ctrl+C', 'Close'],
   ['Space', 'Toggle agent enabled or select task'],
   ['S', 'Steer selected running subagent task'],
@@ -247,10 +244,7 @@ const AGENTS_HELP_ROWS = [
   ['X', 'Delete selected agent or task sessions'],
   ['E', 'Edit project agent'],
   ['I', 'Inherit global agent state'],
-  ['/', 'Filter agents by name'],
   ['F', 'Toggle task log follow'],
-  ['Page Up / Down', 'Scroll task output by page'],
-  ['Home / End', 'Jump to task output boundary (End resumes follow)'],
   ['Backspace', 'Open parent task'],
 ] as const;
 
@@ -258,7 +252,7 @@ const AGENTS_HELP_ROWS = [
 const INHERIT = 'inherit';
 
 interface TaskListAction {
-  readonly type: 'delete' | 'cancel';
+  readonly type: 'delete' | 'clear' | 'cancel';
   readonly taskIds: string[];
 }
 type PiThinkingLevel = Parameters<ExtensionAPI['setThinkingLevel']>[0];
@@ -2148,9 +2142,21 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     let confirmingDeleteAgent: string | undefined;
     let pendingTaskAction: TaskListAction | undefined;
     const selectedTaskIds = new Set<string>();
+    const taskFilter = new Input({ prompt: '/ ' });
+    let taskRows = TASK_LIST_ROWS;
     let scroll = 0;
     let lastMaxScroll = 0;
+    let logPageSize = INSPECTOR_BODY_LINES;
     let steering: Input | undefined;
+    let logTaskId = tasks[selectedTask]?.id;
+    const openLog = (): void => {
+      tab = 'log';
+      logTaskId = tasks[selectedTask]?.id;
+      follow = true;
+      scroll = 0;
+    };
+    const isActive = (task: TaskRecord): boolean =>
+      task.state === 'running' || task.state === 'queued';
     const reloadAgents = (): void => {
       const selectedName = agentsForTab()[selectedAgent]?.name;
       catalog = this.getAgentCatalog(ctx);
@@ -2171,6 +2177,15 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     const refreshTasks = (): void => {
       const selectedId = tasks[selectedTask]?.id;
       tasks = [...this.tasks.values()];
+      const query = taskFilter.getValue().trim().toLowerCase();
+      if (query) {
+        tasks = tasks.filter((task) => {
+          const tag = task.kind === 'command' ? '$ bash' : `@${task.agent}`;
+          return [task.description, tag, task.state, task.id].some((field) =>
+            field.toLowerCase().includes(query),
+          );
+        });
+      }
       const visibleTaskIds = new Set(tasks.map((task) => task.id));
       for (const taskId of selectedTaskIds) {
         if (!visibleTaskIds.has(taskId)) selectedTaskIds.delete(taskId);
@@ -2185,6 +2200,13 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       if (selected.length > 0) return selected;
       const task = tasks[selectedTask];
       return task ? [task] : [];
+    };
+    const canCancel = (ids: readonly string[]): boolean => {
+      if (!taskFilter.getValue()) return true;
+      const visible = new Set(tasks);
+      if (this.cancellationTargets(ids).every((task) => visible.has(task))) return true;
+      ctx.ui.notify('Cancellation would affect a hidden task. Clear the filter first.', 'warning');
+      return false;
     };
     const refreshAgentRuntime = async (name: string): Promise<void> => {
       reloadAgents();
@@ -2297,6 +2319,14 @@ export class SubagentRuntime implements CommandSubagentRuntime {
 
     return ctx.ui.custom<void>(
       (tui, theme, _keybindings, done) => {
+        taskFilter.onSubmit = (value) => {
+          taskFilter.setValue(value.trim());
+          taskFilter.focused = false;
+        };
+        taskFilter.onEscape = () => {
+          taskFilter.setValue('');
+          taskFilter.focused = false;
+        };
         const unsubscribe = this.onTaskUpdate(() => {
           refreshTasks();
           tui.requestRender();
@@ -2774,16 +2804,27 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           primary: renderAgentsTab,
           subagent: renderAgentsTab,
           tasks: (frame) => {
-            const { tabs, pane } = frame;
-            const listLines: string[] = [];
-            if (tasks.length === 0) {
-              listLines.push('No task sessions in this session.');
-            } else {
-              const taskRows = listRowBudget(
-                (tui as Partial<TUI>).terminal?.rows,
-                TASK_LIST_ROWS,
-                TASK_TAB_CHROME_ROWS,
+            const { tabs, pane, contentWidth, paneHeight } = frame;
+            const filtering = taskFilter.focused || !!taskFilter.getValue();
+            const running = tasks.filter((task) => task.state === 'running').length;
+            const queued = tasks.filter((task) => task.state === 'queued').length;
+            const finished = tasks.length - running - queued;
+            const summary = filtering
+              ? `${tasks.length} of ${this.tasks.size}`
+              : `${running} running · ${queued} queued · ${finished} finished`;
+            const selection = selectedTaskIds.size ? ` · ${selectedTaskIds.size} selected` : '';
+            const listLines = [theme.fg('dim', summary + selection)];
+            if (taskFilter.focused) listLines.push(...taskFilter.render(Math.max(4, contentWidth)));
+            else if (filtering) listLines.push(theme.fg('accent', `/ ${taskFilter.getValue()}`));
+            taskRows =
+              paneHeight === undefined
+                ? TASK_LIST_ROWS
+                : Math.max(1, paneHeight - TASK_TAB_CHROME_ROWS - (filtering ? 1 : 0));
+            if (!tasks.length) {
+              listLines.push(
+                filtering ? 'No matching tasks.' : 'No task sessions in this session.',
               );
+            } else {
               const { shown, start, status } = listWindow(tasks, selectedTask, taskRows);
               for (const [offset, task] of shown.entries()) {
                 const index = start + offset;
@@ -2802,48 +2843,58 @@ export class SubagentRuntime implements CommandSubagentRuntime {
                   `${cursor} ${selected} ${indent}${taskState(theme, task)} ${modeBadge} ${theme.fg('accent', tag)} ${theme.fg('text', task.description)}${progressSuffix} ${theme.fg('dim', task.id.slice(0, 8))}`,
                 );
               }
-              if (status) listLines.push(theme.fg('dim', `  ${status}`));
+              if (status) {
+                const navigation = '  ·  PgUp / PgDn page  ·  Home / End jump';
+                const showKeys =
+                  !taskFilter.focused &&
+                  !pendingTaskAction &&
+                  status.length + navigation.length <= contentWidth;
+                listLines.push(theme.fg('dim', showKeys ? status + navigation : status));
+              }
             }
-            const selectedCount = tasks.filter((task) => selectedTaskIds.has(task.id)).length;
-            if (selectedCount > 0) {
-              listLines.push('', theme.fg('dim', `${selectedCount} selected`));
-            }
-            listLines.push('');
             if (pendingTaskAction) {
               const count = pendingTaskAction.taskIds.length;
               const actionLabel = pendingTaskAction.type === 'cancel' ? 'Cancel' : 'Delete';
               const label =
                 count === 1
                   ? `${actionLabel} ${pendingTaskAction.taskIds[0]?.slice(0, 8) ?? 'task'}?`
-                  : `${actionLabel} ${count} selected tasks?`;
+                  : `${actionLabel} ${count} tasks?`;
               listLines.push(
                 `${theme.fg('warning', label)} ${dialogKeys(theme, [
                   ['Enter', 'confirm'],
                   ['Esc', 'cancel'],
                 ])}`,
               );
-            } else {
+            } else if (taskFilter.focused) {
               listLines.push(
                 dialogKeys(theme, [
-                  ['↑ / ↓', 'move'],
-                  ['Space', 'select'],
-                  ['Enter', 'inspect'],
-                  ['S', 'steer'],
-                  ['C', 'cancel'],
-                  ['R', 'clear finished'],
-                  ['X', 'delete'],
-                  ['Esc', 'close'],
+                  ['Enter', 'apply'],
+                  ['Esc', 'clear filter'],
                 ]),
               );
+            } else {
+              const task = tasks[selectedTask];
+              const keys: Array<[string, string]> = [['/', 'filter']];
+              if (task) keys.push(['Enter', 'inspect'], ['Space', 'select']);
+              keys.push(['Esc', filtering ? 'clear filter' : 'close']);
+              listLines.push(dialogKeys(theme, keys));
+              if (task) {
+                const actions: Array<[string, string]> = [];
+                if (isActive(task) && task.kind !== 'command') actions.push(['S', 'steer']);
+                if (taskTargets().some(isActive)) actions.push(['C', 'cancel']);
+                if (finished) actions.push(['R', 'clear finished']);
+                actions.push(['X', 'delete']);
+                listLines.push(dialogKeys(theme, actions));
+              }
             }
-            return pane([tabs, '', ...listLines]);
+            return pane([tabs, ...listLines]);
           },
           log: (frame) => {
             const { tabs, pane, contentWidth, paneHeight } = frame;
-            const task = tasks[selectedTask];
-            if (!task) return pane([tabs, '', 'No task sessions in this session.']);
+            const task = logTaskId ? this.tasks.get(logTaskId) : undefined;
+            if (!task) return pane([tabs, '', 'No task selected. Esc returns to Tasks.']);
             const logKey = taskLogCacheKey(task, contentWidth);
-            if (!cachedTaskLog || cachedTaskLog.key !== logKey) {
+            if (cachedTaskLog?.key !== logKey) {
               cachedTaskLog = {
                 key: logKey,
                 lines: renderFormattedTaskLog(task, contentWidth, theme),
@@ -2862,6 +2913,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
                 : rawBodyLines;
             const maxScroll = Math.max(0, transcript.length - bodyLines);
             lastMaxScroll = maxScroll;
+            logPageSize = bodyLines;
             scroll = follow ? maxScroll : Math.min(scroll, maxScroll);
             const shown = transcript.slice(scroll, scroll + bodyLines);
             const duration = taskDuration(taskDetails(task));
@@ -2882,7 +2934,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               tabs,
               '',
               `${theme.fg('accent', theme.bold(tag))} ${modeBadge} ${theme.fg('text', task.description)}`,
-              `${taskState(theme, task)} ${theme.fg('dim', metrics.join(' · '))} ${theme.fg('dim', '·')} ${theme.fg(follow ? 'accent' : 'muted', `Follow: ${follow ? 'on' : 'off'}`)}`,
+              `${taskState(theme, task)} ${theme.fg(follow ? 'accent' : 'muted', `Follow: ${follow ? 'on' : 'off'}`)} · ${theme.fg('dim', metrics.join(' · '))}`,
               ...(usage ? [theme.fg('dim', usage)] : []),
               '',
               ...shown,
@@ -3044,7 +3096,23 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               if (matchesKey(data, 'return')) {
                 const action = pendingTaskAction;
                 pendingTaskAction = undefined;
+                refreshTasks();
+                const eligible =
+                  action.type === 'clear' ? tasks.filter((task) => !isActive(task)) : tasks;
+                const matching = new Set(eligible.map((task) => task.id));
+                if (action.taskIds.some((id) => !matching.has(id))) {
+                  ctx.ui.notify(
+                    'Task list changed. Review the matching tasks and try again.',
+                    'warning',
+                  );
+                  tui.requestRender();
+                  return;
+                }
                 if (action.type === 'cancel') {
+                  if (!canCancel(action.taskIds)) {
+                    tui.requestRender();
+                    return;
+                  }
                   void this.cancelTasks(action.taskIds, ctx).then((cancelled) => {
                     if (cancelled > 0) {
                       ctx.ui.notify(
@@ -3078,55 +3146,53 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               }
               return;
             }
-            if (matchesKey(data, 'escape')) finish();
-            else if (matchesKey(data, 'up')) selectedTask = Math.max(0, selectedTask - 1);
-            else if (matchesKey(data, 'down') && tasks.length > 0) {
-              selectedTask = Math.min(tasks.length - 1, selectedTask + 1);
+            if (taskFilter.focused) {
+              taskFilter.handleInput(data);
+              refreshTasks();
+            } else if (data === '/') {
+              taskFilter.focused = true;
+            } else if (matchesKey(data, 'escape')) {
+              if (!taskFilter.getValue()) return finish();
+              taskFilter.setValue('');
+              refreshTasks();
+            } else if (matchesKey(data, 'home')) selectedTask = 0;
+            else if (matchesKey(data, 'end')) selectedTask = Math.max(0, tasks.length - 1);
+            else if (matchesKey(data, 'up') || matchesKey(data, 'pageUp')) {
+              selectedTask = Math.max(0, selectedTask - (matchesKey(data, 'up') ? 1 : taskRows));
+            } else if (tasks.length && (matchesKey(data, 'down') || matchesKey(data, 'pageDown'))) {
+              selectedTask = Math.min(
+                tasks.length - 1,
+                selectedTask + (matchesKey(data, 'down') ? 1 : taskRows),
+              );
             } else if (data === ' ') {
               const task = tasks[selectedTask];
               if (!task) return;
               if (!selectedTaskIds.delete(task.id)) selectedTaskIds.add(task.id);
             } else if (data.toLowerCase() === 'c') {
-              const targets = taskTargets();
-              const cancellable = targets.filter(
-                (t) => t.state === 'running' || t.state === 'queued',
-              );
+              const cancellable = taskTargets().filter(isActive);
               if (cancellable.length === 0) {
                 ctx.ui.notify('No running or queued tasks selected to cancel', 'warning');
                 return;
               }
-              pendingTaskAction = {
-                type: 'cancel',
-                taskIds: cancellable.map((task) => task.id),
-              };
+              const taskIds = cancellable.map((task) => task.id);
+              if (!canCancel(taskIds)) return;
+              pendingTaskAction = { type: 'cancel', taskIds };
             } else if (data.toLowerCase() === 's') {
               const task = tasks[selectedTask];
-              if (
-                !task ||
-                (task.state !== 'running' && task.state !== 'queued') ||
-                task.kind === 'command'
-              ) {
+              if (!task || !isActive(task) || task.kind === 'command') {
                 ctx.ui.notify('Select a running or queued subagent to steer', 'warning');
                 return;
               }
-              tab = 'log';
-              follow = true;
-              scroll = 0;
+              openLog();
               startSteering(task);
             } else if (data.toLowerCase() === 'r') {
-              const finished = tasks.filter(
-                (t) =>
-                  t.state === 'completed' ||
-                  t.state === 'error' ||
-                  t.state === 'cancelled' ||
-                  t.state === 'interrupted',
-              );
+              const finished = tasks.filter((task) => !isActive(task));
               if (finished.length === 0) {
                 ctx.ui.notify('No finished tasks to clear', 'warning');
                 return;
               }
               pendingTaskAction = {
-                type: 'delete',
+                type: 'clear',
                 taskIds: finished.map((task) => task.id),
               };
             } else if (data.toLowerCase() === 'x') {
@@ -3137,27 +3203,21 @@ export class SubagentRuntime implements CommandSubagentRuntime {
                 taskIds: targets.map((task) => task.id),
               };
             } else if (matchesKey(data, 'return') && tasks.length > 0) {
-              tab = 'log';
-              follow = true;
-              scroll = 0;
+              openLog();
             } else return;
             tui.requestRender();
             return;
           },
           log: (data) => {
-            const task = tasks[selectedTask];
-            if (!task) {
-              if (matchesKey(data, 'escape')) finish();
-              return;
-            }
+            const task = logTaskId ? this.tasks.get(logTaskId) : undefined;
             if (matchesKey(data, 'escape')) {
               tab = 'tasks';
               follow = false;
               scroll = 0;
-            } else if (
-              data.toLowerCase() === 'c' &&
-              (task.state === 'running' || task.state === 'queued')
-            ) {
+            } else if (!task) return;
+            else if (data.toLowerCase() === 'c' && isActive(task)) {
+              refreshTasks();
+              if (!canCancel([task.id])) return;
               void this.cancelTasks([task.id], ctx).then((count) => {
                 if (count > 0) {
                   ctx.ui.notify(`Cancelled task ${task.id.slice(0, 8)}`, 'info');
@@ -3166,34 +3226,17 @@ export class SubagentRuntime implements CommandSubagentRuntime {
                 tui.requestRender();
               });
               return;
-            } else if (
-              matchesKey(data, 'return') &&
-              (task.state === 'queued' || task.state === 'running') &&
-              task.kind !== 'command'
-            ) {
+            } else if (matchesKey(data, 'return') && isActive(task) && task.kind !== 'command') {
               startSteering(task);
             } else if (data.toLowerCase() === 'f') {
               follow = !follow;
-            } else if (matchesKey(data, 'up')) {
-              if (follow) {
-                follow = false;
-                scroll = lastMaxScroll;
-              }
-              scroll = Math.max(0, scroll - 1);
-            } else if (matchesKey(data, 'down')) {
+            } else if (matchesKey(data, 'up') || matchesKey(data, 'pageUp')) {
+              const step = matchesKey(data, 'up') ? 1 : logPageSize;
+              scroll = Math.max(0, (follow ? lastMaxScroll : scroll) - step);
+              follow = false;
+            } else if (matchesKey(data, 'down') || matchesKey(data, 'pageDown')) {
               if (!follow) {
-                scroll += 1;
-                if (scroll >= lastMaxScroll) follow = true;
-              }
-            } else if (matchesKey(data, 'pageUp')) {
-              if (follow) {
-                follow = false;
-                scroll = lastMaxScroll;
-              }
-              scroll = Math.max(0, scroll - INSPECTOR_BODY_LINES);
-            } else if (matchesKey(data, 'pageDown')) {
-              if (!follow) {
-                scroll += INSPECTOR_BODY_LINES;
+                scroll += matchesKey(data, 'down') ? 1 : logPageSize;
                 if (scroll >= lastMaxScroll) follow = true;
               }
             } else if (matchesKey(data, 'home')) {
@@ -3203,11 +3246,10 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               follow = true;
               scroll = Number.MAX_SAFE_INTEGER;
             } else if (matchesKey(data, 'backspace')) {
-              const parentIndex = task.parentTaskId
-                ? tasks.findIndex((candidate) => candidate.id === task.parentTaskId)
-                : -1;
-              if (parentIndex >= 0) {
-                selectedTask = parentIndex;
+              if (task.parentTaskId && this.tasks.has(task.parentTaskId)) {
+                logTaskId = task.parentTaskId;
+                const parentIndex = tasks.findIndex((candidate) => candidate.id === logTaskId);
+                if (parentIndex >= 0) selectedTask = parentIndex;
                 follow = true;
               } else {
                 tab = 'tasks';
@@ -3302,9 +3344,12 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               }
               agentInspector = undefined;
               filteringAgents = false;
-              if (tab === 'log' && tasks.length > 0) follow = true;
-              else follow = false;
-              scroll = 0;
+              taskFilter.focused = false;
+              if (tab === 'log') openLog();
+              else {
+                follow = false;
+                scroll = 0;
+              }
               confirmingDeleteAgent = undefined;
               pendingTaskAction = undefined;
               confirmingSandboxDisable = false;
@@ -5016,8 +5061,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     this.controllers.get(taskId)?.abort();
   }
 
-  async cancelTasks(taskIds: readonly string[], ctx: ExtensionContext): Promise<number> {
-    let cancelled = 0;
+  private cancellationTargets(taskIds: readonly string[]): TaskRecord[] {
     const toCancel = new Set<string>();
 
     const collectRecursive = (id: string) => {
@@ -5034,27 +5078,35 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       if (task) collectRecursive(task.id);
     }
 
-    for (const taskId of toCancel) {
-      const task = this.tasks.get(taskId);
-      if (!task) continue;
-      if (task.state === 'completed' || task.state === 'error' || task.state === 'cancelled') {
-        continue;
+    const targets: TaskRecord[] = [];
+    for (const id of toCancel) {
+      const task = this.tasks.get(id);
+      if (
+        task &&
+        task.state !== 'completed' &&
+        task.state !== 'error' &&
+        task.state !== 'cancelled'
+      ) {
+        targets.push(task);
       }
+    }
+    return targets;
+  }
 
+  async cancelTasks(taskIds: readonly string[], ctx: ExtensionContext): Promise<number> {
+    const targets = this.cancellationTargets(taskIds);
+    for (const task of targets) {
       task.state = 'cancelled';
       task.finishedAt = Date.now();
 
-      this.abortTaskProcess(taskId);
-
+      this.abortTaskProcess(task.id);
       this.persist(task);
-      cancelled += 1;
     }
-
-    if (cancelled > 0) {
+    if (targets.length > 0) {
       this.updateTaskWidget(ctx);
       this.notifyTaskUpdate();
     }
-    return cancelled;
+    return targets.length;
   }
 
   async deleteTasks(taskIds: readonly string[], ctx: ExtensionContext): Promise<number> {

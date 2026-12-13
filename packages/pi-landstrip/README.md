@@ -127,6 +127,17 @@ The `task` tool takes these options:
 
 Use `tasks` to `list`, `inspect`, `steer`, or `cancel` tasks.
 
+Open `/landstrip-subagents tasks` and press `/` to filter by description, agent,
+state or task ID. The list updates as you type. Press Enter to apply the filter
+and Enter again to inspect the highlighted task. Esc returns from the log to the
+filtered list. Press Esc again to clear the filter.
+
+Use the up and down arrow keys to move between tasks, Page Up and Page Down to
+move by a page, or Home and End to jump to the first and last matches. Space
+selects or deselects a task. Filtering removes hidden tasks from the selection.
+Clear finished (`R`) only removes matching tasks. If cancelling a parent would
+also cancel a hidden task, clear the filter first.
+
 The `model` thinking level can be `off`, `minimal`, `low`, `medium`, `high`,
 `xhigh`, or `max`. When omitted, Pi checks `modelThinkingLevels[provider/model]`
 and `defaultThinkingLevel` in `~/.pi/agent/settings.json`, then uses `medium`.
