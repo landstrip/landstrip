@@ -3967,6 +3967,8 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     task.background = input.background === true;
     task.output = undefined;
     task.error = undefined;
+    task.outputFile = undefined;
+    task.errorFile = undefined;
     task.currentTool = undefined;
     task.toolCalls = 0;
     task.retryAttempt = undefined;
