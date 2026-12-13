@@ -384,7 +384,7 @@ impl ProfileBuilder {
             )?;
         }
 
-        let mut ancestors: Vec<PathBuf> = Vec::new();
+        let mut ancestors = Vec::new();
         // Ancestors that are themselves granted write roots must not
         // receive unlink protection: a granted root's own lifecycle (for
         // example a lock directory released with rmdir) must stay intact,
@@ -402,7 +402,7 @@ impl ProfileBuilder {
                     && !is_granted_root(ancestor)
                     && ancestor.is_under_any(&policy.write_roots)
                 {
-                    ancestors.push(ancestor.to_path_buf());
+                    ancestors.push(ancestor);
                 }
             }
         }
@@ -424,7 +424,7 @@ impl ProfileBuilder {
                             .iter()
                             .any(|allow| ancestor.is_under(allow.base())))
                 {
-                    ancestors.push(ancestor.to_path_buf());
+                    ancestors.push(ancestor);
                 }
             }
         }
@@ -467,28 +467,22 @@ impl ProfileBuilder {
         }
         self.soft_denial_rules("file-read*", &policy.read_denials)?;
         if let ReadAccess::AllowRoots(roots) = &policy.read_access {
-            let mut parent_roots = roots.clone();
-            parent_roots.extend(policy.read_denials.carveouts.roots.iter().cloned());
-            parent_roots.extend(
-                policy
-                    .read_denials
-                    .carveouts
-                    .patterns
-                    .iter()
-                    .map(|pattern| pattern.base().to_path_buf()),
-            );
-            self.parent_dir_rules(&parent_roots)?;
+            let carveouts = &policy.read_denials.carveouts;
+            let parent_roots = roots
+                .iter()
+                .chain(&carveouts.roots)
+                .map(PathBuf::as_path)
+                .chain(carveouts.patterns.iter().map(GlobPattern::base));
+            self.parent_dir_rules(parent_roots)?;
         }
         self.hard_denial_rules("file-read*", &policy.read_denials)?;
         Ok(())
     }
 
-    fn parent_dir_rules(&mut self, roots: &[PathBuf]) -> fmt::Result {
-        let mut ancestors: Vec<PathBuf> = roots
-            .iter()
+    fn parent_dir_rules<'a>(&mut self, roots: impl Iterator<Item = &'a Path>) -> fmt::Result {
+        let mut ancestors: Vec<_> = roots
             .flat_map(|root| root.ancestors().skip(1))
             .filter(|parent| !parent.as_os_str().is_empty())
-            .map(Path::to_path_buf)
             .collect();
         ancestors.sort_unstable();
         ancestors.dedup();
