@@ -1,8 +1,8 @@
 # @landstrip/landstrip-api
 
-Use this library to start and monitor Landstrip from a Node.js program. The
-library does not enforce the sandbox; the native `landstrip` process does. This
-package requires Node.js 18 or newer and installs the binary through
+This library lets a Node.js program start and monitor a command in a Landstrip
+sandbox. The native `landstrip` executable enforces the policy for each run. The
+library requires Node.js 18 or newer and installs the executable through
 [`@landstrip/landstrip`](../landstrip-cli/README.md).
 
 ## Install
@@ -17,7 +17,8 @@ Use `binaryPath()` to locate the installed binary. The call throws if it cannot
 locate the binary. `packageName()` returns the platform package name without
 looking up the binary.
 
-Save a [policy file](../../README.md#usage), then pass it to the command:
+Save the [example policy](../../README.md#usage) as `policy.json` on Linux or
+macOS. Pass the file to `run` and inherit the command's standard streams:
 
 ```js
 const { execFileSync } = require('node:child_process');
@@ -32,31 +33,42 @@ execFileSync(
 
 ## Policy and command replies
 
-[`/shared`](lib/shared.d.ts) has helpers for building policies, reading and
-merging extension configuration, and parsing macOS sandbox profiles.
-`writeLandstripPolicyFile()` returns `{ dir, path }`; remove `dir` when the
-child exits. `linux.backend` selects `container` (default) or `machine` for
-callers that pass it to `landstrip run --backend`.
+[`/shared`](lib/shared.d.ts) provides helpers for building policies, merging
+extension settings and parsing macOS sandbox profiles. Pass a `LandstripPolicy`
+to `writeLandstripPolicyFile()` to get `{ dir, path }`. Remove `dir` when the
+child exits.
 
-`parseCommandReply()` reads one NUL-terminated Varlink reply from `check`,
-`resolve`, or `doctor`. A named failure throws `VarlinkError` with the reply's
-parameters. The child program's output is not a Varlink reply.
+On Linux, set `linux.resources` in the policy to limit memory, CPU time or the
+number of processes and threads in the sandbox. The `linux.backend` setting in
+extension configuration is separate: pass it to `run --backend` to select
+`container` (the default) or `machine`.
+
+`parseCommandReply()` takes one NUL-terminated Varlink reply from `doctor`,
+`check` or `resolve` and returns its parameters. A named failure throws
+`VarlinkError`. Check `ok` in the `doctor` report: an unhealthy host returns
+`ok: false` rather than a Varlink error. On Linux, `placement` describes the
+cgroup tier and available controllers. The output of the sandboxed command is
+not a Varlink reply.
 
 ## Monitoring a run
 
-[`/monitor`](lib/monitor.d.ts) reads calls from `run --monitor ENDPOINT`. On
-Linux and macOS, listen on a Unix socket and pass `unix:/absolute/path`, or use
-`createMonitorPair()` and pass one of its connected sockets as fd 3 with
-`--monitor fd:3`. Close the parent's copy of the inherited endpoint after
-spawning, and close the other endpoint when done.
+[`/monitor`](lib/monitor.d.ts) decodes calls from `run --monitor ENDPOINT`. Only
+Linux policy runs can request access through the monitor. On macOS and Windows
+the monitor receives only failure notifications. On macOS the connection closes
+when the program starts.
+
+On Linux and macOS, listen on a Unix socket and pass `unix:/absolute/path`.
+Alternatively, use `createMonitorPair()` and pass one of its connected sockets
+as fd 3 with `--monitor fd:3`. Close the parent's copy of the inherited endpoint
+after spawning, and close the other endpoint when done.
 
 On Windows, listen on a private, local, byte-mode named pipe and pass
 `pipe:NAME` for `\\.\pipe\NAME`. Keep the listener inaccessible to untrusted
 clients. `MonitorPipe.listen()` creates a pipe with a random name and keeps only
 its first connection; pass its `endpoint` and read from the socket that
-`accepted()` resolves to. Close it after the run so that `accepted()` settles
-when Landstrip never connected. Windows sends failure notifications but does not
-ask for permission.
+`accepted()` resolves to. Call `close()` on the listener when the run ends. If
+Landstrip never connected, `accepted()` then resolves to `undefined`. Closing
+the listener does not close an accepted socket.
 
 Pass data from the connected stream to `MonitorDecoder.push()`. For each
 returned event, use `isQuestion(event)` to see if it needs a reply. Write
@@ -65,10 +77,11 @@ returned event, use `isQuestion(event)` to see if it needs a reply. Write
 unchanged. Close the stream on a decoding error; a broken connection does not
 grant access. Denied accesses are events, not exceptions.
 
-See the [Varlink interfaces](varlink) for message fields and
-[landstrip(1)](../landstrip/man/man1/landstrip.1) for when each platform sends
-notifications or asks for permission. The [root declarations](lib/index.d.ts)
-list the binary lookup functions and exported types.
+The optional Linux `serve` command provides a separate Varlink service for host
+diagnostics and running sandboxes. It does not handle permission requests. See
+the [Varlink interfaces](varlink) for message fields and
+[landstrip(1)](../landstrip/man/man1/landstrip.1) for platform limits. The
+[root declarations](lib/index.d.ts) list the exported types.
 
 ## Network proxy
 
