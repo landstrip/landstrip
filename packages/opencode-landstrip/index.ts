@@ -29,11 +29,11 @@ import {
   evaluateDomainAccess,
   evaluateReadAccess,
   evaluateWriteAccess,
-  extractDeniedPath,
+  extractCandidatePaths,
   extractDomainsFromCommand,
   extractNativeDeniedPath,
   findReportedSeatbeltDenial,
-  formatMonitorEvents,
+  formatMonitorEvent,
   isDomainAllowed,
   isFilesystemDenial,
   isQuestion,
@@ -41,7 +41,7 @@ import {
   parseMonitorEvents,
   parseCommandReply,
   MonitorDecoder,
-  serializeMonitorEvent,
+  normalizeBlockedPath,
   querySeatbeltDenials,
   writeLandstripPolicyFile,
 } from '@landstrip/landstrip-api/shared';
@@ -268,10 +268,31 @@ function shellArgs(shell: string, command: string): string[] {
   return [shell, '-lc', command];
 }
 
+// Keep the first blocked path for reporting even if other messages fill the budget.
+class MonitorSummary {
+  readonly messages = new Set<string>();
+  private static readonly omitted = '[Further sandbox diagnostics omitted]';
+  private remaining = 64 * 1024 - Buffer.byteLength(MonitorSummary.omitted);
+  blocked?: { path: string; operation: 'read' | 'write' };
+  failed = false;
+
+  record(event: MonitorEvent): void {
+    if (!this.blocked && isFilesystemDenial(event)) {
+      this.blocked = { path: event.path, operation: event.operation };
+    }
+    if (event.kind === 'failure') this.failed = true;
+    if (this.remaining < 0) return;
+    const message = formatMonitorEvent(event);
+    if (this.messages.has(message)) return;
+    this.remaining -= Buffer.byteLength(message) + 1;
+    this.messages.add(this.remaining < 0 ? MonitorSummary.omitted : message);
+  }
+}
+
 // Serve the headless Varlink monitor: answer questions against the active
 // config and collect reports for post-execution error reporting.
 function startMonitorServer(filesystem: SandboxConfig['filesystem'], baseDirectory: string) {
-  const monitorFrames: string[] = [];
+  const summary = new MonitorSummary();
   const sockets = new Set<Socket>();
   const server = createServer((monitorSocket) => {
     sockets.add(monitorSocket);
@@ -292,17 +313,15 @@ function startMonitorServer(filesystem: SandboxConfig['filesystem'], baseDirecto
           monitorSocket.write(decisionReply(queryId, 'deny'));
         }
       } else {
-        monitorFrames.push(serializeMonitorEvent(trap));
+        summary.record(trap);
       }
     };
     const failProtocol = (error: unknown): void => {
-      monitorFrames.push(
-        serializeMonitorEvent({
-          kind: 'failure',
-          error: 'io.github.landstrip.Sandbox.InternalError',
-          parameters: { diagnostic: { message: `Monitor protocol failed: ${String(error)}` } },
-        }),
-      );
+      summary.record({
+        kind: 'failure',
+        error: 'io.github.landstrip.Sandbox.InternalError',
+        parameters: { diagnostic: { message: `Monitor protocol failed: ${String(error)}` } },
+      });
       monitorSocket.destroy();
     };
     monitorSocket.on('data', (data: Buffer) => {
@@ -324,7 +343,7 @@ function startMonitorServer(filesystem: SandboxConfig['filesystem'], baseDirecto
 
   return new Promise<{
     port: number;
-    monitorFrames: string[];
+    summary: MonitorSummary;
     stop: (drain: boolean) => Promise<void>;
   }>((resolve, reject) => {
     server.once('error', reject);
@@ -350,7 +369,7 @@ function startMonitorServer(filesystem: SandboxConfig['filesystem'], baseDirecto
           });
           if (!drain) destroySockets();
         });
-      resolve({ port: address.port, monitorFrames, stop });
+      resolve({ port: address.port, summary, stop });
     });
   });
 }
@@ -503,6 +522,11 @@ const plugin: Plugin.Plugin = {
     async function notifyOnce(key: string, message: string, variant: ToastVariant): Promise<void> {
       if (notified.has(key)) return;
       notified.add(key);
+      // Long-lived hosts may see a different blocked path on every command.
+      if (notified.size > 256) {
+        const oldest = notified.values().next();
+        if (!oldest.done) notified.delete(oldest.value);
+      }
       const output =
         variant === 'error' ? console.error : variant === 'warning' ? console.warn : console.info;
       output(`opencode-landstrip: ${message}`);
@@ -927,6 +951,10 @@ const plugin: Plugin.Plugin = {
           return;
         }
       }
+      if (state.tuiConnected) {
+        await finishBash(event.id, state, '');
+        return;
+      }
 
       let outputText = '';
       if (typeof output === 'string') {
@@ -960,38 +988,37 @@ const plugin: Plugin.Plugin = {
       drainMonitor = true,
     ): Promise<void> {
       await cleanupBash(callID, drainMonitor);
-      const trapOutput =
-        state.monitorServer?.monitorFrames.join('') ?? (state.tuiConnected ? '' : outputText);
-      const traps = parseMonitorEvents(trapOutput).filter(
-        (trap: MonitorEvent) => !isQuestion(trap),
-      );
-      if (traps.length > 0) {
-        console.error(`opencode-landstrip: ${formatMonitorEvents(traps)}`);
+      if (state.tuiConnected) return;
+      const summary = state.monitorServer?.summary ?? new MonitorSummary();
+      if (!state.monitorServer) {
+        for (const event of parseMonitorEvents(outputText)) {
+          if (!isQuestion(event)) summary.record(event);
+        }
+      }
+      if (summary.messages.size) {
+        console.error(`opencode-landstrip: ${[...summary.messages].join('\n')}`);
       }
 
-      if (!state.tuiConnected) {
-        const blockedMonitor = traps.find(isFilesystemDenial);
-        const seatbeltDenials =
-          !blockedMonitor && process.platform === 'darwin' && state.darwinLogTag !== undefined
-            ? await querySeatbeltDenials(state.darwinLogTag, { cwd: directory })
-            : [];
-        const seatbeltFs = findReportedSeatbeltDenial(seatbeltDenials, outputText);
-        const blockedPath = blockedMonitor
-          ? canonicalizePath(blockedMonitor.path, directory)
-          : (seatbeltFs?.path ??
-            extractDeniedPath(trapOutput, {
-              cwd: directory,
-              command: state.originalCommand,
-            }) ??
-            extractNativeDeniedPath(outputText, directory));
-        if (blockedPath) {
-          const blockedOperation = blockedMonitor?.operation ?? seatbeltFs?.operation ?? 'read';
-          await notifyOnce(
-            `blocked:${blockedPath}`,
-            `Sandbox blocked ${blockedOperation} to "${blockedPath}". No live TUI presenter was available, so access remains denied.`,
-            'warning',
-          );
-        }
+      const blockedMonitor = summary.blocked;
+      const seatbeltDenials =
+        !blockedMonitor && process.platform === 'darwin' && state.darwinLogTag !== undefined
+          ? await querySeatbeltDenials(state.darwinLogTag, { cwd: directory })
+          : [];
+      const seatbeltFs = findReportedSeatbeltDenial(seatbeltDenials, outputText);
+      let blockedPath = blockedMonitor
+        ? canonicalizePath(blockedMonitor.path, directory)
+        : (seatbeltFs?.path ?? extractNativeDeniedPath(outputText, directory));
+      if (!blockedPath && summary.failed) {
+        const [candidate] = extractCandidatePaths(state.originalCommand);
+        if (candidate) blockedPath = normalizeBlockedPath(candidate, directory);
+      }
+      if (blockedPath) {
+        const blockedOperation = blockedMonitor?.operation ?? seatbeltFs?.operation ?? 'read';
+        await notifyOnce(
+          `blocked:${blockedPath}`,
+          `Sandbox blocked ${blockedOperation} to "${blockedPath}". No live TUI presenter was available, so access remains denied.`,
+          'warning',
+        );
       }
     }
 
