@@ -118,6 +118,7 @@ import {
 
 const TASK_ENTRY = 'landstrip.task';
 const TASK_WIDGET = 'landstrip.subagents';
+const TASK_WIDGET_ROWS = 8;
 const PRIMARY_AGENT_ENTRY = 'landstrip.primary-agent';
 const WORKER_ENV = 'PI_LANDSTRIP_WORKER';
 const CONTROL_TITLE = 'pi-landstrip:control:v1';
@@ -485,6 +486,10 @@ interface TaskInput {
 }
 
 type TaskState = 'queued' | 'running' | 'completed' | 'error' | 'cancelled' | 'interrupted';
+interface TaskCompletion {
+  status: 'completed' | 'error' | 'cancelled';
+  text: string;
+}
 const TASK_STATES = new Set<TaskState>([
   'queued',
   'running',
@@ -1435,7 +1440,7 @@ export function renderTaskResult(id: string, state: TaskState, value: string): s
 function utf8Slice(value: string, maxBytes: number, fromEnd: boolean): string {
   if (maxBytes <= 0) return '';
   let low = 0;
-  let high = value.length;
+  let high = Math.min(value.length, maxBytes);
   while (low < high) {
     const length = Math.ceil((low + high) / 2);
     const candidate = fromEnd ? value.slice(value.length - length) : value.slice(0, length);
@@ -1445,7 +1450,8 @@ function utf8Slice(value: string, maxBytes: number, fromEnd: boolean): string {
   let result = fromEnd ? value.slice(value.length - low) : value.slice(0, low);
   if (fromEnd && /^[\uDC00-\uDFFF]/.test(result)) result = result.slice(1);
   if (!fromEnd && /[\uD800-\uDBFF]$/.test(result)) result = result.slice(0, -1);
-  return result;
+  // Do not retain the full artifact through a sliced string.
+  return Buffer.from(result).toString('utf8');
 }
 
 export function boundTaskOutput(
@@ -1764,10 +1770,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
   private shuttingDown = false;
   private activeSessionId: string | undefined;
   private readonly taskUpdateListeners = new Set<() => void>();
-  private readonly recentCompletions = new Map<
-    string,
-    { label: string; status: 'completed' | 'error' | 'cancelled'; text: string; finishedAt: number }
-  >();
+  private readonly recentCompletions = new Map<string, TaskCompletion>();
 
   constructor(
     private readonly pi: ExtensionAPI,
@@ -3624,8 +3627,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
                 ? 'completed'
                 : `failed (exit ${task.exitCode})`
               : 'error';
-        this.recentCompletions.set(taskId, {
-          label: task.description,
+        this.recordCompletion(taskId, {
           status:
             task.state === 'completed'
               ? 'completed'
@@ -3633,7 +3635,6 @@ export class SubagentRuntime implements CommandSubagentRuntime {
                 ? 'cancelled'
                 : 'error',
           text: `$ bash ${task.description} ${exitMsg} (${durationSec})`,
-          finishedAt: Date.now(),
         });
 
         if (!this.shuttingDown && !task.delivered && task.state !== 'cancelled') {
@@ -4027,7 +4028,8 @@ export class SubagentRuntime implements CommandSubagentRuntime {
   private withParentContext(prompt: string, ctx: ExtensionContext): string {
     const branch = ctx.sessionManager.getBranch?.() ?? [];
     const turns: string[] = [];
-    for (const entry of branch as ReadonlyArray<unknown>) {
+    for (let i = branch.length - 1; i >= 0 && turns.length < 8; i--) {
+      const entry: unknown = branch[i];
       if (!isRecord(entry) || entry.type !== 'message' || !isRecord(entry.message)) continue;
       const role = entry.message.role;
       if (role !== 'user' && role !== 'assistant') continue;
@@ -4036,20 +4038,19 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       if (typeof rawContent === 'string') {
         text = rawContent.trim();
       } else if (Array.isArray(rawContent)) {
-        text = rawContent
-          .filter(
-            (part): part is { type: string; text: string } =>
-              isRecord(part) && part.type === 'text' && typeof part.text === 'string',
-          )
-          .map((part) => part.text.trim())
-          .filter(Boolean)
-          .join('\n');
+        for (const part of rawContent) {
+          if (!isRecord(part) || part.type !== 'text' || typeof part.text !== 'string') continue;
+          const trimmed = part.text.trim();
+          if (!trimmed) continue;
+          text += (text ? '\n' : '') + trimmed.slice(0, 1001 - text.length);
+          if (text.length > 1000) break;
+        }
       }
       if (!text) continue;
       const clipped = text.length > 1000 ? `${text.slice(0, 1000)}…` : text;
       turns.push(`[${role}]: ${clipped}`);
     }
-    const recent = turns.slice(-8).join('\n\n');
+    const recent = turns.reverse().join('\n\n');
     if (!recent) return prompt;
     const bounded = recent.length > 8192 ? recent.slice(-8192) : recent;
     return `<parent_context>\n${bounded}\n</parent_context>\n\n${prompt}`;
@@ -4170,6 +4171,10 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           const messageEvent = event.assistantMessageEvent;
           if (messageEvent.type === 'text_delta' && typeof messageEvent.delta === 'string') {
             streamedText += messageEvent.delta;
+            // Keep a rolling preview only. The final result comes from the worker.
+            if (streamedText.length > MAX_TASK_OUTPUT_BYTES) {
+              streamedText = `…${utf8Slice(streamedText, MAX_TASK_OUTPUT_BYTES / 2, true)}`;
+            }
             update(streamedText);
           }
         }
@@ -4696,11 +4701,9 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       const output = await run;
       if (this.shuttingDown || task.delivered || this.foregroundClaims.has(task.id)) return;
       const durationSec = taskDuration(taskDetails(task)) ?? '';
-      this.recentCompletions.set(task.id, {
-        label: task.description,
+      this.recordCompletion(task.id, {
         status: 'completed',
         text: `@${task.agent}: ${task.description} completed (${durationSec})`,
-        finishedAt: Date.now(),
       });
       const delivered = await this.deliverBackground(
         task,
@@ -4716,11 +4719,9 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       const cancelled = task.state === 'cancelled';
       const status = cancelled ? 'cancelled' : 'failed';
       const durationSec = taskDuration(taskDetails(task)) ?? '';
-      this.recentCompletions.set(task.id, {
-        label: task.description,
+      this.recordCompletion(task.id, {
         status: cancelled ? 'cancelled' : 'error',
         text: `@${task.agent}: ${task.description} ${status} (${durationSec})`,
-        finishedAt: Date.now(),
       });
       const delivered = await this.deliverBackground(
         task,
@@ -4857,6 +4858,15 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     this.pi.appendEntry(TASK_ENTRY, { ...task });
   }
 
+  private recordCompletion(id: string, completion: TaskCompletion): void {
+    this.recentCompletions.delete(id);
+    this.recentCompletions.set(id, completion);
+    if (this.recentCompletions.size > TASK_WIDGET_ROWS) {
+      const oldest = this.recentCompletions.keys().next();
+      if (!oldest.done) this.recentCompletions.delete(oldest.value);
+    }
+  }
+
   private updateTaskWidget(ctx: ExtensionContext): void {
     if (!ctx.hasUI || (ctx.mode !== undefined && ctx.mode !== 'tui')) return;
 
@@ -4899,13 +4909,13 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           const description = theme.fg('text', truncateToWidth(task.description, descriptionWidth));
           return `${state}  ${mode}  ${agent}  ${description}${suffix}`;
         });
-        const shown = tree.slice(0, 8);
+        const shown = tree.slice(0, TASK_WIDGET_ROWS);
         if (tree.length > shown.length) {
           shown.push(theme.fg('dim', `   … ${tree.length - shown.length} more`));
         }
-        if (this.recentCompletions.size > 0 && shown.length < 8) {
+        if (this.recentCompletions.size > 0 && shown.length < TASK_WIDGET_ROWS) {
           for (const comp of this.recentCompletions.values()) {
-            if (shown.length >= 8) break;
+            if (shown.length >= TASK_WIDGET_ROWS) break;
             const icon =
               comp.status === 'completed'
                 ? theme.fg('success', '✓')
