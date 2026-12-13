@@ -44,6 +44,19 @@ export function formatError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+export const DIAGNOSTIC_LIMIT_BYTES = 64 * 1024;
+
+// Own the retained bytes: a subarray alone would pin the entire incoming chunk.
+export function appendDiagnosticTail(
+  previous: Buffer,
+  data: Buffer,
+  limit = DIAGNOSTIC_LIMIT_BYTES,
+) {
+  if (limit === 0) return Buffer.alloc(0);
+  if (data.length >= limit) return Buffer.from(data.subarray(-limit));
+  return Buffer.concat([previous.subarray(data.length - limit), data]);
+}
+
 const OPENCODE_THEME_COLORS = new Set([
   'primary',
   'secondary',

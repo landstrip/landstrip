@@ -5,7 +5,7 @@ import { spawn, type SpawnOptions } from 'node:child_process';
 import { Duplex } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 
-import { formatError, isRecord } from './util.ts';
+import { appendDiagnosticTail, DIAGNOSTIC_LIMIT_BYTES, formatError, isRecord } from './util.ts';
 import type { LandstripRpcChildProcess } from './api.ts';
 import { WORKER_AUTH_FD } from './worker-auth-channel.ts';
 
@@ -104,7 +104,6 @@ const DEFAULT_SETTLE_TIMEOUT_MS = 60_000;
 const DEFAULT_STOP_TIMEOUT_MS = 1_000;
 const DEFAULT_KILL_TIMEOUT_MS = 1_000;
 const DEFAULT_DRAIN_TIMEOUT_MS = 100;
-const DEFAULT_STDERR_LIMIT_BYTES = 64 * 1024;
 const DEFAULT_STDOUT_FRAME_LIMIT_BYTES = 64 * 1024 * 1024;
 
 function defaultSpawn(
@@ -130,11 +129,13 @@ export class RpcProcess {
 
   public constructor(options: RpcProcessOptions) {
     if (!options.command) throw new Error('RPC command must not be empty');
-    if ((options.stderrLimitBytes ?? DEFAULT_STDERR_LIMIT_BYTES) < 0) {
-      throw new Error('stderrLimitBytes must not be negative');
+    const stderrLimit = options.stderrLimitBytes ?? DIAGNOSTIC_LIMIT_BYTES;
+    if (!Number.isSafeInteger(stderrLimit) || stderrLimit < 0) {
+      throw new RangeError('stderrLimitBytes must be a non-negative integer');
     }
-    if ((options.stdoutFrameLimitBytes ?? DEFAULT_STDOUT_FRAME_LIMIT_BYTES) <= 0) {
-      throw new Error('stdoutFrameLimitBytes must be positive');
+    const frameLimit = options.stdoutFrameLimitBytes ?? DEFAULT_STDOUT_FRAME_LIMIT_BYTES;
+    if (!Number.isSafeInteger(frameLimit) || frameLimit <= 0) {
+      throw new RangeError('stdoutFrameLimitBytes must be a positive integer');
     }
     this.options = options;
   }
@@ -516,46 +517,39 @@ export class RpcProcess {
     const decoder = new StringDecoder('utf8');
     const limit = this.options.stdoutFrameLimitBytes ?? DEFAULT_STDOUT_FRAME_LIMIT_BYTES;
     let buffer = '';
-    const rejectOversizedFrame = (): void => {
+    let frameBytes = 0;
+    const finishLine = (tail: string): void => {
+      const line = buffer + tail;
       buffer = '';
-      this.failProtocol(new Error(`RPC stdout frame exceeds ${limit} bytes`));
-    };
-    const consume = (): void => {
-      while (true) {
-        const newline = buffer.indexOf('\n');
-        if (newline < 0) {
-          if (Buffer.byteLength(buffer) > limit) rejectOversizedFrame();
-          return;
-        }
-        let line = buffer.slice(0, newline);
-        buffer = buffer.slice(newline + 1);
-        if (Buffer.byteLength(line) > limit) {
-          rejectOversizedFrame();
-          return;
-        }
-        if (line.endsWith('\r')) line = line.slice(0, -1);
-        this.handleLine(session, line);
-        if (this.fatalError) return;
-      }
+      frameBytes = 0;
+      this.handleLine(session, line.endsWith('\r') ? line.slice(0, -1) : line);
     };
     const onData = (chunk: Buffer | string): void => {
       if (this.session !== session || session.settled || this.fatalError) return;
-      buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
-      consume();
+      const bytes = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+      // Scan only new bytes, even when a large JSON line spans many chunks.
+      let start = 0;
+      while (start < bytes.length) {
+        const newline = bytes.indexOf(10, start);
+        const part = bytes.subarray(start, newline < 0 ? bytes.length : newline);
+        frameBytes += part.length;
+        if (frameBytes > limit) {
+          buffer = '';
+          this.failProtocol(new Error(`RPC stdout frame exceeds ${limit} bytes`));
+          return;
+        }
+        if (newline < 0) {
+          buffer += decoder.write(part);
+          return;
+        }
+        finishLine(decoder.end(part));
+        if (this.fatalError) return;
+        start = newline + 1;
+      }
     };
     const onEnd = (): void => {
-      if (this.session === session && !session.settled && !this.fatalError) {
-        buffer += decoder.end();
-        consume();
-        if (buffer.length > 0) {
-          if (Buffer.byteLength(buffer) > limit) {
-            rejectOversizedFrame();
-          } else {
-            if (buffer.endsWith('\r')) buffer = buffer.slice(0, -1);
-            this.handleLine(session, buffer);
-            buffer = '';
-          }
-        }
+      if (this.session === session && !session.settled && !this.fatalError && frameBytes) {
+        finishLine(decoder.end());
       }
       onEnded();
     };
@@ -563,6 +557,7 @@ export class RpcProcess {
     stdout.on('end', onEnd);
     return () => {
       stdout.off('data', onData);
+      buffer = '';
       stdout.off('end', onEnd);
     };
   }
@@ -706,7 +701,11 @@ export class RpcProcess {
       callback(this.notRunningError());
       return;
     }
-    session.child.stdin.write(`${JSON.stringify(record)}\n`, callback);
+    try {
+      session.child.stdin.write(`${JSON.stringify(record)}\n`, callback);
+    } catch (error) {
+      callback(error instanceof Error ? error : this.asError(error, 'RPC write failed'));
+    }
   }
 
   private handleChildError(session: ChildSession, error: Error, prefix: string): void {
@@ -718,11 +717,8 @@ export class RpcProcess {
   }
 
   private captureStderr(chunk: Buffer | string): void {
-    const limit = this.options.stderrLimitBytes ?? DEFAULT_STDERR_LIMIT_BYTES;
-    if (limit === 0) return;
     const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    this.stderr = Buffer.concat([this.stderr, data]);
-    if (this.stderr.length > limit) this.stderr = this.stderr.subarray(this.stderr.length - limit);
+    this.stderr = appendDiagnosticTail(this.stderr, data, this.options.stderrLimitBytes);
   }
 
   private failProtocol(error: Error): void {
