@@ -53,6 +53,8 @@ pub(super) enum Command {
     Check(PolicyRequest),
     Resolve(PolicyRequest),
     Doctor,
+    #[cfg(linux_supported)]
+    Serve(PathBuf),
     #[cfg(feature = "selftest")]
     Selftest(SelftestArgs),
     #[cfg(feature = "selftest")]
@@ -127,6 +129,21 @@ struct DoctorArgs {
     backend: BackendArgs,
 }
 
+#[cfg(linux_supported)]
+#[derive(Debug, Args)]
+struct ServeArgs {
+    #[command(flatten)]
+    backend: BackendArgs,
+
+    /// Listen at `unix:/absolute/path`.
+    #[arg(
+        long,
+        value_name = "ENDPOINT",
+        value_parser = OsStringValueParser::new().try_map(|value| parse_listen_endpoint(&value))
+    )]
+    listen: PathBuf,
+}
+
 #[derive(Debug, Args)]
 pub(super) struct PolicyInput {
     /// Policy file; repeat to merge; use `-` for standard input.
@@ -166,6 +183,9 @@ enum CliCommand {
     Resolve(PolicyRequest),
     /// Verify sandbox health and report supported/available capabilities.
     Doctor(DoctorArgs),
+    /// Serve diagnostics and running sandboxes over Varlink.
+    #[cfg(linux_supported)]
+    Serve(ServeArgs),
     /// Run the randomized model-based self-test against this executable.
     #[cfg(feature = "selftest")]
     Selftest(SelftestArgs),
@@ -184,6 +204,7 @@ impl CliCommand {
             Self::Run(args) => args.backend.backend,
             Self::Check(args) => args.backend.backend,
             Self::Doctor(args) => args.backend.backend,
+            Self::Serve(args) => args.backend.backend,
             #[cfg(feature = "selftest")]
             Self::Selftest(args) => args.backend.backend,
             #[cfg(feature = "selftest")]
@@ -380,6 +401,8 @@ impl TryFrom<CliCommand> for Command {
             CliCommand::Check(args) => Self::Check(args.request),
             CliCommand::Resolve(request) => Self::Resolve(request),
             CliCommand::Doctor(_) => Self::Doctor,
+            #[cfg(linux_supported)]
+            CliCommand::Serve(args) => Self::Serve(args.listen),
             #[cfg(feature = "selftest")]
             CliCommand::Selftest(args) => {
                 args.validate()?;
@@ -533,6 +556,12 @@ fn parse_monitor_socket(value: &OsStr) -> Result<SocketTarget, String> {
     parse_unix_endpoint(value)
         .map(SocketTarget::Path)
         .ok_or_else(|| "monitor endpoint must be unix:/absolute/path or fd:N".to_owned())
+}
+
+#[cfg(linux_supported)]
+fn parse_listen_endpoint(value: &OsStr) -> Result<PathBuf, String> {
+    parse_unix_endpoint(value.as_bytes())
+        .ok_or_else(|| "listen endpoint must be unix:/absolute/path".to_owned())
 }
 
 #[cfg(unix)]

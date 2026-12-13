@@ -63,7 +63,9 @@ npx landstrip doctor
 `run` leaves the command's stdout and stderr alone. `check` and `doctor` write
 Varlink replies: JSON followed by a NUL byte. Use `run --monitor ENDPOINT` to
 send run events to a caller-owned Unix socket or Windows named pipe. Linux
-policy runs can also request permission over this endpoint.
+policy runs can also request permission over this endpoint. On Linux,
+`serve --listen unix:/absolute/path` serves the host check and the caller's
+running sandboxes to Varlink clients such as `varlinkctl`.
 
 The Linux container backend can run an app against a caller-supplied runtime
 instead of the host filesystem:

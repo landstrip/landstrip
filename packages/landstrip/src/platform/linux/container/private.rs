@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::instance::{Instance, PlacementRequest};
+use super::super::Backend;
+use super::super::instance::{Instance, Layout, Origin, PlacementRequest};
 use super::super::namespace::{ForkResult, Launch, NamespaceChild};
 use super::super::signals::PendingSignals;
 use super::filter::FilterSet;
@@ -88,9 +89,14 @@ impl PrivateLaunch<'_> {
             ForkResult::Parent { child, gate } => {
                 drop(inherited);
                 drop(startup);
+                let origin = Origin {
+                    backend: Backend::Container,
+                    layout: Layout::Private,
+                    program: self.tool,
+                };
                 // Private launches take no resource limits, so they skip
                 // cgroup placement for startup latency.
-                Instance::admit(child, gate, PlacementRequest::Inherit)
+                Instance::admit(&origin, child, gate, PlacementRequest::Inherit)
                     .map_err(Into::into)
                     .and_then(|_instance| supervise(child, parent, &mut signals, monitor))
                     .inspect_err(|_| {

@@ -7,6 +7,8 @@
 mod failure;
 pub(crate) mod monitor;
 pub(crate) mod outcome;
+#[cfg(linux_supported)]
+pub(crate) mod service;
 #[cfg(unix)]
 pub(crate) mod socket;
 

@@ -75,12 +75,27 @@ impl PlacementReport {
 /// Where one sandbox runs. Dropping it removes a cgroup Landstrip created.
 #[derive(Debug)]
 pub(crate) enum Placement {
-    Scope,
+    Scope(Cgroup),
     Leaf(Cgroup),
     Namespace,
 }
 
 impl Placement {
+    pub(crate) const fn tier(&self) -> Tier {
+        match self {
+            Self::Scope(_) => Tier::SystemdScope,
+            Self::Leaf(_) => Tier::DelegatedCgroup,
+            Self::Namespace => Tier::Namespace,
+        }
+    }
+
+    pub(crate) const fn cgroup(&self) -> Option<&Cgroup> {
+        match self {
+            Self::Scope(cgroup) | Self::Leaf(cgroup) => Some(cgroup),
+            Self::Namespace => None,
+        }
+    }
+
     /// Move init, which must not have forked yet, into the best tier the
     /// host offers. Resource limits make a cgroup mandatory; without them, a
     /// failed tier gives way to the next.
@@ -95,7 +110,7 @@ impl Placement {
         match Self::scope(name, init, limits, wanted) {
             Ok(cgroup) => {
                 log::debug!("sandbox runs in {}", cgroup.name().display());
-                return Ok(Self::Scope);
+                return Ok(Self::Scope(cgroup));
             }
             Err(error) => failures.push(error.context("systemd scope")),
         }

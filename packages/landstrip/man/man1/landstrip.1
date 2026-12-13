@@ -66,6 +66,10 @@ Check whether the sandbox can run on this host.
 Report the selected Linux backend, which features are available, and the
 cgroup placement a run would use (see
 .Sx Resource limits ) .
+.It Cm serve Fl -listen Ar ENDPOINT
+Linux only.
+Serve the host check and the caller's running sandboxes over Varlink (see
+.Sx Varlink service ) .
 .It Cm selftest Oo Fl -seed Ar seed Oc Oo Fl -cases Ar n Oc Oo Fl -reproduce Ar blob Oc Op Ar scenario ...
 Test the installed executable with generated inputs.
 Available only in builds with the selftest feature, not in release packages.
@@ -265,6 +269,58 @@ Do not list the same descriptor twice or list the monitor socket.
 The program can use the resources behind these descriptors regardless of the
 sandbox's path and network rules.
 Landstrip closes all other descriptors except stdin, stdout, and stderr.
+.El
+.Ss Varlink service
+.Bl -tag -width Ds
+.It Fl -listen Ar ENDPOINT
+With
+.Cm serve ,
+serve the
+.Li io.github.landstrip.Diagnostics ,
+.Li io.github.landstrip.Instances ,
+and
+.Li org.varlink.service
+interfaces on a Unix stream socket at
+.Li unix:/absolute/path .
+Landstrip creates the socket with owner-only access and does not replace an
+existing file.
+Clients are served one at a time.
+A client that sends a request larger than 64 KiB, attaches more than 4 file
+descriptors to one call, or stalls for 5 seconds is disconnected.
+On SIGINT, SIGTERM, or SIGHUP, Landstrip removes the socket and exits with
+status 0.
+.El
+.Pp
+Each
+.Cm Diagnostics.Doctor
+call checks the backend selected at startup and returns the same parameters
+as
+.Cm doctor .
+.Pp
+.Li io.github.landstrip.Instances
+covers the runs of the caller's user.
+Every Linux run publishes a record of itself for as long as its launcher
+runs: an ID, the backend, the layout, the program, the PIDs of the launcher and
+of namespace init, the start time, and the cgroup tier and path.
+The record lives in a sealed memfd that only the launcher holds, so no
+process in the sandbox can reach or alter it.
+The service trusts only launchers of its own user in its own PID namespace.
+.Bl -tag -width Identify
+.It Cm List
+Return the running instances, oldest first.
+.It Cm Info
+Return one instance and, in a cgroup tier, its memory, CPU, and process
+counters.
+.It Cm Identify
+Return the instance that a process runs in.
+The call names, by index, a pidfd it carries with
+.Dv SCM_RIGHTS .
+The process belongs to an instance if that instance's namespace init is the
+process or one of its ancestors, and, in a cgroup tier, the process is in
+the instance's cgroup.
+.It Cm Kill
+Send SIGKILL to the instance's namespace init, which ends every process in
+the sandbox.
 .El
 .Ss Windows installation
 For
@@ -622,6 +678,11 @@ Command-line usage errors return 2.
 .Bd -literal -offset indent
 landstrip run -p policy.json -- cargo test
 landstrip check -p - --policy-format yaml < policy.yaml
+landstrip serve --listen unix:$XDG_RUNTIME_DIR/landstrip.sock &
+varlinkctl call $XDG_RUNTIME_DIR/landstrip.sock \e
+    io.github.landstrip.Diagnostics.Doctor '{}'
+varlinkctl call $XDG_RUNTIME_DIR/landstrip.sock \e
+    io.github.landstrip.Instances.List '{}'
 .Ed
 .Sh SEE ALSO
 .Lk https://github.com/landstrip/landstrip#readme

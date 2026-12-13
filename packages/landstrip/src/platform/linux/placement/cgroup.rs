@@ -15,7 +15,7 @@ use std::io::{self, Read, Seek};
 use std::iter;
 use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const MOUNT: &str = "/sys/fs/cgroup";
@@ -135,6 +135,23 @@ enum Occupancy {
     Shared,
 }
 
+/// Resource use of one cgroup subtree. A counter is absent when its
+/// controller is not enabled there.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Usage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    memory_current: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    memory_peak: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cpu_usec: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pids_current: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pids_peak: Option<u64>,
+}
+
 /// One cgroup directory in the unified hierarchy.
 #[derive(Debug)]
 pub(crate) struct Cgroup {
@@ -174,8 +191,45 @@ impl Cgroup {
         Ok(Self { name: name.into() })
     }
 
+    /// A cgroup by the name a launcher recorded for it.
+    pub(crate) fn named(name: &Path) -> Result<Self> {
+        ensure!(
+            name.has_root()
+                && name
+                    .components()
+                    .all(|part| matches!(part, Component::RootDir | Component::Normal(_))),
+            "{} is not a cgroup name",
+            name.display()
+        );
+        Ok(Self { name: name.into() })
+    }
+
     pub(crate) fn name(&self) -> &Path {
         &self.name
+    }
+
+    /// Whether `other` is this cgroup or one below it.
+    pub(crate) fn encloses(&self, other: &Self) -> bool {
+        other.name.starts_with(&self.name)
+    }
+
+    /// What the subtree has used, as far as its controllers account for it.
+    pub(crate) fn usage(&self) -> Usage {
+        Usage {
+            memory_current: self.counter("memory.current"),
+            memory_peak: self.counter("memory.peak"),
+            cpu_usec: self.read("cpu.stat").ok().and_then(|stat| {
+                stat.lines()
+                    .find_map(|line| line.strip_prefix("usage_usec "))
+                    .and_then(|value| value.parse().ok())
+            }),
+            pids_current: self.counter("pids.current"),
+            pids_peak: self.counter("pids.peak"),
+        }
+    }
+
+    fn counter(&self, name: &str) -> Option<u64> {
+        self.read(name).ok()?.trim().parse().ok()
     }
 
     fn dir(&self) -> PathBuf {

@@ -9,6 +9,14 @@ Linux, use `landstrip doctor --backend machine` to check the optional KVM mode,
 which needs read and write access to `/dev/kvm`. The default mode needs Landlock
 ABI 6 or newer (upstream Linux 6.12 or later).
 
+On Linux, `landstrip serve --listen unix:/absolute/path` serves the same check
+as the [Diagnostics] Varlink interface, and lists, identifies, and stops the
+caller's running sandboxes through the [Instances] interface. Clients such as
+`varlinkctl` can query it until the process receives SIGINT, SIGTERM, or SIGHUP.
+
+[Diagnostics]: ../landstrip-api/varlink/io.github.landstrip.Diagnostics.varlink
+[Instances]: ../landstrip-api/varlink/io.github.landstrip.Instances.varlink
+
 ## Build
 
 ```sh

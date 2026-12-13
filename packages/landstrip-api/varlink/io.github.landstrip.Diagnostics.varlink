@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Jarkko Sakkinen
+#
+# Reports sandbox health to any Varlink client. On Linux,
+# `landstrip serve --listen unix:/absolute/path` serves this interface,
+# io.github.landstrip.Instances, and org.varlink.service on a Unix stream
+# socket until SIGINT, SIGTERM, or SIGHUP.
+interface io.github.landstrip.Diagnostics
+
+type Capabilities (
+  filesystemTiers: []string,
+  networkMediation: bool,
+  unixSocketFiltering: bool,
+  processIsolation: bool
+)
+
+# The cgroup tier a launch would use and the controllers it offers. See
+# io.github.landstrip.Sandbox.Placement.
+type Placement (
+  tier: (systemdScope, delegatedCgroup, namespace),
+  controllers: [](cpu, memory, pids)
+)
+
+# Check the backend selected when the service started. The reply has the same
+# fields and values as `landstrip doctor` for that backend. An unhealthy host
+# is a successful reply with ok set to false.
+method Doctor() -> (
+  ok: bool,
+  platform: (linux),
+  backend: (container, machine),
+  placement: Placement,
+  supported: Capabilities,
+  available: Capabilities,
+  error: ?string
+)
+
+# The check could not produce a report.
+error DoctorFailed(message: string)
