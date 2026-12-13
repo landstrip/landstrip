@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import {
   closeSync,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -13,10 +14,10 @@ import {
   readFileSync,
   readdirSync,
   readlinkSync,
+  readSync,
   realpathSync,
   rmSync,
   writeFileSync,
-  writeSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -1461,11 +1462,42 @@ export function boundTaskOutput(
 ): string {
   if (Buffer.byteLength(value) <= maxBytes) return value;
   writeFileSync(artifactPath, value, 'utf8');
+  return taskOutputPreview(value, value, artifactPath, maxBytes);
+}
+
+function taskOutputPreview(
+  head: string,
+  tail: string,
+  artifactPath: string,
+  maxBytes: number,
+): string {
   const marker = `\n\n[Task output truncated; full output: ${artifactPath}]\n\n`;
+  if (Buffer.byteLength(marker) > maxBytes) return utf8Slice(marker, maxBytes, false);
   const contentBytes = Math.max(0, maxBytes - Buffer.byteLength(marker));
   const headBytes = Math.ceil(contentBytes / 2);
   const tailBytes = Math.floor(contentBytes / 2);
-  return `${utf8Slice(value, headBytes, false)}${marker}${utf8Slice(value, tailBytes, true)}`;
+  return `${utf8Slice(head, headBytes, false)}${marker}${utf8Slice(tail, tailBytes, true)}`;
+}
+
+function readRange(fd: number, position: number, size: number): string {
+  const buffer = Buffer.allocUnsafe(size);
+  let offset = 0;
+  while (offset < size) {
+    const count = readSync(fd, buffer, offset, size - offset, position + offset);
+    if (!count) throw new Error('Unexpected end of task file');
+    offset += count;
+  }
+  return buffer.toString('utf8');
+}
+
+// The command already wrote its artifact. Read only the ends for delivery.
+function commandOutputPreview(fd: number, path: string): string {
+  const { size } = fstatSync(fd);
+  const limit = MAX_TASK_OUTPUT_BYTES;
+  const head = readRange(fd, 0, Math.min(size, limit));
+  if (size <= limit && Buffer.byteLength(head) <= limit) return head.trim();
+  const tail = size <= limit ? head : readRange(fd, size - limit, limit);
+  return taskOutputPreview(head.trimStart(), tail.trimEnd(), path, limit);
 }
 
 function taskTreeLines(
@@ -3542,7 +3574,6 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     const sessionDir = join(getAgentDir(), 'sessions', 'pi-landstrip', sessionId, taskId);
     mkdirSync(sessionDir, { recursive: true });
     const outputFile = join(sessionDir, 'output.txt');
-    const outputFd = openSync(outputFile, 'w');
 
     const label = params.name?.trim() || truncateToWidth(params.command.trim(), 60);
 
@@ -3573,94 +3604,92 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     this.controllers.set(taskId, controller);
 
     const runPromise = (async () => {
+      let writeError: Error | undefined;
       try {
-        const result = await this.integration.runSandboxedCommand!(
-          params.command,
-          ctx.cwd,
-          {
-            timeout: params.timeout,
-            signal: controller.signal,
-            promptOnBlock: ctx.hasUI,
-            permissionPromptLabel: workerDialogTitle(task),
-            onMonitorMessages: (messages) => {
-              try {
-                writeSync(outputFd, `${messages}\n`);
-              } catch {}
-              this.notifyTaskUpdate();
+        const fd = openSync(outputFile, 'wx+', 0o600);
+        try {
+          const result = await this.integration.runSandboxedCommand!(
+            params.command,
+            ctx.cwd,
+            {
+              timeout: params.timeout,
+              signal: controller.signal,
+              promptOnBlock: ctx.hasUI,
+              permissionPromptLabel: workerDialogTitle(task),
+              onMonitorMessages: (messages) => {
+                writeFileSync(fd, `${messages}\n`);
+                this.notifyTaskUpdate();
+              },
+              onData: (chunk: Buffer) => {
+                if (writeError) return;
+                try {
+                  writeFileSync(fd, chunk);
+                } catch (error) {
+                  writeError = new Error(`Cannot write task output: ${formatError(error)}`);
+                  controller.abort();
+                  return;
+                }
+                this.notifyTaskUpdate();
+              },
             },
-            onData: (chunk: Buffer) => {
-              try {
-                writeSync(outputFd, chunk);
-              } catch {}
-              this.notifyTaskUpdate();
-            },
-          },
-          ctx,
-        );
-        task.exitCode = result.exitCode;
-        if (task.state !== 'cancelled') {
-          task.state = result.exitCode === 0 ? 'completed' : 'error';
-          if (result.exitCode !== 0) {
-            task.error = `Process exited with code ${result.exitCode}`;
+            ctx,
+          );
+          if (writeError) throw writeError;
+          task.exitCode = result.exitCode;
+          if (task.state !== 'cancelled') {
+            task.state = result.exitCode === 0 ? 'completed' : 'error';
+            if (result.exitCode !== 0) {
+              task.error = `Process exited with code ${result.exitCode}`;
+            }
           }
+          if (!this.shuttingDown && !task.delivered && task.state !== 'cancelled') {
+            task.output = commandOutputPreview(fd, outputFile);
+          }
+        } finally {
+          closeSync(fd);
         }
       } catch (err: unknown) {
         if (task.state !== 'cancelled') {
           task.state = 'error';
-          task.error = formatError(err);
+          task.error = formatError(writeError ?? err);
         }
       } finally {
-        try {
-          closeSync(outputFd);
-        } catch {}
-        task.finishedAt = Date.now();
         this.controllers.delete(taskId);
-        this.runPromises.delete(taskId);
-        this.persist(task);
-
-        const durationSec = taskDuration(taskDetails(task)) ?? '';
-        const exitMsg =
-          task.state === 'cancelled'
-            ? 'cancelled'
-            : task.exitCode !== undefined && task.exitCode !== null
-              ? task.exitCode === 0
-                ? 'completed'
-                : `failed (exit ${task.exitCode})`
-              : 'error';
-        this.recordCompletion(taskId, {
-          status:
-            task.state === 'completed'
-              ? 'completed'
-              : task.state === 'cancelled'
-                ? 'cancelled'
-                : 'error',
-          text: `$ bash ${task.description} ${exitMsg} (${durationSec})`,
-        });
-
-        if (!this.shuttingDown && !task.delivered && task.state !== 'cancelled') {
-          const rawOutput =
-            task.outputFile && existsSync(task.outputFile)
-              ? readFileSync(task.outputFile, 'utf8').trim()
-              : (task.output ?? '');
-          const commandOutput = rawOutput ? this.storeTaskText(task, rawOutput, 'output') : '';
-          if (commandOutput) task.output = commandOutput;
-          const deliveryText = `Background command ${task.state === 'completed' ? 'completed' : 'failed'}: ${task.description}\n\n${renderTaskResult(task.id, task.state, commandOutput || (task.error ?? ''))}`;
-          const delivered = await this.deliverBackground(task, deliveryText);
-          if (delivered) {
-            task.delivered = true;
-            this.persist(task);
-          }
-          if (task.state === 'error') {
-            ctx.ui.notify(`Background command failed: ${task.description}`, 'error');
-          }
-        }
-
-        this.notifyTaskUpdate();
-        this.updateTaskWidget(ctx);
       }
+      task.finishedAt = Date.now();
+      this.persist(task);
+
+      const durationSec = taskDuration(taskDetails(task)) ?? '';
+      const status =
+        task.state === 'cancelled' || task.state === 'completed' ? task.state : 'error';
+      const exitMsg =
+        status === 'error' && task.exitCode ? `failed (exit ${task.exitCode})` : status;
+      this.recordCompletion(taskId, {
+        status,
+        text: `$ bash ${task.description} ${exitMsg} (${durationSec})`,
+      });
+
+      if (!this.shuttingDown && !task.delivered && task.state !== 'cancelled') {
+        const commandOutput = task.output || task.error || '';
+        const deliveryText = `Background command ${task.state === 'completed' ? 'completed' : 'failed'}: ${task.description}\n\n${renderTaskResult(task.id, task.state, commandOutput)}`;
+        const delivered = await this.deliverBackground(task, deliveryText);
+        if (delivered) {
+          task.delivered = true;
+          this.persist(task);
+        }
+        if (task.state === 'error') {
+          ctx.ui.notify(`Background command failed: ${task.description}`, 'error');
+        }
+      }
+
+      this.notifyTaskUpdate();
+      this.updateTaskWidget(ctx);
       return '';
     })();
     this.runPromises.set(taskId, runPromise);
+    void runPromise
+      .finally(() => this.runPromises.delete(taskId))
+      .catch((error) => ctx.ui.notify(`Background command failed: ${formatError(error)}`, 'error'));
 
     return {
       content: [
