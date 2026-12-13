@@ -1,7 +1,9 @@
 # opencode-landstrip
 
-This plugin runs OpenCode's `bash` tool under Landstrip. It requires OpenCode
-2.0.18 or newer. It does not sandbox commands you type into OpenCode's shell.
+This plugin runs OpenCode's `shell` tool and commands started through OpenCode's
+shell API in a Landstrip sandbox. File tools run outside the sandbox. The plugin
+checks their paths against the policy before they run. It requires OpenCode
+2.0.18 or newer.
 
 ## Install
 
@@ -10,20 +12,26 @@ opencode plugin install opencode-landstrip          # project
 opencode plugin install opencode-landstrip --global # global
 ```
 
-Installation registers the server and terminal UI plugins. If the sandbox cannot
-start, the plugin refuses to run `bash`. Setting `enabled: false` lets `bash`
-run without Landstrip.
+Installation registers the server and terminal UI plugins. If sandboxing is
+enabled but the sandbox cannot start, the plugin refuses to run the command.
+Setting `enabled: false` lets commands run without Landstrip.
 
 ## Usage
 
-- `/landstrip` opens the sandbox pane.
-- `Enter` in the pane turns sandboxing on or off.
-- `Esc` closes the pane or cancels a confirmation.
+Open `/landstrip` to check the sandbox status. Press Enter to enable or disable
+sandboxing and Enter again to confirm disabling it. Esc cancels the confirmation
+or closes the pane. If plugin options set `enabled`, change it there instead.
 
 ## Permissions and configuration
 
-Approving a tool call does not override a sandbox rule that forbids approval. If
-no permission prompt can be shown, the request is denied.
+On Linux, the terminal UI can ask for permission while a command runs. Allow
+once applies to the current run. The plugin can also remember a decision for the
+session or save a rule for the project or user. A tool approval cannot override
+a rule that forbids access.
+
+Without an interactive session, the plugin answers filesystem requests using the
+configured rules and denies network requests from the sandbox monitor. On macOS
+and Windows the sandbox cannot ask for permission after launch.
 
 By default, the plugin blocks direct network access. The proxy refuses unlisted
 domains without asking. Add a domain to `network.allowedDomains` to permit proxy
@@ -43,13 +51,13 @@ replace values such as booleans and strings:
 3. `.opencode/sandbox.json`
 4. Plugin options
 
-The plugin saves persistent approvals to the active global or project file. The
-bundled rules allow writes in the project, with exceptions for files such as
-`.env` and private keys.
+The bundled rules allow writes in the project, with exceptions for files such as
+`.env` and private keys. The plugin builds a policy for each command from these
+settings. The native sandbox does not save approvals between runs.
 
-On Linux, set `linux.backend` to `"machine"` to use KVM instead of the default
-`"container"` mode. This requires access to `/dev/kvm`. Remove an old `"auto"`
-setting to use the default.
+On Linux, `linux.backend` selects `container` (the default) or `machine`. The
+latter requires read and write access to `/dev/kvm`. Run `landstrip doctor` with
+`--backend machine` to check the host.
 
 See [landstrip(1)](../landstrip/man/man1/landstrip.1) for the policy rules and
 platform limits.
