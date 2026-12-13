@@ -21,7 +21,8 @@ commands run without Landstrip.
   turn sandboxing on or off.
 - `/landstrip-subagents` opens the subagent and task panes.
 - `/landstrip-subagents tasks <id>` opens a task log. Use a task ID or unique
-  prefix. Add `cancel` before the ID to cancel the task.
+  prefix. Add `cancel` before the ID to stop the task or `delete` to remove its
+  session and any worktree after the task stops.
 - `/landstrip-subagents agents` lists agents. Add `@name` to switch the primary
   agent. `Ctrl+Shift+A` cycles primary agents while idle.
 - Press `S` in `Tasks` or `Enter` in an active task log to send a message to the
