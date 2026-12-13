@@ -6,7 +6,7 @@ import type { Plugin } from '@opencode/plugin';
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { rmSync } from 'node:fs';
-import { type AddressInfo, createServer, type Socket } from 'node:net';
+import { createServer, type Socket } from 'node:net';
 import { basename } from 'node:path';
 import { gte, parse } from 'semver';
 import { parse as parseShell, quote as quoteShell } from 'shell-quote';
@@ -53,6 +53,11 @@ import {
   normalizeOptions,
   monitorSessionHello,
 } from './shared.js';
+
+interface ShellArgs {
+  command?: unknown;
+  description?: unknown;
+}
 
 interface BashSandboxState {
   originalCommand: string;
@@ -243,12 +248,18 @@ function writePolicyFile(
   );
 }
 
-function proxyEnv(
-  port: number | null,
-  proxyToken?: string | null,
-): Record<string, string> | undefined {
-  if (port === null) return undefined;
-  return createProxyEnvironment(port, { token: proxyToken }) as Record<string, string>;
+function applyBashSandbox(
+  args: ShellArgs,
+  state: BashSandboxState,
+  env?: Record<string, string | undefined>,
+): void {
+  args.command = state.wrappedCommand;
+  if (typeof args.description === 'string' && !args.description.endsWith(' (landstrip)')) {
+    args.description = `${args.description} (landstrip)`;
+  }
+  if (env && state.port !== null) {
+    Object.assign(env, createProxyEnvironment(state.port, { token: state.proxyToken }));
+  }
 }
 
 function shellArgs(shell: string, command: string): string[] {
@@ -259,15 +270,7 @@ function shellArgs(shell: string, command: string): string[] {
 
 // Serve the headless Varlink monitor: answer questions against the active
 // config and collect reports for post-execution error reporting.
-function startMonitorServer(
-  effectiveAllowRead: string[],
-  effectiveAllowWrite: string[],
-  denyRead: string[],
-  denyWrite: string[],
-  baseDirectory: string,
-  denyReadAlways: string[] = [],
-  denyWriteAlways: string[] = [],
-) {
+function startMonitorServer(filesystem: SandboxConfig['filesystem'], baseDirectory: string) {
   const monitorFrames: string[] = [];
   const sockets = new Set<Socket>();
   const server = createServer((monitorSocket) => {
@@ -275,23 +278,15 @@ function startMonitorServer(
     monitorSocket.once('close', () => sockets.delete(monitorSocket));
     const decoder = new MonitorDecoder();
     const handleEvent = (trap: MonitorEvent): void => {
-      if (trap && isQuestion(trap)) {
+      if (isQuestion(trap)) {
         const queryId = trap.question;
         if (trap.kind === 'filesystem') {
           const path = canonicalizePath(trap.path, baseDirectory);
-          const operation = trap.operation;
           const allowed =
-            operation === 'read'
-              ? evaluateReadAccess(
-                  path,
-                  { allowRead: effectiveAllowRead, denyRead, denyReadAlways },
-                  { baseDirectory, requireAllowMatch: true },
-                ) === 'allow'
-              : evaluateWriteAccess(
-                  path,
-                  { allowWrite: effectiveAllowWrite, denyWrite, denyWriteAlways },
-                  { baseDirectory },
-                ) === 'allow';
+            trap.operation === 'read'
+              ? evaluateReadAccess(path, filesystem, { baseDirectory, requireAllowMatch: true }) ===
+                'allow'
+              : evaluateWriteAccess(path, filesystem, { baseDirectory }) === 'allow';
           monitorSocket.write(decisionReply(queryId, allowed ? 'allow' : 'deny'));
         } else {
           monitorSocket.write(decisionReply(queryId, 'deny'));
@@ -335,7 +330,12 @@ function startMonitorServer(
     server.once('error', reject);
     server.listen(0, '127.0.0.1', () => {
       server.removeListener('error', reject);
-      const address = server.address() as AddressInfo;
+      const address = server.address();
+      if (!address || typeof address === 'string') {
+        server.close();
+        reject(new Error('Monitor server did not bind a TCP port'));
+        return;
+      }
       const destroySockets = () => {
         for (const socket of sockets) socket.destroy();
       };
@@ -365,30 +365,28 @@ function buildWrappedCommand(
 ): string {
   const backendArgs =
     process.platform === 'linux' && linuxBackend !== undefined ? ['--backend', linuxBackend] : [];
-  const baseArgs = ['run', ...backendArgs, '-p', policyPath, '--', ...shellArgs(shell, command)];
-  const plain = quoteShell([landstripBinaryPath(), ...baseArgs]);
-  if (monitorPort === null) return plain;
-
-  // Open fd 3 before landstrip starts the command. The wrapper must never use
-  // the command's exit status to select a fallback: by then the command may
-  // already have changed the workspace. A failed socket setup therefore stops
-  // without invoking landstrip, while every started command runs exactly once.
-  const trapped = quoteShell([
+  const monitorArgs = monitorPort === null ? [] : ['--monitor', 'fd:3'];
+  const wrapped = quoteShell([
     landstripBinaryPath(),
     'run',
-    '--monitor',
-    'fd:3',
+    ...monitorArgs,
     ...backendArgs,
     '-p',
     policyPath,
     '--',
     ...shellArgs(shell, command),
   ]);
+  if (monitorPort === null) return wrapped;
+
+  // Open fd 3 before landstrip starts the command. The wrapper must never use
+  // the command's exit status to select a fallback: by then the command may
+  // already have changed the workspace. A failed socket setup therefore stops
+  // without invoking landstrip, while every started command runs exactly once.
   const identifySession = sessionID
     ? ` && printf '%s\\0' ${quoteShell([monitorSessionHello(sessionID)])} >&3`
     : '';
   const openMonitor = `exec 3<>/dev/tcp/127.0.0.1/${monitorPort}${identifySession} && exec "$@"`;
-  return quoteShell(['bash', '-c', openMonitor, 'bash']) + ` ${trapped}`;
+  return quoteShell(['bash', '-c', openMonitor, 'bash']) + ` ${wrapped}`;
 }
 
 function isGeneratedWrappedCommand(command: string): boolean {
@@ -649,7 +647,7 @@ const plugin: Plugin.Plugin = {
     async function prepareBash(
       callID: string,
       sessionID: string | undefined,
-      args: Record<string, unknown>,
+      args: ShellArgs,
       config: SandboxConfig,
       env?: Record<string, string | undefined>,
       overrideShell?: string,
@@ -658,39 +656,33 @@ const plugin: Plugin.Plugin = {
       if (typeof args.command !== 'string') return;
       const normalizedSessionID = sessionID?.trim() || undefined;
 
-      const rewriteDescription = (): void => {
-        if (typeof args.description === 'string' && !args.description.endsWith(' (landstrip)')) {
-          args.description = `${args.description} (landstrip)`;
-        }
-      };
-
       const existing = activeBash.get(callID);
       if (existing) {
         if (
           existing.sessionID === normalizedSessionID &&
           (args.command === existing.originalCommand || args.command === existing.wrappedCommand)
         ) {
-          args.command = existing.wrappedCommand;
-          rewriteDescription();
-          if (env) {
-            const envVars = proxyEnv(existing.port, existing.proxyToken);
-            if (envVars) Object.assign(env, envVars);
-          }
+          applyBashSandbox(args, existing, env);
           return;
         }
 
         await cleanupBash(callID);
       }
 
-      if (isGeneratedWrappedCommand(args.command as string)) {
+      let originalCommand = args.command;
+      if (isGeneratedWrappedCommand(originalCommand)) {
         if (activeBash.has(callID)) await cleanupBash(callID);
-        const original = extractOriginalCommand(args.command as string);
-        if (original) args.command = original;
+        const original = extractOriginalCommand(originalCommand);
+        if (original) {
+          originalCommand = original;
+          args.command = original;
+        }
       }
 
-      const allowNetwork = config.network.allowNetwork;
+      const { network } = config;
+      const { allowNetwork } = network;
       if (!allowNetwork) {
-        for (const decision of evaluateCommandDomains(args.command as string, config)) {
+        for (const decision of evaluateCommandDomains(originalCommand, config)) {
           if (decision.status !== 'allow') throw configStore.errorWithPaths(decision.message);
         }
       }
@@ -701,26 +693,26 @@ const plugin: Plugin.Plugin = {
         allowNetwork || (portRange === null && config.windows?.allowLoopback !== true)
           ? null
           : createProxyCredentials();
-      const proxyToken = proxyCredentials ? proxyCredentials.token : null;
+      const proxyToken = proxyCredentials?.token ?? null;
       const darwinLogTag =
         process.platform === 'darwin'
           ? createDarwinLogTag('opencode-landstrip', config.macos?.logTag)
           : undefined;
       const proxy = proxyCredentials
         ? await startFilterProxy({
-            isDomainAllowed: (domain) => isDomainAllowed(domain, config.network),
+            isDomainAllowed: (domain) => isDomainAllowed(domain, network),
             authorization: proxyCredentials.authorization,
             ...(portRange ? { portRange } : {}),
           })
         : null;
-      const proxyPort = proxy ? proxy.port : null;
+      const proxyPort = proxy?.port ?? null;
+      const stopProxy = proxy?.stop ?? null;
       let policy: { dir: string; path: string } | undefined;
       let monitorServer: BashSandboxState['monitorServer'] = null;
 
       try {
         const policyProxyPort = portRange === null ? null : proxyPort;
         policy = writePolicyFile(config, directory, policyProxyPort, darwinLogTag);
-        const originalCommand = args.command as string;
 
         // The TUI owns interactive query handling. Fall back to an in-process
         // broker when no TUI endpoint or session identity is available.
@@ -730,15 +722,7 @@ const plugin: Plugin.Plugin = {
             ? await discovery.connectablePort()
             : null;
         if (process.platform !== 'win32' && tuiMonitorPort === null) {
-          monitorServer = await startMonitorServer(
-            config.filesystem.allowRead,
-            config.filesystem.allowWrite,
-            config.filesystem.denyRead,
-            config.filesystem.denyWrite,
-            directory,
-            config.filesystem.denyReadAlways,
-            config.filesystem.denyWriteAlways,
-          );
+          monitorServer = await startMonitorServer(config.filesystem, directory);
         }
         shellEventsAbort.signal.throwIfAborted();
         const monitorPort = tuiMonitorPort ?? monitorServer?.port ?? null;
@@ -752,13 +736,6 @@ const plugin: Plugin.Plugin = {
           config.linux?.backend,
         );
 
-        args.command = wrappedCommand;
-        rewriteDescription();
-        if (env) {
-          const envVars = proxyEnv(proxyPort, proxyToken);
-          if (envVars) Object.assign(env, envVars);
-        }
-
         const state: BashSandboxState = {
           originalCommand,
           wrappedCommand,
@@ -766,12 +743,13 @@ const plugin: Plugin.Plugin = {
           policyDir: policy.dir,
           port: proxyPort,
           proxyToken,
-          stop: proxy ? proxy.stop : null,
+          stop: stopProxy,
           monitorServer,
           tuiConnected: tuiMonitorPort !== null,
           darwinLogTag,
           finishOnShellExit: standalone,
         };
+        applyBashSandbox(args, state, env);
         if (standalone) {
           // A failed standalone creation has no tool after-hook and may never publish a shell ID.
           state.pendingShellTimer = setTimeout(() => {
@@ -784,7 +762,7 @@ const plugin: Plugin.Plugin = {
         pendingByCommand.set(wrappedCommand, { callID, sessionID });
       } catch (error) {
         try {
-          await releaseBashResources(policy?.dir, proxy ? proxy.stop : null, monitorServer, false);
+          await releaseBashResources(policy?.dir, stopProxy, monitorServer, false);
         } catch (cleanupError) {
           throw new AggregateError([error, cleanupError], 'Shell sandbox setup and cleanup failed');
         }
@@ -874,7 +852,7 @@ const plugin: Plugin.Plugin = {
       await prepareBash(
         callID,
         sessionID,
-        invocation as unknown as Record<string, unknown>,
+        invocation,
         config,
         invocation.env,
         invocation.shell,
@@ -941,7 +919,6 @@ const plugin: Plugin.Plugin = {
         return;
       }
 
-      let outputText = '';
       const { output, content } = event.result;
       if (isRecord(output) && output.status === 'running' && typeof output.shellID === 'string') {
         trackShell(event.id, state, output.shellID);
@@ -950,6 +927,8 @@ const plugin: Plugin.Plugin = {
           return;
         }
       }
+
+      let outputText = '';
       if (typeof output === 'string') {
         outputText = output;
       } else if (isRecord(output) && typeof output.output === 'string') {
