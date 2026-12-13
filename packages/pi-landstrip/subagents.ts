@@ -2306,10 +2306,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           refreshTasks();
           tui.requestRender();
         });
-        const finish = (): void => {
-          unsubscribe();
-          done(undefined);
-        };
+        const finish = (): void => done(undefined);
         const runSaving = (errorPrefix: string, action: () => Promise<void>): void => {
           saving = true;
           void action()
@@ -3323,8 +3320,9 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             handleTabInput[tab](data);
           },
           invalidate() {
-            unsubscribe();
+            cachedTaskLog = undefined;
           },
+          dispose: unsubscribe,
         };
       },
       {
