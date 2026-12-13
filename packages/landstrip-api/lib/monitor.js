@@ -141,45 +141,66 @@ function decisionReply(id, verdict) {
 
 /** Bounded byte framing; rejects invalid UTF-8 and unfinished final frames. */
 class VarlinkDecoder {
-  #parts = [];
+  #pending;
   #length = 0;
-  #failed = false;
+  #closed = false;
+
+  decodeFrame(frame) {
+    return JSON.parse(utf8.decode(frame));
+  }
+
+  #append(part) {
+    const length = this.#length + part.length;
+    if (!this.#pending || length > this.#pending.length) {
+      const capacity = Math.max(length, (this.#pending?.length ?? 0) * 2);
+      const next = Buffer.allocUnsafe(Math.min(capacity, MAX_FRAME_BYTES));
+      this.#pending?.copy(next, 0, 0, this.#length);
+      this.#pending = next;
+    }
+    this.#pending.set(part, this.#length);
+    this.#length = length;
+  }
 
   push(chunk) {
-    if (this.#failed) throw new TypeError('Monitor decoder is closed');
-    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    if (this.#closed) throw new TypeError('Monitor decoder is closed');
+    const bytes = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
     const events = [];
     let start = 0;
     try {
       while (start < bytes.length) {
         const end = bytes.indexOf(0, start);
         const part = bytes.subarray(start, end < 0 ? bytes.length : end);
-        this.#length += part.length;
-        if (this.#length > MAX_FRAME_BYTES) throw new RangeError('Monitor frame is too large');
-        this.#parts.push(Buffer.from(part));
-        if (this.#parts.length >= 1024) {
-          this.#parts = [Buffer.concat(this.#parts, this.#length)];
+        if (this.#length + part.length > MAX_FRAME_BYTES) {
+          throw new RangeError('Monitor frame is too large');
         }
-        if (end < 0) break;
-        const frame = Buffer.concat(this.#parts, this.#length);
-        this.#parts = [];
-        this.#length = 0;
-        events.push(JSON.parse(utf8.decode(frame)));
+        // Borrow complete frames; only fragments surviving this push need storage.
+        if (end < 0) {
+          this.#append(part);
+          break;
+        }
+        if (this.#pending) {
+          this.#append(part);
+          events.push(this.decodeFrame(this.#pending.subarray(0, this.#length)));
+          this.#pending = undefined;
+          this.#length = 0;
+        } else {
+          events.push(this.decodeFrame(part));
+        }
         start = end + 1;
       }
       return events;
     } catch (error) {
-      this.#failed = true;
-      this.#parts = [];
+      this.#closed = true;
+      this.#pending = undefined;
       this.#length = 0;
       throw error;
     }
   }
 
   end() {
-    this.#failed = true;
+    this.#closed = true;
     if (this.#length !== 0) {
-      this.#parts = [];
+      this.#pending = undefined;
       this.#length = 0;
       throw new TypeError('Truncated monitor frame');
     }
@@ -187,13 +208,8 @@ class VarlinkDecoder {
 }
 
 class MonitorDecoder extends VarlinkDecoder {
-  push(chunk) {
-    try {
-      return super.push(chunk).map(decodeMonitorCall);
-    } catch (error) {
-      this.end();
-      throw error;
-    }
+  decodeFrame(frame) {
+    return decodeMonitorCall(super.decodeFrame(frame));
   }
 }
 
@@ -209,9 +225,12 @@ function parseMonitorFrame(frame) {
 function parseMonitorEvents(output) {
   if (typeof output !== 'string') return [];
   const events = [];
-  const frames = output.split('\0');
-  frames.pop(); // Never interpret an unterminated frame as a call.
-  for (const frame of frames) {
+  let start = 0;
+  for (;;) {
+    const end = output.indexOf('\0', start);
+    if (end < 0) break; // Ignore an unterminated final frame.
+    const frame = output.slice(start, end);
+    start = end + 1;
     try {
       events.push(decodeMonitorCall(JSON.parse(frame)));
     } catch {
