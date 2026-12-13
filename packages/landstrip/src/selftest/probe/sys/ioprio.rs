@@ -10,6 +10,7 @@ use std::io;
 const PROCESS: i32 = 1;
 const GROUP: i32 = 2;
 const USER: i32 = 3;
+const REAL_TIME: i32 = 1 << 13;
 const BEST_EFFORT: i32 = 2 << 13;
 const IDLE: i32 = 3 << 13;
 
@@ -119,7 +120,7 @@ pub(super) fn run() -> ProbeResult<Vec<u8>> {
         }
         expect(0, BEST_EFFORT | 6)?;
     }
-    for priority in [-1, 1, 1 << 13, 7 << 13] {
+    for priority in [-1, 1, REAL_TIME, 7 << 13] {
         let before = get(PROCESS, 0)?;
         let result = set(PROCESS, 0, priority);
         if result.is_err() && get(PROCESS, 0)? != before {
@@ -127,7 +128,11 @@ pub(super) fn run() -> ProbeResult<Vec<u8>> {
                 "failed I/O priority update changed state",
             ));
         }
-        errors.push(result.map_err(|error| error.raw_os_error().unwrap_or(libc::EIO)));
+        // The real-time class needs CAP_SYS_ADMIN or CAP_SYS_NICE, which a
+        // privileged host has and the sandbox drops.
+        if priority != REAL_TIME {
+            errors.push(result.map_err(|error| error.raw_os_error().unwrap_or(libc::EIO)));
+        }
         set(PROCESS, 0, BEST_EFFORT | 6)?;
     }
     let high = 1_u64 << 32;
