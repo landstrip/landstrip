@@ -25,8 +25,10 @@ releases.
 
 ## Usage
 
-Save this as `policy.json`. Windows also needs explicit read grants for the
-executable and its dependencies.
+Save this policy as `policy.json` on Linux or macOS. It allows writes in the
+working directory except to files named `.env` or ending in `.pem`. It also
+blocks direct TCP and UDP access and allows reads of `~/.ssh/config` but not
+other files under `~/.ssh`.
 
 ```json
 {
@@ -43,35 +45,48 @@ executable and its dependencies.
 }
 ```
 
+Windows requires explicit read grants for the executable and its dependencies.
+Use literal paths to existing files or directories instead of glob patterns in
+Windows deny rules.
+
+Check the host and the policy, then run the command:
+
 ```sh
-npx landstrip run -p policy.json -- cargo test
-npx landstrip check -p policy.json
 npx landstrip doctor
+npx landstrip check -p policy.json
+npx landstrip run -p policy.json -- cargo test
 ```
 
-`run` leaves the command's stdout and stderr alone. `check` and `doctor` write
-Varlink replies: JSON followed by a NUL byte. Use `run --monitor ENDPOINT` to
-send run events to a caller-owned Unix socket or Windows named pipe. Linux
-policy runs can also request permission over this endpoint. On Linux,
-`serve --listen unix:/absolute/path` serves the host check and the caller's
-running sandboxes to Varlink clients such as `varlinkctl`.
-
-The Linux container backend can run an app against a caller-supplied runtime
-instead of the host filesystem:
-
-```sh
-landstrip run --runtime /path/to/runtime --app /path/to/app -- /app/bin/demo
-```
-
-This mode mounts the runtime at `/usr` and the app at `/app`, both read-only,
-and provides a fresh writable `/tmp` on each launch. To exchange bytes with the
-program, pass one already-connected Unix stream socket with `--inherit FD`. The
-program gets the same descriptor number; ancillary messages, including file
-descriptor passing, are blocked. `--monitor` remains for diagnostics only. This
-mode does not replace Bubblewrap for desktop apps.
+`doctor`, `check` and `resolve` each write one Varlink reply to standard output:
+JSON followed by a NUL byte. `run` passes through the command's standard output
+and error. To receive diagnostics separately, use `run --monitor ENDPOINT` with
+a Unix socket or a Windows named pipe. Linux policy runs also use this
+connection for permission requests.
 
 See [landstrip(1)](packages/landstrip/man/man1/landstrip.1) for policy rules,
-platform limits, and the monitor protocol.
+platform limits and the monitor protocol.
+
+## Linux
+
+Set `linux.resources` in the policy to limit memory, CPU time and the number of
+processes and threads across the sandbox. `doctor` reports the available cgroup
+controllers. If Landstrip cannot enforce a requested limit, it does not start
+the command.
+
+The optional `serve --listen unix:/absolute/path` command lets Varlink clients
+check the host and list, inspect or stop the user's running sandboxes.
+
+The container backend can also run a headless application in a private
+filesystem. Supply the runtime and application directories instead of a policy:
+
+```sh
+npx landstrip run --runtime /path/to/runtime --app /path/to/app -- /app/bin/demo
+```
+
+Landstrip mounts the runtime at `/usr` and the application at `/app`, both
+read-only, and provides an empty, writable `/tmp` on each launch. The program
+must be a native ELF executable. Use `--inherit FD` to pass one connected Unix
+stream socket for byte transfers. The monitor reports startup failures only.
 
 ## Packages
 

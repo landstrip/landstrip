@@ -1,18 +1,34 @@
 # landstrip
 
-This directory builds `landstrip`, the program that runs a command under a
-filesystem and network policy. The npm CLI and Node.js API use this binary. See
-[landstrip(1)](man/man1/landstrip.1) for policy rules and options.
+The native `landstrip` command runs a program in a sandbox on Linux, macOS and
+Windows. The npm CLI and the Node.js API use this same executable. Each run has
+its own filesystem and network policy. Landstrip does not save the policy or
+permission decisions for later runs.
 
-Run `landstrip doctor` to check whether the sandbox can run on this host. On
-Linux, use `landstrip doctor --backend machine` to check the optional KVM mode,
-which needs read and write access to `/dev/kvm`. The default mode needs Landlock
-ABI 6 or newer (upstream Linux 6.12 or later).
+Use `landstrip doctor` to check the host and `landstrip check -p policy.json` to
+validate a [JSON or YAML policy](../../README.md#usage). See
+[landstrip(1)](man/man1/landstrip.1) for the rules each platform can enforce.
 
-On Linux, `landstrip serve --listen unix:/absolute/path` serves the same check
-as the [Diagnostics] Varlink interface, and lists, identifies, and stops the
-caller's running sandboxes through the [Instances] interface. Clients such as
-`varlinkctl` can query it until the process receives SIGINT, SIGTERM, or SIGHUP.
+`run --monitor ENDPOINT` connects to a Varlink monitor supplied by the caller.
+On Linux the monitor can answer permission requests during a policy run. On
+macOS and Windows it receives only failure notifications.
+
+## Linux
+
+The default `container` backend requires Landlock ABI 6 or newer (upstream Linux
+6.12 or later). It can also run a headless application with a private runtime
+and application directory instead of a policy. The `machine` backend requires
+read and write access to `/dev/kvm`. Check it with
+`landstrip doctor --backend machine`.
+
+Both backends support `linux.resources` in the policy. `doctor` reports the
+available cgroup controllers. A run fails before launch if the host cannot
+enforce the requested memory, CPU or process limits.
+
+`landstrip serve --listen unix:/absolute/path` starts an optional Varlink
+service. [Diagnostics] runs the same host check as `doctor`. [Instances] lets
+clients list, inspect, identify and stop the user's running sandboxes. Neither
+`run` nor its monitor requires this service.
 
 [Diagnostics]: ../landstrip-api/varlink/io.github.landstrip.Diagnostics.varlink
 [Instances]: ../landstrip-api/varlink/io.github.landstrip.Instances.varlink
