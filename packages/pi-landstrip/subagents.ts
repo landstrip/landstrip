@@ -44,12 +44,7 @@ import {
   truncateToWidth,
   visibleWidth,
 } from '@earendil-works/pi-tui';
-import {
-  canonicalizeHost,
-  canonicalizePath,
-  formatMonitorEvents,
-  parseMonitorEvents,
-} from '@landstrip/landstrip-api/shared';
+import { canonicalizeHost, canonicalizePath } from '@landstrip/landstrip-api/shared';
 import { Type } from 'typebox';
 
 import {
@@ -3581,7 +3576,6 @@ export class SubagentRuntime implements CommandSubagentRuntime {
 
     const runPromise = (async () => {
       try {
-        let trapBuffer = '';
         const result = await this.integration.runSandboxedCommand!(
           params.command,
           ctx.cwd,
@@ -3590,8 +3584,11 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             signal: controller.signal,
             promptOnBlock: ctx.hasUI,
             permissionPromptLabel: workerDialogTitle(task),
-            onErrorFd: (chunk: Buffer) => {
-              trapBuffer += chunk.toString('utf8');
+            onMonitorMessages: (messages) => {
+              try {
+                writeSync(outputFd, `${messages}\n`);
+              } catch {}
+              this.notifyTaskUpdate();
             },
             onData: (chunk: Buffer) => {
               try {
@@ -3602,14 +3599,6 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           },
           ctx,
         );
-        const traps = parseMonitorEvents(trapBuffer);
-        if (traps.length > 0) {
-          const formatted = formatMonitorEvents(traps);
-          try {
-            writeSync(outputFd, Buffer.from(`${formatted}\n`, 'utf8'));
-          } catch {}
-          this.notifyTaskUpdate();
-        }
         task.exitCode = result.exitCode;
         if (task.state !== 'cancelled') {
           task.state = result.exitCode === 0 ? 'completed' : 'error';

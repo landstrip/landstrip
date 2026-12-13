@@ -16,7 +16,6 @@ import { type Socket as NetSocket } from 'node:net';
 import { createMonitorPair, MonitorPipe } from '@landstrip/landstrip-api/monitor';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
-import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { quote as quoteShell } from 'shell-quote';
 
@@ -62,8 +61,7 @@ import {
   deepMergeSandboxConfig as deepMerge,
   domainMatchesAny,
   evaluateDomainAccess,
-  formatMonitorEvents,
-  isDenial,
+  formatMonitorEvent,
   isFilesystemDenial,
   isPathReadAllowed,
   isRecord,
@@ -71,7 +69,6 @@ import {
   matchesPathPattern,
   matchesWriteDenyPattern,
   mergeArray,
-  parseMonitorEvents,
   parseCommandReply,
   parseSandboxConfig,
   canonicalizeGlobPattern,
@@ -95,7 +92,6 @@ import {
   normalizeBlockedPath,
   extractNativeDeniedPath,
   extractNativeWriteDeniedPath,
-  extractMonitorBlockedPath,
 } from '@landstrip/landstrip-api/shared';
 import {
   type ProxyPortRange,
@@ -137,7 +133,12 @@ import {
 } from './subagents.ts';
 import { Type, type Static } from 'typebox';
 import { getPiConfigPaths, isProjectTrusted } from './config.ts';
-import { formatError, PermissionPromptCoordinator } from './util.ts';
+import {
+  appendDiagnosticTail,
+  DIAGNOSTIC_LIMIT_BYTES,
+  formatError,
+  PermissionPromptCoordinator,
+} from './util.ts';
 import { Text } from '@earendil-works/pi-tui';
 
 export const LandstripBashSchema = Type.Object({
@@ -278,8 +279,14 @@ export function buildLandstripRunArgs(
 
 export { parseSeatbeltDenials };
 
+interface BashDiagnostics {
+  readonly stderr: string;
+  readonly blocked: Partial<Record<'read' | 'write', string>>;
+  readonly messages: Map<string, MonitorEvent['kind']>;
+}
+
 interface LandstripBashCallbacks {
-  onStderr?: (data: Buffer) => void;
+  onDiagnostics?: (diagnostics: BashDiagnostics) => void;
   onErrorFd?: (data: Buffer) => void;
   onExit?: (code: number | null) => void;
   onSeatbeltDenials?: (denials: readonly SeatbeltDenial[]) => void;
@@ -1084,6 +1091,7 @@ export interface LandstripIntegration extends PiLandstripRuntimeV3 {
       signal?: AbortSignal;
       onData?: (chunk: Buffer) => void;
       onErrorFd?: (chunk: Buffer) => void;
+      onMonitorMessages?: (messages: string) => void;
       env?: NodeJS.ProcessEnv;
       promptOnBlock?: boolean;
       permissionPromptLabel?: string;
@@ -1946,7 +1954,7 @@ function createLandstripIntegrationWithPrompts(
         ) {
           return;
         }
-        reportMonitorError(formatMonitorEvents([trap]));
+        reportMonitorError(formatMonitorEvent(trap));
         return;
       }
       handleQuery(trap);
@@ -2515,10 +2523,10 @@ function createLandstripIntegrationWithPrompts(
 
             signal?.addEventListener('abort', onAbort, { once: true });
             if (signal?.aborted) onAbort();
-            const stderrDecoder = new StringDecoder('utf8');
-            let stderrFlushed = false;
-            let stderrAcc = '';
-            let errorFdAcc = '';
+            let stderr = Buffer.alloc(0);
+            let messageBytes = 0;
+            const blocked: BashDiagnostics['blocked'] = {};
+            const messages: BashDiagnostics['messages'] = new Map();
 
             let execSettled = false;
             let childExited = false;
@@ -2531,20 +2539,26 @@ function createLandstripIntegrationWithPrompts(
             let monitorFlushed = false;
             let queryChain: Promise<void> = Promise.resolve();
 
-            const flushStderr = (): void => {
-              if (stderrFlushed) return;
-              stderrFlushed = true;
-              stderrAcc += stderrDecoder.end();
-            };
-
             const respondQuery = (queryId: string, action: Verdict): void => {
               if (!monitorSocket || monitorSocket.destroyed) return;
               monitorSocket.write(decisionReply(queryId, action));
             };
 
-            const appendMonitorFrame = (framed: string): void => {
-              errorFdAcc += framed;
-              callbacks.onErrorFd?.(Buffer.from(framed, 'utf8'));
+            const reportMonitorEvent = (event: MonitorEvent): void => {
+              if (ctx.hasUI || callbacks.onDiagnostics) {
+                if (isFilesystemDenial(event)) {
+                  blocked[event.operation] ??= normalizeBlockedPath(event.path, cwd);
+                }
+                if (messageBytes < DIAGNOSTIC_LIMIT_BYTES) {
+                  const message = formatMonitorEvent(event);
+                  if (!messages.has(message)) {
+                    messageBytes += Buffer.byteLength(message) + 1;
+                    if (messageBytes <= DIAGNOSTIC_LIMIT_BYTES) messages.set(message, event.kind);
+                    else messages.set('[Further sandbox diagnostics omitted]', event.kind);
+                  }
+                }
+              }
+              callbacks.onErrorFd?.(Buffer.from(serializeMonitorEvent(event), 'utf8'));
             };
 
             const processMonitorEvent = (trap: MonitorEvent): void => {
@@ -2579,31 +2593,27 @@ function createLandstripIntegrationWithPrompts(
                     ) {
                       const target = isFilesystemDenial(trap) ? trap.path : trap.target;
                       const message = `Sandbox permission request failed (${trap.operation} "${target}"): ${formatError(error)}`;
-                      appendMonitorFrame(
-                        serializeMonitorEvent({
-                          kind: 'failure',
-                          error: 'io.github.landstrip.Sandbox.InternalError',
-                          parameters: { diagnostic: { message } },
-                        }),
-                      );
+                      reportMonitorEvent({
+                        kind: 'failure',
+                        error: 'io.github.landstrip.Sandbox.InternalError',
+                        parameters: { diagnostic: { message } },
+                      });
                       onData(Buffer.from(`pi-landstrip: ${message}\n`, 'utf8'));
                     }
                   });
               } else {
-                appendMonitorFrame(serializeMonitorEvent(trap));
+                reportMonitorEvent(trap);
               }
             };
 
             const failProtocol = (error: unknown): void => {
-              appendMonitorFrame(
-                serializeMonitorEvent({
-                  kind: 'failure',
-                  error: 'io.github.landstrip.Sandbox.InternalError',
-                  parameters: {
-                    diagnostic: { message: `Monitor protocol failed: ${formatError(error)}` },
-                  },
-                }),
-              );
+              reportMonitorEvent({
+                kind: 'failure',
+                error: 'io.github.landstrip.Sandbox.InternalError',
+                parameters: {
+                  diagnostic: { message: `Monitor protocol failed: ${formatError(error)}` },
+                },
+              });
               monitorSocket?.destroy();
               onAbort();
             };
@@ -2622,13 +2632,14 @@ function createLandstripIntegrationWithPrompts(
               execSettled = true;
               execAbort.abort();
               if (postExitTimer) clearTimeout(postExitTimer);
-              flushStderr();
               flushMonitor();
               child.stdout?.destroy();
               child.stderr?.destroy();
               void (async () => {
                 await queryChain;
                 await cleanup();
+                const diagnostics = { stderr: stderr.toString('utf8'), blocked, messages };
+                callbacks.onDiagnostics?.(diagnostics);
                 if (signal?.aborted) {
                   reject(new Error('aborted'));
                   return;
@@ -2650,20 +2661,24 @@ function createLandstripIntegrationWithPrompts(
                 if (seatbeltDenials.length > 0) {
                   callbacks.onSeatbeltDenials?.(seatbeltDenials);
                 }
-                const seatbeltFsDenial = findReportedSeatbeltDenial(seatbeltDenials, stderrAcc);
-                const trapSource = monitorSocket ? errorFdAcc : stderrAcc;
-                const blockedPath =
-                  extractMonitorBlockedPath(trapSource, cwd) ??
-                  seatbeltFsDenial?.path ??
-                  extractNativeDeniedPath(stderrAcc, cwd);
-                if (!blockedPath && ctx.hasUI) {
-                  const traps = parseMonitorEvents(trapSource);
-                  const denials = traps.filter(isDenial);
+                if (
+                  ctx.hasUI &&
+                  !blocked.read &&
+                  !blocked.write &&
+                  !findReportedSeatbeltDenial(seatbeltDenials, diagnostics.stderr) &&
+                  !extractNativeDeniedPath(diagnostics.stderr, cwd)
+                ) {
+                  const denials: string[] = [];
+                  const failures: string[] = [];
+                  for (const [message, kind] of messages) {
+                    if (kind === 'failure') failures.push(message);
+                    else denials.push(message);
+                  }
                   const nonFsSeatbeltDenials = seatbeltDenials.filter(
                     (denial) => denial.kind !== 'filesystem',
                   );
                   if (denials.length > 0) {
-                    const formatted = formatMonitorEvents(denials);
+                    const formatted = denials.join('\n');
                     notify(ctx, `Sandbox blocked an operation: ${formatted}`, 'warning');
                   } else if (nonFsSeatbeltDenials.length > 0) {
                     const summary = nonFsSeatbeltDenials
@@ -2676,9 +2691,8 @@ function createLandstripIntegrationWithPrompts(
                     notify(ctx, `Sandbox blocked an operation: ${summary}`, 'warning');
                   }
 
-                  const failures = traps.filter((trap) => !isDenial(trap));
                   if (failures.length > 0) {
-                    notify(ctx, `Sandbox failed: ${formatMonitorEvents(failures)}`, 'error');
+                    notify(ctx, `Sandbox failed: ${failures.join('\n')}`, 'error');
                   }
                 }
 
@@ -2699,7 +2713,6 @@ function createLandstripIntegrationWithPrompts(
 
             const onStderrEnd = (): void => {
               stderrEnded = true;
-              flushStderr();
               maybeFinalizeAfterExit();
             };
 
@@ -2712,8 +2725,7 @@ function createLandstripIntegrationWithPrompts(
 
             child.stdout?.on('data', onData);
             child.stderr?.on('data', (data: Buffer) => {
-              stderrAcc += stderrDecoder.write(data);
-              callbacks.onStderr?.(data);
+              if (ctx.hasUI || callbacks.onDiagnostics) stderr = appendDiagnosticTail(stderr, data);
               onData(data);
             });
             child.stdout?.once('end', onStdoutEnd);
@@ -2776,7 +2788,6 @@ function createLandstripIntegrationWithPrompts(
               childExitCode ??= code;
               stdoutEnded = true;
               stderrEnded = true;
-              flushStderr();
               execAbort.abort();
               maybeFinalizeAfterExit();
               if (!execSettled && !postExitTimer) {
@@ -2805,9 +2816,7 @@ function createLandstripIntegrationWithPrompts(
     onUpdate: AgentToolUpdateCallback<BashToolDetails | undefined> | undefined,
     ctx: ExtensionToolContext,
   ): Promise<AgentToolResult<BashToolDetails | undefined>> {
-    let landstripErrorOutput = '';
-    let stderrOutput = '';
-    let stderrOutputDecoder = new StringDecoder('utf8');
+    let diagnostics: BashDiagnostics | undefined;
     let seatbeltDenials: readonly SeatbeltDenial[] = [];
     let commandSucceeded = false;
     const rejectedPaths = {
@@ -2824,11 +2833,8 @@ function createLandstripIntegrationWithPrompts(
       operations: createLandstripBashOps(
         ctx,
         {
-          onErrorFd: (data) => {
-            landstripErrorOutput += data.toString('utf8');
-          },
-          onStderr: (data) => {
-            stderrOutput += stderrOutputDecoder.write(data);
+          onDiagnostics: (result) => {
+            diagnostics = result;
           },
           onExit: (code) => {
             commandSucceeded = code === 0;
@@ -2846,29 +2852,16 @@ function createLandstripIntegrationWithPrompts(
       shellPath: SettingsManager.create(ctx.cwd).getShellPath(),
     });
 
-    const run = async () => {
-      try {
-        return await sandboxedBash.execute(id, params, signal, onUpdate, ctx);
-      } finally {
-        stderrOutput += stderrOutputDecoder.end();
-      }
-    };
-    const trustedMonitorOutput = (): string =>
-      process.platform === 'win32' ? stderrOutput : landstripErrorOutput;
+    const run = () => sandboxedBash.execute(id, params, signal, onUpdate, ctx);
     const seatbeltBlockedPath = (operation: 'read' | 'write', output: string): string | null =>
       findReportedSeatbeltDenial(seatbeltDenials, output, operation)?.path ?? null;
-    const formatMonitorErrors = (): string | null => {
-      const landstripErrors = parseMonitorEvents(trustedMonitorOutput());
-      if (landstripErrors.length === 0) return null;
-      return formatMonitorEvents(landstripErrors);
-    };
+    const formatMonitorErrors = (): string | null =>
+      diagnostics?.messages.size ? [...diagnostics.messages.keys()].join('\n') : null;
     const blockedReadPathForRetry = (nativeOutput: string): string | null => {
       const config = loadConfig(ctx.cwd, ctx);
       if (!enforcesShellReadPolicy(config.shell.readAccess)) return null;
 
-      const trappedPath =
-        extractMonitorBlockedPath(trustedMonitorOutput(), ctx.cwd, 'read') ??
-        seatbeltBlockedPath('read', nativeOutput);
+      const trappedPath = diagnostics?.blocked.read ?? seatbeltBlockedPath('read', nativeOutput);
       if (trappedPath) return trappedPath;
       return extractRetryableNativeReadDeniedPath(
         nativeOutput,
@@ -2942,9 +2935,7 @@ function createLandstripIntegrationWithPrompts(
         ],
         details: {},
       });
-      landstripErrorOutput = '';
-      stderrOutput = '';
-      stderrOutputDecoder = new StringDecoder('utf8');
+      diagnostics = undefined;
       seatbeltDenials = [];
       return run();
     };
@@ -2956,9 +2947,9 @@ function createLandstripIntegrationWithPrompts(
       // Output handling or teardown can fail after the command already succeeded.
       if (commandSucceeded) throw error;
       const errorText = formatError(error);
-      const fallbackOutput = `${stderrOutput}\n${errorText}`;
+      const fallbackOutput = `${diagnostics?.stderr ?? ''}\n${errorText}`;
       const blockedWritePath =
-        extractMonitorBlockedPath(trustedMonitorOutput(), ctx.cwd, 'write') ??
+        diagnostics?.blocked.write ??
         seatbeltBlockedPath('write', fallbackOutput) ??
         extractNativeWriteDeniedPath(fallbackOutput, ctx.cwd, params.command);
       if (blockedWritePath) {
@@ -2984,8 +2975,9 @@ function createLandstripIntegrationWithPrompts(
     }
     if (commandSucceeded || !result.isError) return result;
 
+    const stderrOutput = diagnostics?.stderr ?? '';
     const blockedWritePath =
-      extractMonitorBlockedPath(trustedMonitorOutput(), ctx.cwd, 'write') ??
+      diagnostics?.blocked.write ??
       seatbeltBlockedPath('write', stderrOutput) ??
       extractNativeWriteDeniedPath(stderrOutput, ctx.cwd, params.command);
     if (blockedWritePath) {
@@ -3371,20 +3363,7 @@ function createLandstripIntegrationWithPrompts(
     on,
     register,
     emit: emitEvent,
-    runSandboxedCommand(
-      command: string,
-      cwd: string,
-      execOptions: {
-        timeout?: number;
-        signal?: AbortSignal;
-        onData?: (chunk: Buffer) => void;
-        onErrorFd?: (chunk: Buffer) => void;
-        env?: NodeJS.ProcessEnv;
-        promptOnBlock?: boolean;
-        permissionPromptLabel?: string;
-      },
-      ctx: ExtensionContext,
-    ): Promise<{ exitCode: number | null }> {
+    runSandboxedCommand(command, cwd, execOptions, ctx) {
       const allowances: ExecutionAllowances = {
         permissionPromptLabel: execOptions.permissionPromptLabel,
         domains: [],
@@ -3398,6 +3377,12 @@ function createLandstripIntegrationWithPrompts(
             {
               promptOnBlock: execOptions.promptOnBlock ?? false,
               onErrorFd: execOptions.onErrorFd,
+              onDiagnostics: execOptions.onMonitorMessages
+                ? ({ messages }) => {
+                    if (messages.size)
+                      execOptions.onMonitorMessages?.([...messages.keys()].join('\n'));
+                  }
+                : undefined,
             },
             allowances,
           )
