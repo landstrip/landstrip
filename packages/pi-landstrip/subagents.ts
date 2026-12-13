@@ -948,39 +948,123 @@ function messageContentText(message: unknown): string {
     .join('\n');
 }
 
-function taskTranscript(task: TaskRecord): string[] {
+interface TranscriptPage {
+  lines: number;
+  offset?: number;
+}
+
+function commandTranscriptPage(path: string, page: TranscriptPage): string[] {
+  const fd = openSync(path, 'r');
+  try {
+    const { size } = fstatSync(fd);
+    if (!size) return ['Command running... (no output yet)'];
+    const limit = MAX_TASK_OUTPUT_BYTES;
+    if (page.offset === undefined) {
+      const start = Math.max(0, size - limit);
+      const lines = readRange(fd, start, size - start).split('\n');
+      if (start && lines.length <= page.lines) {
+        const marker = `[Earlier output omitted: ${path}] `;
+        lines[0] = marker + lines[0]!.replace(/^\uFFFD+/, '');
+      }
+      return lines.slice(-page.lines);
+    }
+    // Scan for the requested line in bytes, without decoding the skipped prefix.
+    let start = 0;
+    let skip = page.offset;
+    if (skip) {
+      const buffer = Buffer.allocUnsafe(Math.min(size, limit));
+      while (skip && start < size) {
+        const count = readSync(fd, buffer, 0, Math.min(buffer.length, size - start), start);
+        if (!count) break;
+        let index = 0;
+        while (skip) {
+          const newline = buffer.indexOf(0x0a, index);
+          if (newline < 0 || newline >= count) break;
+          index = newline + 1;
+          skip--;
+        }
+        start += skip ? count : index;
+      }
+      if (skip) return [];
+    }
+    const length = Math.min(size - start, limit);
+    const lines = readRange(fd, start, length).split('\n', page.lines + 1);
+    if (start + length < size && lines.length <= page.lines) {
+      lines[lines.length - 1] =
+        `${lines.at(-1)!.replace(/\uFFFD$/, '')} [Further output omitted: ${path}]`;
+    }
+    return lines.slice(0, page.lines);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function taskTranscript(task: TaskRecord, page?: TranscriptPage): string[] {
+  const fallbackLines = (text: string) => {
+    const lines = text.split('\n');
+    if (!page) return lines;
+    return page.offset === undefined
+      ? lines.slice(-page.lines)
+      : lines.slice(page.offset, page.offset + page.lines);
+  };
   if (task.kind === 'command') {
     if (task.outputFile) {
       try {
+        if (page) return commandTranscriptPage(task.outputFile, page);
         const content = readFileSync(task.outputFile, 'utf8');
-        const lines = content.split('\n');
-        return lines.length > 0 && lines[0] !== '' ? lines : ['Command running... (no output yet)'];
+        return content.trim() ? content.split('\n') : ['Command running... (no output yet)'];
       } catch {}
     }
     const fallback = task.error ?? task.output ?? 'Command output is not available yet.';
-    return fallback.split('\n');
+    return fallbackLines(fallback);
   }
 
   if (!task.sessionFile || !existsSync(task.sessionFile)) {
     const fallback = task.error ?? task.output ?? 'Child session is not available yet.';
-    return fallback.split('\n');
+    return fallbackLines(fallback);
   }
   try {
     const session = SessionManager.open(task.sessionFile, task.sessionDir);
     const lines: string[] = [];
-    for (const entry of session.buildContextEntries()) {
+    const entries = session.buildContextEntries();
+    const tail = page && page.offset === undefined;
+    let skip = page?.offset ?? 0;
+    let remaining = MAX_TASK_OUTPUT_BYTES;
+    let hasMessages = false;
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[tail ? entries.length - i - 1 : i]!;
       if (entry.type !== 'message') continue;
       const message = entry.message as unknown;
       if (!isRecord(message) || typeof message.role !== 'string') continue;
       const content = messageContentText(message);
       if (!content) continue;
+      hasMessages = true;
+      if (skip > 0) {
+        skip--;
+        continue;
+      }
       const role =
         message.role === 'toolResult' && typeof message.toolName === 'string'
           ? `tool:${message.toolName}`
           : message.role;
-      lines.push(`${role}: ${content}`);
+      const line = `${role}: ${content}`;
+      if (page) {
+        const bytes = Buffer.byteLength(line);
+        if (bytes > remaining) {
+          lines.push(
+            tail
+              ? `…${utf8Slice(line, remaining - 3, true)}`
+              : `${utf8Slice(line, remaining - 3, false)}…`,
+          );
+          break;
+        }
+        remaining -= bytes + 1;
+      }
+      lines.push(line);
+      if (page && (lines.length === page.lines || remaining < 3)) break;
     }
-    return lines.length > 0 ? lines : ['Child session has no messages yet.'];
+    if (!hasMessages) return ['Child session has no messages yet.'];
+    return tail ? lines.reverse() : lines;
   } catch (error) {
     return [`Could not read child session: ${formatError(error)}`];
   }
@@ -3341,13 +3425,10 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         };
         const formatInspectResult = (task: TaskRecord) => {
           const details = taskDetails(task);
-          const transcript = taskTranscript(task);
-          const maxLines = Math.max(1, Math.min(500, input.lines ?? 100));
-          const sliced =
-            input.offset !== undefined
-              ? transcript.slice(input.offset, input.offset + maxLines)
-              : transcript.slice(-maxLines);
-          const outputText = sliced.join('\n');
+          const outputText = taskTranscript(task, {
+            lines: Math.max(1, Math.min(500, input.lines ?? 100)),
+            offset: input.offset,
+          }).join('\n');
           const modeLabel = details.background ? 'background' : 'foreground';
           const activeGuidance =
             details.background && (details.state === 'queued' || details.state === 'running')
