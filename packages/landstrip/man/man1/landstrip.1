@@ -143,25 +143,34 @@ or
 .Cm resolve .
 .El
 .Ss Run monitoring and descriptors
-Linux and macOS only.
 .Bl -tag -width Ds
 .It Fl -monitor Ar ENDPOINT
 Connect to a caller-owned Varlink monitor before starting the sandboxed
 program.
 If the connection fails, Landstrip does not start the program.
-Use
+On Linux and macOS, use
 .Li unix:/absolute/path
 for a listening Unix stream socket or
 .Li fd:N
 for an open, connected stream socket numbered 3 or higher.
+On Windows, use
+.Li pipe:NAME
+for a private byte-mode named pipe at
+.Li \e\e.\epipe\eNAME .
+Use a bare name of up to 247 ASCII letters, digits, hyphens, underscores, or
+periods, excluding
+.Ql \&.
+and
+.Ql \&.. .
 The monitor endpoint is not inherited by the sandboxed program.
 On Linux, Landstrip reports denials and requests permission over this
 endpoint.
-On macOS, monitors receive Landstrip failures only, and the socket closes
-when the program starts.
+On macOS and Windows, monitors receive Landstrip failures only.
+On macOS, the socket closes when the program starts.
 See
 .Sx OUTPUT .
 .It Fl -inherit Ar FD[,FD...]
+Linux and macOS only.
 Use descriptors numbered 3 or higher.
 Pass these open file descriptors to the program.
 Repeat to add more descriptors.

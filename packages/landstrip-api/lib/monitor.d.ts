@@ -67,3 +67,16 @@ export function formatMonitorEvent(event: MonitorEvent): string;
 export function formatMonitorEvents(events: MonitorEvent[]): string;
 /** Both connected endpoints are caller-owned; destroy both after use. */
 export function createMonitorPair(): Promise<[Socket, Socket]>;
+/** Windows named pipe that Landstrip connects to through `--monitor`. */
+export class MonitorPipe {
+  private constructor();
+  static listen(): Promise<MonitorPipe>;
+  /** Bare pipe name under `\\.\pipe\`. */
+  readonly name: string;
+  /** The `--monitor` argument, `pipe:NAME`. */
+  readonly endpoint: string;
+  /** Landstrip's connection, or `undefined` if the pipe closed first. */
+  accepted(): Promise<Socket | undefined>;
+  /** Stops accepting; an accepted connection stays open. */
+  close(): void;
+}

@@ -515,6 +515,7 @@ impl CliAndFds {
         &["run", "--monitor", "fd:-1", "--", "/bin/true"],
         &["run", "--monitor", "fd:99", "--", "/bin/true"],
         &["run", "--monitor", "fd:3,4", "--", "/bin/true"],
+        &["run", "--monitor", "pipe:monitor", "--", "/bin/true"],
         &["run", "--inherit", "0", "--", "/bin/true"],
         &["run", "--inherit", "4,4", "--", "/bin/true"],
         &[

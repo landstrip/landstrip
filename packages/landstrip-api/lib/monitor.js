@@ -4,6 +4,7 @@
 
 const { mkdtemp, rm } = require('node:fs/promises');
 const { createServer, createConnection } = require('node:net');
+const { randomBytes } = require('node:crypto');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 
@@ -315,6 +316,61 @@ async function createMonitorPair() {
   }
 }
 
+/**
+ * Windows named pipe for `run --monitor pipe:NAME`. Landstrip connects as the
+ * client before it starts the command; only that first connection is kept.
+ *
+ * Node creates the pipe with the default security descriptor, which lets
+ * other users open it read-only. Such a client cannot send calls and the
+ * caller never writes on Windows, so connecting first only makes the run fail.
+ */
+class MonitorPipe {
+  #server;
+  #accepted;
+
+  constructor(name, server) {
+    this.name = name;
+    this.#server = server;
+    this.#accepted = new Promise((resolve) => {
+      server.once('connection', (socket) => {
+        server.close();
+        resolve(socket);
+      });
+      server.once('close', () => resolve(undefined));
+      server.once('error', () => {
+        server.close();
+        resolve(undefined);
+      });
+    });
+  }
+
+  static async listen() {
+    const name = `landstrip-monitor-${randomBytes(16).toString('hex')}`;
+    const server = createServer();
+    server.maxConnections = 1;
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(`\\\\.\\pipe\\${name}`, () => {
+        server.removeListener('error', reject);
+        resolve();
+      });
+    });
+    return new MonitorPipe(name, server);
+  }
+
+  get endpoint() {
+    return `pipe:${this.name}`;
+  }
+
+  accepted() {
+    return this.#accepted;
+  }
+
+  close() {
+    this.#server.close();
+  }
+}
+
 module.exports = {
   VarlinkDecoder,
   decodeMonitorCall,
@@ -329,4 +385,5 @@ module.exports = {
   formatMonitorEvent,
   formatMonitorEvents,
   createMonitorPair,
+  MonitorPipe,
 };

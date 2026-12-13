@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { type Socket as NetSocket } from 'node:net';
-import { createMonitorPair } from '@landstrip/landstrip-api/monitor';
+import { createMonitorPair, MonitorPipe } from '@landstrip/landstrip-api/monitor';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -260,6 +260,7 @@ export function buildLandstripRunArgs(
     linuxBackend?: LandstripLinuxBackend;
     inheritFd?: number;
     monitorFd?: number;
+    monitorPipe?: MonitorPipe;
     platform?: NodeJS.Platform;
   } = {},
 ): string[] {
@@ -270,6 +271,7 @@ export function buildLandstripRunArgs(
   }
   if (options.inheritFd !== undefined) runArgs.push('--inherit', String(options.inheritFd));
   if (options.monitorFd !== undefined) runArgs.push('--monitor', `fd:${options.monitorFd}`);
+  if (options.monitorPipe !== undefined) runArgs.push('--monitor', options.monitorPipe.endpoint);
   runArgs.push('--', command, ...args);
   return runArgs;
 }
@@ -2102,12 +2104,14 @@ function createLandstripIntegrationWithPrompts(
     let policy: ReturnType<typeof writePolicyFile> | undefined;
     let monitorSocket: NetSocket | undefined;
     let childEnd: NetSocket | undefined;
+    let monitorPipe: MonitorPipe | undefined;
     let preparedChild: ChildProcess | undefined;
     let disposed = false;
     const cleanup = async (): Promise<unknown[]> => {
       const errors: unknown[] = [];
       for (const release of [
         () => stopChild(preparedChild),
+        () => monitorPipe?.close(),
         () => monitorSocket?.destroy(),
         () => childEnd?.destroy(),
         () => {
@@ -2127,16 +2131,23 @@ function createLandstripIntegrationWithPrompts(
       if (options.signal?.aborted) throw new Error('Task cancelled');
       const policyProxyPort = windows?.active === 'appContainer' ? null : (proxy?.port ?? null);
       policy = writePolicyFile(options.cwd, policyProxyPort, 'worker', processAllowances);
+      const attachMonitor = (socket: NetSocket): void => {
+        monitorSocket = socket;
+        attachWorkerMonitor(socket, options.ctx, options.cwd, processAllowances, options.signal);
+      };
       if (process.platform !== 'win32') {
         [monitorSocket, childEnd] = await createMonitorPair();
         if (options.signal?.aborted) throw new Error('Task cancelled');
-        attachWorkerMonitor(
-          monitorSocket,
-          options.ctx,
-          options.cwd,
-          processAllowances,
-          options.signal,
-        );
+        attachMonitor(monitorSocket);
+      } else {
+        const pipe = await MonitorPipe.listen();
+        monitorPipe = pipe;
+        if (options.signal?.aborted) throw new Error('Task cancelled');
+        void pipe.accepted().then((socket) => {
+          if (!socket) return;
+          if (disposed) socket.destroy();
+          else attachMonitor(socket);
+        });
       }
     } catch (error) {
       const cleanupErrors = await cleanup();
@@ -2151,6 +2162,7 @@ function createLandstripIntegrationWithPrompts(
 
     const workerPolicy = policy;
     const workerChildEnd = childEnd;
+    const workerMonitorPipe = monitorPipe;
     const workerEnv = createProxyEnvironment(proxy?.port ?? null, {
       token: proxyToken,
       baseEnv: options.env ?? {},
@@ -2179,6 +2191,7 @@ function createLandstripIntegrationWithPrompts(
           linuxBackend: config.linux.backend,
           ...(authPipe ? { inheritFd: WORKER_AUTH_FD } : {}),
           ...(workerChildEnd ? { monitorFd: 3 } : {}),
+          ...(workerMonitorPipe ? { monitorPipe: workerMonitorPipe } : {}),
         },
       );
       const child = spawn(binaryPath(), landstripArgs, {
@@ -2191,6 +2204,9 @@ function createLandstripIntegrationWithPrompts(
       preparedChild = child;
       patchProcessGroupKill(child);
       workerChildEnd?.destroy();
+      // Landstrip connects before it starts the command, so stop accepting
+      // once it is gone.
+      child.once('exit', () => workerMonitorPipe?.close());
       return child;
     };
 
@@ -2379,6 +2395,7 @@ function createLandstripIntegrationWithPrompts(
 
         let policy: ReturnType<typeof writePolicyFile> | undefined;
         let invocation: LandstripShellInvocation | undefined;
+        let monitorPipe: MonitorPipe | undefined;
         let processAllowances = allowances;
         let teardownPromise: Promise<void> | undefined;
         const teardownResources = (): Promise<void> => {
@@ -2388,6 +2405,7 @@ function createLandstripIntegrationWithPrompts(
               if (policy) rmSync(policy.dir, { recursive: true, force: true });
             }),
             Promise.resolve().then(() => proxy?.stop()),
+            Promise.resolve().then(() => monitorPipe?.close()),
           ]).then(() => undefined);
           return teardownPromise;
         };
@@ -2421,13 +2439,14 @@ function createLandstripIntegrationWithPrompts(
           );
           const policyProxyPort = windows?.active === 'appContainer' ? null : (proxy?.port ?? null);
           policy = writePolicyFile(cwd, policyProxyPort, 'shell', processAllowances, ctx);
+          if (process.platform === 'win32') monitorPipe = await MonitorPipe.listen();
           landstripArgs = buildLandstripRunArgs(
             policy.path,
             invocation.executable,
             invocation.args,
             {
               linuxBackend: config.linux.backend,
-              ...(process.platform !== 'win32' ? { monitorFd: 3 } : {}),
+              ...(monitorPipe ? { monitorPipe } : { monitorFd: 3 }),
             },
           );
         } catch (error) {
@@ -2507,7 +2526,7 @@ function createLandstripIntegrationWithPrompts(
             let postExitTimer: NodeJS.Timeout | undefined;
             let stdoutEnded = child.stdout === null;
             let stderrEnded = child.stderr === null;
-            let monitorEnded = monitorSocket === undefined;
+            let monitorEnded = monitorSocket === undefined && monitorPipe === undefined;
             const monitorDecoder = new MonitorDecoder();
             let monitorFlushed = false;
             let queryChain: Promise<void> = Promise.resolve();
@@ -2702,16 +2721,25 @@ function createLandstripIntegrationWithPrompts(
             child.stderr?.once('end', onStderrEnd);
             child.stderr?.once('close', onStderrEnd);
 
-            monitorSocket?.on('data', (data: Buffer) => {
-              try {
-                for (const event of monitorDecoder.push(data)) processMonitorEvent(event);
-              } catch (error) {
-                failProtocol(error);
-              }
+            const attachMonitor = (socket: NetSocket): void => {
+              monitorSocket = socket;
+              socket.on('data', (data: Buffer) => {
+                try {
+                  for (const event of monitorDecoder.push(data)) processMonitorEvent(event);
+                } catch (error) {
+                  failProtocol(error);
+                }
+              });
+              socket.once('end', onMonitorEnd);
+              socket.once('close', onMonitorEnd);
+              socket.on('error', onMonitorEnd);
+            };
+            if (monitorSocket) attachMonitor(monitorSocket);
+            void monitorPipe?.accepted().then((socket) => {
+              if (!socket) onMonitorEnd();
+              else if (cleaned) socket.destroy();
+              else attachMonitor(socket);
             });
-            monitorSocket?.once('end', onMonitorEnd);
-            monitorSocket?.once('close', onMonitorEnd);
-            monitorSocket?.on('error', onMonitorEnd);
 
             child.on('error', (error) => {
               if (execSettled) return;
@@ -2731,6 +2759,8 @@ function createLandstripIntegrationWithPrompts(
 
             child.once('exit', (code) => {
               clearTimeout(timeoutHandle);
+              // Landstrip connects before it starts the command.
+              monitorPipe?.close();
               callbacks.onExit?.(code);
               childExited = true;
               childExitCode = code;

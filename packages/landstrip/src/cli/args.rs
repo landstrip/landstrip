@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+#[cfg(target_os = "windows")]
+use super::monitor_pipe::MonitorPipe;
 #[allow(unused_imports)]
 use crate::error::Error;
 #[cfg(linux_supported)]
@@ -69,6 +71,8 @@ pub(super) struct RunCommand {
     pub(super) cwd: PathBuf,
     #[cfg(unix)]
     pub(super) monitor_socket: Option<Socket>,
+    #[cfg(target_os = "windows")]
+    pub(super) monitor_pipe: Option<MonitorPipe>,
     #[cfg(unix)]
     pub(super) inherited_fds: Vec<OwnedFd>,
     pub(super) tool: OsString,
@@ -211,6 +215,11 @@ struct RunArgs {
         value_parser = OsStringValueParser::new().try_map(|value| parse_monitor_socket(&value))
     )]
     monitor: Option<SocketTarget>,
+
+    #[cfg(target_os = "windows")]
+    /// Connect to a local Varlink monitor at `pipe:NAME`.
+    #[arg(long, value_name = "ENDPOINT", value_parser = parse_monitor_pipe)]
+    monitor: Option<String>,
 
     #[cfg(unix)]
     /// Preserve open descriptors across sandbox exec (grants access to those resources).
@@ -393,11 +402,22 @@ impl TryFrom<RunArgs> for RunCommand {
         };
         #[cfg(unix)]
         let monitor_socket = args.monitor.map(SocketTarget::connect).transpose()?;
+        #[cfg(target_os = "windows")]
+        let monitor_pipe = args
+            .monitor
+            .map(|name| {
+                MonitorPipe::connect(&name).map_err(|error| Error::Usage {
+                    message: format!("monitor pipe {name}: {error}"),
+                })
+            })
+            .transpose()?;
         Ok(Self {
             policy: args.policy,
             cwd: args.cwd,
             #[cfg(unix)]
             monitor_socket,
+            #[cfg(target_os = "windows")]
+            monitor_pipe,
             #[cfg(unix)]
             inherited_fds,
             tool: args.tool,
@@ -483,6 +503,23 @@ fn parse_unix_endpoint(value: &[u8]) -> Option<PathBuf> {
         .strip_prefix(b"unix:")
         .filter(|path| path.starts_with(b"/"))
         .map(|path| PathBuf::from(OsStr::from_bytes(path)))
+}
+
+#[cfg(target_os = "windows")]
+fn parse_monitor_pipe(value: &str) -> Result<String, String> {
+    let name = value
+        .strip_prefix("pipe:")
+        .ok_or("monitor endpoint must be pipe:NAME")?;
+    if name.is_empty()
+        || name.len() > 247
+        || matches!(name, "." | "..")
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+    {
+        return Err("pipe name must be a bare name with up to 247 ASCII letters, digits, hyphens, underscores, or dots".to_owned());
+    }
+    Ok(name.to_owned())
 }
 
 #[cfg(unix)]

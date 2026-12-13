@@ -50,6 +50,14 @@ Linux and macOS, listen on a Unix socket and pass `unix:/absolute/path`, or use
 `--monitor fd:3`. Close the parent's copy of the inherited endpoint after
 spawning, and close the other endpoint when done.
 
+On Windows, listen on a private, local, byte-mode named pipe and pass
+`pipe:NAME` for `\\.\pipe\NAME`. Keep the listener inaccessible to untrusted
+clients. `MonitorPipe.listen()` creates a pipe with a random name and keeps only
+its first connection; pass its `endpoint` and read from the socket that
+`accepted()` resolves to. Close it after the run so that `accepted()` settles
+when Landstrip never connected. Windows sends failure notifications but does not
+ask for permission.
+
 Pass data from the connected stream to `MonitorDecoder.push()`. For each
 returned event, use `isQuestion(event)` to see if it needs a reply. Write
 `decisionReply(event.question, 'allow')` or

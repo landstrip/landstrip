@@ -62,8 +62,8 @@ npx landstrip doctor
 
 `run` leaves the command's stdout and stderr alone. `check` and `doctor` write
 Varlink replies: JSON followed by a NUL byte. Use `run --monitor ENDPOINT` to
-send run events to a caller-owned Unix socket. Linux runs can also request
-permission over this endpoint.
+send run events to a caller-owned Unix socket or Windows named pipe. Linux
+runs can also request permission over this endpoint.
 
 See [landstrip(1)](packages/landstrip/man/man1/landstrip.1) for policy rules,
 platform limits, and the monitor protocol.

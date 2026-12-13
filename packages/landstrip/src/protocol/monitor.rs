@@ -78,8 +78,11 @@ impl Call {
 
     #[cfg(unix)]
     pub(crate) fn emit_with_fd(&self, socket: Option<&Socket>) {
-        let monitor: &dyn Monitor = socket.map_or(&Stderr as &dyn Monitor, |socket| socket);
-        if let Err(error) = monitor.send(self) {
+        self.emit_to(socket.map(|socket| socket as &dyn Monitor));
+    }
+
+    pub(crate) fn emit_to(&self, monitor: Option<&dyn Monitor>) {
+        if let Err(error) = monitor.unwrap_or(&Stderr).send(self) {
             eprintln!("landstrip: write monitor call: {error}");
         }
     }
@@ -93,13 +96,6 @@ impl Call {
         };
         if let Err(error) = result {
             eprintln!("landstrip: write monitor record: {error}");
-        }
-    }
-
-    #[cfg(not(unix))]
-    pub(crate) fn emit(&self) {
-        if let Err(error) = Stderr.send(self) {
-            eprintln!("landstrip: write monitor call: {error}");
         }
     }
 }

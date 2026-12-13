@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 mod args;
+#[cfg(target_os = "windows")]
+mod monitor_pipe;
 
 #[cfg(all(linux_supported, feature = "selftest"))]
 pub(crate) use self::args::BackendArgs;
@@ -10,6 +12,8 @@ use crate::error::Error;
 use crate::platform;
 use crate::protocol;
 use crate::protocol::monitor::Call;
+#[cfg(target_os = "windows")]
+use crate::protocol::monitor::Monitor;
 use crate::protocol::outcome::CommandOutcome;
 use anyhow::Result;
 use std::io;
@@ -154,10 +158,17 @@ fn exit_with_error(error: &anyhow::Error, invocation: Option<&Invocation>) -> ! 
             let monitor = Call::from(error);
             #[cfg(unix)]
             monitor.emit_with_fd(command.monitor_socket.as_ref());
-            #[cfg(not(unix))]
+            #[cfg(target_os = "windows")]
+            monitor.emit_to(
+                command
+                    .monitor_pipe
+                    .as_ref()
+                    .map(|pipe| pipe as &dyn Monitor),
+            );
+            #[cfg(not(any(unix, target_os = "windows")))]
             {
                 let _ = command;
-                monitor.emit();
+                monitor.emit_to(None);
             }
         }
         Some(Command::Check(_) | Command::Resolve(_) | Command::Doctor) => {
