@@ -191,16 +191,12 @@ const policySubcommand: Subcommand = {
       overview.config.filesystem.allowWrite.length +
       overview.config.filesystem.denyWrite.length +
       overview.config.filesystem.denyWriteAlways.length;
-    const grantCount =
-      overview.sessionDomains.length +
-      overview.sessionReadPaths.length +
-      overview.sessionWritePaths.length;
     ctx.ui.notify(
       [
         `Network: ${overview.networkMode}`,
         `Read rules: ${readCount} (${overview.readRuleScope})`,
         `Write rules: ${writeCount}`,
-        `Session grants: ${grantCount}`,
+        `Session grants: ${overview.sessionGrantCount}`,
       ].join(' · '),
       'info',
     );

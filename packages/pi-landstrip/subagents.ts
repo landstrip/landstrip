@@ -106,6 +106,7 @@ import {
   upsertSubagentReportComponent,
 } from './markdown-view.ts';
 import { PermissionPanel } from './permission-panel.ts';
+import { PolicyInspector } from './policy-inspector.ts';
 import {
   colorizeAgentText,
   combineAbortSignals,
@@ -222,11 +223,12 @@ function assertOverrideModelUsable(ctx: ExtensionContext, model: string): void {
 
 const SANDBOX_HELP_ROWS = [
   ['Tab', 'Next tab'],
-  ['↑ / ↓', 'Scroll when content exceeds pane height'],
+  ['Up / Down', 'Select a policy group or scroll'],
+  ['/', 'Filter policy rules by type, value or origin'],
   ['Page Up / Down', 'Scroll by page'],
   ['Home / End', 'Jump to top or bottom'],
-  ['Enter', 'Toggle sandbox enabled in active configuration scope'],
-  ['Esc', 'Cancel confirmation or close'],
+  ['Enter', 'Overview: toggle sandbox. Policy: inspect group or apply filter'],
+  ['Esc', 'Clear filter, go back, cancel confirmation or close'],
   ['Ctrl+C', 'Close'],
 ] as const;
 const AGENTS_HELP_ROWS = [
@@ -368,7 +370,6 @@ interface TabFrame {
   tabs: string;
   pane: (lines: string[]) => string[];
   pad: (value: string, cellWidth: number) => string;
-  listValue: (values: readonly string[]) => string;
 }
 
 const taskParameters = Type.Object({
@@ -2591,6 +2592,12 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             : current.shellReadMode === 'host'
               ? 'Host-aligned'
               : 'Policy';
+        let policy: PolicyInspector | undefined;
+        const policyInspector = () => {
+          if (!overview) return undefined;
+          policy ??= new PolicyInspector(overview, shellReadLabel(overview));
+          return policy;
+        };
         let cachedTaskLog: { key: string; lines: string[] } | undefined;
         const renderTab: Record<LandstripTab, (frame: TabFrame) => string[]> = {
           overview: (frame) =>
@@ -2639,14 +2646,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
                       overview.config.filesystem.denyWriteAlways.length,
                   ),
                 ),
-                item(
-                  'Session grants',
-                  String(
-                    overview.sessionDomains.length +
-                      overview.sessionReadPaths.length +
-                      overview.sessionWritePaths.length,
-                  ),
-                ),
+                item('Session grants', String(overview.sessionGrantCount)),
                 '',
                 theme.fg('accent', 'Configuration'),
                 item('Change scope', overview.changeScope === 'project' ? 'Project' : 'Global'),
@@ -2659,38 +2659,12 @@ export class SubagentRuntime implements CommandSubagentRuntime {
                 body.push(item('Windows mode', overview.windowsMode));
               return body;
             }),
-          policy: (frame) =>
-            renderSandboxTab(frame, () => {
-              if (!overview) return [];
-              const { listValue } = frame;
-              return [
-                theme.fg('accent', 'Network'),
-                item('Mode', overview.networkMode),
-                item('Allowed domains', listValue(overview.config.network.allowedDomains)),
-                item('Denied domains', listValue(overview.config.network.deniedDomains)),
-                item(
-                  'Unix sockets',
-                  overview.config.network.allowAllUnixSockets
-                    ? 'all'
-                    : listValue(overview.config.network.allowUnixSockets),
-                ),
-                '',
-                theme.fg('accent', 'Filesystem'),
-                item('Shell reads', shellReadLabel(overview)),
-                item('Read rules for', overview.readRuleScope),
-                item('Denied reads', listValue(overview.config.filesystem.denyRead)),
-                item('Always denied reads', listValue(overview.config.filesystem.denyReadAlways)),
-                item('Allowed reads', listValue(overview.config.filesystem.allowRead)),
-                item('Allowed writes', listValue(overview.config.filesystem.allowWrite)),
-                item('Denied writes', listValue(overview.config.filesystem.denyWrite)),
-                item('Always denied writes', listValue(overview.config.filesystem.denyWriteAlways)),
-                '',
-                theme.fg('accent', 'Session grants'),
-                item('Domains', listValue(overview.sessionDomains)),
-                item('Read paths', listValue(overview.sessionReadPaths)),
-                item('Write paths', listValue(overview.sessionWritePaths)),
-              ];
-            }),
+          policy: ({ tabs, pane, contentWidth, paneHeight }) => {
+            const inspector = policyInspector();
+            if (!inspector) return pane([tabs, '', 'Sandbox settings are unavailable.']);
+            const height = paneHeight === undefined ? INSPECTOR_BODY_LINES : paneHeight - 2;
+            return pane([tabs, ...inspector.render(theme, contentWidth, height)]);
+          },
           settings: (frame) => {
             const { tabs, pane, contentWidth } = frame;
             const lines = [tabs, '', ...buildSettingsList(tui, theme, done).render(contentWidth)];
@@ -2926,6 +2900,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             .setEnabled(ctx, enabled, current.changeScope)
             .then(() => {
               overview = callbacks.overview(ctx.cwd, projectTrusted);
+              policy = undefined;
               if (enabled && overview.noSandboxFlag) {
                 ctx.ui.notify('Sandbox remains disabled via --no-sandbox', 'warning');
               } else {
@@ -2945,7 +2920,12 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         };
         const handleTabInput: Record<LandstripTab, (data: string) => void> = {
           overview: handleSandboxTabInput,
-          policy: handleSandboxTabInput,
+          policy: (data) => {
+            const inspector = policyInspector();
+            if (inspector) inspector.handleInput(data, finish);
+            else if (matchesKey(data, 'escape')) finish();
+            tui.requestRender();
+          },
           settings: (data) => {
             // Refuse activation up front so an untrusted project never opens an editor
             // whose result would only be rejected on save.
@@ -3159,17 +3139,13 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               const clipped = truncateToWidth(value, cellWidth);
               return `${clipped}${' '.repeat(Math.max(0, cellWidth - visibleWidth(clipped)))}`;
             };
-            const listValue = (values: readonly string[]): string => {
-              const value = values.join(', ') || 'none';
-              return truncateToWidth(value, Math.max(10, contentWidth - 23));
-            };
             refreshTasks();
             const tabs = dialogTabs(
               theme,
               TAB_ORDER.map((key) => TAB_LABELS[key]),
               TAB_LABELS[tab],
             );
-            return renderTab[tab]({ contentWidth, paneHeight, tabs, pane, pad, listValue });
+            return renderTab[tab]({ contentWidth, paneHeight, tabs, pane, pad });
           },
           handleInput: (data: string) => {
             if (saving) return;

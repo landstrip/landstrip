@@ -54,6 +54,13 @@ replace values such as booleans and strings:
 2. `~/.pi/agent/sandbox.json`
 3. `.pi/sandbox.json` (in trusted projects)
 
+Open `/landstrip-sandbox policy` to inspect rules without changing them. Use the
+up and down arrow keys to select a group. Press Enter to see each rule in full
+and where it came from. Press `/` to filter all rules by type, value or origin.
+Press Enter to apply the filter, then use Page Up and Page Down to review the
+results. Esc clears the filter or returns to the group list. To turn the sandbox
+on or off in the panel, use the Overview tab.
+
 The extension saves persistent approvals to the global or project file. On Linux
 and macOS, shell reads default to `"host"`: ordinary `denyRead` rules do not
 restrict shell reads, but `denyReadAlways` still does. Workers and Windows shell

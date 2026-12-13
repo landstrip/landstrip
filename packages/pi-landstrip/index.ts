@@ -398,16 +398,17 @@ class SandboxConfigStore {
       mkdirSync(dirname(this.globalPath), { recursive: true });
       writeFileSync(this.globalPath, '{}\n', 'utf-8');
     }
+    return this.snapshot(includeProject).config;
+  }
 
+  snapshot(includeProject: boolean) {
+    const bundled = JSON.parse(
+      readFileSync(join(packageDir, 'sandbox.json'), 'utf-8'),
+    ) as SandboxConfig;
     const globalOverrides = SandboxConfigStore.readOrEmpty(this.globalPath);
     const projectOverrides = includeProject ? SandboxConfigStore.readOrEmpty(this.projectPath) : {};
-    const globalConfig = deepMerge(
-      JSON.parse(readFileSync(join(packageDir, 'sandbox.json'), 'utf-8')) as SandboxConfig,
-      globalOverrides,
-    );
-
-    return {
-      ...deepMerge(globalConfig, projectOverrides),
+    const config: LoadedSandboxConfig = {
+      ...deepMerge(deepMerge(bundled, globalOverrides), projectOverrides),
       explicitDenyRead: mergeArray(
         globalOverrides.filesystem?.denyRead ?? [],
         projectOverrides.filesystem?.denyRead,
@@ -416,6 +417,10 @@ class SandboxConfigStore {
         globalOverrides.filesystem?.allowRead ?? [],
         projectOverrides.filesystem?.allowRead,
       ),
+    };
+    return {
+      config,
+      sources: { Bundled: bundled, Global: globalOverrides, Project: projectOverrides },
     };
   }
 
@@ -487,11 +492,26 @@ class SessionGrants {
     this.targets.length = 0;
   }
 
-  overview(): Pick<SandboxOverview, 'sessionDomains' | 'sessionReadPaths' | 'sessionWritePaths'> {
+  overview() {
+    const sockets = new Set(this.unixSockets);
+    const sessionEndpoints: string[] = [];
+    for (const key of this.targets) {
+      const separator = key.indexOf('\u0000');
+      const target = key.slice(separator + 1);
+      if (!sockets.has(target)) sessionEndpoints.push(`${key.slice(0, separator)} ${target}`);
+    }
     return {
       sessionDomains: [...this.domains],
       sessionReadPaths: [...this.readPaths],
       sessionWritePaths: [...this.writePaths],
+      sessionUnixSockets: [...sockets],
+      sessionEndpoints,
+      sessionGrantCount:
+        this.domains.length +
+        this.readPaths.length +
+        this.writePaths.length +
+        sockets.size +
+        sessionEndpoints.length,
     };
   }
 
@@ -1029,9 +1049,13 @@ export interface SandboxOverview {
   readonly changeScope: SandboxConfigScope;
   readonly paths: { readonly global: string; readonly project: string; readonly binary: string };
   readonly config: SandboxConfig;
+  readonly sources: Readonly<Record<'Bundled' | 'Global' | 'Project', SandboxConfigFile>>;
   readonly sessionDomains: readonly string[];
   readonly sessionReadPaths: readonly string[];
   readonly sessionWritePaths: readonly string[];
+  readonly sessionUnixSockets: readonly string[];
+  readonly sessionEndpoints: readonly string[];
+  readonly sessionGrantCount: number;
 }
 
 export interface LandstripRpcWorkerOptions extends LandstripProcessOptions {
@@ -3138,7 +3162,7 @@ function createLandstripIntegrationWithPrompts(
 
   function sandboxOverview(cwd: string, includeProject: boolean): SandboxOverview {
     const store = new SandboxConfigStore(cwd);
-    const config = store.load(includeProject);
+    const { config, sources } = store.snapshot(includeProject);
     const windowsImplementation = process.platform === 'win32' ? windowsStatus().active : undefined;
     return {
       enabled: config.enabled,
@@ -3162,6 +3186,7 @@ function createLandstripIntegrationWithPrompts(
       changeScope: store.changeScope(includeProject),
       paths: { global: store.globalPath, project: store.projectPath, binary: binaryPath() },
       config,
+      sources,
       ...sessionGrants.overview(),
     };
   }
