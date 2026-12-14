@@ -452,29 +452,29 @@ const tui: TuiPlugin.Definition = {
 
     function resolveFsQuery(entry: FsQueryEntry, choice: QueryChoice): void {
       if (!canAnswerPrompt(entry)) return;
-      const action = choice === 'deny' ? 'deny' : 'allow';
       const verb = entry.operation === 'read' ? 'Read' : 'Write';
-      const directory = entry.directory;
-      const store = configStore.forDirectory(directory);
-      const config = store.load();
-      const allowances = sessionAllowances.get(entry.sessionID);
-      const scopes =
-        entry.operation === 'read'
-          ? readGrantScopesFor(
-              entry.path,
-              withGrants(config.filesystem.allowRead, allowances?.readPaths),
-              config.filesystem.denyRead,
-              directory,
-            )
-          : writeGrantScopesFor(
-              entry.path,
-              withGrants(config.filesystem.allowWrite, allowances?.writePaths),
-              config.filesystem.denyWrite,
-              directory,
-            );
-      let responseAction: 'allow' | 'deny' = action;
+      let responseAction: 'allow' | 'deny' = 'deny';
+      let grantedUnder = '';
       try {
-        if (action === 'allow') {
+        if (choice !== 'deny') {
+          const { directory } = entry;
+          const store = configStore.forDirectory(directory);
+          const { filesystem } = store.load();
+          const allowances = sessionAllowances.get(entry.sessionID);
+          const scopes =
+            entry.operation === 'read'
+              ? readGrantScopesFor(
+                  entry.path,
+                  withGrants(filesystem.allowRead, allowances?.readPaths),
+                  filesystem.denyRead,
+                  directory,
+                )
+              : writeGrantScopesFor(
+                  entry.path,
+                  withGrants(filesystem.allowWrite, allowances?.writePaths),
+                  filesystem.denyWrite,
+                  directory,
+                );
           if (choice === 'project' || choice === 'global') {
             store.persistGrant(choice, {
               filesystem:
@@ -486,9 +486,11 @@ const tui: TuiPlugin.Definition = {
             const sessionPaths = entry.operation === 'read' ? grants.readPaths : grants.writePaths;
             for (const scope of scopes) sessionPaths.add(scope);
           }
+          grantedUnder = scopes.join(', ');
+          responseAction = 'allow';
         }
-      } catch {
-        responseAction = 'deny';
+      } catch (error) {
+        console.error('opencode-landstrip: Filesystem grant failed:', error);
       }
 
       try {
@@ -498,7 +500,7 @@ const tui: TuiPlugin.Definition = {
           message:
             responseAction === 'deny'
               ? `${verb} denied: ${entry.path}`
-              : `${verb} allowed (${choice}) under ${scopes.join(', ')}`,
+              : `${verb} allowed (${choice}) under ${grantedUnder}`,
           variant: responseAction === 'deny' ? 'warning' : 'success',
         });
       } finally {
@@ -522,7 +524,8 @@ const tui: TuiPlugin.Definition = {
             sessionAllowancesFor(sessionAllowances, entry.sessionID).targets.add(entry.target);
           }
         }
-      } catch {
+      } catch (error) {
+        console.error('opencode-landstrip: Network grant failed:', error);
         responseAction = 'deny';
       }
 
