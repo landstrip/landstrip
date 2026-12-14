@@ -4828,41 +4828,37 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     run: Promise<string>,
     ctx: ExtensionContext,
   ): Promise<void> {
+    let output: string;
+    let state: TaskCompletion['status'];
     try {
-      const output = await run;
-      if (this.shuttingDown || task.delivered || this.foregroundClaims.has(task.id)) return;
-      const durationSec = taskDuration(task) ?? '';
-      this.recordCompletion(task.id, {
-        status: 'completed',
-        text: `@${task.agent}: ${task.description} completed (${durationSec})`,
-      });
+      output = await run;
+      state = 'completed';
+    } catch (error) {
+      output = formatError(error);
+      state = task.state === 'cancelled' ? 'cancelled' : 'error';
+    }
+    if (this.shuttingDown || task.delivered || this.foregroundClaims.has(task.id)) return;
+
+    const status = state === 'error' ? 'failed' : state;
+    const title = `Background task ${status}: ${task.description}`;
+    const durationSec = taskDuration(task) ?? '';
+    this.recordCompletion(task.id, {
+      status: state,
+      text: `@${task.agent}: ${task.description} ${status} (${durationSec})`,
+    });
+    try {
+      this.updateTaskWidget(ctx);
       const delivered = await this.deliverBackground(
         task,
-        `Background task completed: ${task.description}\n\n${renderTaskResult(task.id, 'completed', output)}`,
+        `${title}\n\n${renderTaskResult(task.id, state, output)}`,
       );
       if (!delivered) return;
       task.delivered = true;
       this.persist(task);
+      if (state !== 'completed') ctx.ui.notify(title, state === 'cancelled' ? 'info' : 'error');
       this.notifyTaskUpdate();
     } catch (error) {
-      if (this.shuttingDown || task.delivered || this.foregroundClaims.has(task.id)) return;
-      const message = formatError(error);
-      const cancelled = task.state === 'cancelled';
-      const status = cancelled ? 'cancelled' : 'failed';
-      const durationSec = taskDuration(task) ?? '';
-      this.recordCompletion(task.id, {
-        status: cancelled ? 'cancelled' : 'error',
-        text: `@${task.agent}: ${task.description} ${status} (${durationSec})`,
-      });
-      const delivered = await this.deliverBackground(
-        task,
-        `Background task ${status}: ${task.description}\n\n${renderTaskResult(task.id, task.state, message)}`,
-      );
-      if (!delivered) return;
-      ctx.ui.notify(`Background task ${status}: ${task.description}`, cancelled ? 'info' : 'error');
-      task.delivered = true;
-      this.persist(task);
-      this.notifyTaskUpdate();
+      ctx.ui.notify(`Cannot report task ${task.id}: ${formatError(error)}`, 'error');
     }
   }
 
