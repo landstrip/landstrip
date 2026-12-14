@@ -134,7 +134,7 @@ import { Type, type Static } from 'typebox';
 import { getPiConfigPaths, isProjectTrusted } from './config.ts';
 import { type GrantChoice, PermissionPanel } from './permission-panel.ts';
 import {
-  appendDiagnosticTail,
+  DiagnosticTail,
   DIAGNOSTIC_LIMIT_BYTES,
   formatError,
   PermissionPromptCoordinator,
@@ -2390,7 +2390,7 @@ function createLandstripIntegrationWithPrompts(
 
             signal?.addEventListener('abort', onAbort, { once: true });
             if (signal?.aborted) onAbort();
-            let stderr = Buffer.alloc(0);
+            const stderr = new DiagnosticTail();
             let messageBytes = 0;
             const blocked: BashDiagnostics['blocked'] = {};
             const messages: BashDiagnostics['messages'] = new Map();
@@ -2505,7 +2505,7 @@ function createLandstripIntegrationWithPrompts(
               void (async () => {
                 await queryChain;
                 await cleanup();
-                const diagnostics = { stderr: stderr.toString('utf8'), blocked, messages };
+                const diagnostics = { stderr: stderr.toString(), blocked, messages };
                 callbacks.onDiagnostics?.(diagnostics);
                 if (signal?.aborted) {
                   reject(new Error('aborted'));
@@ -2592,7 +2592,7 @@ function createLandstripIntegrationWithPrompts(
 
             child.stdout?.on('data', onData);
             child.stderr?.on('data', (data: Buffer) => {
-              if (ctx.hasUI || callbacks.onDiagnostics) stderr = appendDiagnosticTail(stderr, data);
+              if (ctx.hasUI || callbacks.onDiagnostics) stderr.append(data);
               onData(data);
             });
             child.stdout?.once('end', onStdoutEnd);

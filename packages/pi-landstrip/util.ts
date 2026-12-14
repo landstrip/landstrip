@@ -46,15 +46,40 @@ export function formatError(error: unknown): string {
 
 export const DIAGNOSTIC_LIMIT_BYTES = 64 * 1024;
 
-// Own the retained bytes: a subarray alone would pin the entire incoming chunk.
-export function appendDiagnosticTail(
-  previous: Buffer,
-  data: Buffer,
-  limit = DIAGNOSTIC_LIMIT_BYTES,
-) {
-  if (limit === 0) return Buffer.alloc(0);
-  if (data.length >= limit) return Buffer.from(data.subarray(-limit));
-  return Buffer.concat([previous.subarray(data.length - limit), data]);
+// Grow on demand, then overwrite the oldest bytes without copying the entire
+// diagnostic history for every small write. Never retain the producer's buffer.
+export class DiagnosticTail {
+  private buffer = Buffer.alloc(0);
+  private written = 0;
+
+  constructor(private readonly limit = DIAGNOSTIC_LIMIT_BYTES) {}
+
+  append(data: Buffer): void {
+    if (!this.limit || !data.length) return;
+    if (data.length >= this.limit) {
+      data = data.subarray(-this.limit);
+      this.written = 0;
+    }
+    const end = this.written + data.length;
+    if (this.buffer.length < this.limit && end > this.buffer.length) {
+      const capacity = Math.min(this.limit, Math.max(end, this.buffer.length * 2, 1024));
+      const next = Buffer.allocUnsafe(capacity);
+      this.buffer.copy(next, 0, 0, this.written);
+      this.buffer = next;
+    }
+    const copied = data.copy(this.buffer, this.written % this.limit);
+    if (copied < data.length) data.copy(this.buffer, 0, copied);
+    this.written = end;
+  }
+
+  toString(): string {
+    if (this.written <= this.limit) return this.buffer.toString('utf8', 0, this.written);
+    const start = this.written % this.limit;
+    // Decode after joining so a multibyte character can straddle the wrap.
+    return Buffer.concat([this.buffer.subarray(start), this.buffer.subarray(0, start)]).toString(
+      'utf8',
+    );
+  }
 }
 
 const OPENCODE_THEME_COLORS = new Set([

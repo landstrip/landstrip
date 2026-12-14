@@ -5,7 +5,7 @@ import { spawn, type SpawnOptions } from 'node:child_process';
 import { Duplex } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 
-import { appendDiagnosticTail, DIAGNOSTIC_LIMIT_BYTES, formatError, isRecord } from './util.ts';
+import { DiagnosticTail, DIAGNOSTIC_LIMIT_BYTES, formatError, isRecord } from './util.ts';
 import type { LandstripRpcChildProcess } from './api.ts';
 import { WORKER_AUTH_FD } from './worker-auth-channel.ts';
 
@@ -122,7 +122,7 @@ export class RpcProcess {
   private readonly eventListeners = new Set<(event: RpcRecord) => void>();
   private readonly errorListeners = new Set<(error: Error) => void>();
   private readonly settledWaiters = new Set<SettledWaiter>();
-  private stderr = Buffer.alloc(0);
+  private stderr: DiagnosticTail;
   private fatalError: Error | null = null;
   private stopping: Promise<void> | null = null;
   private promptQueue: Promise<void> = Promise.resolve();
@@ -133,6 +133,7 @@ export class RpcProcess {
     if (!Number.isSafeInteger(stderrLimit) || stderrLimit < 0) {
       throw new RangeError('stderrLimitBytes must be a non-negative integer');
     }
+    this.stderr = new DiagnosticTail(stderrLimit);
     const frameLimit = options.stdoutFrameLimitBytes ?? DEFAULT_STDOUT_FRAME_LIMIT_BYTES;
     if (!Number.isSafeInteger(frameLimit) || frameLimit <= 0) {
       throw new RangeError('stdoutFrameLimitBytes must be a positive integer');
@@ -162,7 +163,7 @@ export class RpcProcess {
     }
 
     this.fatalError = null;
-    this.stderr = Buffer.alloc(0);
+    this.stderr = new DiagnosticTail(this.options.stderrLimitBytes);
     const session = this.createSession(child);
     this.session = session;
 
@@ -246,7 +247,7 @@ export class RpcProcess {
   }
 
   public getStderr(): string {
-    return this.stderr.toString('utf8');
+    return this.stderr.toString();
   }
 
   public async request(
@@ -456,7 +457,9 @@ export class RpcProcess {
       maybeFinalizeExit();
     };
     const onStderrData = (chunk: Buffer | string): void => {
-      if (this.session === session && !session.settled) this.captureStderr(chunk);
+      if (this.session === session && !session.settled) {
+        this.stderr.append(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+      }
     };
     const onStderrEnd = (): void => {
       session.stderrEnded = true;
@@ -714,11 +717,6 @@ export class RpcProcess {
     this.fatalError = processError;
     this.failAll(processError);
     this.reportError(processError);
-  }
-
-  private captureStderr(chunk: Buffer | string): void {
-    const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    this.stderr = appendDiagnosticTail(this.stderr, data, this.options.stderrLimitBytes);
   }
 
   private failProtocol(error: Error): void {
