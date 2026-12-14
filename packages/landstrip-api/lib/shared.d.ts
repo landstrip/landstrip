@@ -148,6 +148,13 @@ export function mergeArray<T = string>(base: T[], override?: T[]): T[];
  */
 export function parseSandboxConfig(value: unknown): SandboxConfigFile;
 
+// A merge preserves required sections, not literal values or extra fields.
+type MergedSandboxConfig<T extends SandboxConfig> = SandboxConfig & {
+  [
+    K in keyof SandboxConfig as undefined extends T[K] ? never : K
+  ]-?: Required<SandboxConfig>[K];
+};
+
 /**
  * Merges arrays and applies override scalar precedence, including
  * macos.logTag.
@@ -155,7 +162,7 @@ export function parseSandboxConfig(value: unknown): SandboxConfigFile;
 export function deepMergeSandboxConfig<T extends SandboxConfig = SandboxConfig>(
   base: T,
   overrides?: SandboxConfigFile,
-): T;
+): MergedSandboxConfig<T>;
 
 export type PathAccessDecision = 'allow' | 'ask' | 'deny';
 
