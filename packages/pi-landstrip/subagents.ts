@@ -1254,45 +1254,47 @@ function agentBootstrapPaths(agentDir: string, privateAuth: boolean): string[] {
 
 class Semaphore {
   private active = 0;
-  private readonly waiters: Array<() => void> = [];
+  private readonly waiters = new Set<() => void>();
+  private readonly resumptions = new Set<() => void>();
 
   constructor(private limit: number) {}
 
   setLimit(limit: number): void {
     this.limit = limit;
-    while (this.active < this.limit && this.waiters.length > 0) this.waiters.shift()?.();
+    this.drain();
   }
 
-  tryAcquire(): (() => void) | undefined {
-    if (this.active >= this.limit) return undefined;
-    this.active += 1;
-    return this.releaseOnce();
+  private drain(): void {
+    // Disabling new tasks must still let a suspended parent finish.
+    while (this.active < Math.max(1, this.limit) && this.resumptions.size) {
+      this.resumptions.values().next().value?.();
+    }
+    while (this.active < this.limit && this.waiters.size) {
+      this.waiters.values().next().value?.();
+    }
   }
 
-  restoreTransferred(): () => void {
-    this.active += 1;
-    return this.releaseOnce();
-  }
-
-  async acquire(signal?: AbortSignal): Promise<() => void> {
-    if (signal?.aborted) throw new Error('Task cancelled');
-    if (this.active < this.limit) {
+  async acquire(signal: AbortSignal, mode: 'start' | 'resume' = 'start'): Promise<() => void> {
+    if (signal.aborted) throw new Error('Task cancelled');
+    const resume = mode === 'resume';
+    if (this.active < (resume ? Math.max(1, this.limit) : this.limit)) {
       this.active += 1;
       return this.releaseOnce();
     }
+    const queue = resume ? this.resumptions : this.waiters;
     await new Promise<void>((resolve, reject) => {
       const abort = () => {
-        const index = this.waiters.indexOf(start);
-        if (index >= 0) this.waiters.splice(index, 1);
+        queue.delete(start);
         reject(new Error('Task cancelled'));
       };
       const start = () => {
-        signal?.removeEventListener('abort', abort);
+        queue.delete(start);
+        signal.removeEventListener('abort', abort);
         this.active += 1;
         resolve();
       };
-      this.waiters.push(start);
-      signal?.addEventListener('abort', abort, { once: true });
+      queue.add(start);
+      signal.addEventListener('abort', abort, { once: true });
     });
     return this.releaseOnce();
   }
@@ -1303,7 +1305,7 @@ class Semaphore {
       if (released) return;
       released = true;
       this.active -= 1;
-      if (this.active < this.limit) this.waiters.shift()?.();
+      this.drain();
     };
   }
 }
@@ -4739,8 +4741,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           try {
             result = await this.execute(input, ctx, signal, task, rules, () => undefined);
           } finally {
-            // Reclaim the parent's transferred permit even if admission was disabled mid-task.
-            if (handedOff) this.restoreLease(task.id);
+            if (handedOff) await this.restoreLease(task.id, signal);
           }
           response = {
             ok: true,
@@ -5363,16 +5364,15 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     return true;
   }
 
-  private restoreLease(taskId: string): void {
+  private async restoreLease(taskId: string, signal: AbortSignal): Promise<void> {
     const lease = this.leases.get(taskId);
     if (!lease || lease.release) return;
-    const release = this.semaphore.restoreTransferred();
-    const current = this.leases.get(taskId);
-    if (!current || current.release) {
+    const release = await this.semaphore.acquire(signal, 'resume');
+    if (signal.aborted || this.leases.get(taskId) !== lease || lease.release) {
       release();
       return;
     }
-    current.release = release;
+    lease.release = release;
   }
 }
 
