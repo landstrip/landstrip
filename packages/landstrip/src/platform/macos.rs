@@ -243,80 +243,64 @@ impl ProfileBuilder {
         writeln!(self.sb, "(allow system-socket (socket-domain AF_ROUTE))")
     }
 
-    fn render_pattern_filter(pattern: &GlobPattern, carveouts: &Carveouts) -> String {
-        let regex = pattern.sbpl_regex();
-        let escaped = escape_sbpl_regex_literal(&regex);
-        let filter = format!("(regex #\"{escaped}\")");
-        let matching_carveouts: Vec<&Path> = carveouts
+    fn soft_denial_rule<D>(
+        &mut self,
+        action: &str,
+        deny: &D,
+        filter: fmt::Arguments<'_>,
+        carveouts: &Carveouts,
+    ) -> fmt::Result
+    where
+        PathBuf: OverridesDeny<D>,
+        GlobPattern: OverridesDeny<D>,
+    {
+        let mut roots = carveouts
             .roots
             .iter()
-            .map(PathBuf::as_path)
-            .filter(|carveout| pattern.matches_tree(carveout))
-            .collect();
-        let matching_patterns: Vec<&GlobPattern> = carveouts
+            .filter(|root| root.overrides_deny(deny))
+            .peekable();
+        let mut patterns = carveouts
             .patterns
             .iter()
-            .filter(|allow| allow.overrides_deny(pattern))
-            .collect();
-        if matching_carveouts.is_empty() && matching_patterns.is_empty() {
-            return filter;
+            .filter(|pattern| pattern.overrides_deny(deny))
+            .peekable();
+        let message = &self.message;
+        if roots.peek().is_none() && patterns.peek().is_none() {
+            return writeln!(self.sb, "(deny {action} {filter}{message})");
         }
 
-        let mut wrapped = format!("(require-all {filter}");
-        for carveout in matching_carveouts {
-            let escaped_carveout = escape_sbpl_literal(&carveout.to_string_lossy());
-            let _ = write!(wrapped, " (require-not (subpath \"{escaped_carveout}\"))");
+        write!(self.sb, "(deny {action} (require-all {filter}")?;
+        for root in roots {
+            let escaped = escape_sbpl_literal(&root.to_string_lossy());
+            write!(self.sb, " (require-not (subpath \"{escaped}\"))")?;
         }
-        for allow in matching_patterns {
-            let allow_regex = allow.sbpl_regex();
-            let escaped_allow = escape_sbpl_regex_literal(&allow_regex);
-            let _ = write!(wrapped, " (require-not (regex #\"{escaped_allow}\"))");
+        for pattern in patterns {
+            let regex = pattern.sbpl_regex();
+            let escaped = escape_sbpl_regex_literal(&regex);
+            write!(self.sb, " (require-not (regex #\"{escaped}\"))")?;
         }
-        wrapped.push(')');
-        wrapped
-    }
-
-    fn render_root_filter(root: &Path, carveouts: &Carveouts) -> String {
-        let escaped = escape_sbpl_literal(&root.to_string_lossy());
-        let filter = format!("(subpath \"{escaped}\")");
-        let matching_carveouts: Vec<&Path> = carveouts
-            .roots
-            .iter()
-            .map(PathBuf::as_path)
-            .filter(|carveout| carveout.overrides_deny(root))
-            .collect();
-        let matching_patterns: Vec<&GlobPattern> = carveouts
-            .patterns
-            .iter()
-            .filter(|allow| allow.overrides_deny(root))
-            .collect();
-        if matching_carveouts.is_empty() && matching_patterns.is_empty() {
-            return filter;
-        }
-
-        let mut wrapped = format!("(require-all {filter}");
-        for carveout in matching_carveouts {
-            let escaped_carveout = escape_sbpl_literal(&carveout.to_string_lossy());
-            let _ = write!(wrapped, " (require-not (subpath \"{escaped_carveout}\"))");
-        }
-        for allow in matching_patterns {
-            let allow_regex = allow.sbpl_regex();
-            let escaped_allow = escape_sbpl_regex_literal(&allow_regex);
-            let _ = write!(wrapped, " (require-not (regex #\"{escaped_allow}\"))");
-        }
-        wrapped.push(')');
-        wrapped
+        writeln!(self.sb, "){message})")
     }
 
     fn soft_denial_rules(&mut self, action: &str, scope: &DenialScope) -> fmt::Result {
-        let message = &self.message;
         for root in &scope.roots {
-            let filter = Self::render_root_filter(root, &scope.carveouts);
-            writeln!(self.sb, "(deny {action} {filter}{message})")?;
+            let escaped = escape_sbpl_literal(&root.to_string_lossy());
+            self.soft_denial_rule(
+                action,
+                root,
+                format_args!("(subpath \"{escaped}\")"),
+                &scope.carveouts,
+            )?;
         }
         for pattern in &scope.patterns {
-            let filter = Self::render_pattern_filter(pattern, &scope.carveouts);
-            writeln!(self.sb, "(deny {action} {filter}{message})")?;
+            let regex = pattern.sbpl_regex();
+            let escaped = escape_sbpl_regex_literal(&regex);
+            self.soft_denial_rule(
+                action,
+                pattern,
+                format_args!("(regex #\"{escaped}\")"),
+                &scope.carveouts,
+            )?;
         }
         Ok(())
     }
@@ -367,15 +351,8 @@ impl ProfileBuilder {
     }
 
     fn write_unlink_rules(&mut self, policy: &AccessPolicy) -> fmt::Result {
+        self.soft_denial_rules("file-write-unlink", &policy.read_denials)?;
         let message = &self.message;
-        for root in &policy.read_denials.roots {
-            let filter = Self::render_root_filter(root, &policy.read_denials.carveouts);
-            writeln!(self.sb, "(deny file-write-unlink {filter}{message})")?;
-        }
-        for pattern in &policy.read_denials.patterns {
-            let filter = Self::render_pattern_filter(pattern, &policy.read_denials.carveouts);
-            writeln!(self.sb, "(deny file-write-unlink {filter}{message})")?;
-        }
         for link in policy.write_denied_links.iter() {
             let escaped = escape_sbpl_literal(&link.path.to_string_lossy());
             writeln!(
