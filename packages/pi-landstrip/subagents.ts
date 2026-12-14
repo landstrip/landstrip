@@ -477,56 +477,65 @@ const taskUsageSchema = Type.Object({
 });
 type TaskUsage = Static<typeof taskUsageSchema>;
 
-export interface BaseTaskRecord {
-  version?: 1;
-  id: string;
-  parentSessionId: string;
-  parentTaskId?: string;
-  parentSessionFile?: string;
-  depth: number;
-  state: TaskState;
-  startedAt?: number;
-  finishedAt?: number;
-  delivered?: boolean;
-  deleted?: boolean;
-  background?: boolean;
-  cwd?: string;
-  sessionDir?: string;
-  sessionFile?: string;
-  outputFile?: string;
-  errorFile?: string;
-  output?: string;
-  error?: string;
-  currentTool?: string;
-  toolCalls?: number;
-  retryAttempt?: number;
-  usage?: TaskUsage;
-}
+const taskProgressFields = {
+  state: taskStateSchema,
+  parentTaskId: Type.Optional(Type.String()),
+  background: Type.Optional(Type.Boolean()),
+  currentTool: Type.Optional(Type.String()),
+  toolCalls: Type.Optional(Type.Integer({ minimum: 0 })),
+  retryAttempt: Type.Optional(Type.Integer({ minimum: 0 })),
+  usage: Type.Optional(taskUsageSchema),
+  startedAt: Type.Optional(Type.Number()),
+  finishedAt: Type.Optional(Type.Number()),
+  output: Type.Optional(Type.String()),
+  error: Type.Optional(Type.String()),
+  outputFile: Type.Optional(Type.String()),
+  errorFile: Type.Optional(Type.String()),
+};
 
-export interface SubagentTaskRecord extends BaseTaskRecord {
-  kind?: 'subagent';
-  agent: string;
-  description: string;
-  /** Model override from the task call; reapplied when the task is resumed. */
-  modelOverride?: { model: string; variant?: string };
-  /** Isolated git worktree directory created when `worktree: true`. */
-  worktreePath?: string;
-  /** Parent git repository root owning `worktreePath`. */
-  worktreeRepoRoot?: string;
-}
+const baseTaskSchema = Type.Object({
+  ...taskProgressFields,
+  version: Type.Optional(Type.Literal(1)),
+  id: Type.String({ minLength: 1 }),
+  parentSessionId: Type.String(),
+  parentSessionFile: Type.Optional(Type.String()),
+  depth: Type.Integer({ minimum: 0 }),
+  description: Type.String(),
+  delivered: Type.Optional(Type.Boolean()),
+  deleted: Type.Optional(Type.Boolean()),
+  cwd: Type.Optional(Type.String()),
+  sessionDir: Type.Optional(Type.String()),
+  sessionFile: Type.Optional(Type.String()),
+});
+export type BaseTaskRecord = Static<typeof baseTaskSchema>;
 
-export interface CommandTaskRecord extends BaseTaskRecord {
-  kind: 'command';
-  agent: 'bash';
-  command: string;
-  exitCode?: number | null;
-  description: string;
-  cwd: string;
-  outputFile: string;
-  sandboxPolicy?: string;
-}
+const subagentTaskSchema = Type.Object({
+  ...baseTaskSchema.properties,
+  // Older subagent entries predate command tasks and have no kind.
+  kind: Type.Optional(Type.Literal('subagent')),
+  agent: Type.String(),
+  modelOverride: Type.Optional(
+    Type.Object({ model: Type.String(), variant: Type.Optional(Type.String()) }),
+  ),
+  worktreePath: Type.Optional(Type.String()),
+  worktreeRepoRoot: Type.Optional(Type.String()),
+});
+export type SubagentTaskRecord = Static<typeof subagentTaskSchema>;
 
-export type TaskRecord = SubagentTaskRecord | CommandTaskRecord;
+const commandTaskSchema = Type.Object({
+  ...baseTaskSchema.properties,
+  kind: Type.Literal('command'),
+  agent: Type.Literal('bash'),
+  command: Type.String(),
+  exitCode: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
+  cwd: Type.String(),
+  outputFile: Type.String(),
+  sandboxPolicy: Type.Optional(Type.String()),
+});
+export type CommandTaskRecord = Static<typeof commandTaskSchema>;
+
+const taskRecordSchema = Type.Union([subagentTaskSchema, commandTaskSchema]);
+export type TaskRecord = Static<typeof taskRecordSchema>;
 
 export interface SubagentTaskView {
   readonly id: string;
@@ -541,25 +550,13 @@ export interface SubagentTaskView {
 
 const taskDetailsSchema = Type.Object({
   taskId: Type.String(),
-  state: taskStateSchema,
+  ...taskProgressFields,
   agent: Type.String(),
   kind: Type.Optional(Type.Union([Type.Literal('subagent'), Type.Literal('command')])),
   mode: Type.Optional(Type.Union([Type.Literal('background'), Type.Literal('foreground')])),
   command: Type.Optional(Type.String()),
   description: Type.Optional(Type.String()),
-  background: Type.Optional(Type.Boolean()),
-  currentTool: Type.Optional(Type.String()),
-  toolCalls: Type.Optional(Type.Integer({ minimum: 0 })),
-  retryAttempt: Type.Optional(Type.Integer({ minimum: 0 })),
-  usage: Type.Optional(taskUsageSchema),
-  startedAt: Type.Optional(Type.Number()),
-  finishedAt: Type.Optional(Type.Number()),
-  output: Type.Optional(Type.String()),
-  error: Type.Optional(Type.String()),
-  outputFile: Type.Optional(Type.String()),
-  errorFile: Type.Optional(Type.String()),
-  exitCode: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
-  parentTaskId: Type.Optional(Type.String()),
+  exitCode: commandTaskSchema.properties.exitCode,
   depth: Type.Optional(Type.Integer({ minimum: 0 })),
   worktreePath: Type.Optional(Type.String()),
 });
@@ -5196,15 +5193,19 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     this.tasks.clear();
     for (const entry of ctx.sessionManager.getBranch()) {
       if (entry.type !== 'custom' || entry.customType !== TASK_ENTRY) continue;
-      const task = entry.data as TaskRecord | undefined;
-      if (!task?.id || task.parentSessionId !== ctx.sessionManager.getSessionId()) continue;
+      const task: unknown = entry.data;
+      if (
+        !Check(taskRecordSchema, task) ||
+        task.parentSessionId !== ctx.sessionManager.getSessionId()
+      )
+        continue;
       if (task.deleted) {
         this.tasks.delete(task.id);
         continue;
       }
       this.tasks.set(task.id, {
         ...task,
-        usage: Check(taskUsageSchema, task.usage) ? { ...task.usage } : undefined,
+        usage: task.usage ? { ...task.usage } : undefined,
         state: task.state === 'running' || task.state === 'queued' ? 'interrupted' : task.state,
       });
     }
