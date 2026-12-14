@@ -536,12 +536,12 @@ const tui: TuiPlugin.Definition = {
 
     // Both Linux backends send Varlink calls through fd 3. The server plugin
     // connects it here via /dev/tcp so the TUI can answer held accesses.
-    const sockets = new Set<NetSocket>();
+    const sockets = new Map<NetSocket, { source: string; root: string } | undefined>();
     let socketServer: ReturnType<typeof createServer> | undefined;
 
     if (process.platform === 'linux') {
       socketServer = createServer((socket) => {
-        sockets.add(socket);
+        sockets.set(socket, undefined);
         const seen = new Set<string>();
         const decoder = new VarlinkDecoder();
         let sourceSessionID: string | undefined;
@@ -565,6 +565,7 @@ const tui: TuiPlugin.Definition = {
                 }
                 sourceSessionID = hello.sessionID;
                 routeSessionID = rootSession;
+                sockets.set(socket, { source: sourceSessionID, root: routeSessionID });
                 sessionDirectory = sourceSession.location.directory || directory;
                 continue;
               }
@@ -704,6 +705,12 @@ const tui: TuiPlugin.Definition = {
       'permission.replied',
       refreshPermissionPresentation,
     );
+    const unregisterSessionDeleted = context.data.on('session.deleted', ({ data }) => {
+      sessionAllowances.delete(data.sessionID);
+      for (const [socket, owner] of sockets) {
+        if (owner?.root === data.sessionID || owner?.source === data.sessionID) socket.destroy();
+      }
+    });
 
     const [landstripOpen, setLandstripOpen] = createSignal(false);
     const [confirmingDisable, setConfirmingDisable] = createSignal(false);
@@ -929,6 +936,7 @@ const tui: TuiPlugin.Definition = {
       closeLandstrip();
       unregisterPermissionAsked();
       unregisterPermissionReplied();
+      unregisterSessionDeleted();
       sessionAllowances.clear();
       // Deny any still-held queries so the sandboxed children don't hang, then
       // tear down the socket server and drop the discovery file.
@@ -937,7 +945,7 @@ const tui: TuiPlugin.Definition = {
       if (active) respondQuery(active.socket, active.queryId, 'deny');
       for (const entry of queue) respondQuery(entry.socket, entry.queryId, 'deny');
       queue.length = 0;
-      for (const socket of sockets) socket.destroy();
+      for (const socket of sockets.keys()) socket.destroy();
       sockets.clear();
       if (socketServer) {
         socketServer.close();
