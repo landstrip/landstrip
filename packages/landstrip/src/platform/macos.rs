@@ -61,7 +61,7 @@ impl Sandbox for NativeSandbox {
 }
 
 fn probe() -> Result<()> {
-    let operation = CString::new("file-read-data").map_err(Error::sandbox_setup)?;
+    let operation = c"file-read-data";
     let result =
         unsafe { ffi::sandbox_check(libc::getpid(), operation.as_ptr(), SANDBOX_FILTER_NONE) };
     if result < 0 {
