@@ -537,10 +537,10 @@ const tui: TuiPlugin.Definition = {
     // Both Linux backends send Varlink calls through fd 3. The server plugin
     // connects it here via /dev/tcp so the TUI can answer held accesses.
     const sockets = new Map<NetSocket, { source: string; root: string } | undefined>();
-    let socketServer: ReturnType<typeof createServer> | undefined;
 
-    if (process.platform === 'linux') {
-      socketServer = createServer((socket) => {
+    function startMonitor(): () => void {
+      let stopped = false;
+      const server = createServer((socket) => {
         sockets.set(socket, undefined);
         const seen = new Set<string>();
         const decoder = new VarlinkDecoder();
@@ -671,24 +671,37 @@ const tui: TuiPlugin.Definition = {
         socket.once('close', cleanup);
       });
 
-      socketServer.on('error', () => {
+      const stop = () => {
+        stopped = true;
+        if (server.listening) server.close();
         try {
           discovery.remove();
-        } catch {
-          // best effort
+        } catch (error) {
+          console.error('opencode-landstrip: Monitor cleanup failed:', error);
         }
+      };
+      server.on('error', (error) => {
+        console.error('opencode-landstrip: Monitor server failed:', error);
+        stop();
       });
 
-      socketServer.listen(0, '127.0.0.1', () => {
-        const address = socketServer?.address();
+      server.listen(0, '127.0.0.1', () => {
+        // Disposal can race the asynchronous bind.
+        if (stopped) {
+          server.close();
+          return;
+        }
+        const address = server.address();
         if (address && typeof address === 'object') {
           try {
             discovery.publish(address.port);
-          } catch {
-            // best effort — falls back to the server's reset model
+          } catch (error) {
+            console.error('opencode-landstrip: Monitor publication failed:', error);
+            stop();
           }
         }
       });
+      return stop;
     }
 
     const refreshPermissionPresentation = (): void => {
@@ -932,6 +945,7 @@ const tui: TuiPlugin.Definition = {
       // Ignore storage errors
     }
 
+    const stopMonitor = process.platform === 'linux' ? startMonitor() : undefined;
     return () => {
       closeLandstrip();
       unregisterPermissionAsked();
@@ -947,14 +961,7 @@ const tui: TuiPlugin.Definition = {
       queue.length = 0;
       for (const socket of sockets.keys()) socket.destroy();
       sockets.clear();
-      if (socketServer) {
-        socketServer.close();
-        try {
-          discovery.remove();
-        } catch {
-          // best effort
-        }
-      }
+      stopMonitor?.();
     };
   },
 };
