@@ -1035,11 +1035,20 @@ function taskLogCacheKey(task: TaskRecord, contentWidth: number): string {
   ].join(':');
 }
 
-function renderFormattedTaskLog(task: TaskRecord, contentWidth: number, theme: Theme): string[] {
+function renderFormattedTaskLog(
+  task: TaskRecord,
+  contentWidth: number,
+  theme: Theme,
+  tailRows?: number,
+): string[] {
   if (task.kind === 'command') {
     if (task.outputFile) {
       try {
-        const content = readFileSync(task.outputFile, 'utf8');
+        // Follow mode only needs the viewport. Keep full history available for scrolling and search.
+        const content =
+          tailRows === undefined
+            ? readFileSync(task.outputFile, 'utf8')
+            : commandTranscriptPage(task.outputFile, { lines: tailRows }).join('\n');
         if (content.trim() !== '') {
           return renderPlainLines(content, contentWidth, theme, 'toolOutput');
         }
@@ -2095,6 +2104,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     const taskFilter = new Input({ prompt: '/ ' });
     let taskRows = TASK_LIST_ROWS;
     let scroll = 0;
+    let scrollFromEnd: number | undefined;
     let lastMaxScroll = 0;
     let logPageSize = INSPECTOR_BODY_LINES;
     let logSearch: LogSearch | undefined;
@@ -2848,8 +2858,16 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             const { tabs, pane, contentWidth, paneHeight } = frame;
             const task = logTaskId ? this.tasks.get(logTaskId) : undefined;
             if (!task) return pane([tabs, '', 'No task selected. Esc returns to Tasks.']);
-            const logKey = taskLogCacheKey(task, contentWidth);
             const search = logSearch;
+            const usage = formatTaskUsage(task.usage);
+            const baseChrome = 7 + (usage ? 1 : 0);
+            const rawBodyLines =
+              paneHeight === undefined
+                ? INSPECTOR_BODY_LINES
+                : Math.max(1, paneHeight - baseChrome);
+            const tailRows =
+              follow && !search && task.kind === 'command' ? rawBodyLines + 2 : undefined;
+            const logKey = `${taskLogCacheKey(task, contentWidth)}:${tailRows ?? 'all'}`;
             let transcript: readonly string[];
             if (search) {
               transcript = search.update(logKey, contentWidth, () => taskTranscript(task));
@@ -2857,17 +2875,11 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               if (cachedTaskLog?.key !== logKey) {
                 cachedTaskLog = {
                   key: logKey,
-                  lines: renderFormattedTaskLog(task, contentWidth, theme),
+                  lines: renderFormattedTaskLog(task, contentWidth, theme, tailRows),
                 };
               }
               transcript = cachedTaskLog.lines;
             }
-            const usage = formatTaskUsage(task.usage);
-            const baseChrome = 7 + (usage ? 1 : 0);
-            const rawBodyLines =
-              paneHeight === undefined
-                ? INSPECTOR_BODY_LINES
-                : Math.max(1, paneHeight - baseChrome);
             const bodyLines =
               paneHeight !== undefined && transcript.length > rawBodyLines
                 ? Math.max(1, rawBodyLines - 1)
@@ -2875,6 +2887,10 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             const maxScroll = Math.max(0, transcript.length - bodyLines);
             lastMaxScroll = maxScroll;
             logPageSize = bodyLines;
+            if (scrollFromEnd !== undefined) {
+              scroll = Math.max(0, maxScroll - scrollFromEnd);
+              scrollFromEnd = undefined;
+            }
             if (search) scroll = search.position(scroll, bodyLines);
             scroll = follow ? maxScroll : Math.min(scroll, maxScroll);
             const shown = transcript.slice(scroll, scroll + bodyLines);
@@ -2909,7 +2925,12 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             while (lines.length < headerAndBodyTarget) lines.push('');
             if (transcript.length > bodyLines) {
               lines.push(
-                theme.fg('dim', `${scroll + 1}–${scroll + shown.length} of ${transcript.length}`),
+                theme.fg(
+                  'dim',
+                  tailRows
+                    ? 'Latest output · ↑ scroll back'
+                    : `${scroll + 1}–${scroll + shown.length} of ${transcript.length}`,
+                ),
               );
             }
             if (steering) {
@@ -3225,10 +3246,12 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               startSteering(task);
             } else if (data.toLowerCase() === 'f') {
               follow = !!logSearch || !follow;
+              if (!follow && task?.kind === 'command') scrollFromEnd = 0;
               logSearch = undefined;
             } else if (matchesKey(data, 'up') || matchesKey(data, 'pageUp')) {
               const step = matchesKey(data, 'up') ? 1 : logPageSize;
-              scroll = Math.max(0, (follow ? lastMaxScroll : scroll) - step);
+              if (follow && task?.kind === 'command') scrollFromEnd = step;
+              else scroll = Math.max(0, (follow ? lastMaxScroll : scroll) - step);
               follow = false;
             } else if (matchesKey(data, 'down') || matchesKey(data, 'pageDown')) {
               if (!follow) {
