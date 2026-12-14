@@ -5080,14 +5080,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     const targets: TaskRecord[] = [];
     for (const id of toCancel) {
       const task = this.tasks.get(id);
-      if (
-        task &&
-        task.state !== 'completed' &&
-        task.state !== 'error' &&
-        task.state !== 'cancelled'
-      ) {
-        targets.push(task);
-      }
+      if (task && (task.state === 'running' || task.state === 'queued')) targets.push(task);
     }
     return targets;
   }
