@@ -8,11 +8,15 @@ import path from 'node:path';
 import type { Plugin as TuiPlugin } from '@opencode/plugin/tui';
 import type { ResolvedTheme } from '@opencode/theme/tui';
 import { RGBA } from '@opentui/core';
-import { Portal, useTerminalDimensions } from '@opentui/solid';
+import { createComponent, Portal, useTerminalDimensions } from '@opentui/solid';
 import { Fragment, jsx, jsxs } from '@opentui/solid/jsx-runtime';
 import { createSignal, onMount } from 'solid-js';
 
-import { VarlinkDecoder } from '@landstrip/landstrip-api/monitor';
+import {
+  type FilesystemDenial,
+  type NetworkDenial,
+  VarlinkDecoder,
+} from '@landstrip/landstrip-api/monitor';
 import {
   decisionReply,
   evaluateReadAccess,
@@ -38,16 +42,11 @@ import {
 
 type QueryChoice = 'once' | 'session' | 'project' | 'global' | 'deny';
 
-interface PromptOption<Value extends string> {
-  label: string;
-  value: Value;
-}
-
-interface PermissionPromptProps<Value extends string> {
+interface PermissionPromptProps {
   icon: string;
   title: string;
-  options: readonly PromptOption<Value>[];
-  onSelect: (value: Value) => void;
+  options: readonly { label: string; value: QueryChoice }[];
+  onSelect: (value: QueryChoice) => void;
   onCancel: () => void;
   onShow: () => void;
 }
@@ -78,13 +77,13 @@ interface PendingQuery {
 
 interface FsQueryEntry extends PendingQuery {
   kind: 'fs-query';
-  operation: 'read' | 'write';
+  operation: FilesystemDenial['operation'];
   path: string;
 }
 
 interface NetworkQueryEntry extends PendingQuery {
   kind: 'net-query';
-  operation: string;
+  operation: NetworkDenial['operation'];
   target: string;
 }
 
@@ -133,8 +132,7 @@ const tui: TuiPlugin.Definition = {
     const configStore = new SandboxConfigStore(directory, optionOverrides);
     const discovery = new MonitorPortDiscovery(directory);
 
-    function LandstripPermissionPrompt(rawProps: Record<string, unknown>) {
-      const props = rawProps as unknown as PermissionPromptProps<string>;
+    function LandstripPermissionPrompt(props: PermissionPromptProps) {
       const theme = resolveThemeColors(context.theme);
       const dimensions = useTerminalDimensions();
       const [selected, setSelected] = createSignal(0);
@@ -387,7 +385,7 @@ const tui: TuiPlugin.Definition = {
           );
           if (showEntry && entry?.kind === 'fs-query') {
             const verb = entry.operation === 'read' ? 'Read' : 'Write';
-            return jsx(LandstripPermissionPrompt, {
+            return createComponent(LandstripPermissionPrompt, {
               icon: '→',
               title: `${verb} ${formatPath(entry.path, entry.directory)}`,
               options: [
@@ -397,17 +395,15 @@ const tui: TuiPlugin.Definition = {
                 { label: 'Allow globally', value: 'global' },
                 { label: 'Deny', value: 'deny' },
               ],
-              onSelect: (choice: QueryChoice) => resolveFsQuery(entry, choice),
+              onSelect: (choice) => resolveFsQuery(entry, choice),
               onCancel: () => resolveFsQuery(entry, 'deny'),
               onShow: () => notifyQuery(entry),
             });
           }
           if (showEntry && entry?.kind === 'net-query') {
-            const verb = entry.operation
-              ? entry.operation[0]?.toUpperCase() + entry.operation.slice(1)
-              : 'Network';
+            const verb = entry.operation === 'connect' ? 'Connect' : 'Bind';
             const isUnixSocket = path.isAbsolute(entry.target);
-            return jsx(LandstripPermissionPrompt, {
+            return createComponent(LandstripPermissionPrompt, {
               icon: '%',
               title: `${verb} ${entry.target}`,
               options: isUnixSocket
@@ -423,7 +419,7 @@ const tui: TuiPlugin.Definition = {
                     { label: 'Allow for session', value: 'session' },
                     { label: 'Deny', value: 'deny' },
                   ],
-              onSelect: (choice: QueryChoice) => resolveNetworkQuery(entry, choice),
+              onSelect: (choice) => resolveNetworkQuery(entry, choice),
               onCancel: () => resolveNetworkQuery(entry, 'deny'),
               onShow: () => notifyQuery(entry),
             });
