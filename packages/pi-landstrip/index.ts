@@ -1662,10 +1662,7 @@ function createLandstripIntegrationWithPrompts(
     // String permissions interpret metacharacters as globs. Leave such an
     // approval in the broker's exact-path cache for this invocation only.
     const onceOnly = isBind && /[*?[\]\uFFFD]/.test(path);
-    let initialCheck = true;
     const current = (): MonitorQueryResult | undefined => {
-      const granted = !initialCheck;
-      initialCheck = false;
       if (matchesPattern(path, allowances.protectedPaths ?? [], cwd)) {
         return { action: 'deny', reason: 'hard-deny' };
       }
@@ -1699,7 +1696,7 @@ function createLandstripIntegrationWithPrompts(
           cwd,
           { requireAllowMatch: true },
         )
-          ? { action: 'allow', granted }
+          ? { action: 'allow' }
           : undefined;
       }
       if (
@@ -1727,7 +1724,7 @@ function createLandstripIntegrationWithPrompts(
               config.filesystem.denyWrite,
               cwd,
             );
-      return allowed ? { action: 'allow', granted } : undefined;
+      return allowed ? { action: 'allow' } : undefined;
     };
     if (!ctx.hasUI || !promptOnBlock) {
       return current() ?? { action: 'deny', reason: 'unprompted' };
