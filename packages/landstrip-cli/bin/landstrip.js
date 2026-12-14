@@ -19,7 +19,14 @@ child.on('error', (error) => {
   process.exit(1);
 });
 
+// A supervisor may signal only the npm wrapper, not its process group.
+const signals = process.platform === 'win32' ? [] : ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'];
+function forward(signal) {
+  child.kill(signal);
+}
+for (const signal of signals) process.on(signal, forward);
 child.on('exit', (code, signal) => {
+  for (const name of signals) process.off(name, forward);
   if (signal) {
     if (process.platform === 'win32') {
       process.exit(1);
