@@ -10,34 +10,19 @@ export { expandHomePath, isRecord } from '@landstrip/landstrip-api/shared';
 /** Expand OpenCode-style `{file:path}` tokens. Relative paths use baseDir. */
 export function expandFileReferences(text: string, baseDir: string): string {
   if (!text.includes('{file:')) return text;
-  const matches = Array.from(text.matchAll(/\{file:[^}]+\}/g));
-  if (matches.length === 0) return text;
-
-  let out = '';
-  let cursor = 0;
-  for (const match of matches) {
-    const token = match[0];
-    const index = match.index ?? 0;
-    out += text.slice(cursor, index);
-
-    let filePath = token.slice('{file:'.length, -1);
+  return text.replace(/\{file:([^}]+)\}/g, (token, filePath: string) => {
     if (filePath.startsWith('~/')) filePath = join(homedir(), filePath.slice(2));
     const resolved = isAbsolute(filePath) ? filePath : resolve(baseDir, filePath);
     try {
-      out += readFileSync(resolved, 'utf8').trim();
+      return readFileSync(resolved, 'utf8').trim();
     } catch (error) {
       const detail =
         error instanceof Error && 'code' in error && error.code === 'ENOENT'
           ? `${resolved} does not exist`
-          : error instanceof Error
-            ? error.message
-            : String(error);
-      throw new Error(`bad file reference: "${token}" ${detail}`);
+          : formatError(error);
+      throw new Error(`bad file reference: "${token}" ${detail}`, { cause: error });
     }
-    cursor = index + token.length;
-  }
-  out += text.slice(cursor);
-  return out;
+  });
 }
 
 export function formatError(error: unknown): string {
