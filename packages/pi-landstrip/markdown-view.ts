@@ -337,7 +337,7 @@ export class SubagentReportComponent implements Component {
           if (out.length > 0 && bodyKind === 'markdown' && renderedBody.length > 1) {
             out.push('');
           }
-          out.push(...renderedBody);
+          for (const line of renderedBody) out.push(line);
           if (
             (this.options.footerLines?.length ?? 0) > 0 &&
             bodyKind === 'markdown' &&
@@ -354,7 +354,7 @@ export class SubagentReportComponent implements Component {
               shown.pop();
             }
           }
-          out.push(...shown);
+          for (const line of shown) out.push(line);
           if (hidden) {
             const hint = this.options.expandHint || formatExpandHint();
             out.push(clampLineToWidth(fg('muted', `… ${hint}`), normalized));
