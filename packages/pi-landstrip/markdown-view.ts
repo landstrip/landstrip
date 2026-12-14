@@ -285,9 +285,6 @@ export interface SubagentReportComponentOptions {
 
 export class SubagentReportComponent implements Component {
   private options: SubagentReportComponentOptions;
-  private md: Markdown | undefined;
-  private mdThemeRef: MarkdownRenderTheme | undefined;
-  private mdBody = '';
   private cachedWidth: number | undefined;
   private cachedLines: string[] | undefined;
 
@@ -297,32 +294,12 @@ export class SubagentReportComponent implements Component {
 
   update(options: SubagentReportComponentOptions): void {
     this.options = options;
-    this.cachedWidth = undefined;
-    this.cachedLines = undefined;
+    this.invalidate();
   }
 
   invalidate(): void {
     this.cachedWidth = undefined;
     this.cachedLines = undefined;
-    this.md?.invalidate();
-  }
-
-  private renderMarkdownBody(text: string, width: number): string[] {
-    const fg =
-      typeof this.options.theme?.fg === 'function'
-        ? this.options.theme.fg.bind(this.options.theme)
-        : (_color: any, value: string) => value;
-    if (!this.md || this.mdThemeRef !== this.options.theme) {
-      this.md = new Markdown(text, 0, 0, markdownThemeFrom(this.options.theme), {
-        color: (value) => fg('toolOutput', value),
-      });
-      this.mdThemeRef = this.options.theme;
-      this.mdBody = text;
-    } else if (this.mdBody !== text) {
-      this.md.setText(text);
-      this.mdBody = text;
-    }
-    return cleanMarkdownOutputLines(this.md.render(width), width);
   }
 
   render(width: number): string[] {
@@ -347,7 +324,7 @@ export class SubagentReportComponent implements Component {
       const bodyKind = this.options.bodyKind ?? 'markdown';
       const renderedBody =
         bodyKind === 'markdown'
-          ? this.renderMarkdownBody(trimmedBody, normalized)
+          ? renderMarkdownLines(trimmedBody, normalized, this.options.theme)
           : renderPlainLines(
               trimmedBody,
               normalized,
