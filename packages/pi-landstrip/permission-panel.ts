@@ -81,23 +81,26 @@ export class PermissionPanel {
 
   private details(choice?: Choice, theme?: Theme): string[] {
     const { requests, note, once, label } = this.request;
-    const lines = label ? [PermissionPanel.display(label)] : [];
+    const lines: string[] = [];
+    const muted = (text: string) => (theme ? theme.fg('muted', text) : text);
+    const warning = (text: string) => (theme ? theme.fg('warning', text) : text);
+    if (label) lines.push(muted(PermissionPanel.display(label)));
     const preview = choice !== 'abort' && !(choice === 'once' && once === 'call');
     let widened = false;
     for (const { permission, resource, scopes } of requests) {
       const operation = PermissionPanel.display(permission);
-      lines.push(`Requested  ${operation}: ${PermissionPanel.display(resource)}`);
+      lines.push(`${muted('Requested')}  ${operation}: ${PermissionPanel.display(resource)}`);
       if (preview && scopes && (scopes.length !== 1 || scopes[0] !== resource)) {
         widened = true;
         const prefix = !choice && once === 'call' ? 'Session or saved grant' : 'Grants   ';
         for (const scope of scopes) {
           const grant = `${prefix}  ${operation}: ${PermissionPanel.display(scope)}`;
-          lines.push(theme ? theme.fg('warning', grant) : grant);
+          lines.push(warning(grant));
         }
       }
     }
-    if (widened) lines.push('The grant can cover other paths too.');
-    if (note) lines.push(PermissionPanel.display(note));
+    if (widened) lines.push(warning('The grant can cover other paths too.'));
+    if (note) lines.push(muted(PermissionPanel.display(note)));
     return lines;
   }
 
@@ -186,7 +189,10 @@ export class PermissionPanel {
           render: (width: number) => {
             if (width < 1) return [];
             const menu = list.render(width);
-            const effect = theme.fg(selected.hint ? 'warning' : 'muted', selected.effect);
+            const effect = theme.fg(
+              selected.hint ? 'warning' : 'muted',
+              `Scope      ${selected.effect}`,
+            );
             const details = [...this.details(selected.value, theme), effect].flatMap((line) =>
               wrapTextWithAnsi(line, width),
             );
@@ -196,15 +202,16 @@ export class PermissionPanel {
             renderedPage = page;
             const paging =
               pages > 1
-                ? `${page + 1}/${pages} ${keyText('tui.select.pageUp')}/${keyText('tui.select.pageDown')} · `
+                ? `  ${page + 1}/${pages} · ${keyText('tui.select.pageUp')}/${keyText('tui.select.pageDown')}`
                 : '';
             const action = page < pages - 1 && selected.value !== 'abort' ? 'next' : 'select';
-            const hint = `${keyText('tui.select.confirm')} ${action}  ${keyText('tui.select.cancel')} deny  ${keyText('tui.select.up')}/${keyText('tui.select.down')} move`;
+            const hint = `${keyText('tui.select.confirm')} ${action}  ·  ${keyText('tui.select.cancel')} deny  ·  ${keyText('tui.select.up')}/${keyText('tui.select.down')} move`;
             return [
-              theme.fg('accent', paging + theme.bold(title)),
+              theme.fg('accent', theme.bold(title)) + theme.fg('dim', paging),
               ...details.slice(page * size, (page + 1) * size),
               '',
               ...menu,
+              '',
               theme.fg('dim', hint),
             ].map((line) => truncateToWidth(line, width));
           },
