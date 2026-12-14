@@ -4989,7 +4989,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
   }
 
   private updateTaskWidget(ctx: ExtensionContext): void {
-    if (!ctx.hasUI || (ctx.mode !== undefined && ctx.mode !== 'tui')) return;
+    if (this.shuttingDown || !ctx.hasUI || (ctx.mode !== undefined && ctx.mode !== 'tui')) return;
 
     const active: TaskRecord[] = [];
     let running = 0;
@@ -5014,44 +5014,55 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       this.maxSubagents > 0 ? `${running}/${this.maxSubagents} running` : `${running} running`;
     const summary = queued > 0 ? `${runningSummary} · ${queued} queued` : runningSummary;
 
-    ctx.ui.setWidget(TASK_WIDGET, (_tui, theme) => ({
-      render: (width: number) => {
-        const header = theme.fg('accent', theme.bold('Tasks')) + theme.fg('dim', `  ${summary}`);
-        const shown = visible.map(({ task, prefix }) => {
-          const state = taskState(theme, task);
-          const tag = task.kind === 'command' ? '$ bash' : `@${task.agent}`;
-          const agent = theme.fg('accent', tag);
-          const mode = theme.fg(
-            task.background ? 'accent' : 'muted',
-            task.background ? '[bg]' : '[fg]',
-          );
-          const progress = taskProgress(task);
-          const suffix = progress.length > 0 ? theme.fg('dim', `  ·  ${progress.join(' · ')}`) : '';
-          const indentWidth = visibleWidth(prefix);
-          const descriptionWidth = Math.max(
-            1,
-            width - indentWidth - visibleWidth(`${state}  ${mode}  ${agent}  ${suffix}`),
-          );
-          const description = theme.fg('text', truncateToWidth(task.description, descriptionWidth));
-          return `${prefix}${state}  ${mode}  ${agent}  ${description}${suffix}`;
-        });
-        if (hidden) shown.push(theme.fg('dim', `   … ${hidden} more`));
-        if (this.recentCompletions.size > 0 && shown.length < TASK_WIDGET_ROWS) {
-          for (const comp of this.recentCompletions.values()) {
-            if (shown.length >= TASK_WIDGET_ROWS) break;
-            const icon =
-              comp.status === 'completed'
-                ? theme.fg('success', '✓')
-                : comp.status === 'cancelled'
-                  ? theme.fg('muted', '⊘')
-                  : theme.fg('error', '✗');
-            shown.push(`  ${icon} ${theme.fg('dim', comp.text)}`);
+    ctx.ui.setWidget(TASK_WIDGET, (tui, theme) => {
+      // Pi disposes the previous component on replacement and removal.
+      const clock = visible.some(({ task }) => task.state === 'running')
+        ? setInterval(() => tui.requestRender(), 1000).unref()
+        : undefined;
+      return {
+        dispose: () => clearInterval(clock),
+        render: (width: number) => {
+          const header = theme.fg('accent', theme.bold('Tasks')) + theme.fg('dim', `  ${summary}`);
+          const shown = visible.map(({ task, prefix }) => {
+            const state = taskState(theme, task);
+            const tag = task.kind === 'command' ? '$ bash' : `@${task.agent}`;
+            const agent = theme.fg('accent', tag);
+            const mode = theme.fg(
+              task.background ? 'accent' : 'muted',
+              task.background ? '[bg]' : '[fg]',
+            );
+            const progress = taskProgress(task);
+            const suffix =
+              progress.length > 0 ? theme.fg('dim', `  ·  ${progress.join(' · ')}`) : '';
+            const indentWidth = visibleWidth(prefix);
+            const descriptionWidth = Math.max(
+              1,
+              width - indentWidth - visibleWidth(`${state}  ${mode}  ${agent}  ${suffix}`),
+            );
+            const description = theme.fg(
+              'text',
+              truncateToWidth(task.description, descriptionWidth),
+            );
+            return `${prefix}${state}  ${mode}  ${agent}  ${description}${suffix}`;
+          });
+          if (hidden) shown.push(theme.fg('dim', `   … ${hidden} more`));
+          if (this.recentCompletions.size > 0 && shown.length < TASK_WIDGET_ROWS) {
+            for (const comp of this.recentCompletions.values()) {
+              if (shown.length >= TASK_WIDGET_ROWS) break;
+              const icon =
+                comp.status === 'completed'
+                  ? theme.fg('success', '✓')
+                  : comp.status === 'cancelled'
+                    ? theme.fg('muted', '⊘')
+                    : theme.fg('error', '✗');
+              shown.push(`  ${icon} ${theme.fg('dim', comp.text)}`);
+            }
           }
-        }
-        return [header, ...shown].map((line) => truncateToWidth(line, Math.max(1, width)));
-      },
-      invalidate() {},
-    }));
+          return [header, ...shown].map((line) => truncateToWidth(line, Math.max(1, width)));
+        },
+        invalidate() {},
+      };
+    });
   }
 
   private abortTaskProcess(taskId: string): void {
