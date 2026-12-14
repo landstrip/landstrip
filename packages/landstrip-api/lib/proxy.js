@@ -466,6 +466,22 @@ function startFilterProxy(options) {
     response.end();
   }
 
+  async function checkDomain(host, client) {
+    if (stopped || client.destroyed) return false;
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    client.once('close', abort);
+    // A CONNECT socket is half-open after a client FIN until we close our end.
+    const disconnect = () => client.destroy();
+    client.once('end', disconnect);
+    try {
+      return await isDomainAllowed(host, controller.signal);
+    } finally {
+      client.off('close', abort);
+      client.off('end', disconnect);
+    }
+  }
+
   async function handleConnect(client, target, rest) {
     const endpoint = splitHostPort(target);
     if (!endpoint) {
@@ -473,7 +489,7 @@ function startFilterProxy(options) {
       return;
     }
 
-    if (!(await isDomainAllowed(endpoint.host))) {
+    if (!(await checkDomain(endpoint.host, client))) {
       if (!client.destroyed) denyProxyRequest(client);
       return;
     }
@@ -616,7 +632,7 @@ function startFilterProxy(options) {
       }
     }
 
-    if (!(await isDomainAllowed(host))) {
+    if (!(await checkDomain(host, clientResponse))) {
       if (!clientResponse.destroyed) denyHttpRequest(clientResponse, 403, 'Forbidden');
       return;
     }

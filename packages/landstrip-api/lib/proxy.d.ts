@@ -56,8 +56,11 @@ export interface ProxyUpstreamGateway {
 }
 
 export interface FilterProxyOptions {
-  /** Gate for every proxied domain; may prompt interactively. */
-  isDomainAllowed(domain: string): boolean | Promise<boolean>;
+  /** Cancel interactive prompts when the client disconnects or the proxy stops. */
+  isDomainAllowed(
+    domain: string,
+    signal: AbortSignal,
+  ): boolean | Promise<boolean>;
   /** Exact `Proxy-Authorization` header value required from clients. */
   authorization?: string | undefined;
   /** Inclusive listen port range; defaults to an ephemeral port. */
