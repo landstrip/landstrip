@@ -39,10 +39,13 @@ means network access is blocked. `LDSP:OFF` means the sandbox is disabled.
 ## Permissions and configuration
 
 Each Bash command (`bash`, `!`, `!!`) and worker gets its own sandbox. On Linux,
-Pi can prompt for access while the command runs. On macOS and Windows the
-sandbox cannot ask for permission after launch. Pi checks primary file tools and
-proxy requests separately. Approving a tool call cannot override a rule that
-forbids access.
+Pi can prompt for access while the command runs. On macOS and Windows, Pi can
+instead ask to rerun a failed command after a filesystem denial. This applies to
+background commands too. Approval restarts the entire command, so earlier steps
+may run twice.
+
+Pi checks primary file tools and proxy requests separately. Approving a tool
+call cannot override a rule that forbids access.
 
 Use the up and down arrow keys to preview permission options. Press Enter to
 select an option or Esc to deny access. If a grant covers more than the

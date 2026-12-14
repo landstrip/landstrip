@@ -17,6 +17,7 @@ interface PermissionRequest {
   title: string;
   label?: string;
   note?: string;
+  retryCommand?: string;
   once: 'call' | 'run';
   limit: 'once' | 'session' | { globalPath: string; projectPath: string };
   requests: readonly {
@@ -80,11 +81,15 @@ export class PermissionPanel {
   }
 
   private details(choice?: Choice, theme?: Theme): string[] {
-    const { requests, note, once, label } = this.request;
+    const { requests, note, once, label, retryCommand } = this.request;
     const lines: string[] = [];
     const muted = (text: string) => (theme ? theme.fg('muted', text) : text);
     const warning = (text: string) => (theme ? theme.fg('warning', text) : text);
     if (label) lines.push(muted(PermissionPanel.display(label)));
+    if (retryCommand !== undefined) {
+      lines.push(warning('Approval reruns the entire command. Earlier steps may run twice.'));
+      lines.push(`${muted('Command')}    ${PermissionPanel.display(retryCommand)}`);
+    }
     const preview = choice !== 'abort' && !(choice === 'once' && once === 'call');
     let widened = false;
     for (const { permission, resource, scopes } of requests) {
@@ -204,7 +209,14 @@ export class PermissionPanel {
               pages > 1
                 ? `  ${page + 1}/${pages} · ${keyText('tui.select.pageUp')}/${keyText('tui.select.pageDown')}`
                 : '';
-            const action = page < pages - 1 && selected.value !== 'abort' ? 'next' : 'select';
+            const action =
+              page < pages - 1 && selected.value !== 'abort'
+                ? 'next'
+                : selected.value === 'abort'
+                  ? 'deny'
+                  : this.request.retryCommand !== undefined
+                    ? 'allow & rerun'
+                    : 'select';
             const hint = `${keyText('tui.select.confirm')} ${action}  ·  ${keyText('tui.select.cancel')} deny  ·  ${keyText('tui.select.up')}/${keyText('tui.select.down')} move`;
             return [
               theme.fg('accent', theme.bold(title)) + theme.fg('dim', paging),

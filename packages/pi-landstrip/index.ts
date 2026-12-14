@@ -20,13 +20,9 @@ import { fileURLToPath } from 'node:url';
 import { quote as quoteShell } from 'shell-quote';
 
 import type {
-  AgentToolResult,
-  AgentToolUpdateCallback,
   BashToolDetails,
-  BashToolInput,
   ExtensionAPI,
   ExtensionContext,
-  ExtensionToolContext,
 } from '@earendil-works/pi-coding-agent';
 
 import {
@@ -207,7 +203,7 @@ export function formatSandboxPromptGuidelines(
   const writePromptTargets =
     softDenyWrites.length > 0 ? `other paths and ${softDenyWrites.join(', ')}` : 'other paths';
   const writeLine = interactive
-    ? `Sandbox filesystem writes: pre-approved in ${writeRoots.length > 0 ? writeRoots.join(', ') : '(none)'}; ${writePromptTargets} prompt the user for approval when accessed (attempt user-requested edits or commands directly instead of asking the user to apply changes manually)${hardDenyWrites.length > 0 ? `; always denied for ${hardDenyWrites.join(', ')}` : ''}.`
+    ? `Sandbox filesystem writes: pre-approved in ${writeRoots.length > 0 ? writeRoots.join(', ') : '(none)'}; ${writePromptTargets} may require approval. A failed shell command may need to be rerun from the start${hardDenyWrites.length > 0 ? `; always denied for ${hardDenyWrites.join(', ')}` : ''}.`
     : `Sandbox filesystem writes: allowed only in ${writeRoots.length > 0 ? writeRoots.join(', ') : '(none)'}${denyWrites.length > 0 ? `; denied for ${denyWrites.join(', ')}` : ''}.`;
 
   const enforceReads = enforcesShellReadPolicy(config.shell.readAccess);
@@ -279,19 +275,19 @@ export function buildLandstripRunArgs(
 
 export { parseSeatbeltDenials };
 
-interface BashDiagnostics {
+interface ShellOutcome {
+  readonly exitCode: number | null;
   readonly stderr: string;
   readonly blocked: Partial<Record<'read' | 'write', string>>;
-  readonly messages: Map<string, MonitorEvent['kind']>;
+  readonly seatbeltDenials: readonly SeatbeltDenial[];
+  readonly rejected: boolean;
 }
 
-interface LandstripBashCallbacks {
-  onDiagnostics?: (diagnostics: BashDiagnostics) => void;
-  onErrorFd?: (data: Buffer) => void;
-  onExit?: (code: number | null) => void;
-  onSeatbeltDenials?: (denials: readonly SeatbeltDenial[]) => void;
-  onRejectedPath?: (operation: 'read' | 'write', path: string) => void;
+interface ShellOptions {
   promptOnBlock?: boolean;
+  permissionPromptLabel?: string;
+  onErrorFd?: (chunk: Buffer) => void;
+  onMonitorMessages?: (messages: string) => void;
 }
 
 interface ExecutionAllowances {
@@ -1013,16 +1009,7 @@ export interface LandstripIntegration extends PiLandstripRuntimeV3 {
   runSandboxedCommand?(
     command: string,
     cwd: string,
-    options: {
-      timeout?: number;
-      signal?: AbortSignal;
-      onData?: (chunk: Buffer) => void;
-      onErrorFd?: (chunk: Buffer) => void;
-      onMonitorMessages?: (messages: string) => void;
-      env?: NodeJS.ProcessEnv;
-      promptOnBlock?: boolean;
-      permissionPromptLabel?: string;
-    },
+    options: ShellOptions & Partial<Parameters<BashOperations['exec']>[2]>,
     ctx: ExtensionContext,
   ): Promise<{ exitCode: number | null }>;
   /** Connect the subagent and background task runtime. */
@@ -1335,6 +1322,7 @@ function createLandstripIntegrationWithPrompts(
       scope?: string;
       onceOnly?: boolean;
       note?: string;
+      retryCommand?: string;
     },
   ): Promise<boolean> {
     const { allowances, scope, onceOnly, note } = options;
@@ -1358,6 +1346,7 @@ function createLandstripIntegrationWithPrompts(
     const choice = await new PermissionPanel({
       title: 'Filesystem permission',
       label: allowances?.permissionPromptLabel,
+      retryCommand: options.retryCommand,
       requests,
       note,
       once: allowances ? 'run' : 'call',
@@ -1575,14 +1564,12 @@ function createLandstripIntegrationWithPrompts(
     });
   }
 
-  interface MonitorQueryResult {
-    action: Verdict;
-    granted?: boolean;
-    reason?: 'unprompted' | 'rejected' | 'hard-deny';
-  }
+  type MonitorQueryResult =
+    | { action: 'allow'; granted?: true }
+    | { action: 'deny'; reason: 'unprompted' | 'rejected' | 'hard-deny' };
 
   async function resolveMonitorQuery(
-    trap: Question | { kind: 'filesystem'; operation: 'read' | 'write'; path: string },
+    trap: Question | (FilesystemToolAccess & { kind: 'filesystem'; retryCommand?: string }),
     ctx: ExtensionContext,
     cwd: string,
     allowances: ExecutionAllowances,
@@ -1752,6 +1739,7 @@ function createLandstripIntegrationWithPrompts(
           {
             allowances,
             scope: isBind ? path : readScope,
+            retryCommand: 'retryCommand' in trap ? trap.retryCommand : undefined,
             onceOnly,
             note: denied
               ? `Approval overrides ${read ? 'denyRead' : 'denyWrite'}${onceOnly ? ' for this run only' : ''}.`
@@ -2237,14 +2225,14 @@ function createLandstripIntegrationWithPrompts(
       },
     };
   }
-  function createLandstripBashOps(
+  function createShellAttempt(
     ctx: ExtensionContext,
-    callbacks: LandstripBashCallbacks = {},
-    allowances: ExecutionAllowances = { domains: [], readPaths: [], writePaths: [], targets: [] },
-  ): BashOperations {
-    allowances.rejectedTargets ??= new Set();
+    callbacks: ShellOptions,
+    allowances: ExecutionAllowances,
+  ): { exec(...args: Parameters<BashOperations['exec']>): Promise<ShellOutcome> } {
     return {
       async exec(command, cwd, { onData, signal, timeout, env }) {
+        if (signal?.aborted) throw new Error('aborted');
         if (!existsSync(cwd)) throw new Error(`Working directory does not exist: ${cwd}`);
 
         const provider = activeShellProvider();
@@ -2388,8 +2376,9 @@ function createLandstripIntegrationWithPrompts(
             if (signal?.aborted) onAbort();
             const stderr = new DiagnosticTail();
             let messageBytes = 0;
-            const blocked: BashDiagnostics['blocked'] = {};
-            const messages: BashDiagnostics['messages'] = new Map();
+            const blocked: ShellOutcome['blocked'] = {};
+            const messages = new Map<string, MonitorEvent['kind']>();
+            let rejected = false;
 
             let execSettled = false;
             let childExited = false;
@@ -2408,7 +2397,7 @@ function createLandstripIntegrationWithPrompts(
             };
 
             const reportMonitorEvent = (event: MonitorEvent): void => {
-              if (ctx.hasUI || callbacks.onDiagnostics) {
+              if (ctx.hasUI || callbacks.onMonitorMessages) {
                 if (isFilesystemDenial(event)) {
                   blocked[event.operation] ??= normalizeBlockedPath(event.path, cwd);
                 }
@@ -2436,19 +2425,11 @@ function createLandstripIntegrationWithPrompts(
                       callbacks.promptOnBlock === true,
                       querySignal,
                     );
-                    if (
-                      result.action === 'deny' &&
-                      result.reason === 'rejected' &&
-                      isFilesystemDenial(trap)
-                    ) {
-                      callbacks.onRejectedPath?.(
-                        trap.operation,
-                        normalizeBlockedPath(trap.path, cwd),
-                      );
-                    }
+                    if (result.action === 'deny' && result.reason === 'rejected') rejected = true;
                     respondQuery(trap.question, result.action);
                   })
                   .catch((error) => {
+                    rejected = true;
                     respondQuery(trap.question, 'deny');
                     if (
                       !querySignal.aborted &&
@@ -2470,6 +2451,7 @@ function createLandstripIntegrationWithPrompts(
             };
 
             const failProtocol = (error: unknown): void => {
+              rejected = true;
               reportMonitorEvent({
                 kind: 'failure',
                 error: 'io.github.landstrip.Sandbox.InternalError',
@@ -2501,8 +2483,7 @@ function createLandstripIntegrationWithPrompts(
               void (async () => {
                 await queryChain;
                 await cleanup();
-                const diagnostics = { stderr: stderr.toString(), blocked, messages };
-                callbacks.onDiagnostics?.(diagnostics);
+                if (messages.size) callbacks.onMonitorMessages?.([...messages.keys()].join('\n'));
                 if (signal?.aborted) {
                   reject(new Error('aborted'));
                   return;
@@ -2517,19 +2498,18 @@ function createLandstripIntegrationWithPrompts(
                 // fall back to native kernel-denial text from stderr.
                 const seatbeltDenials =
                   code !== 0 &&
+                  ctx.hasUI &&
                   process.platform === 'darwin' &&
                   processAllowances.darwinLogTag !== undefined
                     ? await querySeatbeltDenials(processAllowances.darwinLogTag, { cwd })
                     : [];
-                if (seatbeltDenials.length > 0) {
-                  callbacks.onSeatbeltDenials?.(seatbeltDenials);
-                }
+                const output = stderr.toString();
                 if (
                   ctx.hasUI &&
                   !blocked.read &&
                   !blocked.write &&
-                  !findReportedSeatbeltDenial(seatbeltDenials, diagnostics.stderr) &&
-                  !extractNativeDeniedPath(diagnostics.stderr, cwd)
+                  !findReportedSeatbeltDenial(seatbeltDenials, output) &&
+                  !extractNativeDeniedPath(output, cwd)
                 ) {
                   const denials: string[] = [];
                   const failures: string[] = [];
@@ -2559,7 +2539,13 @@ function createLandstripIntegrationWithPrompts(
                   }
                 }
 
-                resolvePromise({ exitCode: code });
+                resolvePromise({
+                  exitCode: code,
+                  stderr: output,
+                  blocked,
+                  seatbeltDenials,
+                  rejected,
+                });
               })().catch(reject);
             };
 
@@ -2588,7 +2574,7 @@ function createLandstripIntegrationWithPrompts(
 
             child.stdout?.on('data', onData);
             child.stderr?.on('data', (data: Buffer) => {
-              if (ctx.hasUI || callbacks.onDiagnostics) stderr.append(data);
+              if (ctx.hasUI) stderr.append(data);
               onData(data);
             });
             child.stdout?.once('end', onStdoutEnd);
@@ -2636,7 +2622,6 @@ function createLandstripIntegrationWithPrompts(
               clearTimeout(timeoutHandle);
               // Landstrip connects before it starts the command.
               monitorPipe?.close();
-              callbacks.onExit?.(code);
               childExited = true;
               childExitCode = code;
               execAbort.abort();
@@ -2672,187 +2657,113 @@ function createLandstripIntegrationWithPrompts(
     };
   }
 
-  async function runBashWithOptionalRetry(
-    id: string,
-    params: BashToolInput,
-    signal: AbortSignal | undefined,
-    onUpdate: AgentToolUpdateCallback<BashToolDetails | undefined> | undefined,
-    ctx: ExtensionToolContext,
-  ): Promise<AgentToolResult<BashToolDetails | undefined>> {
-    let diagnostics: BashDiagnostics | undefined;
-    let seatbeltDenials: readonly SeatbeltDenial[] = [];
-    let commandSucceeded = false;
-    const rejectedPaths = {
-      read: new Set<string>(),
-      write: new Set<string>(),
-    };
-    const allowances: ExecutionAllowances = {
-      domains: [],
-      readPaths: [],
-      writePaths: [],
-      targets: [],
-    };
-    const sandboxedBash = createBashToolDefinition(ctx.cwd, {
-      operations: createLandstripBashOps(
-        ctx,
-        {
-          onDiagnostics: (result) => {
-            diagnostics = result;
-          },
-          onExit: (code) => {
-            commandSucceeded = code === 0;
-          },
-          onSeatbeltDenials: (denials) => {
-            seatbeltDenials = denials;
-          },
-          onRejectedPath: (operation, path) => {
-            rejectedPaths[operation].add(path);
-          },
-          promptOnBlock: true,
-        },
-        allowances,
-      ),
-      shellPath: SettingsManager.create(ctx.cwd).getShellPath(),
-    });
+  function retryableAccess(
+    { blocked, stderr, seatbeltDenials }: ShellOutcome,
+    command: string,
+    cwd: string,
+    ctx: ExtensionContext,
+    allowances: ExecutionAllowances,
+  ): FilesystemToolAccess | undefined {
+    const write =
+      blocked.write ??
+      findReportedSeatbeltDenial(seatbeltDenials, stderr, 'write')?.path ??
+      extractNativeWriteDeniedPath(stderr, cwd, command);
+    if (write) return { operation: 'write', path: write };
 
-    const run = () => sandboxedBash.execute(id, params, signal, onUpdate, ctx);
-    const seatbeltBlockedPath = (operation: 'read' | 'write', output: string): string | null =>
-      findReportedSeatbeltDenial(seatbeltDenials, output, operation)?.path ?? null;
-    const formatMonitorErrors = (): string | null =>
-      diagnostics?.messages.size ? [...diagnostics.messages.keys()].join('\n') : null;
-    const blockedReadPathForRetry = (nativeOutput: string): string | null => {
-      const config = loadConfig(ctx.cwd, ctx);
-      if (!enforcesShellReadPolicy(config.shell.readAccess)) return null;
-
-      const trappedPath = diagnostics?.blocked.read ?? seatbeltBlockedPath('read', nativeOutput);
-      if (trappedPath) return trappedPath;
-      return extractRetryableNativeReadDeniedPath(
-        nativeOutput,
-        ctx.cwd,
-        sessionGrants.effectiveAllowRead(config, ctx.cwd, allowances),
-        getEffectiveDenyRead(config, ctx.cwd),
+    const config = loadConfig(cwd, ctx);
+    if (!enforcesShellReadPolicy(config.shell.readAccess)) return;
+    const read =
+      blocked.read ??
+      findReportedSeatbeltDenial(seatbeltDenials, stderr, 'read')?.path ??
+      extractRetryableNativeReadDeniedPath(
+        stderr,
+        cwd,
+        sessionGrants.effectiveAllowRead(config, cwd, allowances),
+        getEffectiveDenyRead(config, cwd),
       );
-    };
-    const retryWithAccess = async (
-      operation: 'read' | 'write',
-      blockedPath: string,
-    ): Promise<AgentToolResult<BashToolDetails | undefined> | null> => {
-      if (!ctx.hasUI || signal?.aborted || rejectedPaths[operation].has(blockedPath)) return null;
+    if (read) return { operation: 'read', path: read };
+  }
 
-      let access: MonitorQueryResult;
-      try {
-        access = await resolveMonitorQuery(
-          { kind: 'filesystem', operation, path: blockedPath },
-          ctx,
-          ctx.cwd,
-          allowances,
-          true,
-          signal,
-        );
-      } catch (error) {
+  function createLandstripBashOps(ctx: ExtensionContext, callbacks: ShellOptions): BashOperations {
+    return {
+      async exec(command, cwd, options) {
+        const allowances: ExecutionAllowances = {
+          permissionPromptLabel: callbacks.permissionPromptLabel,
+          domains: [],
+          readPaths: [],
+          writePaths: [],
+          targets: [],
+          rejectedTargets: new Set(),
+        };
+        const shell = createShellAttempt(ctx, callbacks, allowances);
+        const { signal } = options;
+        const run = async () => {
+          const outcome = await shell.exec(command, cwd, options);
+          if (signal?.aborted) throw new Error('aborted');
+          return outcome;
+        };
+        const result = await run();
+        const { exitCode, rejected } = result;
         if (
-          signal?.aborted ||
-          (error instanceof Error && error.message === 'Permission request cancelled')
+          !ctx.hasUI ||
+          !callbacks.promptOnBlock ||
+          exitCode === 0 ||
+          exitCode === null ||
+          rejected
         ) {
-          return null;
+          return { exitCode };
         }
-        throw error;
-      }
-      if (access.action !== 'allow') {
-        if (operation === 'write' && access.reason === 'hard-deny') {
-          const { globalPath, projectPath } = new SandboxConfigStore(ctx.cwd);
-          notify(
+
+        // The first process has exited. Only a new, explicit grant for this
+        // command may replay it, never a concurrent session grant or a teardown error.
+        const access = retryableAccess(result, command, cwd, ctx, allowances);
+        if (!access) return { exitCode };
+        let decision: MonitorQueryResult;
+        try {
+          decision = await resolveMonitorQuery(
+            { kind: 'filesystem', ...access, retryCommand: command },
             ctx,
-            `"${blockedPath}" is blocked by denyWriteAlways. Check:\n  ${projectPath}\n  ${globalPath}`,
-            'warning',
+            cwd,
+            allowances,
+            true,
+            signal,
           );
+        } catch (error) {
+          if (
+            signal?.aborted ||
+            (error instanceof Error && error.message === 'Permission request cancelled')
+          ) {
+            return { exitCode };
+          }
+          throw error;
         }
-        return null;
-      }
-      if (!access.granted) return null;
-      if (operation === 'write') {
-        const config = loadConfig(ctx.cwd, ctx);
-        if (
-          matchesWriteDenyPattern(
-            blockedPath,
-            config.filesystem.denyWriteAlways,
-            ctx.cwd,
-            sessionGrants.effectiveAllowWrite(config, allowances),
-          )
-        ) {
-          const { globalPath, projectPath } = new SandboxConfigStore(ctx.cwd);
-          notify(
-            ctx,
-            `"${blockedPath}" was added to allowWrite, but denyWriteAlways still blocks it. Check:\n  ${projectPath}\n  ${globalPath}`,
-            'warning',
-          );
-          return null;
+        if (signal?.aborted) return { exitCode };
+        if (decision.action === 'deny') {
+          if (decision.reason === 'hard-deny') {
+            const rule = access.operation === 'write' ? 'denyWriteAlways' : 'denyReadAlways';
+            notify(ctx, `"${access.path}" is blocked by ${rule}.`, 'warning');
+          }
+          return { exitCode };
         }
-      }
-      onUpdate?.({
-        content: [
-          {
-            type: 'text',
-            text: `\n--- ${operation === 'read' ? 'Read' : 'Write'} access granted for "${blockedPath}", retrying ---\n`,
-          },
-        ],
-        details: {},
-      });
-      diagnostics = undefined;
-      seatbeltDenials = [];
-      return run();
+        if (!decision.granted) return { exitCode };
+        if (access.operation === 'write') {
+          const config = loadConfig(cwd, ctx);
+          if (
+            matchesWriteDenyPattern(
+              access.path,
+              config.filesystem.denyWriteAlways,
+              cwd,
+              sessionGrants.effectiveAllowWrite(config, allowances),
+            )
+          ) {
+            notify(ctx, `"${access.path}" is still blocked by denyWriteAlways.`, 'warning');
+            return { exitCode };
+          }
+        }
+        options.onData(Buffer.from('\nAccess granted. Rerunning the command.\n'));
+        return { exitCode: (await run()).exitCode };
+      },
     };
-
-    let result: AgentToolResult<BashToolDetails | undefined>;
-    try {
-      result = await run();
-    } catch (error) {
-      // Output handling or teardown can fail after the command already succeeded.
-      if (commandSucceeded) throw error;
-      const errorText = formatError(error);
-      const fallbackOutput = `${diagnostics?.stderr ?? ''}\n${errorText}`;
-      const blockedWritePath =
-        diagnostics?.blocked.write ??
-        seatbeltBlockedPath('write', fallbackOutput) ??
-        extractNativeWriteDeniedPath(fallbackOutput, ctx.cwd, params.command);
-      if (blockedWritePath) {
-        const retryResult = await retryWithAccess('write', blockedWritePath);
-        if (retryResult) return retryResult;
-      }
-
-      const blockedReadPath = blockedReadPathForRetry(fallbackOutput);
-      if (blockedReadPath) {
-        const retryResult = await retryWithAccess('read', blockedReadPath);
-        if (retryResult) return retryResult;
-      }
-
-      const trapMessage = formatMonitorErrors();
-      if (trapMessage) {
-        throw new Error(errorText ? `${trapMessage}\n\n${errorText}` : trapMessage);
-      }
-      throw error;
-    }
-    const trapMessage = formatMonitorErrors();
-    if (trapMessage) {
-      result.content.unshift({ type: 'text', text: `\n${trapMessage}\n` });
-    }
-    if (commandSucceeded || !result.isError) return result;
-
-    const stderrOutput = diagnostics?.stderr ?? '';
-    const blockedWritePath =
-      diagnostics?.blocked.write ??
-      seatbeltBlockedPath('write', stderrOutput) ??
-      extractNativeWriteDeniedPath(stderrOutput, ctx.cwd, params.command);
-    if (blockedWritePath) {
-      const retryResult = await retryWithAccess('write', blockedWritePath);
-      if (retryResult) return retryResult;
-    }
-
-    const blockedReadPath = blockedReadPathForRetry(stderrOutput);
-    if (!blockedReadPath) return result;
-
-    const retryResult = await retryWithAccess('read', blockedReadPath);
-    return retryResult ?? result;
   }
 
   function warnIfAllDomainsAllowed(ctx: ExtensionContext, config: SandboxConfig): void {
@@ -3056,7 +2967,24 @@ function createLandstripIntegrationWithPrompts(
           return localBash.execute(id, params as any, signal, onUpdate, ctx);
         }
 
-        return runBashWithOptionalRetry(id, params as any, signal, onUpdate, ctx);
+        let messages: string | undefined;
+        const bash = createBashToolDefinition(ctx.cwd, {
+          operations: createLandstripBashOps(ctx, {
+            promptOnBlock: true,
+            onMonitorMessages: (text) => {
+              messages = messages ? `${messages}\n${text}` : text;
+            },
+          }),
+          shellPath: SettingsManager.create(ctx.cwd).getShellPath(),
+        });
+        try {
+          const result = await bash.execute(id, params, signal, onUpdate, ctx);
+          if (messages) result.content.unshift({ type: 'text', text: `\n${messages}\n` });
+          return result;
+        } catch (error) {
+          if (!messages) throw error;
+          throw new Error(`${messages}\n\n${formatError(error)}`, { cause: error });
+        }
       },
     };
   }
@@ -3210,28 +3138,8 @@ function createLandstripIntegrationWithPrompts(
     register,
     emit: emitEvent,
     runSandboxedCommand(command, cwd, execOptions, ctx) {
-      const allowances: ExecutionAllowances = {
-        permissionPromptLabel: execOptions.permissionPromptLabel,
-        domains: [],
-        readPaths: [],
-        writePaths: [],
-        targets: [],
-      };
       const ops = ensureSandboxState(ctx)
-        ? createLandstripBashOps(
-            ctx,
-            {
-              promptOnBlock: execOptions.promptOnBlock ?? false,
-              onErrorFd: execOptions.onErrorFd,
-              onDiagnostics: execOptions.onMonitorMessages
-                ? ({ messages }) => {
-                    if (messages.size)
-                      execOptions.onMonitorMessages?.([...messages.keys()].join('\n'));
-                  }
-                : undefined,
-            },
-            allowances,
-          )
+        ? createLandstripBashOps(ctx, execOptions)
         : externalShellProvider !== undefined
           ? createProviderBashOps()
           : createLocalBashOperations();
