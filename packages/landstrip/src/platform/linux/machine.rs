@@ -45,7 +45,7 @@ use super::signals::ForwardSignals;
 use crate::error::Error;
 use crate::platform::{Sandbox as SandboxBackend, doctor_report};
 use crate::policy::AccessPolicy;
-use crate::protocol::monitor::Call;
+use crate::protocol::monitor::{Call, Monitor};
 use crate::protocol::outcome::{DoctorReport, SandboxPlatform};
 use crate::protocol::socket::Socket;
 use anyhow::{Context, Result, bail};
@@ -63,8 +63,10 @@ use syscalls::Errno;
 
 const RAM_SIZE: usize = vm::ADDRESS_SPACE_SIZE;
 
-fn send_error(mut stream: &UnixStream, error: &anyhow::Error) -> io::Result<()> {
-    stream.write_all(Call::from(error).encode()?.as_bytes())
+impl Monitor for UnixStream {
+    fn send(&self, call: &Call) -> io::Result<()> {
+        (&*self).write_all(call.encode()?.as_bytes())
+    }
 }
 
 pub(super) struct Sandbox;
@@ -283,7 +285,7 @@ impl PayloadChild<'_> {
                 .run()
             });
         if let Err(error) = &outcome
-            && let Err(send_error) = send_error(writer.get(), error)
+            && let Err(send_error) = writer.get().send(&Call::from(error))
         {
             log::warn!("report payload failure: {send_error}");
             Call::from(error).emit_with_fd(None);

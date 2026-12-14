@@ -45,7 +45,7 @@ use super::ptrace::PtraceTable;
 use super::reaper::{Lease, Reaper};
 use super::robust::RobustMirror;
 use super::vm::{ExitReason, Machine, PAGE_BYTES, RESERVED_END, Regs, VcpuState};
-use crate::protocol::monitor::Call as MonitorCall;
+use crate::protocol::monitor::{Call as MonitorCall, Monitor};
 use crate::protocol::socket::Socket;
 use anyhow::{Context, Result, bail};
 use kvm_ioctls::VcpuFd;
@@ -1290,7 +1290,7 @@ impl Process {
             let stream = pipe
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            super::send_error(stream.get(), error).is_ok()
+            stream.get().send(&MonitorCall::from(error)).is_ok()
         });
         if !reported {
             MonitorCall::from(error).emit_with_fd(None);

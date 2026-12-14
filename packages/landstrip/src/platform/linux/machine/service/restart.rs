@@ -17,6 +17,7 @@ use super::{
     MqueueNamespace, PendingDenials, PreparedExec, Process, QueryState, Regs, SIGNAL_QUEUE, Socket,
     ThreadState,
 };
+use crate::protocol::monitor::{Call, Monitor};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::convert::Infallible;
@@ -159,7 +160,7 @@ impl State {
             .transpose()?;
         let result = state.run(error.as_ref());
         if let (Some(error_pipe), Err(error)) = (error.as_ref(), result.as_ref())
-            && super::super::send_error(error_pipe.get(), error).is_ok()
+            && error_pipe.get().send(&Call::from(error)).is_ok()
         {
             return Ok(1);
         }
