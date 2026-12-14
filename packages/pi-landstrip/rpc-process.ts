@@ -86,6 +86,7 @@ interface ChildSession {
   readonly child: RpcChildProcess;
   readonly exitedPromise: Promise<void>;
   readonly settledPromise: Promise<void>;
+  promptQueue: Promise<void>;
   spawned: boolean;
   exited: boolean;
   settled: boolean;
@@ -125,7 +126,6 @@ export class RpcProcess {
   private stderr: DiagnosticTail;
   private fatalError: Error | null = null;
   private stopping: Promise<void> | null = null;
-  private promptQueue: Promise<void> = Promise.resolve();
 
   public constructor(options: RpcProcessOptions) {
     if (!options.command) throw new Error('RPC command must not be empty');
@@ -297,8 +297,13 @@ export class RpcProcess {
   }
 
   public prompt(message: string): Promise<void> {
-    const prompt = this.promptQueue.then(() => this.runPrompt(message));
-    this.promptQueue = prompt.catch(() => undefined);
+    const session = this.session;
+    if (!session) return Promise.reject(this.notRunningError());
+    const prompt = session.promptQueue.then(() => {
+      if (this.session !== session || session.stopped) throw this.notRunningError();
+      return this.runPrompt(message);
+    });
+    session.promptQueue = prompt.catch(() => undefined);
     return prompt;
   }
 
@@ -404,6 +409,7 @@ export class RpcProcess {
       child,
       exitedPromise,
       settledPromise,
+      promptQueue: Promise.resolve(),
       spawned: false,
       exited: false,
       settled: false,
