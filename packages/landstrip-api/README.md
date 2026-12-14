@@ -46,9 +46,9 @@ extension configuration is separate: pass it to `run --backend` to select
 `parseCommandReply()` takes one NUL-terminated Varlink reply from `doctor`,
 `check` or `resolve` and returns its parameters. A named failure throws
 `VarlinkError`. Check `ok` in the `doctor` report: an unhealthy host returns
-`ok: false` rather than a Varlink error. On Linux, `placement` describes the
-cgroup tier and available controllers. The output of the sandboxed command is
-not a Varlink reply.
+`ok: false` rather than a Varlink error. On Linux, `placement` reports the
+resource tier (`systemd`, `cgroup` or `pid`) and available controllers. The
+output of the sandboxed command is not a Varlink reply.
 
 ## Monitoring a run
 

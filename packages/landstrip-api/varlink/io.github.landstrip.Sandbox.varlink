@@ -41,12 +41,12 @@ type Capabilities (
   processIsolation: bool
 )
 
-# The cgroup tier a Linux launch would use and the controllers it offers.
-# systemdScope is a transient scope of the caller's systemd service manager,
-# delegatedCgroup a cgroup created under one delegated to the caller, and
-# namespace the PID namespace alone, which enforces no resource limits.
+# The resource tier a Linux launch would use and its controllers.
+# systemd: a transient scope managed by the caller's systemd instance.
+# cgroup: a cgroup created under one delegated to the caller.
+# pid: the PID namespace alone, without accounting or resource limits.
 type Placement (
-  tier: (systemdScope, delegatedCgroup, namespace),
+  tier: (systemd, cgroup, pid),
   controllers: [](cpu, memory, pids)
 )
 

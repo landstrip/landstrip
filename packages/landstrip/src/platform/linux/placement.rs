@@ -21,18 +21,6 @@ use systemd::ServiceManager;
 /// How long removing a delegated cgroup waits for stray processes to die.
 const DISPOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// The ways to place a sandbox, best first.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum Tier {
-    /// A transient scope that the systemd service manager owns.
-    SystemdScope,
-    /// A cgroup that Landstrip creates under one delegated to it.
-    DelegatedCgroup,
-    /// The PID namespace alone, without accounting or limits.
-    Namespace,
-}
-
 /// The tier a launch would use, and the controllers it offers, as `doctor`
 /// reports them.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -47,7 +35,7 @@ impl PlacementReport {
         match ServiceManager::connect().and_then(|manager| manager.controllers()) {
             Ok(controllers) => {
                 return Self {
-                    tier: Tier::SystemdScope,
+                    tier: Tier::Systemd,
                     controllers,
                 };
             }
@@ -61,11 +49,11 @@ impl PlacementReport {
         });
         match delegated {
             Some(controllers) => Self {
-                tier: Tier::DelegatedCgroup,
+                tier: Tier::Cgroup,
                 controllers,
             },
             None => Self {
-                tier: Tier::Namespace,
+                tier: Tier::Pid,
                 controllers: Controllers::default(),
             },
         }
@@ -73,26 +61,26 @@ impl PlacementReport {
 }
 
 /// Where one sandbox runs. Dropping it removes a cgroup Landstrip created.
-#[derive(Debug)]
+#[derive(Debug, strum::EnumDiscriminants)]
+#[strum_discriminants(
+    name(Tier),
+    derive(Deserialize, Serialize),
+    serde(rename_all = "lowercase")
+)]
 pub(crate) enum Placement {
-    Scope(Cgroup),
-    Leaf(Cgroup),
-    Namespace,
+    /// A transient scope that the systemd service manager owns.
+    Systemd(Cgroup),
+    /// A cgroup that Landstrip creates under one delegated to it.
+    Cgroup(Cgroup),
+    /// The PID namespace alone, without accounting or limits.
+    Pid,
 }
 
 impl Placement {
-    pub(crate) const fn tier(&self) -> Tier {
-        match self {
-            Self::Scope(_) => Tier::SystemdScope,
-            Self::Leaf(_) => Tier::DelegatedCgroup,
-            Self::Namespace => Tier::Namespace,
-        }
-    }
-
     pub(crate) const fn cgroup(&self) -> Option<&Cgroup> {
         match self {
-            Self::Scope(cgroup) | Self::Leaf(cgroup) => Some(cgroup),
-            Self::Namespace => None,
+            Self::Systemd(cgroup) | Self::Cgroup(cgroup) => Some(cgroup),
+            Self::Pid => None,
         }
     }
 
@@ -110,14 +98,14 @@ impl Placement {
         match Self::scope(name, init, limits, wanted) {
             Ok(cgroup) => {
                 log::debug!("sandbox runs in {}", cgroup.name().display());
-                return Ok(Self::Scope(cgroup));
+                return Ok(Self::Systemd(cgroup));
             }
             Err(error) => failures.push(error.context("systemd scope")),
         }
         match Self::leaf(name, init, limits, wanted) {
             Ok(cgroup) => {
                 log::debug!("sandbox runs in {}", cgroup.name().display());
-                return Ok(Self::Leaf(cgroup));
+                return Ok(Self::Cgroup(cgroup));
             }
             Err(error) => failures.push(error.context("delegated cgroup")),
         }
@@ -130,7 +118,7 @@ impl Placement {
             return Err(Error::resource_limits(reasons));
         }
         log::debug!("sandbox runs without a cgroup: {reasons}");
-        Ok(Self::Namespace)
+        Ok(Self::Pid)
     }
 
     fn scope(
@@ -178,7 +166,7 @@ impl Placement {
 
 impl Drop for Placement {
     fn drop(&mut self) {
-        if let Self::Leaf(leaf) = self
+        if let Self::Cgroup(leaf) = self
             && let Err(error) = leaf
                 .dispose(DISPOSE_TIMEOUT)
                 .context("remove sandbox cgroup")

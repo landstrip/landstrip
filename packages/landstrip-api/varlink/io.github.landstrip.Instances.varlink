@@ -9,7 +9,7 @@
 interface io.github.landstrip.Instances
 
 type Instance (
-  # Unique to the run. A systemdScope instance runs in unit <id>.scope.
+  # Unique to the run. A systemd instance runs in unit <id>.scope.
   id: string,
   backend: (container, machine),
   # host is the host root under the policy, private a runtime and an app.
@@ -21,8 +21,8 @@ type Instance (
   initPid: int,
   # Microseconds since the Unix epoch.
   startedUsec: int,
-  tier: (systemdScope, delegatedCgroup, namespace),
-  # The cgroup v2 path of the systemdScope and delegatedCgroup tiers.
+  tier: (systemd, cgroup, pid),
+  # The cgroup v2 path for the systemd and cgroup tiers.
   cgroup: ?string
 )
 
@@ -45,8 +45,7 @@ method Info(id: string) -> (instance: Instance, usage: ?Usage)
 # The instance a process runs in. pidfd is the index of a pidfd that the call
 # carries with SCM_RIGHTS. The process belongs to an instance when that
 # instance's namespace init is the process or one of its ancestors, and, in
-# the systemdScope and delegatedCgroup tiers, the process is in the instance's
-# cgroup.
+# the systemd and cgroup tiers, the process is in the instance's cgroup.
 method Identify(pidfd: int) -> (instance: Instance)
 
 # Send SIGKILL to the instance's namespace init, which ends the sandbox.

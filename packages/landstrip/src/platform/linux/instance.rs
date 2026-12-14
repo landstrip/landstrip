@@ -188,7 +188,7 @@ impl Instance {
         let id = InstanceName::generate().map_err(Error::supervise)?;
         let placement = match request {
             PlacementRequest::Best(limits) => Placement::new(&id, init, limits)?,
-            PlacementRequest::Inherit => Placement::Namespace,
+            PlacementRequest::Inherit => Placement::Pid,
         };
         let started_usec = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -203,7 +203,7 @@ impl Instance {
             launcher_pid: getpid().as_raw(),
             init_pid: init.as_raw(),
             started_usec,
-            tier: placement.tier(),
+            tier: Tier::from(&placement),
             cgroup: placement.cgroup().map(|cgroup| cgroup.name().to_owned()),
         };
         log::debug!("sandbox is instance {}", record.id.as_str());

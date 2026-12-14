@@ -14,10 +14,10 @@ type Capabilities (
   processIsolation: bool
 )
 
-# The cgroup tier a launch would use and the controllers it offers. See
+# The resource tier a launch would use and the controllers it offers. See
 # io.github.landstrip.Sandbox.Placement.
 type Placement (
-  tier: (systemdScope, delegatedCgroup, namespace),
+  tier: (systemd, cgroup, pid),
   controllers: [](cpu, memory, pids)
 )
 

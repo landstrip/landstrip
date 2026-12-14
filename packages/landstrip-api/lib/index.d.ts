@@ -93,7 +93,7 @@ export interface FeatureCapabilities {
 }
 
 export interface PlacementReport {
-  tier: 'systemdScope' | 'delegatedCgroup' | 'namespace';
+  tier: 'systemd' | 'cgroup' | 'pid';
   controllers: ('cpu' | 'memory' | 'pids')[];
 }
 

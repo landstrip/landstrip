@@ -354,7 +354,7 @@ set to false and an error message.
 covers the runs of the caller's user.
 Every Linux run publishes a record of itself for as long as its launcher
 runs: an ID, the backend, the layout, the program, the PIDs of the launcher and
-of namespace init, the start time, and the cgroup tier and path.
+of namespace init, the start time, the resource tier, and any cgroup path.
 The record lives in a sealed memfd that only the launcher holds, so no
 process in the sandbox can reach or alter it.
 The service trusts only launchers of its own user in its own PID namespace.
@@ -362,15 +362,15 @@ The service trusts only launchers of its own user in its own PID namespace.
 .It Cm List
 Return the running instances, oldest first.
 .It Cm Info
-Return one instance and, in a cgroup tier, its memory, CPU, and process
+Return one instance and, if it has a cgroup, its memory, CPU, and process
 counters.
 .It Cm Identify
 Return the instance that a process runs in.
 The call names, by index, a pidfd it carries with
 .Dv SCM_RIGHTS .
 The process belongs to an instance if that instance's namespace init is the
-process or one of its ancestors, and, in a cgroup tier, the process is in
-the instance's cgroup.
+process or one of its ancestors.
+If the instance has a cgroup, the process must also be in that cgroup.
 .It Cm Kill
 Send SIGKILL to the instance's namespace init, which ends every process in
 the sandbox.
@@ -557,15 +557,14 @@ Other platforms validate and ignore the section.
 { "linux": { "resources": { "memory": "2G", "cpu": 1.5, "pids": 256 } } }
 .Ed
 .Pp
-Before the program starts, Landstrip places the sandbox in the first cgroup
-tier that works:
-.Bl -tag -width delegatedCgroup
-.It Cm systemdScope
+Before the program starts, Landstrip selects the first available resource tier:
+.Bl -tag -width systemd
+.It Cm systemd
 A transient
 .Pa landstrip-*.scope
 of the caller's systemd service manager: the system instance on the system
 bus for root, the user instance on the session bus otherwise.
-.It Cm delegatedCgroup
+.It Cm cgroup
 A
 .Pa landstrip-*
 cgroup under the caller's cgroup or its parent, if that cgroup is delegated:
@@ -579,7 +578,7 @@ Landstrip first moves itself into a
 .Pa launcher
 child.
 Landstrip removes the cgroup after the run.
-.It Cm namespace
+.It Cm pid
 The PID namespace alone, which provides no accounting or limits.
 .El
 .Pp
