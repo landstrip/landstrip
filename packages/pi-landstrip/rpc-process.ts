@@ -36,6 +36,14 @@ export interface ExtensionUiRequest extends RpcRecord {
   readonly method: string;
 }
 
+function isExtensionUiRequest(event: RpcRecord): event is ExtensionUiRequest {
+  return (
+    event.type === 'extension_ui_request' &&
+    typeof event.id === 'string' &&
+    typeof event.method === 'string'
+  );
+}
+
 export type ExtensionUiResult =
   | { readonly value: string }
   | { readonly confirmed: boolean }
@@ -618,35 +626,24 @@ export class RpcProcess {
   }
 
   private async handleExtensionUiRequest(session: ChildSession, event: RpcRecord): Promise<void> {
-    if (typeof event.id !== 'string' || typeof event.method !== 'string') {
+    if (!isExtensionUiRequest(event)) {
       this.failProtocol(new Error('Invalid extension_ui_request'));
       return;
     }
     if (this.session !== session || !this.canWrite(session) || session.stopped) return;
-    const request = event as ExtensionUiRequest;
-    const callback = this.options.onExtensionUiRequest;
     let result: ExtensionUiResult;
-    if (!callback) {
-      result = ['select', 'confirm', 'input', 'editor'].includes(request.method)
-        ? { cancelled: true }
-        : undefined;
-    } else {
-      try {
-        result = await callback(request);
-      } catch (error) {
-        this.reportError(this.asError(error, 'Extension UI callback failed'));
-        result = { cancelled: true };
-      }
+    try {
+      result = await this.options.onExtensionUiRequest?.(event);
+    } catch (error) {
+      this.reportError(this.asError(error, 'Extension UI callback failed'));
+      result = { cancelled: true };
     }
     if (result === undefined) {
-      if (['select', 'confirm', 'input', 'editor'].includes(request.method)) {
-        result = { cancelled: true };
-      } else {
-        return;
-      }
+      if (!['select', 'confirm', 'input', 'editor'].includes(event.method)) return;
+      result = { cancelled: true };
     }
     if (this.session !== session || !this.canWrite(session) || session.stopped) return;
-    this.write({ ...result, type: 'extension_ui_response', id: request.id }, (error) => {
+    this.write({ ...result, type: 'extension_ui_response', id: event.id }, (error) => {
       if (error) this.reportError(this.asError(error, 'Failed to write extension UI response'));
     });
   }
