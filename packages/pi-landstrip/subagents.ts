@@ -3693,6 +3693,11 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     const runPromise = (async () => {
       let writeError: Error | undefined;
       try {
+        // Commands have no Pi session header to identify their project during orphan cleanup.
+        writeFileSync(join(sessionDir, 'task.json'), JSON.stringify({ cwd: task.cwd }), {
+          flag: 'wx',
+          mode: 0o600,
+        });
         const fd = openSync(outputFile, 'wx+', 0o600);
         try {
           const result = await runSandboxedCommand.call(
