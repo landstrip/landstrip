@@ -187,17 +187,6 @@ export class AsyncQueue {
   }
 }
 
-export function combineAbortSignals(...sources: Array<AbortSignal | undefined>): {
-  signal: AbortSignal;
-  dispose: () => void;
-} {
-  const signals = sources.filter((source): source is AbortSignal => source !== undefined);
-  return {
-    signal: signals.length === 1 ? signals[0]! : AbortSignal.any(signals),
-    dispose: () => undefined,
-  };
-}
-
 export class PermissionPromptCoordinator {
   private readonly queue = new AsyncQueue();
   private resetController = new AbortController();
@@ -210,19 +199,20 @@ export class PermissionPromptCoordinator {
     const immediate = current();
     if (immediate !== undefined) return immediate;
 
-    const combined = combineAbortSignals(signal, this.resetController.signal);
+    const combined = signal
+      ? AbortSignal.any([signal, this.resetController.signal])
+      : this.resetController.signal;
     let release: (() => void) | undefined;
     try {
-      release = await this.queue.acquire(combined.signal, 'Permission request cancelled');
+      release = await this.queue.acquire(combined, 'Permission request cancelled');
       const resolved = current();
       if (resolved !== undefined) return resolved;
-      if (combined.signal.aborted) throw new Error('Permission request cancelled');
-      const result = await request(combined.signal);
-      if (combined.signal.aborted) throw new Error('Permission request cancelled');
+      if (combined.aborted) throw new Error('Permission request cancelled');
+      const result = await request(combined);
+      if (combined.aborted) throw new Error('Permission request cancelled');
       return result;
     } finally {
       release?.();
-      combined.dispose();
     }
   }
 

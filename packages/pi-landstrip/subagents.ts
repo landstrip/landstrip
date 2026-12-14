@@ -114,7 +114,6 @@ import { PolicyInspector } from './policy-inspector.ts';
 import {
   AsyncQueue,
   colorizeAgentText,
-  combineAbortSignals,
   formatError,
   isRecord,
   PermissionPromptCoordinator,
@@ -1359,62 +1358,60 @@ class PermissionBroker {
       );
     if (pending().length === 0) return;
 
-    const combined = combineAbortSignals(signal, this.resetController.signal);
-    try {
-      if (details) {
-        let decision: LandstripPermissionAskDecision = { decision: 'abstain' };
-        try {
-          decision = await this.resolveWithSignal(
-            { ...details, permissions: pending(), signal: combined.signal },
-            combined.signal,
-          );
-        } catch (error) {
-          if (combined.signal.aborted) throw new Error('Permission request cancelled');
-          console.error(`pi-landstrip: permission ask provider failed: ${formatError(error)}`);
-        }
-        if (combined.signal.aborted) throw new Error('Permission request cancelled');
-        if (pending().length === 0) return;
-        if (decision.decision === 'allow') return;
-        if (decision.decision === 'deny') {
-          const request = pending()[0]!;
-          throw new Error(
-            decision.reason ?? `Permission denied: ${request.permission} ${request.resource}`,
-          );
-        }
+    const combined = signal
+      ? AbortSignal.any([signal, this.resetController.signal])
+      : this.resetController.signal;
+    if (details) {
+      let decision: LandstripPermissionAskDecision = { decision: 'abstain' };
+      try {
+        decision = await this.resolveWithSignal(
+          { ...details, permissions: pending(), signal: combined },
+          combined,
+        );
+      } catch (error) {
+        if (combined.aborted) throw new Error('Permission request cancelled');
+        console.error(`pi-landstrip: permission ask provider failed: ${formatError(error)}`);
       }
-
-      if (!ctx.hasUI) {
+      if (combined.aborted) throw new Error('Permission request cancelled');
+      if (pending().length === 0) return;
+      if (decision.decision === 'allow') return;
+      if (decision.decision === 'deny') {
         const request = pending()[0]!;
-        throw new Error(`Permission required: ${request.permission} ${request.resource}`);
+        throw new Error(
+          decision.reason ?? `Permission denied: ${request.permission} ${request.resource}`,
+        );
       }
-      await this.prompts.resolve(
-        () => (pending().length === 0 ? true : undefined),
-        async (promptSignal) => {
-          const requested = pending();
-          const choice = await new PermissionPanel({
-            title: 'Agent permission',
-            label: task,
-            requests: requested,
-            once: 'call',
-            limit: 'session',
-          }).ask(ctx, promptSignal);
-          if (promptSignal.aborted) throw new Error('Permission request cancelled');
-          if (choice === 'session') {
-            for (const { permission, resource } of requested) {
-              this.grants.add(`${permission}\u0000${resource}`);
-            }
-          }
-          if (choice !== 'once' && choice !== 'session') {
-            const request = requested[0]!;
-            throw new Error(`Permission denied: ${request.permission} ${request.resource}`);
-          }
-          return true;
-        },
-        combined.signal,
-      );
-    } finally {
-      combined.dispose();
     }
+
+    if (!ctx.hasUI) {
+      const request = pending()[0]!;
+      throw new Error(`Permission required: ${request.permission} ${request.resource}`);
+    }
+    await this.prompts.resolve(
+      () => (pending().length === 0 ? true : undefined),
+      async (promptSignal) => {
+        const requested = pending();
+        const choice = await new PermissionPanel({
+          title: 'Agent permission',
+          label: task,
+          requests: requested,
+          once: 'call',
+          limit: 'session',
+        }).ask(ctx, promptSignal);
+        if (promptSignal.aborted) throw new Error('Permission request cancelled');
+        if (choice === 'session') {
+          for (const { permission, resource } of requested) {
+            this.grants.add(`${permission}\u0000${resource}`);
+          }
+        }
+        if (choice !== 'once' && choice !== 'session') {
+          const request = requested[0]!;
+          throw new Error(`Permission denied: ${request.permission} ${request.resource}`);
+        }
+        return true;
+      },
+      combined,
+    );
   }
 
   reset(): void {
