@@ -56,6 +56,8 @@ export class MonitorDecoder extends VarlinkDecoder {
   push(chunk: Uint8Array | string): MonitorEvent[];
 }
 export function parseMonitorFrame(frame: Uint8Array | string): MonitorEvent;
+/** Iterate complete diagnostic calls without retaining previous events. */
+export function monitorEvents(output: string): IterableIterator<MonitorEvent>;
 /** Extract complete calls from captured diagnostic output. */
 export function parseMonitorEvents(output: string): MonitorEvent[];
 export function isFilesystemDenial(

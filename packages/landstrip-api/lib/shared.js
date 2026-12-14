@@ -151,6 +151,7 @@ const {
   decodeMonitorCall,
   parseMonitorFrame,
   parseMonitorEvents,
+  monitorEvents,
   serializeMonitorEvent,
   isFilesystemDenial,
   isDenial,
@@ -1212,11 +1213,9 @@ function extractDomainsFromCommand(command) {
   return domains;
 }
 
-function extractCandidatePaths(command) {
-  if (typeof command !== 'string') return [];
-  const paths = [];
-  const tokens = command.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
-  for (const rawToken of tokens) {
+function* candidatePaths(command) {
+  if (typeof command !== 'string') return;
+  for (const [rawToken] of command.matchAll(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g)) {
     const token = rawToken.replace(/^["']|["']$/g, '');
     const clean = token.replace(/^[<>&|;]+|[<>&|;]+$/g, '');
     if (
@@ -1232,12 +1231,13 @@ function extractCandidatePaths(command) {
         clean.startsWith('..\\') ||
         /^[a-zA-Z]:[\\/]/.test(clean))
     ) {
-      if (!paths.includes(clean)) {
-        paths.push(clean);
-      }
+      yield clean;
     }
   }
-  return paths;
+}
+
+function extractCandidatePaths(command) {
+  return [...new Set(candidatePaths(command))];
 }
 
 function extractNativeDeniedPath(output, cwd = process.cwd()) {
@@ -1355,20 +1355,22 @@ function extractNativeWriteDeniedPath(output, cwd = process.cwd(), command) {
 }
 
 function extractMonitorBlockedPath(trapOutput, cwd = process.cwd(), operation) {
-  return monitorBlockedPath(parseMonitorEvents(trapOutput), cwd, operation);
+  return monitorBlockedPath(trapOutput, cwd, operation).path;
 }
 
-function monitorBlockedPath(traps, cwd, operation) {
-  for (const trap of traps) {
+function monitorBlockedPath(output, cwd, operation) {
+  let failed = false;
+  for (const trap of monitorEvents(output)) {
+    if (trap.kind === 'failure') failed = true;
     if (
       isFilesystemDenial(trap) &&
       !isQuestion(trap) &&
       (!operation || trap.operation === operation)
     ) {
-      return normalizeBlockedPath(trap.path, cwd);
+      return { path: normalizeBlockedPath(trap.path, cwd), failed };
     }
   }
-  return null;
+  return { path: null, failed };
 }
 
 function extractDeniedPath(output, options) {
@@ -1376,22 +1378,16 @@ function extractDeniedPath(output, options) {
   const cwd = typeof options?.cwd === 'string' ? options.cwd : process.cwd();
   const command = typeof options?.command === 'string' ? options.command : undefined;
   // 1. Structured traps
-  const landstripMonitors = parseMonitorEvents(output);
-  const trapped = monitorBlockedPath(landstripMonitors, cwd);
-  if (trapped) return trapped;
+  const { path, failed } = monitorBlockedPath(output, cwd);
+  if (path) return path;
 
   // 2. Native shell/tool error messages
   const nativeMatch = extractNativeDeniedPath(output, cwd);
   if (nativeMatch) return nativeMatch;
 
-  // 3. Fallback: if landstrip trapped but path wasn't specified, inspect command candidates
-  if (
-    command &&
-    landstripMonitors.some(
-      (trap) => (trap.kind === 'filesystem' && !isQuestion(trap)) || trap.kind === 'failure',
-    )
-  ) {
-    for (const candidate of extractCandidatePaths(command)) {
+  // 3. A monitor failure without a reported path can still identify a command candidate.
+  if (command && failed) {
+    for (const candidate of candidatePaths(command)) {
       return normalizeBlockedPath(candidate, cwd);
     }
   }

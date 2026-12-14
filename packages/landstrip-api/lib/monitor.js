@@ -231,22 +231,27 @@ function parseMonitorFrame(frame) {
   return new MonitorDecoder().decodeFrame(bytes);
 }
 
-function parseMonitorEvents(output) {
-  if (typeof output !== 'string') return [];
-  const events = [];
+function* monitorEvents(output) {
+  if (typeof output !== 'string') return;
   let start = 0;
   for (;;) {
     const end = output.indexOf('\0', start);
     if (end < 0) break; // Ignore an unterminated final frame.
     const frame = output.slice(start, end);
     start = end + 1;
+    let event;
     try {
-      events.push(decodeMonitorCall(JSON.parse(frame)));
+      event = decodeMonitorCall(JSON.parse(frame));
     } catch {
       // Diagnostic text is not a monitor call. Stream endpoints use the strict decoder.
+      continue;
     }
+    yield event;
   }
-  return events;
+}
+
+function parseMonitorEvents(output) {
+  return [...monitorEvents(output)];
 }
 
 function isFilesystemDenial(event) {
@@ -387,6 +392,7 @@ module.exports = {
   MonitorDecoder,
   parseMonitorFrame,
   parseMonitorEvents,
+  monitorEvents,
   isFilesystemDenial,
   isDenial,
   isQuestion,
