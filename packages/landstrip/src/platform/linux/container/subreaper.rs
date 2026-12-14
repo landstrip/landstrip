@@ -6,10 +6,10 @@ use crate::error::Error as LandstripError;
 use anyhow::Result;
 use nix::errno::Errno;
 use nix::sys::prctl;
+use nix::sys::signal::{Signal, kill};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::{Pid, getpid};
 use std::fs;
-use std::io;
 use std::mem;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
@@ -86,7 +86,7 @@ impl Subreaper {
             match ProcessStatus::parent_of(pid) {
                 Ok(parent) if parent == me => children.push(pid),
                 Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => {}
                 Err(error) => return Err(LandstripError::supervise(error).into()),
             }
         }
@@ -95,34 +95,26 @@ impl Subreaper {
 
     fn cleanup_descendants() -> Result<()> {
         loop {
-            let children = Self::child_pids()?;
-            if children.is_empty() {
-                match waitpid(Pid::from_raw(-1), Some(WaitPidFlag::WNOHANG)) {
-                    Err(Errno::ECHILD) => return Ok(()),
-                    Ok(_) | Err(Errno::EINTR) => continue,
-                    Err(error) => return Err(LandstripError::supervise_errno(error).into()),
-                }
+            // Normally the supervisor already reaped init. Only scan /proc if
+            // there are still live children, including reparented clone tasks.
+            let flags = WaitPidFlag::WNOHANG | WaitPidFlag::__WALL;
+            match waitpid(None, Some(flags)) {
+                Err(Errno::ECHILD) => return Ok(()),
+                Ok(WaitStatus::StillAlive) => {}
+                Ok(_) | Err(Errno::EINTR) => continue,
+                Err(error) => return Err(LandstripError::supervise_errno(error).into()),
             }
 
             let mut kill_error = None;
-            for child in children {
-                if unsafe { libc::kill(child.as_raw(), libc::SIGKILL) } == -1 {
-                    let error = Errno::last();
-                    if error != Errno::ESRCH && kill_error.is_none() {
-                        kill_error = Some(error);
-                    }
+            for child in Self::child_pids()? {
+                if let Err(error) = kill(child, Signal::SIGKILL)
+                    && error != Errno::ESRCH
+                {
+                    kill_error.get_or_insert(error);
                 }
             }
             if let Some(error) = kill_error {
                 return Err(LandstripError::supervise_errno(error).into());
-            }
-
-            loop {
-                match waitpid(Pid::from_raw(-1), Some(WaitPidFlag::WNOHANG)) {
-                    Ok(WaitStatus::StillAlive) | Err(Errno::ECHILD) => break,
-                    Ok(_) | Err(Errno::EINTR) => {}
-                    Err(error) => return Err(LandstripError::supervise_errno(error).into()),
-                }
             }
             std::thread::yield_now();
         }
