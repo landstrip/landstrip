@@ -696,7 +696,7 @@ const plugin: Plugin.Plugin = {
       if (isGeneratedWrappedCommand(originalCommand)) {
         if (activeBash.has(callID)) await cleanupBash(callID);
         const original = extractOriginalCommand(originalCommand);
-        if (original) {
+        if (original !== null) {
           originalCommand = original;
           args.command = original;
         }
