@@ -274,6 +274,7 @@ function applyTokenReplacements(value, replacements) {
 }
 
 function denyProxyRequest(client, status = '403 Forbidden', headers = {}) {
+  if (!client.writable) return;
   let response = `HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n`;
   for (const [name, value] of Object.entries(headers)) response += `${name}: ${value}\r\n`;
   client.write(`${response}\r\n`);
@@ -726,6 +727,9 @@ function startFilterProxy(options) {
   });
   server.on('connection', trackSocket);
   server.on('connect', (request, client, head) => {
+    // Node hands off the socket at CONNECT. The client can leave while the
+    // permission prompt is still open, before there is an upstream to pipe.
+    client.on('error', () => client.destroy());
     if (!isAuthorized(request.headers)) {
       denyProxyRequest(client, '407 Proxy Authentication Required', {
         'Proxy-Authenticate': proxyAuthenticateChallenge,
