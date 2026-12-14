@@ -688,7 +688,7 @@ function removeTaskGitWorktree(task: SubagentTaskRecord): void {
   });
 }
 
-function taskDuration(details: TaskDetails): string | undefined {
+function taskDuration(details: Pick<TaskDetails, 'startedAt' | 'finishedAt'>): string | undefined {
   if (details.startedAt === undefined) return undefined;
   const end = details.finishedAt ?? Date.now();
   const seconds = Math.max(0, end - details.startedAt) / 1000;
@@ -860,7 +860,7 @@ function taskProgress(task: TaskRecord): string[] {
 
   const progress: string[] = [];
   if (task.kind === 'command') {
-    const duration = taskDuration(taskDetails(task));
+    const duration = taskDuration(task);
     if (duration) progress.push(duration);
     return progress;
   }
@@ -870,7 +870,7 @@ function taskProgress(task: TaskRecord): string[] {
   }
   const usage = formatTaskUsageSummary(task.usage);
   if (usage) progress.push(usage);
-  const duration = taskDuration(taskDetails(task));
+  const duration = taskDuration(task);
   if (duration) progress.push(duration);
   if (task.retryAttempt) progress.push(`retry ${task.retryAttempt}`);
   return progress;
@@ -2887,7 +2887,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             if (search) {
               for (let i = 0; i < shown.length; i++) shown[i] = search.highlight(theme, scroll + i);
             }
-            const duration = taskDuration(taskDetails(task));
+            const duration = taskDuration(task);
             const metrics = [
               task.id,
               task.background ? 'background' : 'foreground',
@@ -3754,7 +3754,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       if (this.deleting.has(taskId)) return '';
       this.persist(task);
 
-      const durationSec = taskDuration(taskDetails(task)) ?? '';
+      const durationSec = taskDuration(task) ?? '';
       const status =
         task.state === 'cancelled' || task.state === 'completed' ? task.state : 'error';
       const exitMsg =
@@ -4831,7 +4831,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     try {
       const output = await run;
       if (this.shuttingDown || task.delivered || this.foregroundClaims.has(task.id)) return;
-      const durationSec = taskDuration(taskDetails(task)) ?? '';
+      const durationSec = taskDuration(task) ?? '';
       this.recordCompletion(task.id, {
         status: 'completed',
         text: `@${task.agent}: ${task.description} completed (${durationSec})`,
@@ -4849,7 +4849,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       const message = formatError(error);
       const cancelled = task.state === 'cancelled';
       const status = cancelled ? 'cancelled' : 'failed';
-      const durationSec = taskDuration(taskDetails(task)) ?? '';
+      const durationSec = taskDuration(task) ?? '';
       this.recordCompletion(task.id, {
         status: cancelled ? 'cancelled' : 'error',
         text: `@${task.agent}: ${task.description} ${status} (${durationSec})`,
