@@ -140,6 +140,15 @@ function decisionReply(id, verdict) {
   return `${JSON.stringify({ parameters: { id, verdict } })}\0`;
 }
 
+function frameBytes(chunk, start, end, pending = 0) {
+  const remaining = MAX_FRAME_BYTES - pending;
+  if (end - start > remaining) throw new RangeError('Monitor frame is too large');
+  if (typeof chunk !== 'string') return chunk.subarray(start, end);
+  const part = chunk.slice(start, end);
+  if (Buffer.byteLength(part) > remaining) throw new RangeError('Monitor frame is too large');
+  return Buffer.from(part);
+}
+
 /** Bounded byte framing; rejects invalid UTF-8 and unfinished final frames. */
 class VarlinkDecoder {
   #pending;
@@ -164,16 +173,13 @@ class VarlinkDecoder {
 
   push(chunk) {
     if (this.#closed) throw new TypeError('Monitor decoder is closed');
-    const bytes = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+    const delimiter = typeof chunk === 'string' ? '\0' : 0;
     const events = [];
     let start = 0;
     try {
-      while (start < bytes.length) {
-        const end = bytes.indexOf(0, start);
-        const part = bytes.subarray(start, end < 0 ? bytes.length : end);
-        if (this.#length + part.length > MAX_FRAME_BYTES) {
-          throw new RangeError('Monitor frame is too large');
-        }
+      while (start < chunk.length) {
+        const end = chunk.indexOf(delimiter, start);
+        const part = frameBytes(chunk, start, end < 0 ? chunk.length : end, this.#length);
         // Borrow complete frames; only fragments surviving this push need storage.
         if (end < 0) {
           this.#append(part);
@@ -216,11 +222,13 @@ class MonitorDecoder extends VarlinkDecoder {
 
 /** Parse exactly one complete frame. Invalid protocol data must close the socket. */
 function parseMonitorFrame(frame) {
-  const decoder = new MonitorDecoder();
-  const events = decoder.push(frame);
-  decoder.end();
-  if (events.length !== 1) throw new TypeError('Expected one monitor frame');
-  return events[0];
+  const end = frame.indexOf(typeof frame === 'string' ? '\0' : 0);
+  if (!frame.length || (end >= 0 && end !== frame.length - 1)) {
+    throw new TypeError('Expected one monitor frame');
+  }
+  const bytes = frameBytes(frame, 0, end < 0 ? frame.length : end);
+  if (end < 0) throw new TypeError('Truncated monitor frame');
+  return new MonitorDecoder().decodeFrame(bytes);
 }
 
 function parseMonitorEvents(output) {
