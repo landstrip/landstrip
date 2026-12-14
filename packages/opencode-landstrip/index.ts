@@ -627,7 +627,8 @@ const plugin: Plugin.Plugin = {
       return config;
     }
 
-    function forgetPendingCommand(command: string): void {
+    function forgetPendingCommand(command: string, callID: string): void {
+      if (pendingByCommand.get(command)?.callID !== callID) return;
       pendingByCommand.delete(command);
       if (pendingByCommand.size === 0) exitedShells.clear();
     }
@@ -661,9 +662,7 @@ const plugin: Plugin.Plugin = {
 
       activeBash.delete(callID);
       clearTimeout(state.pendingShellTimer);
-      if (pendingByCommand.get(state.wrappedCommand)?.callID === callID) {
-        forgetPendingCommand(state.wrappedCommand);
-      }
+      forgetPendingCommand(state.wrappedCommand, callID);
       if (state.shellID !== undefined) callByShellID.delete(state.shellID);
       await releaseBashResources(state.policyDir, state.stop, state.monitorServer, drainMonitor);
     }
@@ -887,9 +886,12 @@ const plugin: Plugin.Plugin = {
     function trackShell(callID: string, state: BashSandboxState, shellID: string): void {
       clearTimeout(state.pendingShellTimer);
       delete state.pendingShellTimer;
+      if (state.shellID !== undefined) callByShellID.delete(state.shellID);
       state.shellID = shellID;
       const alreadyExited = exitedShells.delete(shellID);
       state.shellExited ||= alreadyExited;
+      // The tool result can identify a background shell before (or without) shell.created.
+      forgetPendingCommand(state.wrappedCommand, callID);
       if (!state.shellExited) callByShellID.set(shellID, callID);
     }
 
@@ -899,17 +901,13 @@ const plugin: Plugin.Plugin = {
       })) {
         if (event.type === 'shell.created') {
           const { id, command, status } = event.data.info;
-          const pending = pendingByCommand.get(command);
-          if (!pending) continue;
-          const state = activeBash.get(pending.callID);
-          if (state) {
-            state.shellExited ||= status !== 'running';
-            trackShell(pending.callID, state, id);
-          }
-          forgetPendingCommand(command);
-          if (state?.shellExited && state.finishOnShellExit) {
-            await finishOnShellExit(pending.callID, state);
-          }
+          const callID = pendingByCommand.get(command)?.callID ?? callByShellID.get(id);
+          if (callID === undefined) continue;
+          const state = activeBash.get(callID);
+          if (!state || state.wrappedCommand !== command) continue;
+          state.shellExited ||= status !== 'running';
+          trackShell(callID, state, id);
+          if (state.shellExited && state.finishOnShellExit) await finishOnShellExit(callID, state);
           continue;
         }
 
