@@ -125,75 +125,52 @@ export function colorizeAgentText(
 }
 
 export class AsyncQueue {
-  private tail = Promise.resolve();
-  private generation = 0;
-  private resetWaiters: Array<() => void> = [];
+  private owner?: () => void;
+  private readonly waiters = new Set<{ start(): void; cancel(): void }>();
 
   async acquire(
     signal?: AbortSignal,
     cancellationMessage = 'Request cancelled',
   ): Promise<() => void> {
     if (signal?.aborted) throw new Error(cancellationMessage);
-    const generation = this.generation;
-    let release: (() => void) | undefined;
-    const previous = this.tail;
-    this.tail = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-
-    const finish = (): void => {
-      release?.();
+    // A stale release after reset must not wake a waiter in the next session.
+    const release = () => {
+      if (this.owner !== release) return;
+      this.owner = undefined;
+      this.waiters.values().next().value?.start();
     };
-
-    let wakeReset: (() => void) | undefined;
-    const resetSignal = new Promise<void>((resolve) => {
-      wakeReset = resolve;
-      this.resetWaiters.push(resolve);
-    });
-
-    const dropResetWaiter = (): void => {
-      if (!wakeReset) return;
-      const index = this.resetWaiters.indexOf(wakeReset);
-      if (index >= 0) this.resetWaiters.splice(index, 1);
-      wakeReset = undefined;
-    };
-
-    try {
-      if (!signal) {
-        await Promise.race([previous, resetSignal]);
-      } else {
-        let abort: (() => void) | undefined;
-        try {
-          await Promise.race([
-            previous,
-            resetSignal,
-            new Promise<never>((_resolve, reject) => {
-              abort = () => reject(new Error(cancellationMessage));
-              signal.addEventListener('abort', abort, { once: true });
-            }),
-          ]);
-        } finally {
-          if (abort) signal.removeEventListener('abort', abort);
-        }
-      }
-      if (this.generation !== generation) {
-        throw new Error(cancellationMessage);
-      }
-      return finish;
-    } catch (error) {
-      // Advance the abandoned chain so later waiters still make progress.
-      void previous.finally(finish);
-      throw error;
-    } finally {
-      dropResetWaiter();
+    if (this.owner) {
+      await new Promise<void>((resolve, reject) => {
+        const cancel = () => {
+          this.waiters.delete(waiter);
+          signal?.removeEventListener('abort', cancel);
+          reject(new Error(cancellationMessage));
+        };
+        const waiter = {
+          cancel,
+          start: () => {
+            this.waiters.delete(waiter);
+            signal?.removeEventListener('abort', cancel);
+            this.owner = release;
+            resolve();
+          },
+        };
+        this.waiters.add(waiter);
+        signal?.addEventListener('abort', cancel, { once: true });
+      });
+    } else {
+      this.owner = release;
     }
+    if (this.owner !== release || signal?.aborted) {
+      release();
+      throw new Error(cancellationMessage);
+    }
+    return release;
   }
 
   reset(): void {
-    this.generation += 1;
-    this.tail = Promise.resolve();
-    const waiters = this.resetWaiters.splice(0);
-    for (const wake of waiters) wake();
+    this.owner = undefined;
+    for (const waiter of this.waiters) waiter.cancel();
   }
 }
 
