@@ -513,6 +513,7 @@ const plugin: Plugin.Plugin = {
     const discovery = new MonitorPortDiscovery(directory);
     const pendingByCommand = new Map<string, { callID: string; sessionID: string | undefined }>();
     const activeBash = new Map<string, BashSandboxState>();
+    const preparingBash = new Map<string, Promise<void>>();
     const callByShellID = new Map<string, string>();
     const exitedShells = new Set<string>();
     const shellEventsAbort = new AbortController();
@@ -694,7 +695,6 @@ const plugin: Plugin.Plugin = {
 
       let originalCommand = args.command;
       if (isGeneratedWrappedCommand(originalCommand)) {
-        if (activeBash.has(callID)) await cleanupBash(callID);
         const original = extractOriginalCommand(originalCommand);
         if (original !== null) {
           originalCommand = original;
@@ -793,6 +793,22 @@ const plugin: Plugin.Plugin = {
       }
     }
 
+    // Concurrent deliveries for one call must reuse, not overwrite, its live resources.
+    async function prepareBashOnce(...args: Parameters<typeof prepareBash>): Promise<void> {
+      const [callID] = args;
+      const previous = preparingBash.get(callID) ?? Promise.resolve();
+      const preparation = previous.then(() => {
+        shellEventsAbort.signal.throwIfAborted();
+        return prepareBash(...args);
+      });
+      preparingBash.set(callID, preparation);
+      try {
+        await preparation;
+      } finally {
+        if (preparingBash.get(callID) === preparation) preparingBash.delete(callID);
+      }
+    }
+
     context.permission.hook('evaluate', async (evaluation) => {
       if (evaluation.effect === 'deny') return;
       const config = await activeConfig();
@@ -841,7 +857,7 @@ const plugin: Plugin.Plugin = {
 
       if (event.tool === 'shell') {
         if (typeof args.command === 'string') {
-          await prepareBash(event.id, event.sessionID, args, config);
+          await prepareBashOnce(event.id, event.sessionID, args, config);
         }
         return;
       }
@@ -872,7 +888,7 @@ const plugin: Plugin.Plugin = {
       const callID = pending?.callID || `shell-${randomBytes(6).toString('hex')}`;
       const sessionID = pending?.sessionID;
 
-      await prepareBash(
+      await prepareBashOnce(
         callID,
         sessionID,
         invocation,
@@ -1029,6 +1045,8 @@ const plugin: Plugin.Plugin = {
     return async () => {
       shellEventsAbort.abort();
       await shellEvents;
+      // The hooks propagate setup errors; wait for their cleanup before returning.
+      await Promise.allSettled(preparingBash.values());
       await Promise.all([...activeBash.keys()].map((callID) => cleanupBash(callID)));
     };
   },
