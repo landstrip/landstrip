@@ -46,7 +46,8 @@ import {
   visibleWidth,
 } from '@earendil-works/pi-tui';
 import { canonicalizeHost, canonicalizePath } from '@landstrip/landstrip-api/shared';
-import { Type } from 'typebox';
+import { type Static, Type } from 'typebox';
+import { Check } from 'typebox/value';
 
 import {
   encodeLandstripContext,
@@ -408,6 +409,15 @@ const BACKGROUND_LAUNCH_GUIDANCE = [
   'Next action: do not poll or sleep to wait; continue only independent useful work, otherwise end this turn and wait for the completion notification.',
 ].join('\n');
 
+const taskStateSchema = Type.Union([
+  Type.Literal('queued'),
+  Type.Literal('running'),
+  Type.Literal('completed'),
+  Type.Literal('error'),
+  Type.Literal('cancelled'),
+  Type.Literal('interrupted'),
+]);
+
 export const TasksToolSchema = Type.Object({
   action: Type.Union(
     [Type.Literal('list'), Type.Literal('inspect'), Type.Literal('steer'), Type.Literal('cancel')],
@@ -427,21 +437,10 @@ export const TasksToolSchema = Type.Object({
         'Optional execution mode filter for "list": "all", "background", or "foreground"',
     }),
   ),
-  state: Type.Optional(
-    Type.Union(
-      [
-        Type.Literal('queued'),
-        Type.Literal('running'),
-        Type.Literal('completed'),
-        Type.Literal('error'),
-        Type.Literal('cancelled'),
-        Type.Literal('interrupted'),
-      ],
-      {
-        description: 'Optional task state filter for "list"',
-      },
-    ),
-  ),
+  state: Type.Optional({
+    ...taskStateSchema,
+    description: 'Optional task state filter for "list"',
+  }),
   lines: Type.Optional(
     Type.Integer({
       minimum: 1,
@@ -461,50 +460,23 @@ export const TasksToolSchema = Type.Object({
     }),
   ),
 });
-export type TasksToolInput = {
-  action: 'list' | 'inspect' | 'steer' | 'cancel';
-  task_id?: string;
-  mode?: 'all' | 'background' | 'foreground';
-  state?: TaskState;
-  lines?: number;
-  offset?: number;
-  message?: string;
-};
-
-interface TaskInput {
-  description: string;
-  prompt: string;
-  subagent_type: string;
-  model?: string;
-  task_id?: string;
-  command?: string;
-  background?: boolean;
-  include_context?: boolean;
-  worktree?: boolean;
-}
-
-type TaskState = 'queued' | 'running' | 'completed' | 'error' | 'cancelled' | 'interrupted';
+export type TasksToolInput = Static<typeof TasksToolSchema>;
+type TaskInput = Static<typeof taskParameters>;
+type TaskState = Static<typeof taskStateSchema>;
 interface TaskCompletion {
   status: 'completed' | 'error' | 'cancelled';
   text: string;
 }
-const TASK_STATES = new Set<TaskState>([
-  'queued',
-  'running',
-  'completed',
-  'error',
-  'cancelled',
-  'interrupted',
-]);
 
-interface TaskUsage {
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheWrite: number;
-  cost: number;
-  turns: number;
-}
+const taskUsageSchema = Type.Object({
+  input: Type.Number({ minimum: 0 }),
+  output: Type.Number({ minimum: 0 }),
+  cacheRead: Type.Number({ minimum: 0 }),
+  cacheWrite: Type.Number({ minimum: 0 }),
+  cost: Type.Number({ minimum: 0 }),
+  turns: Type.Integer({ minimum: 0 }),
+});
+type TaskUsage = Static<typeof taskUsageSchema>;
 
 export interface BaseTaskRecord {
   version?: 1;
@@ -562,36 +534,37 @@ export interface SubagentTaskView {
   readonly parentTaskId?: string;
   readonly agent: string;
   readonly description: string;
-  readonly state: 'queued' | 'running' | 'completed' | 'error' | 'cancelled' | 'interrupted';
+  readonly state: TaskState;
   readonly kind?: 'subagent' | 'command';
   readonly command?: string;
   readonly exitCode?: number | null;
 }
 
-export interface TaskDetails {
-  taskId: string;
-  state: TaskState;
-  agent: string;
-  kind?: 'subagent' | 'command';
-  mode?: 'background' | 'foreground';
-  command?: string;
-  description?: string;
-  background?: boolean;
-  currentTool?: string;
-  toolCalls?: number;
-  retryAttempt?: number;
-  usage?: TaskUsage;
-  startedAt?: number;
-  finishedAt?: number;
-  output?: string;
-  error?: string;
-  outputFile?: string;
-  errorFile?: string;
-  exitCode?: number | null;
-  parentTaskId?: string;
-  depth?: number;
-  worktreePath?: string;
-}
+const taskDetailsSchema = Type.Object({
+  taskId: Type.String(),
+  state: taskStateSchema,
+  agent: Type.String(),
+  kind: Type.Optional(Type.Union([Type.Literal('subagent'), Type.Literal('command')])),
+  mode: Type.Optional(Type.Union([Type.Literal('background'), Type.Literal('foreground')])),
+  command: Type.Optional(Type.String()),
+  description: Type.Optional(Type.String()),
+  background: Type.Optional(Type.Boolean()),
+  currentTool: Type.Optional(Type.String()),
+  toolCalls: Type.Optional(Type.Integer({ minimum: 0 })),
+  retryAttempt: Type.Optional(Type.Integer({ minimum: 0 })),
+  usage: Type.Optional(taskUsageSchema),
+  startedAt: Type.Optional(Type.Number()),
+  finishedAt: Type.Optional(Type.Number()),
+  output: Type.Optional(Type.String()),
+  error: Type.Optional(Type.String()),
+  outputFile: Type.Optional(Type.String()),
+  errorFile: Type.Optional(Type.String()),
+  exitCode: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
+  parentTaskId: Type.Optional(Type.String()),
+  depth: Type.Optional(Type.Integer({ minimum: 0 })),
+  worktreePath: Type.Optional(Type.String()),
+});
+export type TaskDetails = Static<typeof taskDetailsSchema>;
 
 function taskDetails(task: TaskRecord, state: TaskState = task.state): TaskDetails {
   return {
@@ -725,19 +698,6 @@ function taskDuration(details: TaskDetails): string | undefined {
 
 function usageNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
-}
-
-function isTaskUsage(value: unknown): value is TaskUsage {
-  return (
-    isRecord(value) &&
-    usageNumber(value.input) &&
-    usageNumber(value.output) &&
-    usageNumber(value.cacheRead) &&
-    usageNumber(value.cacheWrite) &&
-    usageNumber(value.cost) &&
-    usageNumber(value.turns) &&
-    Number.isInteger(value.turns)
-  );
 }
 
 function taskUsageFromMessage(message: unknown): TaskUsage | undefined {
@@ -1149,21 +1109,19 @@ interface WorkerConfig {
   readonly steps?: number;
 }
 
-interface ControlRequest {
-  readonly type: 'permission' | 'task';
-  readonly permission?: string;
-  readonly resource?: string;
-  readonly toolName?: string;
-  readonly toolInput?: Record<string, unknown>;
-  readonly input?: TaskInput;
-}
+type ControlRequest =
+  | { readonly type: 'task'; readonly input: TaskInput }
+  | {
+      readonly type: 'permission';
+      readonly permission: string;
+      readonly resource: string;
+      readonly toolName: string;
+      readonly toolInput: Record<string, unknown>;
+    };
 
-interface ControlResponse {
-  readonly ok: boolean;
-  readonly value?: string;
-  readonly task?: TaskDetails;
-  readonly error?: string;
-}
+type ControlResponse =
+  | { readonly ok: true; readonly value?: string; readonly task?: TaskDetails }
+  | { readonly ok: false; readonly error: string };
 
 interface WorkerHandle {
   readonly rpc: RpcProcess;
@@ -1719,7 +1677,7 @@ function parseWorkerConfig(): WorkerConfig | undefined {
   }
 }
 
-function parseControlResponse(value: string | undefined): ControlResponse {
+function parseControlResponse(value: string | undefined): Extract<ControlResponse, { ok: true }> {
   if (value === undefined) throw new Error('Supervisor cancelled the request');
   const response: unknown = JSON.parse(value);
   if (!isRecord(response) || typeof response.ok !== 'boolean') {
@@ -1731,19 +1689,10 @@ function parseControlResponse(value: string | undefined): ControlResponse {
   if (response.value !== undefined && typeof response.value !== 'string') {
     throw new Error('Invalid supervisor response value');
   }
-  if (response.task !== undefined) {
-    if (
-      !isRecord(response.task) ||
-      typeof response.task.taskId !== 'string' ||
-      typeof response.task.state !== 'string' ||
-      !TASK_STATES.has(response.task.state as TaskState) ||
-      typeof response.task.agent !== 'string' ||
-      (response.task.usage !== undefined && !isTaskUsage(response.task.usage))
-    ) {
-      throw new Error('Invalid supervisor task response');
-    }
+  if (response.task !== undefined && !Check(taskDetailsSchema, response.task)) {
+    throw new Error('Invalid supervisor task response');
   }
-  return response as unknown as ControlResponse;
+  return { ok: true, value: response.value, task: response.task };
 }
 
 /** Register the constrained half of this extension inside an RPC worker. */
@@ -4779,8 +4728,8 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           );
           response = { ok: true };
         } else {
-          if (!isRecord(control.input)) throw new Error('Invalid nested task request');
-          const input = control.input as unknown as TaskInput;
+          const input = control.input;
+          if (!Check(taskParameters, input)) throw new Error('Invalid nested task request');
           const handedOff = input.background !== true && this.releaseLease(task.id);
           let result: { task: TaskRecord; text: string; state: TaskState };
           try {
@@ -4950,12 +4899,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     const taskId = parsed?.taskId ?? detailsTaskId;
     const task = taskId ? this.tasks.get(taskId) : undefined;
     const resolvedState: TaskState =
-      parsed?.state === 'completed' ||
-      parsed?.state === 'running' ||
-      parsed?.state === 'queued' ||
-      parsed?.state === 'cancelled' ||
-      parsed?.state === 'interrupted' ||
-      parsed?.state === 'error'
+      parsed && Check(taskStateSchema, parsed.state)
         ? parsed.state
         : (task?.state ?? (parsed?.isError ? 'error' : 'completed'));
 
@@ -5251,7 +5195,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       }
       this.tasks.set(task.id, {
         ...task,
-        usage: isTaskUsage(task.usage) ? { ...task.usage } : undefined,
+        usage: Check(taskUsageSchema, task.usage) ? { ...task.usage } : undefined,
         state: task.state === 'running' || task.state === 'queued' ? 'interrupted' : task.state,
       });
     }
