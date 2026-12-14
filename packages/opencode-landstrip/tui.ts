@@ -940,7 +940,7 @@ const tui: TuiPlugin.Definition = {
         'opencode-landstrip',
         { initial: { onboarded: false } },
       );
-      if (!persisted.onboarded) {
+      if (!persisted.onboarded && configStore.load().enabled) {
         void setPersisted((draft) => {
           draft.onboarded = true;
         }).catch(() => undefined);
@@ -951,8 +951,8 @@ const tui: TuiPlugin.Definition = {
           duration: 8000,
         });
       }
-    } catch {
-      // Ignore storage errors
+    } catch (error) {
+      console.error('opencode-landstrip: Onboarding failed:', error);
     }
 
     const stopMonitor = process.platform === 'linux' ? startMonitor() : undefined;
