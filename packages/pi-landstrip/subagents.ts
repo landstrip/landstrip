@@ -1102,12 +1102,20 @@ interface TaskLease {
   release?: () => void;
 }
 
-interface WorkerConfig {
+const workerConfigSchema = Type.Object({
+  rules: Type.Array(
+    Type.Object({
+      permission: Type.String(),
+      pattern: Type.String(),
+      action: Type.Union([Type.Literal('allow'), Type.Literal('ask'), Type.Literal('deny')]),
+    }),
+  ),
+  taskEnabled: Type.Boolean(),
+  steps: Type.Optional(Type.Integer({ minimum: 1 })),
+});
+type WorkerConfig = Omit<Static<typeof workerConfigSchema>, 'rules'> & {
   readonly rules: PermissionRules;
-  readonly task: Pick<TaskRecord, 'id' | 'description' | 'depth'>;
-  readonly taskEnabled: boolean;
-  readonly steps?: number;
-}
+};
 
 type ControlRequest =
   | { readonly type: 'task'; readonly input: TaskInput }
@@ -1668,10 +1676,8 @@ function parseWorkerConfig(): WorkerConfig | undefined {
   if (!encoded) return undefined;
   try {
     const value: unknown = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
-    if (!isRecord(value) || !Array.isArray(value.rules) || !isRecord(value.task)) {
-      throw new Error('invalid shape');
-    }
-    return value as unknown as WorkerConfig;
+    if (!Check(workerConfigSchema, value)) throw new Error('invalid shape');
+    return value;
   } catch (error) {
     throw new Error(`Invalid ${WORKER_ENV}: ${formatError(error)}`);
   }
@@ -4495,7 +4501,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       '--tools',
       tools.join(','),
     ];
-    const config: WorkerConfig = { rules, task, taskEnabled, steps: agent.steps };
+    const config: WorkerConfig = { rules, taskEnabled, steps: agent.steps };
     const publicContext = this.taskContext(task, ctx);
     const temp = mkdtempSync(join(tmpdir(), `pi-landstrip-task-${task.id}-`));
     const agentDir = getAgentDir();
