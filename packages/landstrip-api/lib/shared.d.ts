@@ -84,6 +84,8 @@ export function canonicalizeGlobPattern(
 
 export function normalizePathSeparators(path: string): string;
 
+export function normalizePathForComparison(filePath: string): string;
+
 export function globToRegExp(globPattern: string): RegExp;
 
 export function pathUnderDirectory(filePath: string, dir: string): boolean;
