@@ -53,7 +53,6 @@ use memory::GuestMemory;
 use nix::errno::Errno as NixErrno;
 use nix::mount::MsFlags;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
-use nix::sys::wait::{WaitStatus, waitpid};
 use nix::unistd::Pid;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
@@ -194,14 +193,15 @@ impl SandboxBackend for Sandbox {
                     program: tool,
                 };
                 let request = PlacementRequest::Best(policy.resources.as_ref());
-                let _instance = match Instance::admit(&origin, child, gate, request) {
-                    Ok(instance) => instance,
-                    Err(error) => {
-                        Self::wait_code(child, &mut supervisor)?;
-                        return Err(error.into());
-                    }
-                };
-                let code = Self::wait_code(child, &mut supervisor)?;
+                let instance = Instance::admit(&origin, child, gate, request);
+                let code = instance
+                    .map_err(anyhow::Error::from)
+                    .and_then(|_instance| Self::wait_payload(child, &mut supervisor))
+                    .inspect_err(|_| {
+                        if let Err(error) = namespace::kill_and_reap(child) {
+                            log::error!("clean up namespace init: {error}");
+                        }
+                    })?;
                 let mut message = String::new();
                 reader
                     .read_to_string(&mut message)
@@ -378,34 +378,6 @@ impl Sandbox {
         Error::sandbox_setup(error.into_boxed_dyn_error()).into()
     }
 
-    fn wait_code(child: Pid, supervisor: &mut cancel::Supervisor) -> Result<i32> {
-        let outcome = Self::wait_payload(child, supervisor);
-        if let Err(error) = outcome {
-            if supervisor.take_exit().is_some() {
-                return Err(error);
-            }
-            if let Err(cause) = nix::sys::signal::kill(child, nix::sys::signal::Signal::SIGKILL)
-                && cause != NixErrno::ESRCH
-            {
-                return Err(error.context(format!("kill failed payload: {cause}")));
-            }
-            loop {
-                match waitpid(child, None) {
-                    Ok(WaitStatus::Exited(..) | WaitStatus::Signaled(..))
-                    | Err(NixErrno::ECHILD) => {
-                        break;
-                    }
-                    Err(NixErrno::EINTR) | Ok(_) => {}
-                    Err(cause) => {
-                        return Err(error.context(format!("reap failed payload: {cause}")));
-                    }
-                }
-            }
-            return Err(error);
-        }
-        outcome
-    }
-
     fn wait_payload(child: Pid, supervisor: &mut cancel::Supervisor) -> Result<i32> {
         let mut signals = ForwardSignals::new(child)?;
         let pidfd = open_pidfd(child, 0).context("open child pidfd")?;
@@ -440,23 +412,11 @@ impl Sandbox {
                 break;
             }
         }
-        if let Some(status) = supervisor.take_exit() {
-            if libc::WIFEXITED(status) {
-                return Ok(libc::WEXITSTATUS(status));
-            }
-            if libc::WIFSIGNALED(status) {
-                return Ok(128 + libc::WTERMSIG(status));
-            }
-            bail!("unexpected traced payload status: {status}");
-        }
-        loop {
-            match waitpid(child, None) {
-                Err(NixErrno::EINTR) => {}
-                Ok(WaitStatus::Exited(_, code)) => return Ok(code),
-                Ok(WaitStatus::Signaled(_, signal, _)) => return Ok(128 + signal as i32),
-                Ok(status) => bail!("unexpected payload status: {status:?}"),
-                Err(error) => return Err(error).context("wait for the payload"),
-            }
+        match supervisor.take_exit() {
+            Some(status) if libc::WIFEXITED(status) => Ok(libc::WEXITSTATUS(status)),
+            Some(status) if libc::WIFSIGNALED(status) => Ok(128 + libc::WTERMSIG(status)),
+            Some(status) => bail!("unexpected traced payload status: {status}"),
+            None => namespace::wait_for_init(child).context("wait for the payload"),
         }
     }
 

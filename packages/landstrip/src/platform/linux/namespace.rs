@@ -197,6 +197,35 @@ impl NamespaceChild {
     }
 }
 
+pub(super) fn wait_for_init(child: Pid) -> nix::Result<i32> {
+    loop {
+        match waitpid(child, None) {
+            Ok(WaitStatus::Exited(_, code)) => return Ok(code),
+            Ok(WaitStatus::Signaled(_, signal, _)) => return Ok(128 + signal as i32),
+            Ok(_) | Err(Errno::EINTR) => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+pub(super) fn kill_and_reap(child: Pid) -> nix::Result<()> {
+    // Do not signal a PID that is no longer our child.
+    loop {
+        match waitpid(child, Some(WaitPidFlag::WNOHANG)) {
+            Ok(WaitStatus::StillAlive) => break,
+            Ok(WaitStatus::Exited(..) | WaitStatus::Signaled(..)) | Err(Errno::ECHILD) => {
+                return Ok(());
+            }
+            Ok(_) | Err(Errno::EINTR) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    match signal::kill(child, Signal::SIGKILL) {
+        Ok(()) | Err(Errno::ESRCH) => wait_for_init(child).map(drop),
+        Err(error) => Err(error),
+    }
+}
+
 fn make_mounts_private() -> Result<()> {
     mount(
         None::<&str>,

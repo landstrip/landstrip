@@ -3,7 +3,7 @@
 
 use super::super::Backend;
 use super::super::instance::{Instance, Layout, Origin, PlacementRequest};
-use super::super::namespace::{ForkResult, Launch, NamespaceChild};
+use super::super::namespace::{ForkResult, Launch, NamespaceChild, kill_and_reap, wait_for_init};
 use super::super::signals::PendingSignals;
 use super::filter::FilterSet;
 use super::landlock::{Grant, LandlockRuleset};
@@ -22,12 +22,11 @@ use goblin::elf::header::{EI_CLASS, EI_DATA, ELFCLASS64, ELFDATA2LSB, ET_DYN, ET
 use nix::errno::Errno;
 use nix::fcntl::{AT_FDCWD, AtFlags, OFlag, OpenHow, ResolveFlag, openat2};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
-use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, kill, sigaction};
+use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
 use nix::sys::socket::{
     AddressFamily, SockType, SockaddrLike, SockaddrStorage, getpeername, getsockopt, sockopt,
 };
 use nix::sys::stat::{SFlag, fstat};
-use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::{Pid, chdir, execveat};
 use std::convert::Infallible;
 use std::ffi::{CString, OsStr, OsString};
@@ -322,34 +321,5 @@ fn supervise(
     } else {
         Call::emit_record(&record, monitor);
         Ok(1)
-    }
-}
-
-fn wait_for_init(child: Pid) -> nix::Result<i32> {
-    loop {
-        match waitpid(child, None) {
-            Ok(WaitStatus::Exited(_, code)) => return Ok(code),
-            Ok(WaitStatus::Signaled(_, signal, _)) => return Ok(128 + signal as i32),
-            Ok(_) | Err(Errno::EINTR) => {}
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-fn kill_and_reap(child: Pid) -> nix::Result<()> {
-    // Do not signal a PID that is no longer our child.
-    loop {
-        match waitpid(child, Some(WaitPidFlag::WNOHANG)) {
-            Ok(WaitStatus::StillAlive) => break,
-            Ok(WaitStatus::Exited(..) | WaitStatus::Signaled(..)) | Err(Errno::ECHILD) => {
-                return Ok(());
-            }
-            Ok(_) | Err(Errno::EINTR) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    match kill(child, Signal::SIGKILL) {
-        Ok(()) | Err(Errno::ESRCH) => wait_for_init(child).map(drop),
-        Err(error) => Err(error),
     }
 }
