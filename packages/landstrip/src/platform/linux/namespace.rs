@@ -142,7 +142,7 @@ impl NamespaceChild {
         nix::unistd::setsid().context("isolate sandbox session and process group")?;
         self.configure_id_maps()?;
         // Neither the reaper nor the tool needs the launcher pidfd after setup.
-        let Self { latch, .. } = self;
+        drop(self.broker);
         make_mounts_private()?;
         setup_mounts()?;
         drop_capabilities()?;
@@ -150,7 +150,7 @@ impl NamespaceChild {
         prctl::set_dumpable(false).context("protect namespace init from ptrace")?;
 
         let signals = InitSignals::install()?;
-        latch.pass()?;
+        self.latch.pass()?;
         await_launcher()?;
         // SAFETY: namespace init is single-threaded; the tool child execs or _exits.
         match unsafe { nix::unistd::fork() }.context("fork namespace tool")? {
