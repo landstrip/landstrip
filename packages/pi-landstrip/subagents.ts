@@ -3777,13 +3777,15 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         }
       }
 
-      this.notifyTaskUpdate();
-      this.updateTaskWidget(ctx);
       return '';
     })();
     this.runPromises.set(taskId, runPromise);
     void runPromise
-      .finally(() => this.runPromises.delete(taskId))
+      .finally(() => {
+        this.runPromises.delete(taskId);
+        this.notifyTaskUpdate();
+        this.updateTaskWidget(ctx);
+      })
       .catch((error) => ctx.ui.notify(`Background command failed: ${formatError(error)}`, 'error'));
 
     return {
