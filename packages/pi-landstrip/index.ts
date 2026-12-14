@@ -2733,11 +2733,11 @@ function createLandstripIntegrationWithPrompts(
             signal?.aborted ||
             (error instanceof Error && error.message === 'Permission request cancelled')
           ) {
-            return { exitCode };
+            throw new Error('aborted', { cause: error });
           }
           throw error;
         }
-        if (signal?.aborted) return { exitCode };
+        if (signal?.aborted) throw new Error('aborted');
         if (decision.action === 'deny') {
           if (decision.reason === 'hard-deny') {
             const rule = access.operation === 'write' ? 'denyWriteAlways' : 'denyReadAlways';

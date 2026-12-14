@@ -939,7 +939,7 @@ describe('Primary sandbox tool behavior', () => {
         abortController.abort();
         return undefined;
       });
-      const abortedRetryResult = await bashTool.execute(
+      const abortedRetry = bashTool.execute(
         'call-abort-retry',
         {
           command: `printf "touch: cannot create '%s': Permission denied\\n" ${JSON.stringify(join(root, 'outside-abort.txt'))} >&2; exit 1`,
@@ -952,9 +952,9 @@ describe('Primary sandbox tool behavior', () => {
           ui: { ...ctx.ui, select: abortOnPromptSelect },
         },
       );
+      await expect(abortedRetry).rejects.toThrow(/Command aborted$/);
+      await expect(abortedRetry).rejects.not.toThrow('Permission request cancelled');
       expect(abortOnPromptSelect).toHaveBeenCalledTimes(1);
-      expect(abortedRetryResult.isError).toBe(true);
-      expect(textOf(abortedRetryResult)).not.toContain('Permission request cancelled');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
