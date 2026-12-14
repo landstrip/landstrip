@@ -836,22 +836,19 @@ function isSubagentSessionDirForCwd(parentSessionDir: string, targetCwd: string)
   return true;
 }
 
-function activeTaskRecords(tasks: readonly TaskRecord[]): TaskRecord[] {
-  const byId = new Map(tasks.map((task) => [task.id, task]));
-  const visibleIds = new Set<string>();
-
-  for (const task of tasks) {
-    if (task.state !== 'queued' && task.state !== 'running') continue;
-    const seen = new Set<string>();
+function activeTaskRecords(
+  tasks: ReadonlyMap<string, TaskRecord>,
+  active: TaskRecord[],
+): TaskRecord[] {
+  const visible = new Set<TaskRecord>();
+  for (const task of active) {
     let current: TaskRecord | undefined = task;
-    while (current && !seen.has(current.id)) {
-      seen.add(current.id);
-      visibleIds.add(current.id);
-      current = current.parentTaskId ? byId.get(current.parentTaskId) : undefined;
+    while (current && !visible.has(current)) {
+      visible.add(current);
+      current = current.parentTaskId ? tasks.get(current.parentTaskId) : undefined;
     }
   }
-
-  return tasks.filter((task) => visibleIds.has(task.id));
+  return [...tasks.values()].filter((task) => visible.has(task));
 }
 
 function taskProgress(task: TaskRecord): string[] {
@@ -1511,13 +1508,12 @@ function commandOutputPreview(fd: number, path: string): string {
   return taskOutputPreview(head.trimStart(), tail.trimEnd(), path, limit);
 }
 
-function taskTreeLines(
-  tasks: readonly SubagentTaskView[],
-  renderTask: (task: SubagentTaskView) => string,
-): string[] {
+function taskTreeLines<T extends SubagentTaskView>(
+  tasks: readonly T[],
+): { task: T; prefix: string }[] {
   const taskIds = new Set(tasks.map((task) => task.id));
-  const children = new Map<string, SubagentTaskView[]>();
-  const roots: SubagentTaskView[] = [];
+  const children = new Map<string, T[]>();
+  const roots: T[] = [];
 
   for (const task of tasks) {
     if (!task.parentTaskId || !taskIds.has(task.parentTaskId)) {
@@ -1529,9 +1525,9 @@ function taskTreeLines(
     children.set(task.parentTaskId, siblings);
   }
 
-  const lines: string[] = [];
-  const visit = (task: SubagentTaskView, prefix: string, connector: string): void => {
-    lines.push(`${prefix}${connector}${renderTask(task)}`);
+  const lines: { task: T; prefix: string }[] = [];
+  const visit = (task: T, prefix: string, connector: string): void => {
+    lines.push({ task, prefix: prefix + connector });
     const descendants = children.get(task.id) ?? [];
     for (const [index, child] of descendants.entries()) {
       const last = index === descendants.length - 1;
@@ -1546,11 +1542,12 @@ function taskTreeLines(
 }
 
 export function renderTaskTree(tasks: readonly SubagentTaskView[]): string {
-  return taskTreeLines(
-    tasks,
-    (task) =>
-      `${task.state.padEnd(11)} @${task.agent}  ${task.description}  ${task.id.slice(0, 8)}`,
-  ).join('\n');
+  return taskTreeLines(tasks)
+    .map(
+      ({ task, prefix }) =>
+        `${prefix}${task.state.padEnd(11)} @${task.agent}  ${task.description}  ${task.id.slice(0, 8)}`,
+    )
+    .join('\n');
 }
 
 function taskState(theme: Theme, task: SubagentTaskView): string {
@@ -4994,18 +4991,24 @@ export class SubagentRuntime implements CommandSubagentRuntime {
   private updateTaskWidget(ctx: ExtensionContext): void {
     if (!ctx.hasUI || (ctx.mode !== undefined && ctx.mode !== 'tui')) return;
 
-    const tasks = [...this.tasks.values()];
-    const active = tasks.filter((task) => task.state === 'queued' || task.state === 'running');
-    const activeBg = active.filter((task) => task.background);
-    ctx.ui.setStatus?.('landstrip-tasks', activeBg.length > 0 ? `${activeBg.length}BG` : undefined);
+    const active: TaskRecord[] = [];
+    let running = 0;
+    let background = 0;
+    for (const task of this.tasks.values()) {
+      if (task.state !== 'queued' && task.state !== 'running') continue;
+      active.push(task);
+      if (task.state === 'running') running++;
+      if (task.background) background++;
+    }
+    ctx.ui.setStatus?.('landstrip-tasks', background ? `${background}BG` : undefined);
     if (active.length === 0 && this.recentCompletions.size === 0) {
       ctx.ui.setWidget(TASK_WIDGET, undefined);
       return;
     }
 
-    const visible = activeTaskRecords(tasks);
-    const byId = new Map(tasks.map((task) => [task.id, task]));
-    const running = active.filter((task) => task.state === 'running').length;
+    const tree = taskTreeLines(activeTaskRecords(this.tasks, active));
+    const visible = tree.slice(0, TASK_WIDGET_ROWS);
+    const hidden = tree.length - visible.length;
     const queued = active.length - running;
     const runningSummary =
       this.maxSubagents > 0 ? `${running}/${this.maxSubagents} running` : `${running} running`;
@@ -5014,29 +5017,25 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     ctx.ui.setWidget(TASK_WIDGET, (_tui, theme) => ({
       render: (width: number) => {
         const header = theme.fg('accent', theme.bold('Tasks')) + theme.fg('dim', `  ${summary}`);
-        const tree = taskTreeLines(visible, (task) => {
+        const shown = visible.map(({ task, prefix }) => {
           const state = taskState(theme, task);
           const tag = task.kind === 'command' ? '$ bash' : `@${task.agent}`;
           const agent = theme.fg('accent', tag);
-          const record = byId.get(task.id)!;
           const mode = theme.fg(
-            record.background ? 'accent' : 'muted',
-            record.background ? '[bg]' : '[fg]',
+            task.background ? 'accent' : 'muted',
+            task.background ? '[bg]' : '[fg]',
           );
-          const progress = taskProgress(record);
+          const progress = taskProgress(task);
           const suffix = progress.length > 0 ? theme.fg('dim', `  ·  ${progress.join(' · ')}`) : '';
-          const indentWidth = 3 + Math.max(0, record.depth) * 3;
+          const indentWidth = visibleWidth(prefix);
           const descriptionWidth = Math.max(
             1,
             width - indentWidth - visibleWidth(`${state}  ${mode}  ${agent}  ${suffix}`),
           );
           const description = theme.fg('text', truncateToWidth(task.description, descriptionWidth));
-          return `${state}  ${mode}  ${agent}  ${description}${suffix}`;
+          return `${prefix}${state}  ${mode}  ${agent}  ${description}${suffix}`;
         });
-        const shown = tree.slice(0, TASK_WIDGET_ROWS);
-        if (tree.length > shown.length) {
-          shown.push(theme.fg('dim', `   … ${tree.length - shown.length} more`));
-        }
+        if (hidden) shown.push(theme.fg('dim', `   … ${hidden} more`));
         if (this.recentCompletions.size > 0 && shown.length < TASK_WIDGET_ROWS) {
           for (const comp of this.recentCompletions.values()) {
             if (shown.length >= TASK_WIDGET_ROWS) break;
