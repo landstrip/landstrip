@@ -2404,9 +2404,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               ? theme.fg('error', plainName)
               : disabled
                 ? theme.fg('muted', plainName)
-                : colorizeAgentText(agent.color, plainName, (agentColor, text) =>
-                    theme.fg(agentColor as Parameters<Theme['fg']>[0], text),
-                  );
+                : colorizeAgentText(agent.color, plainName, theme.fg.bind(theme));
             const runtime = runtimeFor(agent);
             const line = `${cursor} ${name} ${theme.fg(
               color,

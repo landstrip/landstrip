@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 
+import type { Theme } from '@earendil-works/pi-coding-agent';
 export { expandHomePath, isRecord } from '@landstrip/landstrip-api/shared';
 
 /** Expand OpenCode-style `{file:path}` tokens. Relative paths use baseDir. */
@@ -67,61 +68,41 @@ export class DiagnosticTail {
   }
 }
 
-const OPENCODE_THEME_COLORS = new Set([
-  'primary',
-  'secondary',
-  'accent',
-  'success',
-  'warning',
-  'error',
-  'info',
-]);
+const AGENT_COLORS = {
+  primary: { theme: 'accent', ansi: 36 },
+  secondary: { theme: 'customMessageLabel', ansi: 35 },
+  accent: { theme: 'accent', ansi: 36 },
+  success: { theme: 'success', ansi: 32 },
+  warning: { theme: 'warning', ansi: 33 },
+  error: { theme: 'error', ansi: 31 },
+  info: { theme: 'accent', ansi: 36 },
+} as const satisfies Record<string, { theme: Parameters<Theme['fg']>[0]; ansi: number }>;
 
-/** Map OpenCode theme color names onto Pi ThemeColor keys. */
-const THEME_COLOR_ALIASES: Record<string, string> = {
-  primary: 'accent',
-  // OpenCode TUI secondary is magenta; Pi has no secondary slot.
-  secondary: 'customMessageLabel',
-  accent: 'accent',
-  success: 'success',
-  warning: 'warning',
-  error: 'error',
-  info: 'accent',
-};
+export type AgentColor = keyof typeof AGENT_COLORS | `#${string}`;
 
-/** ANSI fallbacks when no theme is available (e.g. status line). */
-const NAMED_COLOR_ANSI: Record<string, string> = {
-  primary: '\x1b[36m',
-  secondary: '\x1b[35m',
-  accent: '\x1b[36m',
-  success: '\x1b[32m',
-  warning: '\x1b[33m',
-  error: '\x1b[31m',
-  info: '\x1b[36m',
-};
+function isHexColor(value: string): value is `#${string}` {
+  return /^#[0-9a-fA-F]{6}$/.test(value);
+}
 
-export function isAgentColor(value: string): boolean {
-  if (/^#[0-9a-fA-F]{6}$/.test(value)) return true;
-  return OPENCODE_THEME_COLORS.has(value);
+export function isAgentColor(value: unknown): value is AgentColor {
+  return typeof value === 'string' && (isHexColor(value) || Object.hasOwn(AGENT_COLORS, value));
 }
 
 /** Color text with an agent color (hex or OpenCode theme name). */
 export function colorizeAgentText(
-  color: string | undefined,
+  color: AgentColor | undefined,
   text: string,
-  themeFg?: (name: string, value: string) => string,
-  fallback = 'accent',
+  themeFg?: Theme['fg'],
 ): string {
-  if (!color) return themeFg ? themeFg(fallback, text) : text;
-  if (color.startsWith('#')) {
+  if (!color) return themeFg ? themeFg('accent', text) : text;
+  if (isHexColor(color)) {
     const r = Number.parseInt(color.slice(1, 3), 16);
     const g = Number.parseInt(color.slice(3, 5), 16);
     const b = Number.parseInt(color.slice(5, 7), 16);
     return `\x1b[38;2;${r};${g};${b}m${text}\x1b[39m`;
   }
-  if (themeFg) return themeFg(THEME_COLOR_ALIASES[color] ?? fallback, text);
-  const ansi = NAMED_COLOR_ANSI[color];
-  return ansi ? `${ansi}${text}\x1b[39m` : text;
+  const { theme, ansi } = AGENT_COLORS[color];
+  return themeFg ? themeFg(theme, text) : `\x1b[${ansi}m${text}\x1b[39m`;
 }
 
 export class AsyncQueue {

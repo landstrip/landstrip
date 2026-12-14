@@ -7,7 +7,7 @@ import { getAgentDir } from '@earendil-works/pi-coding-agent';
 
 import { loadLandstripConfig, type AgentSource, type ConfigObject } from './config.ts';
 import { loadPiMarkdownAgents } from './opencode-agents.ts';
-import { expandHomePath, formatError, isAgentColor, isRecord } from './util.ts';
+import { type AgentColor, expandHomePath, formatError, isAgentColor, isRecord } from './util.ts';
 
 export type PermissionAction = 'allow' | 'ask' | 'deny';
 
@@ -36,7 +36,7 @@ export interface AgentDefinition {
   readonly variant?: string;
   readonly hidden: boolean;
   readonly disabled: boolean;
-  readonly color?: string;
+  readonly color?: AgentColor;
   readonly steps?: number;
   readonly permissions: PermissionRules;
   readonly providerOptions: Readonly<Record<string, unknown>>;
@@ -109,7 +109,7 @@ function normalizeAgent(
       throw new Error(`agent ${name} ${field} must be a string`);
     }
   }
-  if (typeof raw.color === 'string' && !isAgentColor(raw.color)) {
+  if (raw.color !== undefined && !isAgentColor(raw.color)) {
     throw new Error(
       `agent ${name} color must be #RRGGBB or one of primary, secondary, accent, success, warning, error, info`,
     );
@@ -141,7 +141,10 @@ function normalizeAgent(
   const providerOptions: Record<string, unknown> = isRecord(raw.options) ? { ...raw.options } : {};
   if (typeof raw.temperature === 'number') providerOptions.temperature = raw.temperature;
   if (typeof raw.top_p === 'number') providerOptions.top_p = raw.top_p;
-  if (raw.steps !== undefined && (!Number.isInteger(raw.steps) || (raw.steps as number) <= 0)) {
+  if (
+    raw.steps !== undefined &&
+    (typeof raw.steps !== 'number' || !Number.isInteger(raw.steps) || raw.steps <= 0)
+  ) {
     throw new Error(`agent ${name} steps must be a positive number`);
   }
   return {
@@ -154,8 +157,8 @@ function normalizeAgent(
     variant: typeof raw.variant === 'string' ? raw.variant : undefined,
     hidden: raw.hidden === true,
     disabled: raw.disable === true,
-    color: typeof raw.color === 'string' ? raw.color : undefined,
-    steps: typeof raw.steps === 'number' ? raw.steps : undefined,
+    color: raw.color,
+    steps: raw.steps,
     permissions: normalizePermissions(raw.permission),
     providerOptions,
     origin,
