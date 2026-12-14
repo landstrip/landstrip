@@ -7,6 +7,7 @@ pub(crate) use super::super::path_resolution::MissingTarget;
 use super::super::path_resolution::{
     LinkTarget, LinkWalk, Lookup, ResolveFlags, SymlinkMode, WalkBase, WalkResult, probe,
 };
+use super::super::process::open_pidfd;
 use super::super::remote_memory::RemoteMemory;
 use super::error::{BrokerError, SysResult};
 use super::procfs::{Anchor, ProcFd, ProcPath};
@@ -256,12 +257,7 @@ impl TargetProcess {
     }
 
     pub(super) fn open_pidfd(&self, flags: libc::c_uint) -> std::result::Result<OwnedFd, Errno> {
-        let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, self.pid.as_raw(), flags) };
-        if pidfd < 0 {
-            return Err(Errno::last_os(Errno::EIO));
-        }
-        let pidfd = RawFd::try_from(pidfd).map_err(|_| Errno::EMFILE)?;
-        Ok(unsafe { OwnedFd::from_raw_fd(pidfd) })
+        open_pidfd(self.pid, flags).map_err(|error| Errno::from_io(&error, Errno::EIO))
     }
 
     pub(super) fn open_proc(&self, entry: &str, flags: i32) -> SysResult<OwnedFd> {

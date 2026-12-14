@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::process::open_pidfd;
 use crate::platform::unix::close_inherited_fds;
 use anyhow::{Context, Result, bail, ensure};
 use linux_raw_sys::general::_LINUX_CAPABILITY_VERSION_3;
@@ -14,7 +15,7 @@ use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::{Pid, getgid, getpid, getuid, pipe2};
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 
 pub(super) enum ForkResult {
@@ -32,11 +33,7 @@ pub(super) struct Launch {
 
 impl Launch {
     pub(super) fn new() -> Result<Self> {
-        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, libc::getpid(), 0_u32) };
-        if fd < 0 {
-            return Err(std::io::Error::last_os_error()).context("open broker pidfd");
-        }
-        let broker = unsafe { OwnedFd::from_raw_fd(RawFd::try_from(fd)?) };
+        let broker = open_pidfd(getpid(), 0).context("open broker pidfd")?;
         let (latch, gate) = pipe2(OFlag::O_CLOEXEC).context("create launch gate")?;
         Ok(Self {
             uid: getuid().as_raw(),

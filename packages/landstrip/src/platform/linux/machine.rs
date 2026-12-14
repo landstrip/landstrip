@@ -39,6 +39,7 @@ use super::errno::ErrnoExt;
 use super::instance::{Instance, Layout, Origin, PlacementRequest};
 use super::namespace::{self, ForkResult, Launch};
 use super::placement::PlacementReport;
+use super::process::open_pidfd;
 use super::remote_memory::RemoteMemory;
 use super::signals::ForwardSignals;
 use crate::error::Error;
@@ -56,7 +57,7 @@ use nix::sys::wait::{WaitStatus, waitpid};
 use nix::unistd::Pid;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use syscalls::Errno;
@@ -407,16 +408,7 @@ impl Sandbox {
 
     fn wait_payload(child: Pid, supervisor: &mut cancel::Supervisor) -> Result<i32> {
         let mut signals = ForwardSignals::new(child)?;
-        let raw = unsafe {
-            syscalls::syscall!(
-                syscalls::Sysno::pidfd_open,
-                child.as_raw().cast_unsigned() as usize,
-                0_usize
-            )
-        }
-        .map_err(Errno::into_io)
-        .context("open child pidfd")?;
-        let pidfd = unsafe { OwnedFd::from_raw_fd(RawFd::try_from(raw)?) };
+        let pidfd = open_pidfd(child, 0).context("open child pidfd")?;
         loop {
             supervisor.progress()?;
             let (exited, request) = {

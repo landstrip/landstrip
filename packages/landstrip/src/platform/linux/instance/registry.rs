@@ -8,6 +8,7 @@
 
 use super::InstanceRecord;
 use crate::platform::linux::placement::cgroup::{Cgroup, Usage};
+use crate::platform::linux::process::open_pidfd;
 use anyhow::{Context, anyhow};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::signal::Signal;
@@ -15,7 +16,7 @@ use nix::unistd::{Pid, Uid, geteuid};
 use std::fs::{self, File};
 use std::io;
 use std::iter;
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -60,15 +61,7 @@ struct Process {
 
 impl Process {
     fn open(pid: Pid) -> io::Result<Self> {
-        // SAFETY: pidfd_open(2) takes a PID and flags and returns a new
-        // close-on-exec descriptor or -1.
-        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid.as_raw(), 0) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let fd = RawFd::try_from(fd).map_err(io::Error::other)?;
-        // SAFETY: the kernel returned a new descriptor that nothing else owns.
-        let pidfd = unsafe { OwnedFd::from_raw_fd(fd) };
+        let pidfd = open_pidfd(pid, 0)?;
         Ok(Self { pid, pidfd })
     }
 

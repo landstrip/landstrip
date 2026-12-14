@@ -10,7 +10,7 @@
 //! after the broker restarted by a native exec releases the machine it ran
 //! before. The reaper exits once every sandboxed process has exited.
 
-use super::ErrnoExt;
+use super::super::process::open_pidfd;
 use super::fds::{BrokerFd, GuestFd};
 use super::handoff::Inherited;
 use anyhow::{Context, Result, ensure};
@@ -133,11 +133,7 @@ impl Reaper {
 
     fn try_register(&self, vm: &VmFd) -> Result<Lease> {
         let _fd_lock = GuestFd::read_fd_table();
-        let pid = usize::try_from(unsafe { libc::getpid() })?;
-        let owner = unsafe { syscalls::syscall!(syscalls::Sysno::pidfd_open, pid, 0_usize) }
-            .map_err(syscalls::Errno::into_io)
-            .context("open the broker pidfd")?;
-        let owner = unsafe { OwnedFd::from_raw_fd(RawFd::try_from(owner)?) };
+        let owner = open_pidfd(nix::unistd::getpid(), 0).context("open the broker pidfd")?;
         let (release, lease) = Self::socket_pair()?;
         let lease = GuestFd::relocate_above(lease)?;
         sendmsg::<()>(

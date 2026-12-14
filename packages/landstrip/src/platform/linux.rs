@@ -11,6 +11,7 @@ mod mediation;
 mod namespace;
 pub(crate) mod path_resolution;
 pub(crate) mod placement;
+mod process;
 mod remote_memory;
 mod signals;
 pub(crate) mod sockaddr;
