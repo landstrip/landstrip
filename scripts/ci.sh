@@ -44,8 +44,8 @@ binary_name=landstrip
 (
   cd packages/landstrip
 
-  printf '==> cargo build\n'
-  $CARGO build
+  printf '==> cargo build --features selftest\n'
+  "$CARGO" build --features selftest
 
   if [[ "$host_platform" == linux-* ]]; then
     printf '==> landstrip selftest --backend container\n'
@@ -59,11 +59,15 @@ binary_name=landstrip
     "target/debug/$binary_name" selftest
   fi
 
-  printf '==> cargo clippy\n'
-  $CARGO clippy --all-targets
+  printf '==> cargo clippy --features selftest\n'
+  "$CARGO" clippy --all-targets --features selftest
 
-  printf '==> cargo clippy --no-default-features\n'
-  $CARGO clippy --all-targets --no-default-features
+  printf '==> cargo clippy\n'
+  "$CARGO" clippy --all-targets
+
+  # Stage the same feature set as the published CLI.
+  printf '==> cargo build\n'
+  "$CARGO" build
 
   printf '==> cargo fmt --check\n'
   $CARGO fmt --check

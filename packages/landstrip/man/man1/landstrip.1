@@ -54,14 +54,6 @@
 .Fl -listen Ar ENDPOINT
 .Nm
 .Op Fl -debug
-.Cm selftest
-.Op Fl -backend Ar backend
-.Op Fl -seed Ar seed
-.Op Fl -cases Ar n
-.Op Fl -reproduce Ar blob
-.Op Ar scenario ...
-.Nm
-.Op Fl -debug
 .Cm windows
 .Ar subcommand
 .Op Ar options
@@ -116,32 +108,6 @@ Allow Varlink clients to check the host and list, inspect, identify or stop
 the user's running sandboxes (see
 .Sx Varlink service ) .
 This service is independent of the per-run monitor.
-.It Cm selftest
-Test the installed executable with generated inputs.
-Available only in builds with the selftest feature, not in release packages.
-The available scenarios depend on the platform and may include
-.Cm policy ,
-.Cm broker ,
-.Cm cli-and-fds ,
-.Cm fs-policy ,
-.Cm network ,
-.Cm process ,
-and
-.Cm compat ;
-all available scenarios run when none is given.
-The
-.Cm compat
-scenario compares system calls inside and outside the sandbox where the
-policy should not affect their behavior.
-Use
-.Fl -seed
-to set the seed for case generation and
-.Fl -cases
-to set the number of cases per scenario.
-The report prints the seed and commands to rerun each failure.
-Use
-.Fl -reproduce
-with a saved counterexample and one scenario.
 .It Cm windows install
 Install isolation under separate Windows accounts.
 Elevate as the requesting user, not as a different administrator.
@@ -685,8 +651,7 @@ from the
 .Li io.github.landstrip.Sandbox
 interface.
 System errors include the operating system and error code.
-Help, version information, selftest progress, and command-line parsing
-errors are plain text.
+Help, version information, and command-line parsing errors are plain text.
 .Ss Monitor stream
 The monitor stream uses the
 .Li io.github.landstrip.Monitor
@@ -743,7 +708,7 @@ For other commands and for errors before launch, the exit status is:
 .It 0
 The command succeeded.
 .It 1
-A Landstrip error occurred, a host check failed, or a selftest failed.
+A Landstrip error occurred or a host check failed.
 .It 2
 Invalid command-line usage.
 .El

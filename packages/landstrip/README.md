@@ -39,12 +39,16 @@ clients list, inspect, identify and stop the user's running sandboxes. Neither
 make all
 ```
 
-Source builds include `landstrip selftest`. Release packages omit it and its
-Hegel dependency. To omit both in a source build:
+Default builds and release packages omit `selftest` and its Hegel dependency. To
+run the generated tests from this directory:
 
 ```sh
-cargo build --no-default-features
+cargo run --features selftest -- selftest
 ```
+
+On Linux, pass `--backend container` or `--backend machine` after `selftest`.
+Use `--seed` to repeat a run, `--cases` to set cases per scenario, or
+`--reproduce BLOB SCENARIO` to replay a failure.
 
 ## License
 

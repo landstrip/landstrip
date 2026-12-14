@@ -255,7 +255,7 @@ npm run ci:extensions:local
 (
   cd packages/landstrip
   cargo fmt --all --check
-  cargo build --locked
+  cargo build --locked --features selftest
   if [[ "$(uname -s)" == Linux ]]; then
     target/debug/landstrip selftest --backend container
     if target/debug/landstrip doctor --backend machine >/dev/null 2>&1; then
@@ -265,6 +265,7 @@ npm run ci:extensions:local
     target/debug/landstrip selftest
   fi
   cargo clippy --all-targets --locked -- -D warnings
+  cargo clippy --all-targets --locked --features selftest -- -D warnings
 )
 
 git add -- "${release_files[@]}"
