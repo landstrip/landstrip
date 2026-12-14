@@ -32,6 +32,7 @@ use self::monitor::{Denials, Empty, PendingDenials, QueryState, Request};
 use self::signal::{AltStack, GuestSignals, PendingSignal, SIGNAL_QUEUE, SavedFrame};
 use self::timer::Timers;
 use super::super::path_resolution::SymlinkMode;
+use super::super::process::ProcessStatus;
 use super::ErrnoExt;
 use super::cancel::{Client, Request as CancelRequest};
 use super::dbus::DbusProxies;
@@ -120,12 +121,11 @@ impl ThreadState {
     fn drain_private_signals() -> Result<Vec<PendingSignal>> {
         let mut signals = Vec::new();
         loop {
-            let status = std::fs::read_to_string("/proc/thread-self/status")?;
+            let status = ProcessStatus::read("/proc/thread-self/status")?;
             let mask = status
-                .lines()
-                .find_map(|line| line.strip_prefix("SigPnd:"))
+                .field(b"SigPnd:")
                 .context("missing thread pending signals")?;
-            let mask = u64::from_str_radix(mask.trim(), 16)?;
+            let mask = u64::from_str_radix(mask, 16)?;
             if mask == 0 {
                 return Ok(signals);
             }

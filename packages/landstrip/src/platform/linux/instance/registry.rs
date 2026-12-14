@@ -8,7 +8,7 @@
 
 use super::InstanceRecord;
 use crate::platform::linux::placement::cgroup::{Cgroup, Usage};
-use crate::platform::linux::process::open_pidfd;
+use crate::platform::linux::process::{ProcessStatus, open_pidfd};
 use anyhow::{Context, anyhow};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::signal::Signal;
@@ -90,12 +90,7 @@ impl Process {
     }
 
     fn parent(&self) -> io::Result<Pid> {
-        fs::read_to_string(self.dir().join("status"))?
-            .lines()
-            .find_map(|line| line.strip_prefix("PPid:"))
-            .and_then(|ppid| ppid.trim().parse().ok())
-            .map(Pid::from_raw)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "status names no parent"))
+        ProcessStatus::parent_of(self.pid)
     }
 
     fn namespace(&self) -> io::Result<NamespaceId> {

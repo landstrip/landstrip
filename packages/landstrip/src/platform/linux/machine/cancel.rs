@@ -10,6 +10,7 @@
 //! The supervisor also watches the exit of each thread with a robust list,
 //! without tracing its syscalls, to release the guest locks of a thread
 //! killed by a fatal signal. A retiring worker then keeps its watch.
+use super::super::process::ProcessStatus;
 use super::super::remote_memory::RemoteMemory;
 use super::ErrnoExt;
 use super::fds::{BrokerHandle, GuestFd};
@@ -398,20 +399,12 @@ impl Supervisor {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error.into()),
             };
-            let Ok(status) = std::fs::read(entry.path().join("status")) else {
+            let Ok(status) = ProcessStatus::read(entry.path().join("status")) else {
                 continue;
             };
-            // Linux truncates comm in bytes, so the Name field need not be UTF-8.
             if status
-                .split(|&byte| byte == b'\n')
-                .find_map(|line| line.strip_prefix(b"NSpid:"))
-                .and_then(|ids| {
-                    ids.rsplit(u8::is_ascii_whitespace)
-                        .find(|id| !id.is_empty())
-                })
-                .and_then(|id| std::str::from_utf8(id).ok())
-                .and_then(|id| id.parse::<u64>().ok())
-                == Some(tid)
+                .namespace_id(b"NSpid:")
+                .is_some_and(|id| u64::from(id.get()) == tid)
             {
                 return Ok(entry.file_name().to_string_lossy().parse()?);
             }

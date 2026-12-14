@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::super::process::ProcessStatus;
 use crate::error::Error as LandstripError;
 use anyhow::Result;
 use nix::errno::Errno;
@@ -82,7 +83,7 @@ impl Subreaper {
             else {
                 continue;
             };
-            match Self::parent_of(pid) {
+            match ProcessStatus::parent_of(pid) {
                 Ok(parent) if parent == me => children.push(pid),
                 Ok(_) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -90,16 +91,6 @@ impl Subreaper {
             }
         }
         Ok(children)
-    }
-
-    fn parent_of(pid: Pid) -> io::Result<Pid> {
-        let status = fs::read_to_string(format!("/proc/{pid}/status"))?;
-        status
-            .lines()
-            .find_map(|line| line.strip_prefix("PPid:"))
-            .and_then(|ppid| ppid.trim().parse::<i32>().ok())
-            .map(Pid::from_raw)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no PPid in status"))
     }
 
     fn cleanup_descendants() -> Result<()> {

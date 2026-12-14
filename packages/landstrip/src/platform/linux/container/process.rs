@@ -7,7 +7,7 @@ pub(crate) use super::super::path_resolution::MissingTarget;
 use super::super::path_resolution::{
     LinkTarget, LinkWalk, Lookup, ResolveFlags, SymlinkMode, WalkBase, WalkResult, probe,
 };
-use super::super::process::open_pidfd;
+use super::super::process::{ProcessStatus, open_pidfd};
 use super::super::remote_memory::RemoteMemory;
 use super::error::{BrokerError, SysResult};
 use super::procfs::{Anchor, ProcFd, ProcPath};
@@ -44,12 +44,9 @@ impl TargetProcess {
     }
 
     pub(super) fn umask(&self) -> SysResult<libc::mode_t> {
-        let status = fs::read(self.proc_path("status"))?;
-        status
-            .split(|byte| *byte == b'\n')
-            .find_map(|line| line.strip_prefix(b"Umask:"))
-            .and_then(|value| std::str::from_utf8(value).ok())
-            .and_then(|value| libc::mode_t::from_str_radix(value.trim(), 8).ok())
+        ProcessStatus::read(self.proc_path("status"))?
+            .field(b"Umask:")
+            .and_then(|value| libc::mode_t::from_str_radix(value, 8).ok())
             .filter(|mask| *mask <= 0o777)
             .ok_or_else(|| BrokerError::syscall(Errno::EIO))
     }
@@ -216,16 +213,10 @@ impl TargetProcess {
     }
 
     pub(super) fn thread_group_leader(&self) -> SysResult<Pid> {
-        let status = fs::read(self.proc_path("status"))?;
-        let value = status
-            .split(|byte| *byte == b'\n')
-            .find_map(|line| line.strip_prefix(b"Tgid:"))
-            .and_then(|value| std::str::from_utf8(value).ok())
+        let tgid = ProcessStatus::read(self.proc_path("status"))?
+            .field(b"Tgid:")
+            .and_then(|value| value.parse::<i32>().ok())
             .ok_or(BrokerError::InvalidAddress)?;
-        let tgid = value
-            .trim()
-            .parse::<i32>()
-            .map_err(|_| BrokerError::InvalidAddress)?;
         if tgid <= 0 {
             return Err(BrokerError::InvalidAddress);
         }
@@ -357,27 +348,15 @@ impl TargetFilesystem<'_> {
     }
 
     fn proc_aliases(&self) -> SysResult<(Vec<u8>, Vec<u8>)> {
-        let status = fs::read(self.process.proc_path("status"))?;
-        let id = |field: &[u8]| -> SysResult<&str> {
-            let value = status
-                .split(|byte| *byte == b'\n')
-                .find_map(|line| line.strip_prefix(field))
-                .and_then(|value| std::str::from_utf8(value).ok())
-                .and_then(|values| values.split_whitespace().last())
-                .ok_or_else(|| BrokerError::syscall(Errno::EIO))?;
-            if value
-                .parse::<u32>()
-                .map_err(|_| BrokerError::syscall(Errno::EIO))?
-                == 0
-            {
-                return Err(BrokerError::syscall(Errno::EIO));
-            }
-            Ok(value)
-        };
-        let group_id = id(b"NStgid:")?;
-        let thread_id = id(b"NSpid:")?;
+        let status = ProcessStatus::read(self.process.proc_path("status"))?;
+        let group_id = status
+            .namespace_id(b"NStgid:")
+            .ok_or_else(|| BrokerError::syscall(Errno::EIO))?;
+        let thread_id = status
+            .namespace_id(b"NSpid:")
+            .ok_or_else(|| BrokerError::syscall(Errno::EIO))?;
         Ok((
-            group_id.as_bytes().to_vec(),
+            group_id.to_string().into_bytes(),
             format!("{group_id}/task/{thread_id}").into_bytes(),
         ))
     }
