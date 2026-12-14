@@ -5,8 +5,6 @@ mod args;
 #[cfg(target_os = "windows")]
 mod monitor_pipe;
 
-#[cfg(all(linux_supported, feature = "selftest"))]
-pub(crate) use self::args::BackendArgs;
 use self::args::{Command, Invocation, ParseOutcome, PolicyRequest, RunCommand};
 use crate::error::Error;
 use crate::platform;
@@ -16,7 +14,7 @@ use crate::protocol::monitor::Call;
 use crate::protocol::monitor::Monitor;
 use crate::protocol::outcome::CommandOutcome;
 use anyhow::Result;
-use std::io;
+use std::io::{self, Write};
 use std::process;
 
 pub fn execute() {
@@ -29,13 +27,9 @@ pub fn execute() {
     }
     let mut invocation = match ParseOutcome::parse() {
         Ok(ParseOutcome::Invocation(invocation)) => invocation,
-        Ok(ParseOutcome::Display(error)) => {
-            if let Err(error) = error.print() {
+        Ok(ParseOutcome::Display(output)) => {
+            if let Err(error) = writeln!(io::stdout().lock(), "{}", output.trim_end()) {
                 exit_with_error(&error.into(), None);
-            }
-            let exit_code = error.exit_code();
-            if exit_code != 0 {
-                process::exit(exit_code);
             }
             return;
         }

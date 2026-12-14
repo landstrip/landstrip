@@ -38,14 +38,14 @@ use crate::error::Error;
 #[cfg(linux_supported)]
 use crate::platform::LinuxBackend;
 use crate::protocol::outcome::CommandOutcome;
-use clap::ValueEnum;
-use clap::builder::PossibleValue;
-use std::fmt;
+use argh::FromArgs;
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, IsTerminal, Write};
 use std::time::Instant;
+use strum::{Display, EnumString, VariantArray};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, VariantArray)]
+#[strum(serialize_all = "kebab-case")]
 pub(crate) enum Scenario {
     Policy,
     #[cfg(linux_supported)]
@@ -104,39 +104,44 @@ impl Scenario {
     }
 }
 
-impl fmt::Display for Scenario {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.to_possible_value()
-            .as_ref()
-            .map_or("", PossibleValue::get_name)
-            .fmt(f)
-    }
-}
-
-#[derive(Debug, clap::Args)]
+/// Run sandbox tests.
+#[derive(Debug, FromArgs)]
+#[argh(
+    subcommand,
+    name = "selftest",
+    usage = "[options] [<scenario>...]",
+    help_triggers("-h", "--help", "help")
+)]
 pub(crate) struct SelftestArgs {
     #[cfg(linux_supported)]
-    #[command(flatten)]
-    pub(crate) backend: crate::cli::BackendArgs,
-    /// Seed for case generation; every run prints the seed it used.
-    #[arg(long, value_name = "SEED")]
+    /// container (default) or machine
+    #[argh(option)]
+    pub(crate) backend: Option<LinuxBackend>,
+
+    /// generation seed
+    #[argh(option)]
     seed: Option<u64>,
 
-    /// Cases per scenario, overriding each scenario's default.
-    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
-    cases: Option<u32>,
+    /// cases per scenario
+    #[argh(option, arg_name = "n")]
+    cases: Option<std::num::NonZeroU32>,
 
-    /// Replay a Hegel counterexample blob for a single scenario.
-    #[arg(long, value_name = "BLOB", conflicts_with_all = ["cases", "seed"])]
+    /// replay one counterexample
+    #[argh(option, arg_name = "blob")]
     reproduce: Option<String>,
 
-    /// Scenarios to run; all when omitted.
-    #[arg(value_enum, value_name = "SCENARIO")]
+    /// scenarios (default: all)
+    #[argh(positional, arg_name = "scenario")]
     scenarios: Vec<Scenario>,
 }
 
 impl SelftestArgs {
     pub(crate) fn validate(&self) -> Result<(), Error> {
+        if self.reproduce.is_some() && (self.cases.is_some() || self.seed.is_some()) {
+            return Err(Error::Usage {
+                message: "--reproduce conflicts with --cases and --seed".to_owned(),
+            });
+        }
         if self.reproduce.as_deref().is_some_and(str::is_empty) {
             return Err(Error::Usage {
                 message: "--reproduce blob cannot be empty".to_owned(),
@@ -162,7 +167,7 @@ impl SelftestArgs {
             .seed
             .unwrap_or_else(|| RandomState::new().hash_one(Instant::now()));
         let scenarios = if self.scenarios.is_empty() {
-            Scenario::value_variants()
+            Scenario::VARIANTS
         } else {
             &self.scenarios
         };
@@ -176,7 +181,8 @@ impl SelftestArgs {
             let cases = if self.reproduce.is_some() {
                 1
             } else {
-                self.cases.unwrap_or_else(|| scenario.default_cases())
+                self.cases
+                    .map_or_else(|| scenario.default_cases(), std::num::NonZeroU32::get)
             };
             let config = RunConfig {
                 seed,
@@ -231,8 +237,10 @@ impl SelftestArgs {
     }
 }
 
-#[derive(Debug, clap::Args)]
+/// Run an internal probe.
+#[derive(Debug, FromArgs)]
 pub(crate) struct WorkerArgs {
+    #[argh(positional)]
     probe: Probe,
 }
 

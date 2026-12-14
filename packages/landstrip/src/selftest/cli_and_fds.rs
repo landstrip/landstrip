@@ -192,7 +192,7 @@ impl CliAndFds {
         );
         if args.get(1) == Some(&"--socket") {
             assert!(
-                res.stderr.contains("unexpected argument '--socket'"),
+                res.stderr.contains("Unrecognized argument: --socket"),
                 "expected the removed option to be unknown: {}",
                 res.stderr
             );

@@ -10,7 +10,8 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
-#[derive(Clone, Copy, Debug, Default, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, strum::EnumString)]
+#[strum(serialize_all = "lowercase")]
 pub(crate) enum PolicyFormat {
     #[default]
     Json,

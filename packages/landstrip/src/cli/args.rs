@@ -3,7 +3,6 @@
 
 #[cfg(target_os = "windows")]
 use super::monitor_pipe::MonitorPipe;
-#[allow(unused_imports)]
 use crate::error::Error;
 #[cfg(linux_supported)]
 use crate::platform::LinuxBackend;
@@ -15,10 +14,8 @@ use crate::policy::settings::{PolicyFormat, Settings};
 use crate::protocol::socket::Socket;
 #[cfg(feature = "selftest")]
 use crate::selftest::{SelftestArgs, WorkerArgs};
-#[cfg(unix)]
-use clap::builder::OsStringValueParser;
-use clap::builder::{PathBufValueParser, TypedValueParser};
-use clap::{Args, Parser, Subcommand, error::ErrorKind};
+use argh::{EarlyExit, FromArgs};
+use std::borrow::Cow;
 use std::env;
 use std::ffi::{OsStr, OsString};
 #[cfg(target_os = "windows")]
@@ -44,7 +41,7 @@ pub(super) struct Invocation {
 #[derive(Debug)]
 pub(super) enum ParseOutcome {
     Invocation(Invocation),
-    Display(clap::Error),
+    Display(String),
 }
 
 #[derive(Debug)]
@@ -85,240 +82,258 @@ pub(super) struct RunCommand {
     pub(super) tool_args: Vec<OsString>,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub(super) struct PolicyRequest {
-    #[command(flatten)]
     pub(super) policy: PolicyInput,
-
-    /// Working directory for execution and relative path resolution.
-    #[arg(
-        long,
-        value_name = "DIR",
-        default_value = ".",
-        value_parser = PathBufValueParser::new().try_map(std::path::absolute)
-    )]
     pub(super) cwd: PathBuf,
-
-    /// Include policy attached to this executable.
-    #[arg(long, value_name = "PROGRAM")]
     pub(super) tool: Option<OsString>,
 }
 
-#[cfg(linux_supported)]
-#[derive(Clone, Copy, Debug, Default, Args)]
-pub(crate) struct BackendArgs {
-    /// Select the Linux sandbox backend (default: container).
-    #[arg(long, value_enum, value_name = "BACKEND")]
-    pub(crate) backend: Option<LinuxBackend>,
-}
-
-#[derive(Debug, Args)]
-struct CheckArgs {
-    #[command(flatten)]
-    request: PolicyRequest,
-
-    #[cfg(linux_supported)]
-    #[command(flatten)]
-    backend: BackendArgs,
-}
-
-#[derive(Debug, Args)]
-struct DoctorArgs {
-    #[cfg(linux_supported)]
-    #[command(flatten)]
-    backend: BackendArgs,
-}
-
-#[cfg(linux_supported)]
-#[derive(Debug, Args)]
-struct ServeArgs {
-    #[command(flatten)]
-    backend: BackendArgs,
-
-    /// Listen at `unix:/absolute/path`.
-    #[arg(
-        long,
-        value_name = "ENDPOINT",
-        value_parser = OsStringValueParser::new().try_map(|value| parse_listen_endpoint(&value))
-    )]
-    listen: PathBuf,
-}
-
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub(super) struct PolicyInput {
-    /// Policy file; repeat to merge; use `-` for standard input.
-    #[arg(short = 'p', long = "policy", value_name = "FILE", value_parser = parse_policy_path)]
     pub(super) paths: Vec<PathBuf>,
-
-    /// Policy format. Required when a policy is read from standard input.
-    #[arg(long = "policy-format", value_enum, value_name = "FORMAT")]
     pub(super) format: Option<PolicyFormat>,
 }
 
-#[derive(Debug, Parser)]
-#[command(
-    name = PROGRAM_NAME,
-    version,
-    about = "OS-level sandbox runner",
+/// Run commands in a sandbox.
+#[derive(FromArgs)]
+#[argh(
+    usage = "[options] <command> [<args>]",
+    help_triggers("-h", "--help", "help")
 )]
 struct Cli {
-    /// Enable debug logs.
-    #[arg(long, global = true)]
+    /// enable debug logs
+    #[argh(switch)]
     debug: bool,
 
     #[cfg(linux_supported)]
-    #[command(flatten)]
-    backend: BackendArgs,
-    #[command(subcommand)]
-    command: CliCommand,
+    /// container (default) or machine
+    #[argh(option)]
+    backend: Option<LinuxBackend>,
+
+    /// print version
+    #[argh(switch, short = 'V')]
+    version: bool,
+
+    #[argh(subcommand)]
+    command: Option<CliCommand>,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(FromArgs)]
+#[argh(subcommand)]
 enum CliCommand {
-    /// Run a command inside the sandbox.
     Run(RunArgs),
-    /// Check policy parsing, merging, resolution, and platform support.
     Check(CheckArgs),
-    /// Print the final normalized policy as JSON.
-    Resolve(PolicyRequest),
-    /// Verify sandbox health and report supported/available capabilities.
+    Resolve(ResolveArgs),
     Doctor(DoctorArgs),
-    /// Serve diagnostics and running sandboxes over Varlink.
     #[cfg(linux_supported)]
     Serve(ServeArgs),
-    /// Run the randomized model-based self-test against this executable.
     #[cfg(feature = "selftest")]
     Selftest(SelftestArgs),
-    #[cfg(feature = "selftest")]
-    #[command(name = WorkerArgs::SUBCOMMAND, hide = true)]
-    SelftestWorker(WorkerArgs),
     #[cfg(target_os = "windows")]
-    /// Manage Windows sandbox preparation and restricted-user provisioning.
     Windows(WindowsArgs),
 }
 
-#[cfg(linux_supported)]
-impl CliCommand {
-    fn backend(&self) -> Option<LinuxBackend> {
-        match self {
-            Self::Run(args) => args.backend.backend,
-            Self::Check(args) => args.backend.backend,
-            Self::Doctor(args) => args.backend.backend,
-            Self::Serve(args) => args.backend.backend,
-            #[cfg(feature = "selftest")]
-            Self::Selftest(args) => args.backend.backend,
-            #[cfg(feature = "selftest")]
-            Self::SelftestWorker(_) => None,
-            Self::Resolve(_) => None,
-        }
-    }
-}
-
-#[derive(Debug, Args)]
+/// Run a sandboxed command.
+#[derive(FromArgs)]
+#[argh(
+    subcommand,
+    name = "run",
+    usage = "[options] [--] <program> [<args>...]",
+    help_triggers("-h", "--help", "help")
+)]
 struct RunArgs {
-    #[command(flatten)]
-    policy: PolicyInput,
+    #[cfg(linux_supported)]
+    /// container (default) or machine
+    #[argh(option)]
+    backend: Option<LinuxBackend>,
+
+    /// policy file (repeat to merge, - for stdin)
+    #[argh(option, short = 'p', arg_name = "file", from_str_fn(parse_policy_path))]
+    policy: Vec<PathBuf>,
+
+    /// json or yaml (required for stdin)
+    #[argh(option, arg_name = "format")]
+    policy_format: Option<PolicyFormat>,
 
     #[cfg(linux_supported)]
-    #[command(flatten)]
-    backend: BackendArgs,
+    /// read-only guest /usr
+    #[argh(option, arg_name = "dir")]
+    runtime: Option<String>,
 
     #[cfg(linux_supported)]
-    #[arg(long, value_name = "DIR", help = "Read-only source for guest /usr")]
-    runtime: Option<PathBuf>,
+    /// read-only guest /app
+    #[argh(option, arg_name = "dir")]
+    app: Option<String>,
 
-    #[cfg(linux_supported)]
-    #[arg(long, value_name = "DIR", help = "Read-only source for guest /app")]
-    app: Option<PathBuf>,
-
-    #[cfg(linux_supported)]
-    #[arg(
-        long,
-        value_name = "DIR",
-        help = "Working directory (default: . or guest /app)"
-    )]
-    cwd: Option<PathBuf>,
-
-    /// Working directory for execution and relative path resolution.
-    #[cfg(not(linux_supported))]
-    #[arg(
-        long,
-        value_name = "DIR",
-        default_value = ".",
-        value_parser = PathBufValueParser::new().try_map(std::path::absolute)
-    )]
-    cwd: PathBuf,
+    /// working directory
+    #[argh(option, arg_name = "dir")]
+    cwd: Option<String>,
 
     #[cfg(unix)]
-    /// Connect to a Varlink monitor at `unix:/absolute/path` or on a connected stream socket `fd:N`.
-    #[arg(
-        long,
-        value_name = "ENDPOINT",
-        value_parser = OsStringValueParser::new().try_map(|value| parse_monitor_socket(&value))
-    )]
-    monitor: Option<SocketTarget>,
+    /// monitor at `unix:/path` or `fd:N`
+    #[argh(option, arg_name = "endpoint")]
+    monitor: Option<String>,
 
     #[cfg(target_os = "windows")]
-    /// Connect to a local Varlink monitor at `pipe:NAME`.
-    #[arg(long, value_name = "ENDPOINT", value_parser = parse_monitor_pipe)]
+    /// monitor at `pipe:NAME`
+    #[argh(option, arg_name = "endpoint", from_str_fn(parse_monitor_pipe))]
     monitor: Option<String>,
 
     #[cfg(unix)]
-    /// Preserve open descriptors across sandbox exec (grants access to those resources).
-    #[arg(long = "inherit", value_name = "FD[,FD...]", value_delimiter = ',', value_parser = parse_fd)]
-    inherited_fds: Vec<i32>,
+    /// grant access to descriptors (fd,fd,...)
+    #[argh(option, arg_name = "fd,...", from_str_fn(parse_fds))]
+    inherit: Vec<Vec<i32>>,
 
-    /// Program to run.
-    #[arg(required = true, value_name = "PROGRAM")]
-    tool: OsString,
-
-    /// Arguments passed to the program.
-    #[arg(
-        trailing_var_arg = true,
-        allow_hyphen_values = true,
-        value_name = "ARGS"
-    )]
-    tool_args: Vec<OsString>,
+    #[argh(positional, greedy)]
+    program: Vec<String>,
 }
+
+/// Check policy and host support.
+#[derive(FromArgs)]
+#[argh(
+    subcommand,
+    name = "check",
+    usage = "[options]",
+    help_triggers("-h", "--help", "help")
+)]
+struct CheckArgs {
+    #[cfg(linux_supported)]
+    /// container (default) or machine
+    #[argh(option)]
+    backend: Option<LinuxBackend>,
+
+    /// policy file (repeat to merge, - for stdin)
+    #[argh(option, short = 'p', arg_name = "file", from_str_fn(parse_policy_path))]
+    policy: Vec<PathBuf>,
+
+    /// json or yaml (required for stdin)
+    #[argh(option, arg_name = "format")]
+    policy_format: Option<PolicyFormat>,
+
+    /// working directory
+    #[argh(option, arg_name = "dir")]
+    cwd: Option<String>,
+
+    /// include the executable's policy
+    #[argh(option, arg_name = "program")]
+    tool: Option<String>,
+}
+
+/// Print the resolved policy as JSON.
+#[derive(FromArgs)]
+#[argh(
+    subcommand,
+    name = "resolve",
+    usage = "[options]",
+    help_triggers("-h", "--help", "help")
+)]
+struct ResolveArgs {
+    /// policy file (repeat to merge, - for stdin)
+    #[argh(option, short = 'p', arg_name = "file", from_str_fn(parse_policy_path))]
+    policy: Vec<PathBuf>,
+
+    /// json or yaml (required for stdin)
+    #[argh(option, arg_name = "format")]
+    policy_format: Option<PolicyFormat>,
+
+    /// working directory
+    #[argh(option, arg_name = "dir")]
+    cwd: Option<String>,
+
+    /// include the executable's policy
+    #[argh(option, arg_name = "program")]
+    tool: Option<String>,
+}
+
+/// Report sandbox capabilities.
+#[derive(FromArgs)]
+#[argh(subcommand, name = "doctor", help_triggers("-h", "--help", "help"))]
+struct DoctorArgs {
+    #[cfg(linux_supported)]
+    /// container (default) or machine
+    #[argh(option)]
+    backend: Option<LinuxBackend>,
+}
+
+#[cfg(linux_supported)]
+/// Serve running sandboxes over Varlink.
+#[derive(FromArgs)]
+#[argh(subcommand, name = "serve", help_triggers("-h", "--help", "help"))]
+struct ServeArgs {
+    /// container (default) or machine
+    #[argh(option)]
+    backend: Option<LinuxBackend>,
+
+    /// listen at `unix:/path`
+    #[argh(option, arg_name = "endpoint")]
+    listen: String,
+}
+
 #[cfg(target_os = "windows")]
-#[derive(Debug, Args)]
+/// Manage Windows isolation.
+#[derive(FromArgs)]
+#[argh(subcommand, name = "windows", help_triggers("-h", "--help", "help"))]
 struct WindowsArgs {
-    #[command(subcommand)]
+    #[argh(subcommand)]
     command: WindowsAction,
 }
 
 #[cfg(target_os = "windows")]
-#[derive(Debug, Subcommand)]
+#[derive(FromArgs)]
+#[argh(subcommand)]
 enum WindowsAction {
-    /// Install and activate restricted-user isolation.
     Install(WindowsInstallArgs),
-    #[command(
-        name = "prepare-appcontainer",
-        about = "Grant AppContainer access to NUL and root directories (requests elevation)"
-    )]
-    PrepareAppContainer,
-    /// Report the active Windows isolation implementation and its health.
-    Status,
-    /// Uninstall restricted-user isolation and return to `AppContainer`.
-    Uninstall,
+    PrepareAppContainer(PrepareAppContainerArgs),
+    Status(StatusArgs),
+    Uninstall(UninstallArgs),
 }
 
 #[cfg(target_os = "windows")]
-#[derive(Debug, Args)]
+/// Prepare `AppContainer` access.
+#[derive(FromArgs)]
+#[argh(
+    subcommand,
+    name = "prepare-appcontainer",
+    help_triggers("-h", "--help", "help")
+)]
+struct PrepareAppContainerArgs {}
+
+#[cfg(target_os = "windows")]
+/// Report isolation status.
+#[derive(FromArgs)]
+#[argh(subcommand, name = "status", help_triggers("-h", "--help", "help"))]
+struct StatusArgs {}
+
+#[cfg(target_os = "windows")]
+/// Restore `AppContainer` isolation.
+#[derive(FromArgs)]
+#[argh(subcommand, name = "uninstall", help_triggers("-h", "--help", "help"))]
+struct UninstallArgs {}
+
+#[cfg(target_os = "windows")]
+/// Install restricted-user isolation.
+#[derive(FromArgs)]
+#[argh(subcommand, name = "install", help_triggers("-h", "--help", "help"))]
 struct WindowsInstallArgs {
-    /// Restricted-network account pool size.
-    #[arg(long, default_value_t = 8, value_parser = |v: &str| parse_count(v, 1, "restricted accounts"))]
+    /// restricted accounts (default: 8)
+    #[argh(option, default = "8", from_str_fn(parse_restricted_count))]
     restricted_accounts: u16,
 
-    /// Unrestricted-network account pool size.
-    #[arg(long, default_value_t = 2, value_parser = |v: &str| parse_count(v, 0, "unrestricted accounts"))]
+    /// unrestricted accounts (default: 2)
+    #[argh(option, default = "2", from_str_fn(parse_unrestricted_count))]
     unrestricted_accounts: u16,
 
-    /// Permitted loopback proxy port range.
-    #[arg(long, default_value = "60080-60111", value_name = "LOW-HIGH")]
+    /// proxy ports (default: 60080-60111)
+    #[argh(
+        option,
+        default = "ProxyPortRange { low: 60080, high: 60111 }",
+        arg_name = "low-high"
+    )]
     proxy_port_range: ProxyPortRange,
 
-    #[arg(long, hide = true)]
+    /// requesting user
+    #[argh(option, hidden_help)]
     requesting_sid: Option<String>,
 }
 
@@ -351,95 +366,222 @@ impl FromStr for ProxyPortRange {
 
 impl ParseOutcome {
     pub(super) fn parse() -> Result<Self, Error> {
-        let mut args = env::args_os();
-        let program = args.next().unwrap_or_else(|| OsString::from(PROGRAM_NAME));
-
+        let args: Vec<_> = env::args_os().skip(1).collect();
         #[cfg(target_os = "windows")]
         if is_restricted_user_runner()? {
-            return Invocation::try_from_worker_args(&args.collect::<Vec<_>>())
-                .map(Self::Invocation);
+            return Invocation::try_from_worker_args(&args).map(Self::Invocation);
         }
-
-        let cli = match Cli::try_parse_from(std::iter::once(program).chain(args)) {
+        let input = Argv(&args);
+        let strings = input.strings()?;
+        let args: Vec<_> = strings.iter().map(AsRef::as_ref).collect();
+        #[cfg(feature = "selftest")]
+        if let [WorkerArgs::SUBCOMMAND, rest @ ..] = args.as_slice() {
+            let worker = WorkerArgs::from_args(&[PROGRAM_NAME, WorkerArgs::SUBCOMMAND], rest)
+                .map_err(|exit| Error::Usage {
+                    message: exit.output,
+                })?;
+            return Ok(Self::Invocation(Invocation {
+                debug: false,
+                #[cfg(linux_supported)]
+                backend: LinuxBackend::default(),
+                command: Command::SelftestWorker(worker),
+            }));
+        }
+        let cli = match Cli::from_args(&[PROGRAM_NAME], &args) {
             Ok(cli) => cli,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    ErrorKind::DisplayHelp
-                        | ErrorKind::DisplayVersion
-                        | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
-                ) =>
-            {
-                return Ok(Self::Display(error));
-            }
-            Err(error) => {
+            Err(EarlyExit {
+                output,
+                status: Ok(()),
+            }) => return Ok(Self::Display(output)),
+            Err(exit) => {
                 return Err(Error::Usage {
-                    message: error.to_string(),
+                    message: exit.output.trim_end().replace('\0', "non-UTF-8 argument #"),
                 });
             }
         };
-
+        if cli.version {
+            return Ok(Self::Display(format!(
+                "{PROGRAM_NAME} {}",
+                env!("CARGO_PKG_VERSION")
+            )));
+        }
+        let command = cli.command.ok_or_else(|| Error::Usage {
+            message: "expected a command; see landstrip --help".to_owned(),
+        })?;
         #[cfg(linux_supported)]
-        let subcommand_backend = cli.command.backend();
+        let backend = command.backend().or(cli.backend).unwrap_or_default();
         Ok(Self::Invocation(Invocation {
             debug: cli.debug,
             #[cfg(linux_supported)]
-            backend: subcommand_backend
-                .or(cli.backend.backend)
-                .unwrap_or_default(),
-            command: Command::try_from(cli.command)?,
+            backend,
+            command: command.into_command(&input)?,
         }))
     }
 }
 
-impl TryFrom<CliCommand> for Command {
-    type Error = Error;
+/// argh expects UTF-8. A NUL cannot occur in argv, so use it to identify
+/// non-UTF-8 values and recover the original OS strings for paths and tools.
+struct Argv<'a>(&'a [OsString]);
 
-    fn try_from(command: CliCommand) -> Result<Self, Self::Error> {
-        Ok(match command {
-            CliCommand::Run(args) => Self::Run(args.try_into()?),
-            CliCommand::Check(args) => Self::Check(args.request),
-            CliCommand::Resolve(request) => Self::Resolve(request),
-            CliCommand::Doctor(_) => Self::Doctor,
-            #[cfg(linux_supported)]
-            CliCommand::Serve(args) => Self::Serve(args.listen),
-            #[cfg(feature = "selftest")]
-            CliCommand::Selftest(args) => {
-                args.validate()?;
-                Self::Selftest(args)
+impl Argv<'_> {
+    // Normalize global --debug and attached option values only on the launcher
+    // side. The program and its arguments must pass through unchanged.
+    fn strings(&self) -> Result<Vec<Cow<'_, str>>, Error> {
+        let mut tokens = Vec::with_capacity(self.0.len());
+        let mut args = self.0.iter().enumerate().map(|(index, arg)| {
+            arg.to_str()
+                .map_or_else(|| Cow::Owned(format!("\0{index}")), Cow::Borrowed)
+        });
+        let mut run = false;
+        while let Some(arg) = args.next() {
+            match arg.as_ref() {
+                "--" => {
+                    tokens.push(arg);
+                    break;
+                }
+                "--debug" => tokens.insert(0, arg),
+                "--help" | "-h" | "-V" | "--version" => tokens.push(arg),
+                flag if flag.starts_with('-') => {
+                    if let Some((key, val)) = Self::attached_value(flag) {
+                        tokens.push(Cow::Owned(key.to_owned()));
+                        tokens.push(Cow::Owned(val.to_owned()));
+                        continue;
+                    }
+                    tokens.push(arg);
+                    if let Some(value) = args.next() {
+                        if value.starts_with('-') && value != "-" {
+                            return Err(Error::Usage {
+                                message: format!("missing value before {value}"),
+                            });
+                        }
+                        tokens.push(value);
+                    }
+                }
+                _ => {
+                    let program = run;
+                    run = arg == "run";
+                    tokens.push(arg);
+                    if program {
+                        break;
+                    }
+                }
             }
-            #[cfg(feature = "selftest")]
-            CliCommand::SelftestWorker(args) => Self::SelftestWorker(args),
-            #[cfg(target_os = "windows")]
-            CliCommand::Windows(args) => Self::Windows(args.into()),
+        }
+        tokens.extend(args);
+        Ok(tokens)
+    }
+
+    fn attached_value(flag: &str) -> Option<(&str, &str)> {
+        if let Some(path) = flag.strip_prefix("-p").filter(|s| !s.is_empty()) {
+            return Some(("-p", path.strip_prefix('=').unwrap_or(path)));
+        }
+        let (key, value) = flag.split_once('=')?;
+        (key.starts_with("--") && !matches!(key, "--" | "--version" | "--debug" | "--help"))
+            .then_some((key, value))
+    }
+
+    fn native(&self, value: String) -> OsString {
+        if let Some(index) = value
+            .strip_prefix('\0')
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            return self.0[index].clone();
+        }
+        value.into()
+    }
+
+    fn cwd(&self, value: Option<String>) -> Result<PathBuf, Error> {
+        let cwd = value.map_or_else(|| OsString::from("."), |s| self.native(s));
+        std::path::absolute(cwd).map_err(|error| Error::Usage {
+            message: format!("--cwd: {error}"),
         })
     }
 }
 
-impl TryFrom<RunArgs> for RunCommand {
-    type Error = Error;
+impl CliCommand {
+    #[cfg(linux_supported)]
+    fn backend(&self) -> Option<LinuxBackend> {
+        match self {
+            Self::Run(args) => args.backend,
+            Self::Check(args) => args.backend,
+            Self::Resolve(_) => None,
+            Self::Doctor(args) => args.backend,
+            Self::Serve(args) => args.backend,
+            #[cfg(feature = "selftest")]
+            Self::Selftest(args) => args.backend,
+        }
+    }
 
-    fn try_from(args: RunArgs) -> Result<Self, Self::Error> {
-        #[cfg(linux_supported)]
-        let cwd = if args.runtime.is_some() || args.app.is_some() {
-            args.cwd.unwrap_or_else(|| PathBuf::from("/app"))
-        } else {
-            std::path::absolute(args.cwd.as_deref().unwrap_or_else(|| Path::new("."))).map_err(
-                |error| Error::Usage {
-                    message: format!("--cwd: {error}"),
-                },
-            )?
+    fn into_command(self, input: &Argv<'_>) -> Result<Command, Error> {
+        let request = |paths, format, cwd, tool: Option<String>| -> Result<_, Error> {
+            Ok(PolicyRequest {
+                policy: PolicyInput { paths, format },
+                cwd: input.cwd(cwd)?,
+                tool: tool.map(|tool| input.native(tool)),
+            })
         };
+        Ok(match self {
+            Self::Run(args) => Command::Run(args.into_command(input)?),
+            Self::Check(args) => Command::Check(request(
+                args.policy,
+                args.policy_format,
+                args.cwd,
+                args.tool,
+            )?),
+            Self::Resolve(args) => Command::Resolve(request(
+                args.policy,
+                args.policy_format,
+                args.cwd,
+                args.tool,
+            )?),
+            Self::Doctor(_) => Command::Doctor,
+            #[cfg(linux_supported)]
+            Self::Serve(args) => Command::Serve(
+                parse_listen_endpoint(&input.native(args.listen))
+                    .map_err(|message| Error::Usage { message })?,
+            ),
+            #[cfg(feature = "selftest")]
+            Self::Selftest(args) => {
+                args.validate()?;
+                Command::Selftest(args)
+            }
+            #[cfg(target_os = "windows")]
+            Self::Windows(args) => Command::Windows(args.into()),
+        })
+    }
+}
+
+impl RunArgs {
+    fn into_command(self, input: &Argv<'_>) -> Result<RunCommand, Error> {
+        let mut program = self.program.into_iter().map(|arg| input.native(arg));
+        let tool = program.next().ok_or_else(|| Error::Usage {
+            message: "run requires a program".to_owned(),
+        })?;
+        #[cfg(linux_supported)]
+        let cwd = if self.runtime.is_some() || self.app.is_some() {
+            self.cwd
+                .map_or_else(|| PathBuf::from("/app"), |s| input.native(s).into())
+        } else {
+            input.cwd(self.cwd)?
+        };
+        #[cfg(not(linux_supported))]
+        let cwd = input.cwd(self.cwd)?;
+        #[cfg(unix)]
+        let monitor = self
+            .monitor
+            .map(|s| parse_monitor_socket(&input.native(s)))
+            .transpose()
+            .map_err(|message| Error::Usage { message })?;
         #[cfg(unix)]
         let inherited_fds = {
-            let mut fds = args.inherited_fds;
+            let mut fds: Vec<_> = self.inherit.into_iter().flatten().collect();
             fds.sort_unstable();
             if fds.windows(2).any(|pair| pair[0] == pair[1]) {
                 return Err(Error::Usage {
                     message: "--inherit must not contain duplicate descriptors".to_owned(),
                 });
             }
-            if let Some(SocketTarget::Fd(fd)) = args.monitor
+            if let Some(SocketTarget::Fd(fd)) = monitor
                 && fds.contains(&fd)
             {
                 return Err(Error::Usage {
@@ -455,9 +597,9 @@ impl TryFrom<RunArgs> for RunCommand {
                 .collect()
         };
         #[cfg(unix)]
-        let monitor_socket = args.monitor.map(SocketTarget::connect).transpose()?;
+        let monitor_socket = monitor.map(SocketTarget::connect).transpose()?;
         #[cfg(target_os = "windows")]
-        let monitor_pipe = args
+        let monitor_pipe = self
             .monitor
             .map(|name| {
                 MonitorPipe::connect(&name).map_err(|error| Error::Usage {
@@ -465,24 +607,24 @@ impl TryFrom<RunArgs> for RunCommand {
                 })
             })
             .transpose()?;
-        Ok(Self {
-            policy: args.policy,
-            #[cfg(linux_supported)]
+        Ok(RunCommand {
+            policy: PolicyInput {
+                paths: self.policy,
+                format: self.policy_format,
+            },
             cwd,
-            #[cfg(not(linux_supported))]
-            cwd: args.cwd,
             #[cfg(linux_supported)]
-            runtime: args.runtime,
+            runtime: self.runtime.map(|s| input.native(s).into()),
             #[cfg(linux_supported)]
-            app: args.app,
+            app: self.app.map(|s| input.native(s).into()),
             #[cfg(unix)]
             monitor_socket,
             #[cfg(target_os = "windows")]
             monitor_pipe,
             #[cfg(unix)]
             inherited_fds,
-            tool: args.tool,
-            tool_args: args.tool_args,
+            tool,
+            tool_args: program.collect(),
         })
     }
 }
@@ -498,9 +640,9 @@ impl From<WindowsArgs> for WindowsCommand {
                 proxy_port_high: args.proxy_port_range.high,
                 requesting_sid: args.requesting_sid,
             },
-            WindowsAction::PrepareAppContainer => Self::PrepareAppContainer,
-            WindowsAction::Status => Self::Status,
-            WindowsAction::Uninstall => Self::Uninstall,
+            WindowsAction::PrepareAppContainer(_) => Self::PrepareAppContainer,
+            WindowsAction::Status(_) => Self::Status,
+            WindowsAction::Uninstall(_) => Self::Uninstall,
         }
     }
 }
@@ -531,6 +673,9 @@ impl Invocation {
 }
 
 fn parse_policy_path(path: &str) -> Result<PathBuf, String> {
+    if path.starts_with('\0') {
+        return Err("policy path must be UTF-8".to_owned());
+    }
     if path.is_empty() {
         return Err("policy path cannot be empty".to_owned());
     }
@@ -615,6 +760,10 @@ impl SocketTarget {
 }
 
 #[cfg(unix)]
+fn parse_fds(value: &str) -> Result<Vec<i32>, String> {
+    value.split(',').map(parse_fd).collect()
+}
+#[cfg(unix)]
 fn parse_fd(value: &str) -> Result<i32, String> {
     let fd = value
         .parse::<i32>()
@@ -634,6 +783,15 @@ fn parse_fd(value: &str) -> Result<i32, String> {
     Ok(fd)
 }
 
+#[cfg(target_os = "windows")]
+fn parse_restricted_count(value: &str) -> Result<u16, String> {
+    parse_count(value, 1, "restricted accounts")
+}
+
+#[cfg(target_os = "windows")]
+fn parse_unrestricted_count(value: &str) -> Result<u16, String> {
+    parse_count(value, 0, "unrestricted accounts")
+}
 #[cfg(target_os = "windows")]
 fn parse_count(value: &str, minimum: u16, name: &str) -> Result<u16, String> {
     let count = value
