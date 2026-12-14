@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) Jarkko Sakkinen 2026
 
-import { highlightCode, keyHint } from '@earendil-works/pi-coding-agent';
+import { highlightCode, keyHint, type Theme } from '@earendil-works/pi-coding-agent';
 import {
   type Component,
   Markdown,
@@ -11,17 +11,17 @@ import {
   wrapTextWithAnsi,
 } from '@earendil-works/pi-tui';
 
-export interface MarkdownRenderTheme {
-  fg(color: any, text: string): string;
-  bg?(color: any, text: string): string;
-  bold(text: string): string;
-  italic?(text: string): string;
-  underline?(text: string): string;
-  strikethrough?(text: string): string;
+export type MarkdownRenderTheme = Pick<Theme, 'fg' | 'bold'> &
+  Partial<Pick<Theme, 'bg' | 'italic' | 'underline' | 'strikethrough'>>;
+
+type Foreground = Parameters<Theme['fg']>[0];
+
+function foreground(theme: MarkdownRenderTheme): Theme['fg'] {
+  return typeof theme?.fg === 'function' ? theme.fg.bind(theme) : (_color, text) => text;
 }
 
 export interface KeyHintSource {
-  keyHint?: (keybinding: any, description: string) => string;
+  keyHint?: (keybinding: 'app.tools.expand', description: string) => string;
 }
 
 const DEFAULT_FALLBACK_WIDTH = 80;
@@ -83,8 +83,7 @@ export function parseTaskEnvelope(raw: string): ParsedTaskEnvelope | undefined {
 }
 
 export function markdownThemeFrom(theme: MarkdownRenderTheme): MarkdownTheme {
-  const fg =
-    typeof theme?.fg === 'function' ? theme.fg.bind(theme) : (_color: any, text: string) => text;
+  const fg = foreground(theme);
   const bold = typeof theme?.bold === 'function' ? theme.bold.bind(theme) : (text: string) => text;
   const italic =
     typeof theme?.italic === 'function' ? theme.italic.bind(theme) : (text: string) => text;
@@ -133,13 +132,12 @@ export function renderMarkdownLines(
   markdown: string,
   width: number,
   theme: MarkdownRenderTheme,
-  colorToken = 'toolOutput',
+  colorToken: Foreground = 'toolOutput',
 ): string[] {
   const trimmed = markdown.trimEnd();
   if (!trimmed) return [];
   const normalized = normalizeRenderWidth(width);
-  const fg =
-    typeof theme?.fg === 'function' ? theme.fg.bind(theme) : (_color: any, text: string) => text;
+  const fg = foreground(theme);
   const md = new Markdown(trimmed, 0, 0, markdownThemeFrom(theme), {
     color: (text) => fg(colorToken, text),
   });
@@ -150,13 +148,12 @@ export function renderPlainLines(
   text: string,
   width: number,
   theme: MarkdownRenderTheme,
-  colorToken = 'toolOutput',
+  colorToken: Foreground = 'toolOutput',
 ): string[] {
   const trimmed = text.trimEnd();
   if (!trimmed) return [];
   const normalized = normalizeRenderWidth(width);
-  const fg =
-    typeof theme?.fg === 'function' ? theme.fg.bind(theme) : (_color: any, value: string) => value;
+  const fg = foreground(theme);
   const out: string[] = [];
   for (const rawLine of trimmed.split('\n')) {
     const wrapped = wrapTextWithAnsi(fg(colorToken, rawLine), normalized);
@@ -206,8 +203,7 @@ export function renderSubagentSessionLog(
   agentLabel = 'assistant',
 ): string[] {
   const normalized = normalizeRenderWidth(width);
-  const fg =
-    typeof theme?.fg === 'function' ? theme.fg.bind(theme) : (_color: any, value: string) => value;
+  const fg = foreground(theme);
   const bold =
     typeof theme?.bold === 'function' ? theme.bold.bind(theme) : (value: string) => value;
   const bodyWidth = Math.max(1, normalized - 2);
@@ -335,10 +331,7 @@ export class SubagentReportComponent implements Component {
       return this.cachedLines;
     }
 
-    const fg =
-      typeof this.options.theme?.fg === 'function'
-        ? this.options.theme.fg.bind(this.options.theme)
-        : (_color: any, value: string) => value;
+    const fg = foreground(this.options.theme);
     const out: string[] = [];
 
     for (const header of this.options.headerLines ?? []) {

@@ -2690,7 +2690,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             renderSandboxTab(frame, () => {
               if (!overview) return [];
               const { contentWidth } = frame;
-              const status = overview.noSandboxFlag
+              const status: { color: 'success' | 'warning'; label: string } = overview.noSandboxFlag
                 ? { color: 'warning', label: 'Disabled by --no-sandbox' }
                 : !overview.enabled
                   ? { color: 'warning', label: 'Disabled by configuration' }
@@ -2701,7 +2701,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
                 overview.changeScope === 'project' ? overview.paths.project : overview.paths.global;
               const valueWidth = Math.max(10, contentWidth - 23);
               const body = [
-                `${theme.fg(status.color as 'success' | 'warning', '●')} ${theme.fg('text', status.label)}`,
+                `${theme.fg(status.color, '●')} ${theme.fg('text', status.label)}`,
                 item(
                   'Configured',
                   overview.enabled ? theme.fg('text', 'Enabled') : theme.fg('warning', 'Disabled'),
