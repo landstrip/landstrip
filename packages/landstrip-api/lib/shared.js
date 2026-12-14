@@ -1561,7 +1561,7 @@ async function querySeatbeltDenials(logTag, options) {
 // /dev/dtracehelper or /dev/tty that processes tolerate, so only a denial
 // named on a permission-error line of the command output explains a failure.
 function findReportedSeatbeltDenial(denials, output, operation) {
-  if (!Array.isArray(denials) || typeof output !== 'string') return undefined;
+  if (!Array.isArray(denials) || !denials.length || typeof output !== 'string') return undefined;
   const lines = output
     .split(/\r?\n/)
     .filter((line) =>

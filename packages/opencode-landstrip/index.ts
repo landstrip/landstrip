@@ -998,11 +998,17 @@ const plugin: Plugin.Plugin = {
       }
 
       const blockedMonitor = summary.blocked;
-      const seatbeltDenials =
-        !blockedMonitor && process.platform === 'darwin' && state.darwinLogTag !== undefined
-          ? await querySeatbeltDenials(state.darwinLogTag, { cwd: directory })
-          : [];
-      const seatbeltFs = findReportedSeatbeltDenial(seatbeltDenials, outputText);
+      // Seatbelt reports only count when the command also named the denied path.
+      const seatbeltFs =
+        !blockedMonitor &&
+        outputText &&
+        process.platform === 'darwin' &&
+        state.darwinLogTag !== undefined
+          ? findReportedSeatbeltDenial(
+              await querySeatbeltDenials(state.darwinLogTag, { cwd: directory }),
+              outputText,
+            )
+          : undefined;
       let blockedPath = blockedMonitor
         ? canonicalizePath(blockedMonitor.path, directory)
         : (seatbeltFs?.path ?? extractNativeDeniedPath(outputText, directory));
