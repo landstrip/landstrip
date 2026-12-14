@@ -231,6 +231,8 @@ export function shouldRenderSandboxPermission(
 // The TUI publishes its query-response port for the server plugin to discover.
 // Hashing the directory realpath keeps different projects from colliding.
 export class MonitorPortDiscovery {
+  private published?: { path: string; contents: string };
+
   constructor(private readonly baseDirectory: string) {}
 
   get filePath(): string {
@@ -248,11 +250,17 @@ export class MonitorPortDiscovery {
   publish(port: number): void {
     const path = this.filePath;
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    writeFileSync(path, JSON.stringify({ port, pid: process.pid, ts: Date.now() }) + '\n');
+    const contents = JSON.stringify({ port, pid: process.pid, ts: Date.now() }) + '\n';
+    writeFileSync(path, contents);
+    this.published = { path, contents };
   }
 
   remove(): void {
-    rmSync(this.filePath, { force: true });
+    if (!this.published) return;
+    const { path, contents } = this.published;
+    // Another TUI for this directory may have published a newer endpoint.
+    if (existsSync(path) && readFileSync(path, 'utf-8') === contents) rmSync(path, { force: true });
+    delete this.published;
   }
 
   // A recorded writer pid that no longer exists marks the file stale.
