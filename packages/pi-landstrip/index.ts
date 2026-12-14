@@ -1554,10 +1554,15 @@ function createLandstripIntegrationWithPrompts(
     portRange?: ProxyPortRange,
   ): Promise<{ port: number; stop: () => Promise<void> }> {
     return startFilterProxy({
-      isDomainAllowed: async (domain) => {
+      isDomainAllowed: async (domain, clientSignal?: AbortSignal) => {
         const config = loadConfig(ctx);
         if (domainMatchesAny(domain, config.network.deniedDomains)) return false;
-        return ensureDomainAllowed(ctx, domain, allowances, signal);
+        // Earlier 0.24 releases only pass the domain.
+        const requestSignal =
+          signal && clientSignal
+            ? AbortSignal.any([signal, clientSignal])
+            : (signal ?? clientSignal);
+        return ensureDomainAllowed(ctx, domain, allowances, requestSignal);
       },
       authorization,
       portRange,
