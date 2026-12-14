@@ -221,6 +221,7 @@ function normalizePathSeparators(path) {
 }
 
 const globRegExpCache = new Map();
+const MAX_CACHED_GLOBS = 256;
 
 class ByteGlobRegExp extends RegExp {
   exec(value) {
@@ -250,6 +251,10 @@ function globToRegExp(globPattern) {
   const escaped = pattern.replaceAll('\\', '\\\\').replace(/[()|+"]/g, '\\$&');
   const regex = compileRe(parse(escaped, options), options);
   const result = new ByteGlobRegExp(`${regex.source}(?![\\s\\S])`, regex.flags);
+  // Long-lived hosts resolve the same globs against many different project roots.
+  if (globRegExpCache.size >= MAX_CACHED_GLOBS) {
+    globRegExpCache.delete(globRegExpCache.keys().next().value);
+  }
   globRegExpCache.set(globPattern, result);
   return result;
 }
