@@ -61,6 +61,10 @@ replace values such as booleans and strings:
 2. `~/.pi/agent/sandbox.json`
 3. `.pi/sandbox.json` (in trusted projects)
 
+Detached workers use the parent project's `.pi/sandbox.json` for both policy and
+saved approvals. The file need not be committed. Relative paths such as `.`
+still refer to the worker's own working directory.
+
 Open `/landstrip-sandbox policy` to inspect rules without changing them. Use the
 up and down arrow keys to select a group. Press Enter to see each rule in full
 and where it came from. Press `/` to filter all rules by type, value or origin.

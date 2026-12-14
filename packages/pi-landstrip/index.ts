@@ -1110,14 +1110,10 @@ function createLandstripIntegrationWithPrompts(
   const shouldRegisterBashTool = options.registerBashTool ?? true;
   const localCwd = options.cwd ?? process.cwd();
   let subagentRuntime: SubagentRuntime | undefined = options.subagentRuntime;
-  let projectConfigTrusted = false;
 
-  function isProjectConfigTrusted(ctx = activeContext): boolean {
-    return ctx ? isProjectTrusted(ctx) : projectConfigTrusted;
-  }
-
-  function loadConfig(cwd: string, ctx = activeContext): LoadedSandboxConfig {
-    return new SandboxConfigStore(cwd).load(isProjectConfigTrusted(ctx));
+  function loadConfig(ctx: ExtensionContext): LoadedSandboxConfig {
+    // Trust belongs to Pi's project, not the command's cwd or a detached worktree.
+    return new SandboxConfigStore(ctx.cwd).load(isProjectTrusted(ctx));
   }
 
   let sandboxEnabled = false;
@@ -1332,7 +1328,7 @@ function createLandstripIntegrationWithPrompts(
     },
   ): Promise<boolean> {
     const { allowances, scope, onceOnly, note } = options;
-    const store = new SandboxConfigStore(cwd);
+    const store = new SandboxConfigStore(ctx.cwd);
     const { denyRead, denyWrite } = config.filesystem;
     const explicit = allowances?.explicitDenyRead;
     const effectiveDenyRead = explicit
@@ -1362,7 +1358,7 @@ function createLandstripIntegrationWithPrompts(
     if (onceOnly || (choice === 'once' && !allowances)) return true;
     for (const { permission, scopes } of requests) {
       const field = permission === 'read' ? 'allowRead' : 'allowWrite';
-      await store.persistGrant(choice, isProjectConfigTrusted(ctx), field, scopes);
+      await store.persistGrant(choice, isProjectTrusted(ctx), field, scopes);
       if (permission === 'read') sessionGrants.grantRead(choice, scopes, allowances);
       else sessionGrants.grantWrite(choice, scopes, allowances);
     }
@@ -1406,7 +1402,7 @@ function createLandstripIntegrationWithPrompts(
     };
 
     const current = (): FilesystemToolAuthorization | undefined => {
-      const config = loadConfig(ctx.cwd, ctx);
+      const config = loadConfig(ctx);
       if (!config.enabled) return { allowed: true, prompted: false };
       for (const access of normalized) {
         const denied =
@@ -1442,7 +1438,7 @@ function createLandstripIntegrationWithPrompts(
     return permissionPrompts.resolve(
       current,
       async (promptSignal) => {
-        const config = loadConfig(ctx.cwd, ctx);
+        const config = loadConfig(ctx);
         const allowed = await askFilesystem(
           ctx,
           ctx.cwd,
@@ -1464,12 +1460,11 @@ function createLandstripIntegrationWithPrompts(
   async function ensureDomainAllowed(
     ctx: ExtensionContext,
     domain: string,
-    cwd: string,
     allowances?: ExecutionAllowances,
     signal?: AbortSignal,
   ): Promise<boolean> {
     const current = (): boolean | undefined => {
-      const config = loadConfig(cwd, ctx);
+      const config = loadConfig(ctx);
       const decision = evaluateDomainAccess(domain, config.network, {
         allowedDomainsOverrides: sessionGrants.domainOverrides(allowances),
       });
@@ -1482,7 +1477,7 @@ function createLandstripIntegrationWithPrompts(
     return permissionPrompts.resolve(
       current,
       async (promptSignal) => {
-        const store = new SandboxConfigStore(cwd);
+        const store = new SandboxConfigStore(ctx.cwd);
         const choice = await new PermissionPanel({
           title: 'Network permission',
           label: allowances?.permissionPromptLabel,
@@ -1491,7 +1486,7 @@ function createLandstripIntegrationWithPrompts(
           limit: store,
         }).ask(ctx, promptSignal);
         if (choice === 'abort' || promptSignal.aborted) return false;
-        await store.persistGrant(choice, isProjectConfigTrusted(ctx), 'allowedDomains', [domain]);
+        await store.persistGrant(choice, isProjectTrusted(ctx), 'allowedDomains', [domain]);
         sessionGrants.grantDomain(choice, domain, allowances);
         return true;
       },
@@ -1503,16 +1498,16 @@ function createLandstripIntegrationWithPrompts(
     cwd: string,
     proxyPort: number | null,
     audience: PolicyAudience,
-    allowances?: ExecutionAllowances,
-    ctx = activeContext,
+    allowances: ExecutionAllowances,
+    ctx: ExtensionContext,
   ): LandstripPolicy {
-    const config = loadConfig(cwd, ctx);
+    const config = loadConfig(ctx);
     const readPolicy = resolveProcessReadPolicy(
       audience,
       config.shell.readAccess,
       mergeArray(getEffectiveDenyRead(config, cwd), [
-        ...(allowances?.explicitDenyRead?.patterns ?? []),
-        ...[...(allowances?.explicitDenyRead?.globRoots.values() ?? [])].flat(),
+        ...(allowances.explicitDenyRead?.patterns ?? []),
+        ...[...(allowances.explicitDenyRead?.globRoots.values() ?? [])].flat(),
       ]),
       sessionGrants.effectiveAllowRead(config, cwd, allowances),
     );
@@ -1524,13 +1519,13 @@ function createLandstripIntegrationWithPrompts(
       },
       filesystem: {
         ...readPolicy,
-        denyReadAlways: mergeArray(config.filesystem.denyReadAlways, allowances?.protectedPaths),
+        denyReadAlways: mergeArray(config.filesystem.denyReadAlways, allowances.protectedPaths),
         allowWrite: sessionGrants.effectiveAllowWrite(config, allowances),
-        denyWrite: mergeArray(config.filesystem.denyWrite, allowances?.protectedPaths),
-        denyWriteAlways: mergeArray(config.filesystem.denyWriteAlways, allowances?.protectedPaths),
+        denyWrite: mergeArray(config.filesystem.denyWrite, allowances.protectedPaths),
+        denyWriteAlways: mergeArray(config.filesystem.denyWriteAlways, allowances.protectedPaths),
       },
       macos:
-        allowances?.darwinLogTag !== undefined
+        allowances.darwinLogTag !== undefined
           ? { ...config.macos, logTag: allowances.darwinLogTag }
           : config.macos,
       windows: config.windows,
@@ -1542,8 +1537,8 @@ function createLandstripIntegrationWithPrompts(
     cwd: string,
     proxyPort: number | null,
     audience: PolicyAudience,
-    allowances?: ExecutionAllowances,
-    ctx = activeContext,
+    allowances: ExecutionAllowances,
+    ctx: ExtensionContext,
   ): { dir: string; path: string } {
     return writeLandstripPolicyFile(
       buildLandstripPolicy(cwd, proxyPort, audience, allowances, ctx),
@@ -1553,7 +1548,6 @@ function createLandstripIntegrationWithPrompts(
 
   function startProxy(
     ctx: ExtensionContext,
-    cwd: string,
     allowances: ExecutionAllowances,
     signal?: AbortSignal,
     authorization?: string,
@@ -1561,9 +1555,9 @@ function createLandstripIntegrationWithPrompts(
   ): Promise<{ port: number; stop: () => Promise<void> }> {
     return startFilterProxy({
       isDomainAllowed: async (domain) => {
-        const config = loadConfig(cwd, ctx);
+        const config = loadConfig(ctx);
         if (domainMatchesAny(domain, config.network.deniedDomains)) return false;
-        return ensureDomainAllowed(ctx, domain, cwd, allowances, signal);
+        return ensureDomainAllowed(ctx, domain, allowances, signal);
       },
       authorization,
       portRange,
@@ -1598,7 +1592,7 @@ function createLandstripIntegrationWithPrompts(
           return { action: 'allow' };
         }
         if (isUnixSocket) {
-          const config = loadConfig(cwd, ctx);
+          const config = loadConfig(ctx);
           if (
             config.network.allowAllUnixSockets ||
             matchesPattern(
@@ -1619,7 +1613,7 @@ function createLandstripIntegrationWithPrompts(
       return permissionPrompts.resolve(
         current,
         async (promptSignal) => {
-          const store = isUnixSocket ? new SandboxConfigStore(cwd) : undefined;
+          const store = isUnixSocket ? new SandboxConfigStore(ctx.cwd) : undefined;
           const choice = await new PermissionPanel({
             title: isUnixSocket ? 'Unix socket permission' : 'Network permission',
             label: allowances.permissionPromptLabel,
@@ -1633,7 +1627,7 @@ function createLandstripIntegrationWithPrompts(
           }
           if (store) {
             try {
-              await store.persistGrant(choice, isProjectConfigTrusted(ctx), 'allowUnixSockets', [
+              await store.persistGrant(choice, isProjectTrusted(ctx), 'allowUnixSockets', [
                 socketPath,
               ]);
               sessionGrants.grantUnixSocket(choice, socketPath, key, allowances);
@@ -1659,7 +1653,7 @@ function createLandstripIntegrationWithPrompts(
       if (matchesPattern(path, allowances.protectedPaths ?? [], cwd)) {
         return { action: 'deny', reason: 'hard-deny' };
       }
-      const config = loadConfig(cwd, ctx);
+      const config = loadConfig(ctx);
       if (
         trap.operation === 'read' &&
         matchesPattern(path, config.filesystem.denyReadAlways, cwd)
@@ -1726,7 +1720,7 @@ function createLandstripIntegrationWithPrompts(
     return permissionPrompts.resolve(
       current,
       async (promptSignal) => {
-        const config = loadConfig(cwd, ctx);
+        const config = loadConfig(ctx);
         const read = trap.operation === 'read';
         const denied = read
           ? matchesPattern(path, config.filesystem.denyRead, cwd)
@@ -1916,7 +1910,7 @@ function createLandstripIntegrationWithPrompts(
       options.command,
       options.cwd,
     );
-    const config = loadConfig(options.cwd, options.ctx);
+    const config = loadConfig(options.ctx);
     const explicitDenyGlobRoots = new Map<string, string[]>();
     processAllowances.explicitDenyRead = {
       patterns: config.explicitDenyRead,
@@ -1960,7 +1954,6 @@ function createLandstripIntegrationWithPrompts(
     const proxy = shouldStartProxy(config, windows)
       ? await startProxy(
           options.ctx,
-          options.cwd,
           processAllowances,
           options.signal,
           proxyAuthorization,
@@ -1996,7 +1989,13 @@ function createLandstripIntegrationWithPrompts(
     try {
       if (options.signal?.aborted) throw new Error('Task cancelled');
       const policyProxyPort = windows?.active === 'appContainer' ? null : (proxy?.port ?? null);
-      policy = writePolicyFile(options.cwd, policyProxyPort, 'worker', processAllowances);
+      policy = writePolicyFile(
+        options.cwd,
+        policyProxyPort,
+        'worker',
+        processAllowances,
+        options.ctx,
+      );
       const attachMonitor = (socket: NetSocket): void => {
         monitorSocket = socket;
         attachWorkerMonitor(socket, options.ctx, options.cwd, processAllowances, options.signal);
@@ -2110,10 +2109,7 @@ function createLandstripIntegrationWithPrompts(
   async function prepareProcess(
     options: LandstripProcessOptions,
   ): Promise<LandstripPreparedProcess> {
-    if (
-      process.platform === 'win32' &&
-      (getNoSandboxFlag() || !loadConfig(options.cwd, options.ctx).enabled)
-    ) {
+    if (process.platform === 'win32' && (getNoSandboxFlag() || !loadConfig(options.ctx).enabled)) {
       throw new Error('Generic process preparation requires sandboxing on Windows');
     }
     return prepareManagedProcess({
@@ -2242,7 +2238,7 @@ function createLandstripIntegrationWithPrompts(
         if (!existsSync(cwd)) throw new Error(`Working directory does not exist: ${cwd}`);
 
         const provider = activeShellProvider();
-        const config = loadConfig(cwd, ctx);
+        const config = loadConfig(ctx);
         const { token: proxyToken, authorization: proxyAuthorization } = createProxyCredentials();
         const windows =
           process.platform === 'win32' && !config.network.allowNetwork
@@ -2254,7 +2250,6 @@ function createLandstripIntegrationWithPrompts(
         const proxy = shouldStartProxy(config, windows)
           ? await startProxy(
               ctx,
-              cwd,
               allowances,
               querySignal,
               proxyAuthorization,
@@ -2295,7 +2290,7 @@ function createLandstripIntegrationWithPrompts(
 
           const darwinLogTag =
             process.platform === 'darwin'
-              ? createDarwinLogTag('pi-landstrip', loadConfig(cwd, ctx).macos?.logTag)
+              ? createDarwinLogTag('pi-landstrip', loadConfig(ctx).macos?.logTag)
               : undefined;
           processAllowances = {
             ...allowances,
@@ -2676,7 +2671,7 @@ function createLandstripIntegrationWithPrompts(
       extractNativeWriteDeniedPath(stderr, cwd, command);
     if (write) return { operation: 'write', path: write };
 
-    const config = loadConfig(cwd, ctx);
+    const config = loadConfig(ctx);
     if (!enforcesShellReadPolicy(config.shell.readAccess)) return;
     const read =
       blocked.read ??
@@ -2753,7 +2748,7 @@ function createLandstripIntegrationWithPrompts(
         }
         if (!decision.granted) return { exitCode };
         if (access.operation === 'write') {
-          const config = loadConfig(cwd, ctx);
+          const config = loadConfig(ctx);
           if (
             matchesWriteDenyPattern(
               access.path,
@@ -2846,7 +2841,7 @@ function createLandstripIntegrationWithPrompts(
   }
 
   function enableSandbox(ctx: ExtensionContext): boolean {
-    const config = loadConfig(ctx.cwd, ctx);
+    const config = loadConfig(ctx);
 
     if (!SUPPORTED_PLATFORMS.has(process.platform)) {
       sandboxEnabled = false;
@@ -2888,7 +2883,7 @@ function createLandstripIntegrationWithPrompts(
       return false;
     }
 
-    const config = loadConfig(ctx.cwd, ctx);
+    const config = loadConfig(ctx);
     if (!config.enabled) {
       disableSandbox(ctx);
       return false;
@@ -3012,7 +3007,7 @@ function createLandstripIntegrationWithPrompts(
 
     pi.on('before_agent_start', (event, ctx) => {
       if (!ensureSandboxState(ctx)) return;
-      const config = loadConfig(ctx.cwd, ctx);
+      const config = loadConfig(ctx);
       const session = sessionGrants.overview();
       const lines = formatSandboxPromptGuidelines(config, {
         allowWrite: session.sessionWritePaths,
@@ -3045,7 +3040,6 @@ function createLandstripIntegrationWithPrompts(
       permissionPrompts.reset();
       sessionGrants.reset();
       unsandboxedWorkerWarningShown = false;
-      projectConfigTrusted = isProjectTrusted(ctx);
       if (getNoSandboxFlag()) {
         disableSandbox(ctx);
         notify(ctx, 'Sandbox disabled via --no-sandbox', 'warning');
@@ -3053,7 +3047,7 @@ function createLandstripIntegrationWithPrompts(
         return;
       }
 
-      const config = loadConfig(ctx.cwd, ctx);
+      const config = loadConfig(ctx);
       if (!config.enabled) {
         disableSandbox(ctx);
         notify(ctx, 'Sandbox disabled via config', 'info');
@@ -3078,7 +3072,7 @@ function createLandstripIntegrationWithPrompts(
     scope: SandboxConfigScope,
   ): Promise<void> {
     await new SandboxConfigStore(ctx.cwd).setEnabled(scope, enabled);
-    const effectiveEnabled = loadConfig(ctx.cwd, ctx).enabled;
+    const effectiveEnabled = loadConfig(ctx).enabled;
     if (!effectiveEnabled) {
       disableSandbox(ctx);
     } else if (!getNoSandboxFlag()) {
