@@ -4124,6 +4124,8 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       this.runPromises.delete(task.id);
       this.controllers.delete(task.id);
       signal?.removeEventListener('abort', abort);
+      // Dismiss outstanding worker UI requests even on normal exit.
+      controller.abort();
     });
     this.runPromises.set(task.id, run);
     if (input.background) {
@@ -4265,7 +4267,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       let turns = 0;
       let streamedText = '';
       let workerError: string | undefined;
-      worker.rpc.onEvent((event) => {
+      const unsubscribe = worker.rpc.onEvent((event) => {
         if (
           event.type === 'message_start' &&
           isRecord(event.message) &&
@@ -4367,6 +4369,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         return task.output;
       } finally {
         signal.removeEventListener('abort', abort);
+        unsubscribe();
       }
     } catch (error) {
       task.state = signal.aborted ? 'cancelled' : 'error';

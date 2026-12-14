@@ -1108,7 +1108,7 @@ describe('Pi client task model', () => {
               workers.set(task.description, { finish, dispose, prompt, steer });
               return {
                 rpc: {
-                  onEvent() {},
+                  onEvent: () => () => {},
                   prompt,
                   steer,
                   getLastAssistantText: async () => output,
