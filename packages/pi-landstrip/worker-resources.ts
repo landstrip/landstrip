@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) Jarkko Sakkinen 2026
 
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, globSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
@@ -20,6 +20,25 @@ export interface WorkerResourceOptions {
   provenance?: readonly { path: string }[];
   /** Pi, landstrip, and explicitly injected extension entries. */
   runtimeEntries?: readonly string[];
+}
+
+/** Candidates for a read prompt, never implicit worker bootstrap grants. */
+export function rustWorkerReadPaths(cwd: string, env: NodeJS.ProcessEnv): string[] {
+  const home = homedir();
+  const bin = join(home, '.cargo', 'bin');
+  if (!env.PATH?.split(':').includes(bin) || !existsSync(join(bin, 'rustup'))) return [];
+  const manifests = ['Cargo.toml', '*/Cargo.toml', 'packages/*/Cargo.toml'];
+  if (!globSync(manifests, { cwd }).length) return [];
+
+  return [
+    bin,
+    join(home, '.rustup', 'settings.toml'),
+    join(home, '.rustup', 'toolchains'),
+    join(home, '.rustup', 'update-hashes'),
+    join(home, '.cargo', 'registry'),
+    join(home, '.cargo', 'git', 'checkouts'),
+    join(home, '.cargo', 'git', 'db'),
+  ].filter((path) => !/[*?[\]]/.test(path) && existsSync(path) && realpathSync(path) === path);
 }
 
 /** Resolve startup read grants without installing packages or executing extensions. */

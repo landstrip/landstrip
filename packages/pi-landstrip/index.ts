@@ -120,6 +120,7 @@ import {
 } from './api.ts';
 import type { RpcSpawn } from './rpc-process.ts';
 import { WORKER_AUTH_FD } from './worker-auth-channel.ts';
+import { rustWorkerReadPaths } from './worker-resources.ts';
 import {
   registerSubagents,
   registerSubagentWorker,
@@ -1057,6 +1058,7 @@ export interface LandstripRpcWorkerOptions extends LandstripProcessOptions {
   readonly readPaths: readonly string[];
   readonly writePaths: readonly string[];
   readonly protectedPaths?: readonly string[];
+  readonly hasBash?: boolean;
   /** Domains the worker may reach through the filter proxy without prompting. */
   readonly domains?: readonly string[];
 }
@@ -1873,6 +1875,43 @@ function createLandstripIntegrationWithPrompts(
     };
   }
 
+  // Seatbelt cannot extend the running worker's read policy after a failed PATH lookup.
+  async function requestWorkerToolchain(
+    { ctx, cwd, env, signal }: LandstripRpcWorkerOptions,
+    allowances: ExecutionAllowances,
+  ): Promise<void> {
+    const candidates = rustWorkerReadPaths(cwd, env);
+    if (!candidates.length) return;
+    const pending = () => {
+      const config = loadConfig(ctx);
+      const hardDenies = mergeArray(config.filesystem.denyReadAlways, allowances.protectedPaths);
+      const reads = sessionGrants.effectiveAllowRead(config, cwd, allowances);
+      return candidates.filter(
+        (path) =>
+          !matchesPattern(path, hardDenies, cwd) &&
+          !readAllowed(path, reads, config.filesystem.denyRead, cwd),
+      );
+    };
+    await permissionPrompts.resolve(
+      () => (pending().length ? undefined : true),
+      async (promptSignal) => {
+        const paths = pending();
+        if (!paths.length) return true;
+        const choice = await new PermissionPanel({
+          title: 'Rust toolchain and dependency caches',
+          label: allowances.permissionPromptLabel,
+          requests: paths.map((resource) => ({ permission: 'read', resource })),
+          note: 'Keep blocked to start the worker without this access.',
+          once: 'run',
+          limit: 'session',
+        }).ask(ctx, promptSignal);
+        if (choice === 'abort' || promptSignal.aborted) return false;
+        sessionGrants.grantRead(choice, paths, allowances);
+        return true;
+      },
+      signal,
+    );
+  }
   async function prepareManagedProcess(
     options: LandstripRpcWorkerOptions,
   ): Promise<LandstripPreparedProcess> {
@@ -1952,6 +1991,14 @@ function createLandstripIntegrationWithPrompts(
       if (result.action !== 'allow') {
         throw new Error(`Worker startup read access denied: ${path} (${result.reason})`);
       }
+    }
+    if (
+      process.platform === 'darwin' &&
+      options.hasBash &&
+      options.ctx.hasUI &&
+      isProjectTrusted(options.ctx)
+    ) {
+      await requestWorkerToolchain(options, processAllowances);
     }
     const { token: proxyToken, authorization: proxyAuthorization } = createProxyCredentials();
     const windows =

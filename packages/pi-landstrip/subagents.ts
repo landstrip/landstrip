@@ -4540,6 +4540,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         },
         ctx,
         domains: endpoint.domains,
+        hasBash: tools.includes('bash'),
         readPaths: [
           ...new Set(
             [

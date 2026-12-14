@@ -105,6 +105,13 @@ Worker startup and file access:
 - An external skill, prompt, or theme may need a grant for its directory as well
   as the file. A file grant does not grant access to its parent directory.
 
+On macOS, a worker cannot gain filesystem access after launch. In a trusted Rust
+project, Pi can ask before starting a worker with Bash to let it read the
+installed rustup toolchain and Cargo dependency caches. Choose **Allow once**
+for just that worker or **Allow for this session** for subsequent workers too.
+**Keep blocked** starts the worker without extra access. The prompt does not
+request Cargo credentials or write access.
+
 See [landstrip(1)](../landstrip/man/man1/landstrip.1) for the policy rules and
 platform limits.
 
