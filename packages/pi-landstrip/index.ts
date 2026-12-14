@@ -2257,12 +2257,15 @@ function createLandstripIntegrationWithPrompts(
           process.platform === 'win32' && !config.network.allowNetwork
             ? windowsStatus()
             : undefined;
+        // Both the proxy and monitor ask on behalf of this attempt only.
+        const execAbort = new AbortController();
+        const querySignal = signal ? AbortSignal.any([signal, execAbort.signal]) : execAbort.signal;
         const proxy = shouldStartProxy(config, windows)
           ? await startProxy(
               ctx,
               cwd,
               allowances,
-              signal,
+              querySignal,
               proxyAuthorization,
               restrictedUserProxyPortRange(windows),
             )
@@ -2274,6 +2277,7 @@ function createLandstripIntegrationWithPrompts(
         let processAllowances = allowances;
         let teardownPromise: Promise<void> | undefined;
         const teardownResources = (): Promise<void> => {
+          execAbort.abort();
           teardownPromise ??= Promise.all([
             Promise.resolve().then(() => invocation?.dispose?.()),
             Promise.resolve().then(() => {
@@ -2369,11 +2373,6 @@ function createLandstripIntegrationWithPrompts(
             function killChild(): void {
               void stopChild(child);
             }
-
-            const execAbort = new AbortController();
-            const querySignal = signal
-              ? AbortSignal.any([signal, execAbort.signal])
-              : execAbort.signal;
 
             function onAbort(): void {
               execAbort.abort();
