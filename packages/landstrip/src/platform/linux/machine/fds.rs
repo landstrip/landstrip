@@ -12,6 +12,7 @@ use std::fs::{self, File};
 use std::io;
 use std::mem::ManuallyDrop;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use syscalls::Errno;
@@ -239,6 +240,16 @@ static BROKER_FDS: BrokerBitmap = BrokerBitmap::new();
 pub(crate) struct BrokerHandle<T: AsRawFd>(ManuallyDrop<T>);
 
 pub(crate) type BrokerFd = BrokerHandle<OwnedFd>;
+
+impl BrokerHandle<UnixStream> {
+    pub(super) fn duplicate_above(stream: &UnixStream) -> io::Result<Self> {
+        GuestFd::duplicate_above(stream.as_raw_fd()).map(|fd| fd.map_same_fd(UnixStream::from))
+    }
+
+    pub(super) fn try_clone(&self) -> io::Result<Self> {
+        Self::duplicate_above(self.get())
+    }
+}
 
 impl<T: AsRawFd> BrokerHandle<T> {
     pub(crate) fn register(inner: T) -> Self {

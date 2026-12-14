@@ -187,9 +187,7 @@ impl State {
         let policy = self.policy.restore()?;
         let proxies = self.proxies.restore(floor)?;
         let loaded = self.program.restore(floor)?;
-        let error_pipe = error
-            .map(|stream| Process::clone_stream_above(stream.get()))
-            .transpose()?;
+        let error_pipe = error.map(BrokerHandle::try_clone).transpose()?;
         let (machine, mut vcpu) = {
             let _range = Range::occupy_unused()?;
             Machine::create(GuestMemory::new(RAM_SIZE)?)?

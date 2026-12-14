@@ -1269,11 +1269,10 @@ impl Process {
 
     fn fork_snapshot(&self, vcpu: &VcpuFd) -> Result<ForkSnapshot> {
         let state = self.machine.state(vcpu)?;
-        let error_pipe = self.error_pipe.as_ref().and_then(|pipe| {
-            pipe.lock()
-                .ok()
-                .and_then(|stream| Self::clone_stream_above(stream.get()).ok())
-        });
+        let error_pipe = self
+            .error_pipe
+            .as_ref()
+            .and_then(|pipe| pipe.lock().ok().and_then(|stream| stream.try_clone().ok()));
         Ok(ForkSnapshot {
             state,
             space: self.space_snapshot(),
@@ -1283,10 +1282,6 @@ impl Process {
             query_state: self.denials.query_snapshot(),
             error_pipe,
         })
-    }
-
-    fn clone_stream_above(stream: &UnixStream) -> io::Result<BrokerHandle<UnixStream>> {
-        GuestFd::duplicate_above(stream.as_raw_fd()).map(|fd| fd.map_same_fd(UnixStream::from))
     }
 
     fn terminate_with_error(&self, error: &anyhow::Error) -> ! {
