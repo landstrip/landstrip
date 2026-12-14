@@ -343,6 +343,11 @@ impl GuestFd {
         let reserve_floor = DEFAULT_RESERVE_FLOOR
             .min(host_cap.saturating_sub(MARGIN))
             .max(2 * MARGIN);
+        ensure!(
+            host_cap > reserve_floor,
+            "RLIMIT_NOFILE ({host_cap}) leaves no broker descriptors above fd {}",
+            reserve_floor - 1
+        );
         let broker_base = host_cap
             .min(LOW_LIMIT)
             .saturating_sub(BROKER_HEADROOM)

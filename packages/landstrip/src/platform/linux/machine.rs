@@ -158,16 +158,15 @@ impl SandboxBackend for Sandbox {
         let vm_reaper = reaper::Reaper::spawn()
             .inspect_err(|error| log::debug!("kvm: {error:#}"))
             .ok();
-        let launch = Launch::new().map_err(Self::namespace_error)?;
+        let launch = Launch::new().map_err(Self::setup_error)?;
         let (reader, writer) = UnixStream::pair().context("create the payload channel")?;
         let (supervisor, cancellation) = cancel::Client::pair()?;
 
-        match unsafe { launch.fork() }.map_err(Self::namespace_error)? {
+        match unsafe { launch.fork() }.map_err(Self::setup_error)? {
             ForkResult::Child(child) => {
                 drop(reader);
                 drop(supervisor);
                 let code = PayloadChild {
-                    writer,
                     cwd_fd,
                     target_cwd: &target_cwd,
                     cwd,
@@ -179,8 +178,7 @@ impl SandboxBackend for Sandbox {
                     cancellation,
                     reaper: vm_reaper,
                 }
-                .run(child)
-                .unwrap_or(127);
+                .run(child, writer);
                 unsafe { libc::_exit(code) }
             }
             ForkResult::Parent { child, gate } => {
@@ -217,8 +215,6 @@ impl SandboxBackend for Sandbox {
 
 /// State the forked payload process takes over from `execute`.
 struct PayloadChild<'a> {
-    /// Reports a launch failure back to the parent.
-    writer: UnixStream,
     cwd_fd: OwnedFd,
     target_cwd: &'a Path,
     cwd: &'a Path,
@@ -232,9 +228,35 @@ struct PayloadChild<'a> {
 }
 
 impl PayloadChild<'_> {
-    fn run(self, child: super::namespace::NamespaceChild) -> Result<i32> {
+    fn run(self, child: namespace::NamespaceChild, writer: UnixStream) -> i32 {
+        // Keep the original channel until we can report failures on the relocated one.
+        let channel = fds::GuestFd::init_limits(self.inherited).and_then(|()| {
+            fds::BrokerHandle::duplicate_above(&writer).context("relocate payload error channel")
+        });
+        let channel = match channel {
+            Ok(channel) => channel,
+            Err(error) => return Self::fail(&writer, &Sandbox::setup_error(error)),
+        };
+        drop(writer);
+        self.launch(child, &channel)
+            .unwrap_or_else(|error| Self::fail(channel.get(), &error))
+    }
+
+    fn fail(writer: &UnixStream, error: &anyhow::Error) -> i32 {
+        let call = Call::from(error);
+        if let Err(cause) = writer.send(&call) {
+            log::warn!("report payload failure: {cause}");
+            call.emit_with_fd(None);
+        }
+        1
+    }
+
+    fn launch(
+        self,
+        child: namespace::NamespaceChild,
+        writer: &fds::BrokerHandle<UnixStream>,
+    ) -> Result<i32> {
         let Self {
-            writer,
             cwd_fd,
             target_cwd,
             cwd,
@@ -246,51 +268,38 @@ impl PayloadChild<'_> {
             cancellation,
             reaper,
         } = self;
-        fds::GuestFd::init_limits(inherited)?;
-        let cancellation = cancellation.relocate_above()?;
-        let reaper = reaper.map(reaper::Reaper::adopt).transpose()?;
-        let writer =
-            fds::GuestFd::relocate_above(OwnedFd::from(writer))?.map_same_fd(UnixStream::from);
-        let cwd_fd = fds::GuestFd::relocate_above(cwd_fd)?;
-        let error_pipe = writer.get().try_clone().ok().and_then(|clone| {
-            fds::GuestFd::relocate_above(OwnedFd::from(clone))
-                .ok()
-                .map(|fd| fd.map_same_fd(UnixStream::from))
-        });
+        let cancellation = cancellation
+            .relocate_above()
+            .context("relocate cancellation sockets")?;
+        let reaper = reaper
+            .map(reaper::Reaper::adopt)
+            .transpose()
+            .context("relocate VM reaper")?;
+        let cwd_fd = fds::GuestFd::relocate_above(cwd_fd).context("relocate working directory")?;
         let exe_path = if loaded.executable.as_os_str().is_empty() {
             path
         } else {
             &loaded.executable
         };
-        let outcome = child
-            .spawn_tool(&[], || namespace::mount_procfs("/proc", MsFlags::empty()))
-            .and_then(|()| {
-                std::env::set_current_dir(target_cwd)
-                    .or_else(|_| nix::unistd::fchdir(cwd_fd.as_fd()).map_err(std::io::Error::from))
-                    .context("enter payload working directory")
-            })
-            .and_then(|()| {
-                drop(cwd_fd);
-                let active_cwd = std::env::current_dir().unwrap_or_else(|_| cwd.to_path_buf());
-                BrokerLaunch {
-                    loaded,
-                    execfn: path.as_os_str(),
-                    policy: policy::Policy::new(policy, &active_cwd, exe_path),
-                    monitor_socket,
-                    inherited,
-                    error_pipe,
-                    cancellation,
-                    reaper,
-                }
-                .run()
-            });
-        if let Err(error) = &outcome
-            && let Err(send_error) = writer.get().send(&Call::from(error))
-        {
-            log::warn!("report payload failure: {send_error}");
-            Call::from(error).emit_with_fd(None);
+        child.spawn_tool(&[writer.as_raw_fd()], || {
+            namespace::mount_procfs("/proc", MsFlags::empty())
+        })?;
+        std::env::set_current_dir(target_cwd)
+            .or_else(|_| nix::unistd::fchdir(cwd_fd.as_fd()).map_err(std::io::Error::from))
+            .context("enter payload working directory")?;
+        drop(cwd_fd);
+        let active_cwd = std::env::current_dir().unwrap_or_else(|_| cwd.to_path_buf());
+        BrokerLaunch {
+            loaded,
+            execfn: path.as_os_str(),
+            policy: policy::Policy::new(policy, &active_cwd, exe_path),
+            monitor_socket,
+            inherited,
+            error_pipe: Some(writer.try_clone().context("clone payload error channel")?),
+            cancellation,
+            reaper,
         }
-        outcome
+        .run()
     }
 }
 
@@ -332,7 +341,7 @@ impl BrokerLaunch<'_> {
             let _range = fds::Range::reserve(inherited)?;
             let mqueue = service::MqueueNamespace::probe();
             let memory = GuestMemory::new(RAM_SIZE)?;
-            let (machine, vcpu) = vm::Machine::create(memory).map_err(Sandbox::kvm_error)?;
+            let (machine, vcpu) = vm::Machine::create(memory).map_err(Sandbox::setup_error)?;
             (machine, vcpu, mqueue)
         };
         let launch = loaded.payload.load(&machine.memory)?;
@@ -368,11 +377,7 @@ impl BrokerLaunch<'_> {
 }
 
 impl Sandbox {
-    fn namespace_error(error: anyhow::Error) -> anyhow::Error {
-        Error::sandbox_setup(error.into_boxed_dyn_error()).into()
-    }
-
-    fn kvm_error(error: anyhow::Error) -> anyhow::Error {
+    fn setup_error(error: anyhow::Error) -> anyhow::Error {
         Error::sandbox_setup(error.into_boxed_dyn_error()).into()
     }
 
