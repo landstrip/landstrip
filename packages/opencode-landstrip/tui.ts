@@ -65,7 +65,12 @@ const promptBorderChars = {
   rightT: '',
 };
 
-// Each socket deduplicates question IDs before adding queries to the shared queue.
+interface MonitorSession {
+  source: string;
+  root: string;
+  pending: Set<string>;
+}
+
 interface PendingQuery {
   socket: NetSocket;
   queryId: string;
@@ -430,6 +435,7 @@ const tui: TuiPlugin.Definition = {
     }
 
     function respondQuery(socket: NetSocket, queryId: string, action: 'allow' | 'deny'): void {
+      sockets.get(socket)?.pending.delete(queryId);
       if (!socket.destroyed) socket.write(decisionReply(queryId, action));
     }
 
@@ -437,6 +443,7 @@ const tui: TuiPlugin.Definition = {
       const route = context.ui.router.current();
       return (
         activeEntry() === entry &&
+        !entry.socket.destroyed &&
         route.type === 'session' &&
         route.sessionID === entry.sessionID &&
         !nativePermissionPending(entry)
@@ -536,13 +543,13 @@ const tui: TuiPlugin.Definition = {
 
     // Both Linux backends send Varlink calls through fd 3. The server plugin
     // connects it here via /dev/tcp so the TUI can answer held accesses.
-    const sockets = new Map<NetSocket, { source: string; root: string } | undefined>();
+    const sockets = new Map<NetSocket, MonitorSession | undefined>();
 
     function startMonitor(): () => void {
       let stopped = false;
       const server = createServer((socket) => {
         sockets.set(socket, undefined);
-        const seen = new Set<string>();
+        const pending = new Set<string>();
         const decoder = new VarlinkDecoder();
         let sourceSessionID: string | undefined;
         let routeSessionID: string | undefined;
@@ -565,15 +572,15 @@ const tui: TuiPlugin.Definition = {
                 }
                 sourceSessionID = hello.sessionID;
                 routeSessionID = rootSession;
-                sockets.set(socket, { source: sourceSessionID, root: routeSessionID });
+                sockets.set(socket, { source: sourceSessionID, root: routeSessionID, pending });
                 sessionDirectory = sourceSession.location.directory || directory;
                 continue;
               }
 
               const trap = decodeMonitorCall(call);
               if (!isQuestion(trap)) continue;
-              if (seen.has(trap.question)) continue;
-              seen.add(trap.question);
+              if (pending.has(trap.question)) continue;
+              pending.add(trap.question);
 
               const config = configStore.forDirectory(sessionDirectory).load();
               if (!config.enabled) {
@@ -659,8 +666,8 @@ const tui: TuiPlugin.Definition = {
         const cleanup = () => {
           if (!sockets.delete(socket)) return;
           if (!socket.destroyed) socket.destroy();
-          if (seen.size === 0) return;
-          seen.clear();
+          if (pending.size === 0) return;
+          pending.clear();
           // Drop queued queries even when there is no session route to pump.
           const queued = queue.length;
           queue = queue.filter((entry) => entry.socket !== socket);
