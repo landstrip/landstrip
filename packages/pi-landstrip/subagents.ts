@@ -3657,9 +3657,11 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     ctx: ExtensionContext,
   ): Promise<{
     content: Array<{ type: 'text'; text: string }>;
-    details: { taskId: string; state: string; description: string; outputFile: string };
+    details: { taskId: string; state: 'running'; description: string; outputFile: string };
   }> {
     if (this.shuttingDown) throw new Error('Task runtime is shutting down');
+    const { runSandboxedCommand } = this.integration;
+    if (!runSandboxedCommand) throw new Error('Background shell integration is unavailable');
     const taskId = randomUUID();
     const sessionId = this.activeSessionId ?? ctx.sessionManager.getSessionId();
     const sessionDir = join(getAgentDir(), 'sessions', 'pi-landstrip', sessionId, taskId);
@@ -3699,7 +3701,8 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       try {
         const fd = openSync(outputFile, 'wx+', 0o600);
         try {
-          const result = await this.integration.runSandboxedCommand!(
+          const result = await runSandboxedCommand.call(
+            this.integration,
             params.command,
             ctx.cwd,
             {
