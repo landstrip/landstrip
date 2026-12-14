@@ -156,7 +156,13 @@ export const LandstripBashSchema = Type.Object({
 });
 export type LandstripBashInput = Static<typeof LandstripBashSchema>;
 
-export type LandstripBashTool = ToolDefinition<typeof LandstripBashSchema, any, any>;
+type BackgroundBashDetails = Awaited<
+  ReturnType<SubagentRuntime['runBackgroundShellTask']>
+>['details'];
+export type LandstripBashTool = ToolDefinition<
+  typeof LandstripBashSchema,
+  BashToolDetails | BackgroundBashDetails | undefined
+>;
 
 export type SandboxConfigScope = 'global' | 'project';
 
@@ -2909,22 +2915,19 @@ function createLandstripIntegrationWithPrompts(
       ],
       parameters: LandstripBashSchema,
       renderCall(args, theme, context) {
-        const bashArgs = args as LandstripBashInput;
-        if (bashArgs.background) {
-          const nameSuffix = bashArgs.name ? theme.fg('dim', ` (${bashArgs.name})`) : '';
+        if (args.background) {
+          const nameSuffix = args.name ? theme.fg('dim', ` (${args.name})`) : '';
           return new Text(
-            theme.fg('accent', '$ ' + bashArgs.command) + theme.fg('muted', ' [bg]') + nameSuffix,
+            theme.fg('accent', '$ ' + args.command) + theme.fg('muted', ' [bg]') + nameSuffix,
             0,
             0,
           );
         }
-        return baseRenderCall
-          ? baseRenderCall(args as any, theme, context as any)
-          : new Text(args.command, 0, 0);
+        return baseRenderCall ? baseRenderCall(args, theme, context) : new Text(args.command, 0, 0);
       },
       renderResult(result, options, theme, context) {
-        const details = result.details as { taskId?: string; description?: string } | undefined;
-        if (details?.taskId) {
+        const { details } = result;
+        if (details && 'taskId' in details) {
           const text = result.content[0]?.type === 'text' ? result.content[0].text : '';
           return new Text(
             theme.fg('success', `✓ Task ${details.taskId.slice(0, 8)} started`) +
@@ -2935,12 +2938,11 @@ function createLandstripIntegrationWithPrompts(
           );
         }
         return baseRenderResult
-          ? baseRenderResult(result as any, options, theme, context as any)
+          ? baseRenderResult({ ...result, details }, options, theme, context)
           : new Text('', 0, 0);
       },
-      async execute(id, rawParams, signal, onUpdate, ctx) {
+      async execute(id, params, signal, onUpdate, ctx) {
         if (!ctx) throw new Error('Sandbox context is unavailable');
-        const params = rawParams as LandstripBashInput;
         if (params.background) {
           if (!ensureSandboxState(ctx)) {
             if (sandboxState === 'unavailable') {
@@ -2962,9 +2964,9 @@ function createLandstripIntegrationWithPrompts(
               operations: createProviderBashOps(),
               shellPath: SettingsManager.create(ctx.cwd).getShellPath(),
             });
-            return providerBash.execute(id, params as any, signal, onUpdate, ctx);
+            return providerBash.execute(id, params, signal, onUpdate, ctx);
           }
-          return localBash.execute(id, params as any, signal, onUpdate, ctx);
+          return localBash.execute(id, params, signal, onUpdate, ctx);
         }
 
         let messages: string | undefined;
