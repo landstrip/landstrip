@@ -160,6 +160,7 @@ const {
   decisionReply,
   VarlinkDecoder,
   MonitorDecoder,
+  MonitorPipe,
   createMonitorPair,
 } = require('./monitor.js');
 
@@ -1580,6 +1581,7 @@ function findReportedSeatbeltDenial(denials, output, operation) {
 module.exports = {
   VarlinkDecoder,
   MonitorDecoder,
+  MonitorPipe,
   createMonitorPair,
   isRecord,
   VarlinkError,
