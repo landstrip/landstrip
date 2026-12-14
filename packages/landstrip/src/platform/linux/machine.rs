@@ -157,7 +157,7 @@ impl SandboxBackend for Sandbox {
             .inspect_err(|error| log::debug!("kvm: {error:#}"))
             .ok();
         let launch = Launch::new().map_err(Self::namespace_error)?;
-        let (mut reader, writer) = UnixStream::pair().context("create the payload channel")?;
+        let (reader, writer) = UnixStream::pair().context("create the payload channel")?;
         let (supervisor, cancellation) = cancel::Client::pair()?;
 
         match unsafe { launch.fork() }.map_err(Self::namespace_error)? {
@@ -194,18 +194,14 @@ impl SandboxBackend for Sandbox {
                 };
                 let request = PlacementRequest::Best(policy.resources.as_ref());
                 let instance = Instance::admit(&origin, child, gate, request);
-                let code = instance
+                let (code, message) = instance
                     .map_err(anyhow::Error::from)
-                    .and_then(|_instance| Self::wait_payload(child, &mut supervisor))
+                    .and_then(|_instance| Self::wait_payload(child, &mut supervisor, reader))
                     .inspect_err(|_| {
                         if let Err(error) = namespace::kill_and_reap(child) {
                             log::error!("clean up namespace init: {error}");
                         }
                     })?;
-                let mut message = String::new();
-                reader
-                    .read_to_string(&mut message)
-                    .context("read the payload result")?;
                 if message.is_empty() {
                     Ok(code)
                 } else {
@@ -378,46 +374,61 @@ impl Sandbox {
         Error::sandbox_setup(error.into_boxed_dyn_error()).into()
     }
 
-    fn wait_payload(child: Pid, supervisor: &mut cancel::Supervisor) -> Result<i32> {
+    fn wait_payload(
+        child: Pid,
+        supervisor: &mut cancel::Supervisor,
+        mut reader: UnixStream,
+    ) -> Result<(i32, String)> {
         let mut signals = ForwardSignals::new(child)?;
         let pidfd = open_pidfd(child, 0).context("open child pidfd")?;
+        let mut message = Vec::new();
+        let mut eof = false;
         loop {
             supervisor.progress()?;
-            let (exited, request) = {
-                let mut fds = [
-                    PollFd::new(signals.as_fd(), PollFlags::POLLIN),
-                    PollFd::new(pidfd.as_fd(), PollFlags::POLLIN),
-                    PollFd::new(supervisor.as_fd(), PollFlags::POLLIN),
-                ];
-                // `SIGCHLD` on the signalfd reports every tracee stop.
-                match poll(&mut fds, PollTimeout::NONE) {
-                    Ok(_) => {
-                        let exited = fds[1]
-                            .revents()
-                            .is_some_and(|events| events.contains(PollFlags::POLLIN));
-                        let request = fds[2]
-                            .revents()
-                            .is_some_and(|events| events.contains(PollFlags::POLLIN));
-                        (exited, request)
-                    }
-                    Err(NixErrno::EINTR) => continue,
-                    Err(error) => return Err(error).context("poll payload status"),
+            let mut fds = [
+                PollFd::new(signals.as_fd(), PollFlags::POLLIN),
+                PollFd::new(pidfd.as_fd(), PollFlags::POLLIN),
+                PollFd::new(supervisor.as_fd(), PollFlags::POLLIN),
+                PollFd::new(reader.as_fd(), PollFlags::POLLIN),
+            ];
+            let active = if eof { &mut fds[..3] } else { &mut fds[..] };
+            match poll(active, PollTimeout::NONE) {
+                Ok(_) => {}
+                Err(NixErrno::EINTR) => continue,
+                Err(error) => return Err(error).context("poll payload status"),
+            }
+            let [_, exit, request, report] =
+                fds.map(|fd| fd.revents().unwrap_or_else(PollFlags::empty));
+            // Drain diagnostics while the payload can still be writing. Waiting
+            // for exit first deadlocks if the socket buffer fills.
+            if report.intersects(PollFlags::POLLIN | PollFlags::POLLHUP | PollFlags::POLLERR) {
+                let mut buf = [0; 4096];
+                match reader.read(&mut buf) {
+                    Ok(0) => eof = true,
+                    Ok(len) => message.extend_from_slice(&buf[..len]),
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    Err(error) => return Err(error).context("read the payload result"),
                 }
-            };
-            if request {
+            }
+            if request.contains(PollFlags::POLLIN) {
                 supervisor.receive()?;
             }
             signals.process_pending()?;
-            if exited {
+            if exit.intersects(PollFlags::POLLIN | PollFlags::POLLHUP) {
                 break;
             }
         }
-        match supervisor.take_exit() {
-            Some(status) if libc::WIFEXITED(status) => Ok(libc::WEXITSTATUS(status)),
-            Some(status) if libc::WIFSIGNALED(status) => Ok(128 + libc::WTERMSIG(status)),
+        reader
+            .read_to_end(&mut message)
+            .context("read the payload result")?;
+        let message = String::from_utf8(message).context("decode the payload result")?;
+        let code = match supervisor.take_exit() {
+            Some(status) if libc::WIFEXITED(status) => libc::WEXITSTATUS(status),
+            Some(status) if libc::WIFSIGNALED(status) => 128 + libc::WTERMSIG(status),
             Some(status) => bail!("unexpected traced payload status: {status}"),
-            None => namespace::wait_for_init(child).context("wait for the payload"),
-        }
+            None => namespace::wait_for_init(child).context("wait for the payload")?,
+        };
+        Ok((code, message))
     }
 
     fn resolve(cwd: &Path, tool: &OsStr) -> Result<PathBuf> {
