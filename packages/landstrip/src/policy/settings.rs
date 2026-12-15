@@ -224,7 +224,7 @@ impl Settings {
         let mut merged = Value::Object(Map::new());
 
         for path in policy_paths {
-            let is_stdin = path.as_path() == Path::new("-");
+            let is_stdin = path.as_os_str() == "-";
             let source_name = || {
                 if is_stdin {
                     "policy stdin".to_owned()

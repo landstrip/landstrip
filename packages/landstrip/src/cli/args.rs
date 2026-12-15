@@ -832,7 +832,7 @@ impl TryFrom<&PolicyInput> for PolicyFormat {
         let stdin_count = input
             .paths
             .iter()
-            .filter(|path| path.as_path() == Path::new("-"))
+            .filter(|path| path.as_os_str() == "-")
             .count();
         if stdin_count > 1 {
             return Err(Error::Usage {
