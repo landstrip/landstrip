@@ -92,7 +92,6 @@ linux-raw-sys = { version = "0.12", default-features = false, features = [
     "ptrace",
 ] }
 memmap2 = "0.9.12"
-vm-memory = { version = "0.18", features = ["backend-mmap"] }
 openssl = "0.10"
 zerocopy = { version = "0.8", features = ["derive"] }
 zbus = { version = "6.6", default-features = false, features = [

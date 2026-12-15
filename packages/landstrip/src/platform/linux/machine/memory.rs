@@ -17,7 +17,6 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use syscalls::Errno;
-use vm_memory::mmap::MmapRegion;
 use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 const PATH_MAX_BYTES: usize = 4096;
@@ -102,21 +101,34 @@ unsafe impl Send for GuestMemory {}
 unsafe impl Sync for GuestMemory {}
 
 impl GuestMemory {
+    const ANONYMOUS_FLAGS: libc::c_int =
+        libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+
     pub(crate) fn new(size: usize) -> Result<Self> {
-        // `MmapRegion::new` maps anonymously with PROT_READ | PROT_WRITE and
-        // MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE.
-        let region = MmapRegion::<()>::new(size).context("map guest memory")?;
-        let pointer = region.as_ptr();
-        // Ownership of the mapping moves to `Drop`, which munmaps it unless
-        // `disown` passed it to a forked child.
-        std::mem::forget(region);
-        Ok(Self {
-            pointer,
+        let mapped = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                size,
+                libc::PROT_READ | libc::PROT_WRITE,
+                Self::ANONYMOUS_FLAGS,
+                -1,
+                0,
+            )
+        };
+        if mapped == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error()).context("map guest memory");
+        }
+        let memory = Self {
+            pointer: mapped.cast(),
             size,
             pid: unsafe { libc::getpid() },
             owned: AtomicBool::new(true),
             custom_mappings: AtomicBool::new(false),
-        })
+        };
+        if memory.pointer.is_null() {
+            bail!("guest memory mapped at address zero");
+        }
+        Ok(memory)
     }
 
     /// Wraps the mapping this process inherited from its parent.
@@ -242,7 +254,7 @@ impl GuestMemory {
                 self.pointer.add(range.start).cast(),
                 range.len(),
                 libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED,
+                Self::ANONYMOUS_FLAGS | libc::MAP_FIXED,
                 -1,
                 0,
             )
@@ -318,10 +330,7 @@ impl GuestMemory {
                 self.pointer.add(range.start).cast(),
                 range.len(),
                 libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE
-                    | libc::MAP_ANONYMOUS
-                    | libc::MAP_NORESERVE
-                    | libc::MAP_FIXED_NOREPLACE,
+                Self::ANONYMOUS_FLAGS | libc::MAP_FIXED_NOREPLACE,
                 -1,
                 0,
             )
