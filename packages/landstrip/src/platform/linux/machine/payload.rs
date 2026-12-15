@@ -42,7 +42,7 @@ use syscalls::Errno;
 pub(crate) const MACHINE: (u16, &str) = (EM_X86_64, "x86-64");
 #[cfg(target_arch = "aarch64")]
 pub(crate) const MACHINE: (u16, &str) = (EM_AARCH64, "AArch64");
-const RANDOM_SIZE: usize = 16;
+pub(super) const RANDOM_SIZE: usize = 16;
 pub(crate) const SHEBANG_LIMIT: usize = 256;
 const MAX_SHEBANG_DEPTH: usize = 4;
 
@@ -432,6 +432,7 @@ impl Launch {
         execfn: &OsStr,
         arguments: &[OsString],
         environment: &[OsString],
+        random: &[u8; RANDOM_SIZE],
     ) -> Result<InitialStack> {
         let mut cursor = STACK_TOP;
         let executable = Self::push_bytes(memory, cursor, execfn.as_bytes())?;
@@ -450,8 +451,7 @@ impl Launch {
         cursor = cursor
             .checked_sub(u64::try_from(RANDOM_SIZE)?)
             .context("initial stack underflow")?;
-        let random = Self::random_seed()?;
-        memory.write(cursor, &random)?;
+        memory.write(cursor, random)?;
 
         let mut words = vec![u64::try_from(argument_pointers.len())?];
         words.extend_from_slice(&argument_pointers);
@@ -504,13 +504,6 @@ impl Launch {
             pointer: cursor,
             auxv: auxv_bytes,
         })
-    }
-
-    fn random_seed() -> Result<[u8; RANDOM_SIZE]> {
-        let mut bytes = [0u8; RANDOM_SIZE];
-        getrandom::fill(&mut bytes)
-            .map_err(|error| anyhow::anyhow!("generate AT_RANDOM bytes: {error}"))?;
-        Ok(bytes)
     }
 
     fn push_bytes(memory: &GuestMemory, cursor: u64, bytes: &[u8]) -> Result<u64> {

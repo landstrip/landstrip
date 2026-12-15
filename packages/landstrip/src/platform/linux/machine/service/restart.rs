@@ -200,6 +200,7 @@ impl State {
             &self.invoked,
             &loaded.arguments,
             &self.environment,
+            &cancellation.at_random()?,
         )?;
         machine.set_regs(vcpu.get_mut(), &Regs::start(launch.start, stack.pointer))?;
         nix::sys::prctl::set_name(&loaded.comm).context("set resumed payload name")?;

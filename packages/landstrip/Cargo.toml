@@ -30,7 +30,6 @@ anyhow = "1.0"
 argh = { version = "0.1.19", default-features = false, features = ["help"] }
 dirs = "7.0.0"
 env_logger = "0.11.10"
-getrandom = "0.4"
 globset = "0.4.21"
 hegeltest = { version = "0.54", optional = true }
 hex = "0.4"
@@ -100,6 +99,7 @@ futures-core = "0.3"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 chacha20 = { version = "0.10", features = ["rng", "zeroize"] }
+getrandom = "0.4"
 rand = "0.10"
 zeroize = "1.8"
 windows-sys = { version = "0.61", features = [

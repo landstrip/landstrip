@@ -55,7 +55,7 @@ use linux_raw_sys::general::{
     CLONE_PARENT_SETTID, CLONE_SETTLS, CLONE_SIGHAND, CLONE_THREAD, CLONE_VFORK, CLONE_VM,
 };
 use std::collections::BTreeSet;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -418,6 +418,7 @@ struct PreparedExec {
     invoked: OsString,
     loaded: payload::LoadedProgram,
     environment: Vec<OsString>,
+    random: [u8; payload::RANDOM_SIZE],
     signal_mask: u64,
     caller: u64,
 }
@@ -427,11 +428,15 @@ impl PreparedExec {
         invoked: OsString,
         loaded: payload::LoadedProgram,
         environment: Vec<OsString>,
+        cancellation: &Client,
     ) -> std::result::Result<Self, Errno> {
         let staging = GuestMemory::new(super::RAM_SIZE).map_err(|_| Errno::ENOMEM)?;
         let launch = loaded.payload.load(&staging).map_err(|_| Errno::ENOEXEC)?;
+        // Acquire the in-process stack seed before retiring workers or resetting memory.
+        // A re-executed broker requests its own seed rather than inheriting this one.
+        let random = cancellation.at_random().map_err(|_| Errno::EIO)?;
         launch
-            .initial_stack(&staging, &invoked, &loaded.arguments, &environment)
+            .initial_stack(&staging, &invoked, &loaded.arguments, &environment, &random)
             .map_err(|_| Errno::E2BIG)?;
         if launch.end >= MAPPING_CEILING {
             return Err(Errno::ENOMEM);
@@ -440,6 +445,7 @@ impl PreparedExec {
             invoked,
             loaded,
             environment,
+            random,
             signal_mask: GuestSignals::thread_mask(),
             caller: ThreadState::current_tid(),
         })
@@ -1227,14 +1233,7 @@ impl Process {
         }
         SIGNAL_QUEUE.transfer_owner(u64::MAX, tid);
         let mut registers = self.machine.regs(vcpu)?;
-        self.commit_exec(
-            vcpu,
-            &mut registers,
-            thread,
-            &pending.invoked,
-            &pending.loaded,
-            &pending.environment,
-        )?;
+        self.commit_exec(vcpu, &mut registers, thread, &pending)?;
         self.machine.set_regs(vcpu, &registers)?;
         for signal in private_signals {
             unsafe {
@@ -1355,14 +1354,7 @@ impl Process {
                 GuestSignals::set_thread_mask(u64::MAX);
                 match self.restart(prepared, image)? {}
             }
-            return self.commit_exec(
-                vcpu,
-                registers,
-                thread,
-                &prepared.invoked,
-                &prepared.loaded,
-                &prepared.environment,
-            );
+            return self.commit_exec(vcpu, registers, thread, &prepared);
         }
         let tids = threads.workers.iter().copied().collect::<Vec<_>>();
         if let Err(error) = self.cancellation.request(CancelRequest::Attach(&tids)) {
@@ -1476,7 +1468,7 @@ impl Process {
             path,
             &argv,
         )?;
-        PreparedExec::new(invoked, loaded, environment)
+        PreparedExec::new(invoked, loaded, environment, &self.cancellation)
     }
 
     fn load_exec_image(
@@ -1567,15 +1559,20 @@ impl Process {
         vcpu: &mut VcpuFd,
         registers: &mut Regs,
         thread: &mut ThreadState,
-        invoked: &OsStr,
-        loaded: &payload::LoadedProgram,
-        environment: &[OsString],
+        prepared: &PreparedExec,
     ) -> Result<Replacement> {
+        let loaded = &prepared.loaded;
         let memory = &self.machine.memory;
         thread.release_robust_list(self.robust, memory, ThreadState::current_tid());
         memory.reset(RESERVED_END)?;
         let launch = loaded.payload.load(memory)?;
-        let stack = launch.initial_stack(memory, invoked, &loaded.arguments, environment)?;
+        let stack = launch.initial_stack(
+            memory,
+            &prepared.invoked,
+            &loaded.arguments,
+            &prepared.environment,
+            &prepared.random,
+        )?;
         self.timers.delete_on_exec()?;
         GuestFd::close_cloexec();
         #[cfg(target_arch = "x86_64")]

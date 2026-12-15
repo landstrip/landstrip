@@ -350,6 +350,7 @@ impl BrokerLaunch<'_> {
             execfn,
             &loaded.arguments,
             &payload::Launch::inherited_environment(),
+            &cancellation.at_random()?,
         )?;
         machine.set_regs(
             vcpu.get_mut(),

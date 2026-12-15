@@ -14,6 +14,7 @@ use super::super::process::ProcessStatus;
 use super::super::remote_memory::RemoteMemory;
 use super::ErrnoExt;
 use super::fds::{BrokerHandle, GuestFd};
+use super::payload::RANDOM_SIZE;
 use super::robust::NativeHead;
 use anyhow::{Context, Result, bail};
 #[cfg(target_arch = "aarch64")]
@@ -231,7 +232,15 @@ impl Client {
             .context("cancel guest workers")
     }
 
+    pub(super) fn at_random(&self) -> Result<[u8; RANDOM_SIZE]> {
+        let mut bytes = [0; RANDOM_SIZE];
+        self.exchange(&[Request::TAG_RANDOM], &mut bytes)
+            .context("request AT_RANDOM bytes")?;
+        Ok(bytes)
+    }
+
     // Serialize the entire exchange, including deferred retirement replies.
+    // Only a successful AT_RANDOM returns bytes instead of an errno.
     fn exchange(&self, message: &[u8], reply: &mut [u8]) -> Result<()> {
         let response = self
             .response
@@ -289,6 +298,7 @@ impl Request<'_> {
     const TAG_INTERRUPT: u8 = 1;
     const TAG_RETIRE: u8 = 2;
     const TAG_WATCH_ROBUST: u8 = 3;
+    const TAG_RANDOM: u8 = 4;
 
     fn encode(self) -> Vec<u8> {
         match self {
@@ -445,6 +455,18 @@ impl Supervisor {
             bail!("invalid cancellation request");
         }
         let reply = UnixDatagram::from(replies.pop().context("missing cancellation reply socket")?);
+        // RNG failures must not tear down the sender's cancellation or exit watches.
+        if buffer[0] == Request::TAG_RANDOM {
+            if length != 1 {
+                return Self::respond(&reply, libc::EINVAL);
+            }
+            let mut bytes = [0; RANDOM_SIZE];
+            if let Err(error) = openssl::rand::rand_bytes(&mut bytes) {
+                log::error!("generate AT_RANDOM bytes: {error}");
+                return Self::respond(&reply, libc::EIO);
+            }
+            return Self::send_reply(&reply, &bytes);
+        }
         let arguments = buffer[1..length]
             .chunks_exact(8)
             .map(|raw| {
