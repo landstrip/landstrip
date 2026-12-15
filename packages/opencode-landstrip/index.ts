@@ -59,6 +59,11 @@ interface ShellArgs {
   description?: unknown;
 }
 
+type ShellMonitor =
+  | { kind: 'tui'; port: number }
+  | { kind: 'output'; port: null }
+  | Awaited<ReturnType<typeof startMonitorServer>>;
+
 interface BashSandboxState {
   originalCommand: string;
   wrappedCommand: string;
@@ -67,8 +72,7 @@ interface BashSandboxState {
   port: number | null;
   proxyToken: string | null;
   stop: (() => Promise<void>) | null;
-  monitorServer: Awaited<ReturnType<typeof startMonitorServer>> | null;
-  tuiConnected: boolean;
+  readonly monitor: ShellMonitor;
   darwinLogTag?: string | undefined;
   pendingShellTimer?: NodeJS.Timeout;
   shellID?: string;
@@ -340,6 +344,7 @@ function startMonitorServer(filesystem: SandboxConfig['filesystem'], baseDirecto
   });
 
   return new Promise<{
+    kind: 'server';
     port: number;
     summary: MonitorSummary;
     stop: (drain: boolean) => Promise<void>;
@@ -367,7 +372,7 @@ function startMonitorServer(filesystem: SandboxConfig['filesystem'], baseDirecto
           });
           if (!drain) destroySockets();
         });
-      resolve({ port: address.port, summary, stop });
+      resolve({ kind: 'server', port: address.port, summary, stop });
     });
   });
 }
@@ -598,12 +603,14 @@ const plugin: Plugin.Plugin = {
     async function releaseBashResources(
       policyDir: string | undefined,
       stopProxy: (() => Promise<void>) | null,
-      monitorServer: BashSandboxState['monitorServer'],
+      monitor: ShellMonitor,
       drainMonitor: boolean,
     ): Promise<void> {
       const results = await Promise.allSettled([
         Promise.resolve().then(() => stopProxy?.()),
-        Promise.resolve().then(() => monitorServer?.stop(drainMonitor)),
+        Promise.resolve().then(() =>
+          monitor.kind === 'server' ? monitor.stop(drainMonitor) : undefined,
+        ),
       ]);
       const errors = results.flatMap((result) =>
         result.status === 'rejected' ? [result.reason] : [],
@@ -626,7 +633,7 @@ const plugin: Plugin.Plugin = {
       clearTimeout(state.pendingShellTimer);
       forgetPendingCommand(state.wrappedCommand, callID);
       if (state.shellID !== undefined) callByShellID.delete(state.shellID);
-      await releaseBashResources(state.policyDir, state.stop, state.monitorServer, drainMonitor);
+      await releaseBashResources(state.policyDir, state.stop, state.monitor, drainMonitor);
     }
 
     async function prepareBash(
@@ -692,7 +699,7 @@ const plugin: Plugin.Plugin = {
       const proxyPort = proxy?.port ?? null;
       const stopProxy = proxy?.stop ?? null;
       let policy: { dir: string; path: string } | undefined;
-      let monitorServer: BashSandboxState['monitorServer'] = null;
+      let monitor: ShellMonitor = { kind: 'output', port: null };
 
       try {
         const policyProxyPort = portRange === null ? null : proxyPort;
@@ -705,18 +712,19 @@ const plugin: Plugin.Plugin = {
           process.platform === 'linux' && interactiveSessionID
             ? await discovery.connectablePort()
             : null;
-        if (process.platform !== 'win32' && tuiMonitorPort === null) {
-          monitorServer = await startMonitorServer(config.filesystem, directory);
+        if (tuiMonitorPort !== null) {
+          monitor = { kind: 'tui', port: tuiMonitorPort };
+        } else if (process.platform !== 'win32') {
+          monitor = await startMonitorServer(config.filesystem, directory);
         }
         shellEventsAbort.signal.throwIfAborted();
-        const monitorPort = tuiMonitorPort ?? monitorServer?.port ?? null;
 
         const wrappedCommand = buildWrappedCommand(
           policy.path,
           overrideShell ?? process.env.SHELL ?? '/bin/sh',
           originalCommand,
-          monitorPort,
-          tuiMonitorPort === null ? undefined : interactiveSessionID,
+          monitor.port,
+          monitor.kind === 'tui' ? interactiveSessionID : undefined,
           config.linux?.backend,
         );
 
@@ -728,8 +736,7 @@ const plugin: Plugin.Plugin = {
           port: proxyPort,
           proxyToken,
           stop: stopProxy,
-          monitorServer,
-          tuiConnected: tuiMonitorPort !== null,
+          monitor,
           darwinLogTag,
           finishOnShellExit: standalone,
         };
@@ -746,7 +753,7 @@ const plugin: Plugin.Plugin = {
         pendingByCommand.set(wrappedCommand, { callID, sessionID, sequence: ++commandSequence });
       } catch (error) {
         try {
-          await releaseBashResources(policy?.dir, stopProxy, monitorServer, false);
+          await releaseBashResources(policy?.dir, stopProxy, monitor, false);
         } catch (cleanupError) {
           throw new AggregateError([error, cleanupError], 'Shell sandbox setup and cleanup failed');
         }
@@ -928,7 +935,7 @@ const plugin: Plugin.Plugin = {
           return;
         }
       }
-      if (state.tuiConnected) {
+      if (state.monitor.kind === 'tui') {
         await finishBash(event.id, state, '');
         return;
       }
@@ -965,9 +972,10 @@ const plugin: Plugin.Plugin = {
       drainMonitor = true,
     ): Promise<void> {
       await cleanupBash(callID, drainMonitor);
-      if (state.tuiConnected) return;
-      const summary = state.monitorServer?.summary ?? new MonitorSummary();
-      if (!state.monitorServer) {
+      const { monitor } = state;
+      if (monitor.kind === 'tui') return;
+      const summary = monitor.kind === 'server' ? monitor.summary : new MonitorSummary();
+      if (monitor.kind === 'output') {
         for (const event of monitorEvents(outputText)) {
           if (!isQuestion(event)) summary.record(event);
         }
