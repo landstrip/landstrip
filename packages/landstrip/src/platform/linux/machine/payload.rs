@@ -804,9 +804,9 @@ impl<'a> LoadRequest<'a> {
         let image = Image::parse(bytes, PAYLOAD_BASE).map_err(LoadError::InvalidElf)?;
         let interpreter_base = (image.end().div_ceil(PAGE_BYTES) * PAGE_BYTES + INTERPRETER_GAP)
             .max(INTERPRETER_FLOOR);
-        let interpreter = match image.interpreter.clone() {
+        let interpreter = match image.interpreter.as_deref() {
             Some(interp_path) => {
-                if let Some(errno) = authorize(&interp_path) {
+                if let Some(errno) = authorize(interp_path) {
                     return Err(LoadError::Denied(errno));
                 }
                 let base_fd = if interp_path.is_absolute() {
@@ -816,7 +816,7 @@ impl<'a> LoadRequest<'a> {
                 };
                 let (interp_bytes, _, _) = Executable::open_path(
                     base_fd,
-                    &interp_path,
+                    interp_path,
                     SymlinkMode::Follow,
                     self.relocate_fds,
                 )?;
