@@ -48,7 +48,8 @@ impl HostCString {
             return Ok(Self(None));
         }
         let bytes = memory.scan_cstring(offset, PATH_MAX_BYTES, true)?;
-        Ok(Self(CString::from_vec_with_nul(bytes).ok()))
+        let value = CString::from_vec_with_nul(bytes).map_err(|_| Errno::EINVAL)?;
+        Ok(Self(Some(value)))
     }
 
     pub(crate) fn is_null(&self) -> bool {
