@@ -281,7 +281,9 @@ function formatMonitorEvent(event) {
   }
 }
 function formatMonitorEvents(events) {
-  return [...new Set(events.map(formatMonitorEvent))].join('\n');
+  const lines = new Set();
+  for (const event of events) lines.add(formatMonitorEvent(event));
+  return [...lines].join('\n');
 }
 
 /** Private Unix stream pair; no public TCP port or competing-client race. */
