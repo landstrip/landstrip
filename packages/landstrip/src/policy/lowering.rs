@@ -275,23 +275,20 @@ impl ResolvedDenyPaths {
             .collect()
     }
 
-    fn carveout_patterns(&self, allow_patterns: &[GlobPattern]) -> Vec<GlobPattern> {
+    fn carveout_patterns(&self, mut allow_patterns: Vec<GlobPattern>) -> Vec<GlobPattern> {
         if cfg!(target_os = "windows") {
             return Vec::new();
         }
         let rules = self.as_rules();
+        allow_patterns.retain(|allow| allow.overrides_deny(&rules));
         allow_patterns
-            .iter()
-            .filter(|allow| allow.overrides_deny(&rules))
-            .cloned()
-            .collect()
     }
 
     fn apply_write_carveouts(
         &mut self,
         always: &Self,
         allow: &[PathBuf],
-        allow_patterns: &[GlobPattern],
+        allow_patterns: Vec<GlobPattern>,
     ) -> Carveouts {
         let roots: Vec<PathBuf> = allow
             .iter()
@@ -537,7 +534,7 @@ impl PolicyResolver {
         let mut resolved_deny =
             Self::lower_deny_selectors(deny_selectors, cfg!(target_os = "windows"))?;
         let carveouts =
-            resolved_deny.apply_write_carveouts(&resolved_always, &allow, &resolved_allow.patterns);
+            resolved_deny.apply_write_carveouts(&resolved_always, &allow, resolved_allow.patterns);
         let mut symlink_ancestors = SymlinkAncestorCollector::default();
         symlink_ancestors.collect(&resolved_deny.check_paths, DenialTier::Queryable);
         symlink_ancestors.collect(&resolved_always.check_paths, DenialTier::Always);
@@ -582,7 +579,7 @@ impl PolicyResolver {
         resolved_always.merge_expanded();
         let carveouts = Carveouts {
             roots: resolved_deny.read_carveouts(&resolved_always, &allow, &fs_root),
-            patterns: resolved_deny.carveout_patterns(&resolved_allow.patterns),
+            patterns: resolved_deny.carveout_patterns(resolved_allow.patterns),
         };
         #[cfg(target_os = "windows")]
         let mut denied_roots = resolved_deny.uncarved_roots(&allow);
