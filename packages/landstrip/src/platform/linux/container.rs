@@ -295,25 +295,23 @@ impl Sandbox {
                 drop(parent);
                 Self::exec_child(child, policy, &filters, child_sock, command)
             }
-            ForkResult::Parent { child, gate } => {
+            ForkResult::Parent(init) => {
                 subreaper.track_descendants();
                 drop(child_sock);
-                let mut signals = ForwardSignals::new(child)
+                let mut signals = ForwardSignals::new(init.pid())
                     .map_err(|error| LandstripError::supervise(error.into_boxed_dyn_error()))?;
                 let mode = LaunchMode::HostContainer(policy.resources.as_ref());
-                let result = Instance::admit(mode, command.tool, child, gate)
-                    .map_err(Into::into)
-                    .and_then(|_instance| {
-                        Self::supervise_child(
-                            policy,
-                            child,
-                            parent,
-                            &mut subreaper,
-                            &mut signals,
-                            needs_filesystem,
-                            command.monitor_socket,
-                        )
-                    });
+                let result = Instance::admit(mode, command.tool, init, |child| {
+                    Self::supervise_child(
+                        policy,
+                        child,
+                        parent,
+                        &mut subreaper,
+                        &mut signals,
+                        needs_filesystem,
+                        command.monitor_socket,
+                    )
+                });
                 let finished = subreaper.finish();
                 if result.is_err()
                     && let Err(error) = &finished

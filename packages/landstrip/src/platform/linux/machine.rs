@@ -181,22 +181,16 @@ impl SandboxBackend for Sandbox {
                 .run(child, writer);
                 unsafe { libc::_exit(code) }
             }
-            ForkResult::Parent { child, gate } => {
+            ForkResult::Parent(init) => {
                 drop(cwd_fd);
                 drop(writer);
                 drop(cancellation);
                 drop(vm_reaper);
-                let mut supervisor = cancel::Supervisor::new(supervisor, child.as_raw());
+                let mut supervisor = cancel::Supervisor::new(supervisor, init.pid().as_raw());
                 let mode = LaunchMode::HostMachine(policy.resources.as_ref());
-                let instance = Instance::admit(mode, tool, child, gate);
-                let (code, message) = instance
-                    .map_err(anyhow::Error::from)
-                    .and_then(|_instance| Self::wait_payload(child, &mut supervisor, reader))
-                    .inspect_err(|_| {
-                        if let Err(error) = namespace::kill_and_reap(child) {
-                            log::error!("clean up namespace init: {error}");
-                        }
-                    })?;
+                let (code, message) = Instance::admit(mode, tool, init, |child| {
+                    Self::wait_payload(child, &mut supervisor, reader)
+                })?;
                 if message.is_empty() {
                     Ok(code)
                 } else {

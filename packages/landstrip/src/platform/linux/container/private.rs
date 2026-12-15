@@ -84,19 +84,14 @@ impl PrivateLaunch<'_> {
                 }
                 self.exec_child(child, startup, inherited)
             }
-            ForkResult::Parent { child, gate } => {
+            ForkResult::Parent(init) => {
                 drop(inherited);
                 drop(startup);
                 // Private launches take no resource limits, so they skip
                 // cgroup placement for startup latency.
-                Instance::admit(LaunchMode::PrivateContainer, self.tool, child, gate)
-                    .map_err(Into::into)
-                    .and_then(|_instance| supervise(child, parent, &mut signals, monitor))
-                    .inspect_err(|_| {
-                        if let Err(error) = kill_and_reap(child) {
-                            log::error!("clean up namespace init: {error}");
-                        }
-                    })
+                Instance::admit(LaunchMode::PrivateContainer, self.tool, init, |child| {
+                    supervise(child, parent, &mut signals, monitor)
+                })
             }
         }
     }

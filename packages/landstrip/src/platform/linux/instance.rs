@@ -10,7 +10,7 @@ mod registry;
 
 pub(crate) use self::registry::{LookupError, Registry, Running};
 use super::Backend;
-use super::namespace::LaunchGate;
+use super::namespace::{NamespaceParent, kill_and_reap};
 pub(crate) use super::placement::cgroup::Usage;
 use super::placement::{Placement, Tier};
 use crate::error::Error;
@@ -18,7 +18,6 @@ use crate::policy::resources::ResourceLimits;
 use anyhow::{Context, Result, ensure};
 use nix::fcntl::{FcntlArg, SealFlag, fcntl};
 use nix::sys::memfd::{MFdFlags, memfd_create};
-use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, getpid};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
@@ -148,27 +147,22 @@ pub(super) struct Instance {
 }
 
 impl Instance {
-    /// Place and publish the sandbox of namespace init, held at `gate`, then
-    /// let init start the tool. A sandbox that cannot be admitted is killed
-    /// instead.
-    pub(super) fn admit(
+    pub(super) fn admit<T>(
         mode: LaunchMode<'_>,
         program: &OsStr,
-        init: Pid,
-        gate: LaunchGate,
-    ) -> crate::error::Result<Self> {
-        match Self::establish(mode, program, init) {
-            Ok(instance) => {
-                gate.open();
-                Ok(instance)
+        init: NamespaceParent,
+        supervise: impl FnOnce(Pid) -> Result<T>,
+    ) -> Result<T> {
+        let pid = init.pid();
+        let result = match Self::establish(mode, program, pid) {
+            Ok(_instance) => supervise(init.open()),
+            Err(error) => Err(error.into()),
+        };
+        result.inspect_err(|_| {
+            if let Err(error) = kill_and_reap(pid) {
+                log::error!("clean up namespace init: {error}");
             }
-            Err(error) => {
-                if let Err(errno) = kill(init, Signal::SIGKILL) {
-                    log::debug!("kill unadmitted sandbox: {errno}");
-                }
-                Err(error)
-            }
-        }
+        })
     }
 
     fn establish(mode: LaunchMode<'_>, program: &OsStr, init: Pid) -> crate::error::Result<Self> {

@@ -19,7 +19,7 @@ use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 
 pub(super) enum ForkResult {
-    Parent { child: Pid, gate: LaunchGate },
+    Parent(NamespaceParent),
     Child(NamespaceChild),
 }
 
@@ -28,7 +28,7 @@ pub(super) struct Launch {
     gid: libc::gid_t,
     broker: OwnedFd,
     latch: LaunchLatch,
-    gate: LaunchGate,
+    gate: File,
 }
 
 impl Launch {
@@ -40,7 +40,7 @@ impl Launch {
             gid: getgid().as_raw(),
             broker,
             latch: LaunchLatch(latch.into()),
-            gate: LaunchGate(gate.into()),
+            gate: gate.into(),
         })
     }
 
@@ -74,10 +74,10 @@ impl Launch {
             }))
         } else {
             drop(self.latch);
-            Ok(ForkResult::Parent {
-                child: Pid::from_raw(libc::pid_t::try_from(pid)?),
+            Ok(ForkResult::Parent(NamespaceParent {
+                pid: Pid::from_raw(libc::pid_t::try_from(pid)?),
                 gate: self.gate,
-            })
+            }))
         }
     }
 }
@@ -85,17 +85,25 @@ impl Launch {
 /// The launcher's hold on namespace init, which does not fork the tool until
 /// the gate opens. Init thus stays the only process in the sandbox while the
 /// launcher places it in a cgroup. Dropping the gate unopened makes init fail.
-pub(super) struct LaunchGate(File);
+pub(super) struct NamespaceParent {
+    pid: Pid,
+    gate: File,
+}
 
-impl LaunchGate {
+impl NamespaceParent {
     const OPEN: [u8; 1] = [0];
+
+    pub(super) fn pid(&self) -> Pid {
+        self.pid
+    }
 
     /// Let init fork the tool. Init that has already exited reports its
     /// failure through the backend's own channel.
-    pub(super) fn open(mut self) {
-        if let Err(error) = self.0.write_all(&Self::OPEN) {
+    pub(super) fn open(mut self) -> Pid {
+        if let Err(error) = self.gate.write_all(&Self::OPEN) {
             log::debug!("open launch gate: {error}");
         }
+        self.pid
     }
 }
 
@@ -108,7 +116,7 @@ impl LaunchLatch {
         self.0
             .read_exact(&mut byte)
             .context("wait for the launcher to place the sandbox")?;
-        ensure!(byte == LaunchGate::OPEN, "invalid launch gate signal");
+        ensure!(byte == NamespaceParent::OPEN, "invalid launch gate signal");
         Ok(())
     }
 }
@@ -407,11 +415,11 @@ pub(super) fn probe_with<T>(
             };
             unsafe { libc::_exit(code) }
         }
-        ForkResult::Parent { child, gate } => {
+        ForkResult::Parent(init) => {
             drop(writer);
             drop(setup_mounts);
             drop(tool);
-            gate.open();
+            let child = init.open();
             let outcome = broker();
             let mut message = String::new();
             let received = reader.read_to_string(&mut message);
