@@ -357,12 +357,7 @@ impl RobustMirror {
             return false;
         }
         loop {
-            let Some(value) = memory
-                .read(word, 4)
-                .ok()
-                .and_then(|bytes| bytes.try_into().ok())
-                .map(u32::from_le_bytes)
-            else {
+            let Ok(value) = memory.read_obj::<u32>(word) else {
                 return false;
             };
             let owner = value & FUTEX_TID_MASK;
