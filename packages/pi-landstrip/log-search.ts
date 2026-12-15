@@ -40,8 +40,13 @@ export class LogSearch {
     const query = this.input.getValue().trim();
     if (key === this.key && query === this.query) return this.rows;
     const previous = this.currentRow();
+    this.hits = [];
     if (key !== this.key) {
-      this.key = key;
+      // Drop the previous index before reading and wrapping the full history again.
+      this.key = undefined;
+      this.text = '';
+      this.rows = [];
+      this.offsets = [];
       this.text = stripTerminalSequences(load())
         .split(/\r\n?|\n/)
         .map(replaceControlCharacters)
@@ -53,11 +58,11 @@ export class LogSearch {
         offset = start + row.length;
         return start;
       });
+      this.key = key;
     }
     const changed = query !== this.query;
     if (changed) this.selected = 0;
     this.query = query;
-    this.hits = [];
     if (query) {
       const literal = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
       for (const match of this.text.matchAll(literal)) this.hits.push(match.index);

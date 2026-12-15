@@ -2859,7 +2859,11 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           log: (frame) => {
             const { tabs, pane, contentWidth, paneHeight } = frame;
             const task = logTaskId ? this.tasks.get(logTaskId) : undefined;
-            if (!task) return pane([tabs, '', 'No task selected. Esc returns to Tasks.']);
+            if (!task) {
+              cachedTaskLog = undefined;
+              logSearch = undefined;
+              return pane([tabs, '', 'No task selected. Esc returns to Tasks.']);
+            }
             const search = logSearch;
             const usage = formatTaskUsage(task.usage);
             const baseChrome = 7 + (usage ? 1 : 0);
@@ -2870,16 +2874,16 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             const tailRows =
               follow && !search && task.kind === 'command' ? rawBodyLines + 2 : undefined;
             const logKey = `${taskLogCacheKey(task, contentWidth)}:${tailRows ?? 'all'}`;
+            // Release old history before loading a new transcript or search index.
+            if (search || cachedTaskLog?.key !== logKey) cachedTaskLog = undefined;
             let transcript: readonly string[];
             if (search) {
               transcript = search.update(logKey, contentWidth, () => taskTranscript(task));
             } else {
-              if (cachedTaskLog?.key !== logKey) {
-                cachedTaskLog = {
-                  key: logKey,
-                  lines: renderFormattedTaskLog(task, contentWidth, theme, tailRows),
-                };
-              }
+              cachedTaskLog ??= {
+                key: logKey,
+                lines: renderFormattedTaskLog(task, contentWidth, theme, tailRows),
+              };
               transcript = cachedTaskLog.lines;
             }
             const bodyLines =
@@ -3307,6 +3311,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               return `${clipped}${' '.repeat(Math.max(0, cellWidth - visibleWidth(clipped)))}`;
             };
             refreshTasks();
+            if (tab !== 'log') cachedTaskLog = undefined;
             const tabs = dialogTabs(
               theme,
               TAB_ORDER.map((key) => TAB_LABELS[key]),
