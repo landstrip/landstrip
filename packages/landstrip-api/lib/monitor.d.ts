@@ -66,7 +66,7 @@ export function isFilesystemDenial(
 export function isDenial(event: MonitorEvent): event is Denial;
 export function isQuestion(event: MonitorEvent): event is Question;
 export function formatMonitorEvent(event: MonitorEvent): string;
-export function formatMonitorEvents(events: MonitorEvent[]): string;
+export function formatMonitorEvents(events: Iterable<MonitorEvent>): string;
 /** Both connected endpoints are caller-owned; destroy both after use. */
 export function createMonitorPair(): Promise<[Socket, Socket]>;
 /** Windows named pipe that Landstrip connects to through `--monitor`. */
