@@ -186,7 +186,7 @@ fn wait_ready(fd: BorrowedFd<'_>) -> Result<(), Errno> {
     loop {
         match poll(&mut poll_fds, STARTUP_TIMEOUT_MS) {
             Ok(0) => {
-                log::warn!("xdg-dbus-proxy startup timed out");
+                tracing::warn!("xdg-dbus-proxy startup timed out");
                 return Err(Errno::EACCES);
             }
             Ok(_) => break,
@@ -199,7 +199,7 @@ fn wait_ready(fd: BorrowedFd<'_>) -> Result<(), Errno> {
         match read(fd, &mut ready) {
             Ok(1) => return Ok(()),
             Ok(_) => {
-                log::warn!("xdg-dbus-proxy exited before signaling readiness");
+                tracing::warn!("xdg-dbus-proxy exited before signaling readiness");
                 return Err(Errno::EACCES);
             }
             Err(NixErrno::EINTR) => {}

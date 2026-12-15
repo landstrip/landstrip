@@ -110,7 +110,7 @@ impl MonitorPipe {
         if let Some(cancel_error) = cancel_error
             && cancel_error.raw_os_error() != Some(ERROR_NOT_FOUND.cast_signed())
         {
-            log::debug!("cancel monitor pipe write: {cancel_error}");
+            tracing::debug!(error = %cancel_error, "cancel monitor pipe write");
         }
         match error.raw_os_error().map(i32::cast_unsigned) {
             Some(WAIT_TIMEOUT | ERROR_IO_INCOMPLETE) => Err(write_timeout()),

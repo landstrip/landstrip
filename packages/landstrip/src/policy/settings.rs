@@ -239,7 +239,7 @@ impl Settings {
                     .map_err(|source| Error::policy_io(source).with_context(source_name()))?;
                 document
             } else {
-                log::debug!("config: {}", path.display());
+                tracing::debug!(path = %path.display(), "load configuration");
                 fs::read_to_string(path)
                     .map_err(|source| Error::policy_io(source).with_context(source_name()))?
             };

@@ -851,7 +851,7 @@ impl TryFrom<&PolicyInput> for PolicyFormat {
 impl PolicyInput {
     pub(super) fn resolve(&self, cwd: &Path, tool: Option<&OsStr>) -> Result<AccessPolicy, Error> {
         let format = PolicyFormat::try_from(self)?;
-        log::debug!("cli: cwd: {}", cwd.display());
+        tracing::debug!(cwd = %cwd.display(), "resolve policy");
         let settings = Settings::load(&self.paths, format, tool, cwd)?;
         settings.resolve(cwd)
     }

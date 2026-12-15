@@ -37,7 +37,7 @@ impl PendingSignals {
                 if let Err(error) =
                     signal::sigprocmask(SigmaskHow::SIG_SETMASK, Some(&old_mask), None)
                 {
-                    log::error!("restore forwarded signal mask: {error}");
+                    tracing::error!(%error, "restore forwarded signal mask");
                 }
             })
             .context("create signalfd")?;
@@ -85,7 +85,7 @@ impl PendingSignals {
 impl Drop for PendingSignals {
     fn drop(&mut self) {
         if let Err(error) = self.restore_mask() {
-            log::error!("restore forwarded signal mask: {error}");
+            tracing::error!(%error, "restore forwarded signal mask");
         }
     }
 }

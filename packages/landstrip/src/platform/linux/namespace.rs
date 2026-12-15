@@ -101,7 +101,7 @@ impl NamespaceParent {
     /// failure through the backend's own channel.
     pub(super) fn open(mut self) -> Pid {
         if let Err(error) = self.gate.write_all(&Self::OPEN) {
-            log::debug!("open launch gate: {error}");
+            tracing::debug!(init_pid = self.pid.as_raw(), %error, "open launch gate");
         }
         self.pid
     }

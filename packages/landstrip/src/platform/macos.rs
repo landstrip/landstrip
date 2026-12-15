@@ -78,7 +78,7 @@ impl TryFrom<&AccessPolicy> for SeatbeltProfile {
 
     fn try_from(policy: &AccessPolicy) -> std::result::Result<Self, Self::Error> {
         let rendered = ProfileBuilder::render(policy).map_err(Error::sandbox_setup)?;
-        log::debug!("seatbelt profile:\n{rendered}");
+        tracing::debug!(profile = %rendered, "seatbelt profile");
         CString::new(rendered).map(Self).map_err(|source| {
             Error::sandbox_setup(format!(
                 "profile: interior nul at offset {}",
@@ -95,10 +95,7 @@ impl SeatbeltProfile {
                 match fs::symlink_metadata(path) {
                     Ok(metadata) if metadata.file_type().is_socket() => {}
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        log::debug!(
-                            "macos: allowUnixSockets path absent, skipping {}",
-                            path.display()
-                        );
+                        tracing::debug!(path = %path.display(), "skipping absent allowUnixSockets path");
                     }
                     _ => return Err(PolicyViolation::UnixSocketPath.into()),
                 }

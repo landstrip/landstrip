@@ -119,7 +119,7 @@ impl ProxyChild {
         }
 
         command.spawn().map(Self).map_err(|error| {
-            log::warn!("spawn xdg-dbus-proxy failed: {error}");
+            tracing::warn!(%error, "spawn xdg-dbus-proxy failed");
             Errno::EACCES
         })
     }

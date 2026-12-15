@@ -50,7 +50,7 @@ pub(super) fn serve(
         .or_else(|| super::ipc::dispatch(process.mqueue, registers, memory, syscall))
         .or_else(|| SyscallArgs::plain_syscall(process, thread, syscall, registers, memory))
         .unwrap_or_else(|| {
-            log::debug!("kvm: unhandled syscall {}", syscall.name());
+            tracing::debug!(syscall = syscall.name(), "unhandled syscall");
             Err(Errno::ENOSYS)
         })
 }

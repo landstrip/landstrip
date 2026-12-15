@@ -153,7 +153,7 @@ impl LandlockRuleset {
             return Err(Error::sandbox_setup("Landlock ruleset is not fully enforced").into());
         }
         if !Erratum::current().contains(Erratum::ScopedSignalHandling) {
-            log::debug!(
+            tracing::debug!(
                 "landlock: kernel has not fixed scoped signal handling (erratum 2); threads that \
                  apply Landlock independently in one process may be unable to signal each other"
             );
@@ -173,9 +173,9 @@ impl LandlockRuleset {
             {
                 Ok(fd) => fd,
                 Err(error) if error.is_opaque() => {
-                    log::debug!(
-                        "landlock: write {} unreachable, skipping parent grant: {error}",
-                        path.display()
+                    tracing::debug!(
+                        path = %path.display(), %error,
+                        "landlock: write path unreachable, skipping parent grant"
                     );
                     continue;
                 }

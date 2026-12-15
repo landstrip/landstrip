@@ -160,7 +160,7 @@ impl Instance {
         };
         result.inspect_err(|_| {
             if let Err(error) = kill_and_reap(pid) {
-                log::error!("clean up namespace init: {error}");
+                tracing::error!(init_pid = pid.as_raw(), %error, "clean up namespace init");
             }
         })
     }
@@ -196,7 +196,12 @@ impl Instance {
             tier: Tier::from(&placement),
             cgroup: placement.cgroup().map(|cgroup| cgroup.name().to_owned()),
         };
-        log::debug!("sandbox is instance {}", record.id.as_str());
+        tracing::debug!(
+            instance_id = record.id.as_str(),
+            init_pid = record.init_pid,
+            backend = backend.as_str(),
+            "publish sandbox instance"
+        );
         let publication = record.publish().map_err(Error::supervise)?;
         Ok(Self {
             _publication: publication,

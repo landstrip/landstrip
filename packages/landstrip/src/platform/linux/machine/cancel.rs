@@ -463,7 +463,7 @@ impl Supervisor {
             }
             let mut bytes = [0; RANDOM_SIZE];
             if let Err(error) = openssl::rand::rand_bytes(&mut bytes) {
-                log::error!("generate AT_RANDOM bytes: {error}");
+                tracing::error!(%error, "generate AT_RANDOM bytes");
                 return Self::respond(&reply, libc::EIO);
             }
             return Self::send_reply(&reply, &bytes);

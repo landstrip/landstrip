@@ -100,7 +100,7 @@ pub(crate) fn execute(
     let moniker = appcontainer_moniker(tool, policy, policy.windows.allow_loopback);
     let mut profile = AppContainerProfile::new(&moniker)?;
     if policy.windows.allow_loopback {
-        log::warn!("windows: AppContainer loopback exemption permits all local loopback services");
+        tracing::warn!("AppContainer loopback exemption permits all local loopback services");
         profile.enable_loopback()?;
     }
     let grants = GrantedAccess::new(policy, profile.sid())?;
@@ -210,7 +210,7 @@ impl<'a> AppContainerProfile<'a> {
             .map_err(LandstripError::sandbox_setup)?;
         if let Err(error) = update_loopback_config(Some(self.sid()), &[]) {
             if let Err(cleanup) = remove_marker(&marker) {
-                log::warn!("windows: could not roll back loopback marker: {cleanup:#}");
+                tracing::warn!(error = %format_args!("{cleanup:#}"), "roll back loopback marker");
             }
             return Err(error);
         }
@@ -234,7 +234,7 @@ impl<'a> AppContainerProfile<'a> {
 impl Drop for AppContainerProfile<'_> {
     fn drop(&mut self) {
         if let Err(error) = self.remove() {
-            log::warn!("windows: could not remove AppContainer profile: {error:#}");
+            tracing::warn!(error = %format_args!("{error:#}"), "remove AppContainer profile");
         }
     }
 }
@@ -266,7 +266,7 @@ fn cleanup_stale_loopback_profiles(state_dir: &Path) -> Result<()> {
             }),
             Ok(None) => remove_marker(&entry.path())?,
             Err(error) => {
-                log::warn!("windows: could not inspect stale loopback profile: {error:#}");
+                tracing::warn!(error = %format_args!("{error:#}"), "inspect stale loopback profile");
             }
         }
     }
@@ -281,7 +281,7 @@ fn cleanup_stale_loopback_profiles(state_dir: &Path) -> Result<()> {
     update_loopback_config(None, &stale_sids)?;
     for profile in stale {
         if let Err(error) = delete_appcontainer_profile(&profile.moniker) {
-            log::warn!("windows: could not delete stale loopback profile: {error:#}");
+            tracing::warn!(error = %format_args!("{error:#}"), "delete stale loopback profile");
             continue;
         }
         remove_marker(&profile.marker)?;
@@ -567,10 +567,7 @@ impl Drop for GrantedAccess {
     fn drop(&mut self) {
         for entry in self.entries.iter().rev() {
             if let Err((api, error)) = entry.revoke(self.sid) {
-                log::warn!(
-                    "revoke AppContainer access on {}: {api} failed: {error}",
-                    entry.path.display()
-                );
+                tracing::warn!(path = %entry.path.display(), api, %error, "revoke AppContainer access");
             }
         }
     }

@@ -104,7 +104,7 @@ impl Reaper {
                     .name("landstrip-reap".into())
                     .stack_size(HOLDER_STACK_BYTES);
                 if let Err(error) = holder.spawn_scoped(scope, move || held.reap()) {
-                    log::debug!("kvm: hold virtual machine: {error}");
+                    tracing::debug!(%error, "hold virtual machine");
                 }
             }
             Ok(0)
@@ -128,7 +128,9 @@ impl Reaper {
     /// virtual machine to be destroyed by its owner.
     pub(super) fn register(&self, vm: &VmFd) -> Option<Lease> {
         self.try_register(vm)
-            .inspect_err(|error| log::debug!("kvm: register virtual machine: {error:#}"))
+            .inspect_err(|error| {
+                tracing::debug!(error = %format_args!("{error:#}"), "register virtual machine");
+            })
             .ok()
     }
 
@@ -212,7 +214,7 @@ impl Lease {
     /// hold any descriptor of it.
     pub(super) fn release(self) {
         if let Err(error) = send(self.0.as_raw_fd(), &[0], MsgFlags::MSG_NOSIGNAL) {
-            log::debug!("kvm: release virtual machine: {error}");
+            tracing::debug!(%error, "release virtual machine");
         }
     }
 

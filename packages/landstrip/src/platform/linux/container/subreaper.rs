@@ -62,7 +62,7 @@ impl Subreaper {
         if cleanup.is_err()
             && let Err(error) = &restore
         {
-            log::error!("restore subreaper: {error:#}");
+            tracing::error!(error = %format_args!("{error:#}"), "restore subreaper");
         }
         cleanup.and(restore)
     }
@@ -124,7 +124,7 @@ impl Subreaper {
 impl Drop for Subreaper {
     fn drop(&mut self) {
         if let Err(error) = self.teardown() {
-            log::error!("subreaper teardown: {error:#}");
+            tracing::error!(error = %format_args!("{error:#}"), "subreaper teardown");
         }
     }
 }

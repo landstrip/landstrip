@@ -208,7 +208,7 @@ impl Sandbox {
                     Err(error) => child.send_call(&Call::from(&error)),
                 };
                 if let Err(error) = result {
-                    log::debug!("seccomp listener probe child: {error:#}");
+                    tracing::debug!(error = %format_args!("{error:#}"), "seccomp listener probe child");
                 }
             },
             move || match parent.receive()? {
@@ -316,7 +316,7 @@ impl Sandbox {
                 if result.is_err()
                     && let Err(error) = &finished
                 {
-                    log::error!("subreaper teardown: {error:#}");
+                    tracing::error!(error = %format_args!("{error:#}"), "subreaper teardown");
                 }
                 result.and_then(|status| finished.map(|()| status))
             }

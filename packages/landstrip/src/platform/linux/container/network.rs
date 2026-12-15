@@ -308,9 +308,9 @@ impl UnixSocketOp<'_> {
         );
         match access {
             UnixPathAccess::Supervisor => {
-                log::debug!(
-                    "service manager socket {operation:?} denied: {}",
-                    target.label.display()
+                tracing::debug!(
+                    ?operation, path = %target.label.display(),
+                    "service manager socket denied"
                 );
                 return Err(BrokerError::PolicyDenied);
             }
@@ -392,9 +392,9 @@ impl UnixSocketOp<'_> {
                 ..
             }
         ) {
-            log::warn!(
-                "session bus connect denied (install xdg-dbus-proxy for keyring access): {}",
-                label.display()
+            tracing::warn!(
+                path = %label.display(),
+                "session bus connect denied (install xdg-dbus-proxy for keyring access)"
             );
             return Err(BrokerError::PolicyDenied);
         }
@@ -413,9 +413,9 @@ impl UnixSocketOp<'_> {
                 Some(Grant::from(grant)),
             );
         }
-        log::debug!(
-            "session bus connect denied without interactive broker: {}",
-            label.display()
+        tracing::debug!(
+            path = %label.display(),
+            "session bus connect denied without interactive broker"
         );
         Err(BrokerError::PolicyDenied)
     }

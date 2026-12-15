@@ -39,7 +39,7 @@ impl PlacementReport {
                     controllers,
                 };
             }
-            Err(error) => log::debug!("no systemd scope: {error:#}"),
+            Err(error) => tracing::debug!(error = %format_args!("{error:#}"), "no systemd scope"),
         }
         let delegated = Cgroup::current().ok().and_then(|current| {
             current
@@ -97,14 +97,14 @@ impl Placement {
 
         match Self::scope(name, init, limits, wanted) {
             Ok(cgroup) => {
-                log::debug!("sandbox runs in {}", cgroup.name().display());
+                tracing::debug!(cgroup = %cgroup.name().display(), "sandbox in systemd scope");
                 return Ok(Self::Systemd(cgroup));
             }
             Err(error) => failures.push(error.context("systemd scope")),
         }
         match Self::leaf(name, init, limits, wanted) {
             Ok(cgroup) => {
-                log::debug!("sandbox runs in {}", cgroup.name().display());
+                tracing::debug!(cgroup = %cgroup.name().display(), "sandbox in delegated cgroup");
                 return Ok(Self::Cgroup(cgroup));
             }
             Err(error) => failures.push(error.context("delegated cgroup")),
@@ -117,7 +117,7 @@ impl Placement {
         if limits.is_some() {
             return Err(Error::resource_limits(reasons));
         }
-        log::debug!("sandbox runs without a cgroup: {reasons}");
+        tracing::debug!(%reasons, "sandbox runs without a cgroup");
         Ok(Self::Pid)
     }
 
@@ -156,7 +156,7 @@ impl Placement {
             // kill init.
             Err(error) => {
                 if let Err(cleanup) = leaf.dispose(DISPOSE_TIMEOUT) {
-                    log::debug!("{cleanup:#}");
+                    tracing::debug!(error = %format_args!("{cleanup:#}"), "clean up cgroup");
                 }
                 Err(error)
             }
@@ -171,7 +171,7 @@ impl Drop for Placement {
                 .dispose(DISPOSE_TIMEOUT)
                 .context("remove sandbox cgroup")
         {
-            log::warn!("{error:#}");
+            tracing::warn!(error = %format_args!("{error:#}"), "cgroup cleanup failed");
         }
     }
 }

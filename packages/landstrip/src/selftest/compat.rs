@@ -50,7 +50,7 @@ impl Compat {
         })];
         let mut differences = Vec::new();
         for &check in SysCheck::VARIANTS {
-            log::debug!("compat: compare {check}");
+            tracing::debug!(%check, "compare host behavior");
             let probe = Probe::from(SysProbe::Check {
                 check,
                 dir: self.state.abs_path(WORK),
@@ -59,11 +59,11 @@ impl Compat {
             let sandbox = Self::observe(&Self::in_sandbox(&self.state, &policy, &probe));
             if sandbox != host {
                 let difference = format!("{check}: {sandbox} in the sandbox, {host} on the host");
-                log::debug!("compat: {difference}");
+                tracing::debug!(%difference, "host behavior differs");
                 differences.push(difference);
             }
         }
-        log::debug!("compat: compare syscall sweep");
+        tracing::debug!("compare syscall sweep");
         let sweep = Probe::from(SysProbe::Sweep);
         let host = Self::sweep(&Self::on_host(&self.state, &sweep));
         let sandbox = Self::sweep(&Self::in_sandbox(&self.state, &policy, &sweep));
@@ -80,7 +80,7 @@ impl Compat {
             if !agrees {
                 let difference =
                     format!("syscall {name}: {sandbox} in the sandbox, {host} on the host");
-                log::debug!("compat: {difference}");
+                tracing::debug!(%difference, "syscall sweep differs");
                 differences.push(difference);
             }
         }

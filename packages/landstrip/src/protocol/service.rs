@@ -112,7 +112,7 @@ impl Drop for Listener {
             .is_ok_and(|metadata| (metadata.dev(), metadata.ino()) == self.id)
             && let Err(error) = fs::remove_file(&self.path)
         {
-            log::warn!("service: remove {}: {error}", self.path.display());
+            tracing::warn!(path = %self.path.display(), %error, "remove service socket");
         }
     }
 }
@@ -259,7 +259,7 @@ fn serve_until_signal(path: &Path, backend: LinuxBackend, signals: &SigSet) -> R
         match listener.socket.accept() {
             Ok((stream, _)) => {
                 if let Err(error) = handle(&service, &attachments, &stream) {
-                    log::debug!("service: client: {error}");
+                    tracing::debug!(%error, "service client failed");
                 }
             }
             Err(error)

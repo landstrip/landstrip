@@ -277,7 +277,7 @@ impl Denials {
     fn report(&self, monitor: &Call) {
         match monitor.encode() {
             Ok(record) => self.emit_unique(&record),
-            Err(error) => log::error!("encode monitor report: {error}"),
+            Err(error) => tracing::error!(%error, "encode monitor report"),
         }
     }
 
@@ -335,13 +335,13 @@ impl Denials {
                 if error.raw_os_error() == Some(libc::ECANCELED) {
                     return QueryOutcome::Cancelled;
                 }
-                log::debug!("kvm: cannot lock the monitor descriptor: {error}");
+                tracing::debug!(query_id, %error, "cannot lock the monitor descriptor");
                 state.queryable = false;
                 return QueryOutcome::Denied;
             }
         };
         if let Err(error) = monitor_socket.send(monitor) {
-            log::debug!("kvm: cannot query the responder: {error}");
+            tracing::debug!(query_id, %error, "cannot query the responder");
             state.queryable = false;
             return QueryOutcome::Denied;
         }
@@ -356,7 +356,7 @@ impl Denials {
                     if error.raw_os_error() == Some(libc::ECANCELED) {
                         return QueryOutcome::Cancelled;
                     }
-                    log::debug!("kvm: cannot read the responder answer: {error}");
+                    tracing::debug!(query_id, %error, "cannot read the responder answer");
                     state.queryable = false;
                     return QueryOutcome::Denied;
                 }
@@ -368,13 +368,13 @@ impl Denials {
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    log::debug!("kvm: unusable responder answer {frame:?}: {error}");
+                    tracing::debug!(query_id, ?frame, %error, "unusable responder answer");
                     state.queryable = false;
                     return QueryOutcome::Denied;
                 }
             }
         }
-        log::debug!("kvm: no answer for query {query_id}");
+        tracing::debug!(query_id, "no answer for query");
         state.queryable = false;
         QueryOutcome::Denied
     }
@@ -396,7 +396,7 @@ impl Denials {
         let record = match monitor.encode() {
             Ok(record) => record,
             Err(error) => {
-                log::error!("encode deferred monitor report: {error}");
+                tracing::error!(%error, "encode deferred monitor report");
                 return;
             }
         };
@@ -583,10 +583,8 @@ impl Channel {
                 )
             };
             if sent < 0 {
-                log::debug!(
-                    "kvm: cannot pass a denial on: {}",
-                    io::Error::last_os_error()
-                );
+                let error = io::Error::last_os_error();
+                tracing::debug!(%error, "cannot pass a denial on");
             }
         }
     }

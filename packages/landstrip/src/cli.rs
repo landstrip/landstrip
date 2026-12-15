@@ -16,6 +16,8 @@ use crate::protocol::outcome::CommandOutcome;
 use anyhow::Result;
 use std::io::{self, Write};
 use std::process;
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::LevelFilter;
 
 pub fn execute() {
     #[cfg(all(linux_supported, not(feature = "appimage")))]
@@ -53,11 +55,20 @@ pub fn execute() {
 }
 
 fn init_logging(debug: bool) -> Result<()> {
-    let default_filter = if debug { "debug" } else { "warn" };
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(default_filter))
-        .format_timestamp(None)
-        .try_init()?;
-    Ok(())
+    let level = if debug {
+        LevelFilter::DEBUG
+    } else {
+        LevelFilter::WARN
+    };
+    let filter = EnvFilter::builder()
+        .with_default_directive(level.into())
+        .from_env_lossy();
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .without_time()
+        .with_writer(io::stderr)
+        .try_init()
+        .map_err(anyhow::Error::from_boxed)
 }
 
 fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {

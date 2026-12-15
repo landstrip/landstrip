@@ -182,7 +182,7 @@ fn fail_startup(startup: &mut UnixStream, error: &anyhow::Error) -> ! {
         .encode()
         .and_then(|record| startup.write_all(record.as_bytes()))
     {
-        log::error!("write startup failure: {error}");
+        tracing::error!(%error, "write startup failure");
     }
     // SAFETY: leave the forked child without running launcher destructors.
     unsafe { libc::_exit(1) }

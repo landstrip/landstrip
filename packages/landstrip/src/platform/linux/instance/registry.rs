@@ -138,7 +138,10 @@ impl Process {
                 Ok(record) if record.launcher_pid == self.pid.as_raw() => Some(record),
                 Ok(_) => None,
                 Err(error) => {
-                    log::debug!("launcher {}: {error:#}", self.pid);
+                    tracing::debug!(
+                        launcher_pid = self.pid.as_raw(), error = %format_args!("{error:#}"),
+                        "read instance record"
+                    );
                     None
                 }
             })

@@ -799,7 +799,7 @@ impl Broker {
             bail!("payload issued the x32 system call {}", registers.number());
         }
         let Some(syscall) = syscall else {
-            log::debug!("kvm: unhandled syscall {}", registers.number());
+            tracing::debug!(syscall_number = registers.number(), "unhandled syscall");
             registers.set_syscall_result(Err(Errno::ENOSYS));
             return Ok(None);
         };

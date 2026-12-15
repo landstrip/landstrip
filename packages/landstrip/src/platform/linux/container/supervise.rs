@@ -395,7 +395,7 @@ impl<'a> Supervisor<'a> {
             HandleResult::Pending(decision) => {
                 let decision = *decision;
                 if let Err(error) = self.denials.write(&decision.monitor) {
-                    log::debug!("monitor query write failed: {error}");
+                    tracing::debug!(%error, "monitor query write failed");
                     self.denials.record(decision.denial);
                     self.disconnect_control();
                     self.notify

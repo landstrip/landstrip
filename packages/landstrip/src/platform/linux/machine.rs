@@ -156,7 +156,9 @@ impl SandboxBackend for Sandbox {
             })?;
 
         let vm_reaper = reaper::Reaper::spawn()
-            .inspect_err(|error| log::debug!("kvm: {error:#}"))
+            .inspect_err(
+                |error| tracing::debug!(error = %format_args!("{error:#}"), "start KVM reaper"),
+            )
             .ok();
         let launch = Launch::new().map_err(Self::setup_error)?;
         let (reader, writer) = UnixStream::pair().context("create the payload channel")?;
@@ -234,7 +236,7 @@ impl PayloadChild<'_> {
     fn fail(writer: &UnixStream, error: &anyhow::Error) -> i32 {
         let call = Call::from(error);
         if let Err(cause) = writer.send(&call) {
-            log::warn!("report payload failure: {cause}");
+            tracing::warn!(error = %cause, "report payload failure");
             call.emit_with_fd(None);
         }
         1
