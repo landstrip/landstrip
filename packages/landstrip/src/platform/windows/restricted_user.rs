@@ -57,7 +57,7 @@ pub(super) fn execute(
     };
     let request_id = account::random_identifier(16).map_err(Error::sandbox_setup)?;
     let request_path = store.runs_dir().join(format!("{request_id}.json"));
-    let grants = access::GrantPlan::new(policy, &request_path)?;
+    let mut grants = access::GrantPlan::new(policy, &request_path)?;
     worker::write_request(&store, &request_path, &lease.account().sid, tool, args, cwd)
         .map_err(Error::sandbox_setup)?;
     if let Err(error) = lease.write_journal(&grants) {
@@ -65,31 +65,25 @@ pub(super) fn execute(
         return Err(Error::sandbox_setup(error).into());
     }
 
-    let applied_grants;
     let launch_result = match grants.apply(&lease.account().sid) {
-        Ok(applied) => {
+        Ok(()) => {
             // Replace the crash-recovery plan with only entries that reached the
             // DACL update. Pre-update locked grants need no later revocation.
-            if let Err(error) = lease.write_journal(&applied) {
-                let revoke_result = applied.revoke(&lease.account().sid);
+            if let Err(error) = lease.write_journal(&grants) {
+                let revoke_result = grants.revoke(&lease.account().sid);
                 if revoke_result.is_ok() {
                     let _ = lease.clear_journal();
                 }
                 let _ = fs::remove_file(&request_path);
                 return Err(Error::sandbox_setup(error).into());
             }
-            applied_grants = applied;
             broker::launch(lease.account(), &installation.runner_path, &request_path)
         }
-        Err(error) => {
-            // A propagating update can fail after partial mutation. Keep and
-            // revoke the full pre-apply journal rather than narrowing it.
-            applied_grants = grants.clone();
-            Err(error)
-        }
+        // A partial update still needs the entire pre-apply journal revoked.
+        Err(error) => Err(error),
     };
     drop(permits);
-    let revoke_result = applied_grants.revoke(&lease.account().sid);
+    let revoke_result = grants.revoke(&lease.account().sid);
     let clear_result = if revoke_result.is_ok() {
         lease.clear_journal().map_err(Error::sandbox_setup)
     } else {

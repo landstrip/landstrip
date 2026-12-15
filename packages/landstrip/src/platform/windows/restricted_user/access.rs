@@ -14,7 +14,7 @@ use windows_sys::Win32::Security::Authorization::{GRANT_ACCESS, REVOKE_ACCESS};
 use windows_sys::Win32::Security::PSID;
 use windows_sys::Win32::Storage::FileSystem::FILE_GENERIC_READ;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct GrantPlan {
     entries: Vec<PathAccessEntry>,
@@ -27,24 +27,26 @@ impl GrantPlan {
         Ok(Self { entries })
     }
 
-    pub(super) fn apply(&self, sid: &str) -> Result<Self> {
+    pub(super) fn apply(&mut self, sid: &str) -> Result<()> {
         let sid = LocalSid::try_from(sid).map_err(LandstripError::sandbox_setup)?;
-        let mut applied = Self {
-            entries: Vec::with_capacity(self.entries.len()),
-        };
+        // Keep the full plan intact until every propagating update succeeds.
+        let mut applied = Vec::with_capacity(self.entries.len());
         for entry in &self.entries {
             match apply_restricted_entry(entry, sid.as_ptr()) {
-                Ok(true) => applied.entries.push(entry.clone()),
-                Ok(false) => {}
+                Ok(updated) => applied.push(updated),
                 Err(error) => {
-                    for applied_entry in applied.entries.iter().rev() {
-                        let _ = revoke_restricted_entry(applied_entry, sid.as_ptr());
+                    for (entry, updated) in self.entries.iter().zip(applied).rev() {
+                        if updated {
+                            let _ = revoke_restricted_entry(entry, sid.as_ptr());
+                        }
                     }
                     return Err(error);
                 }
             }
         }
-        Ok(applied)
+        let mut applied = applied.into_iter();
+        self.entries.retain(|_| applied.next() == Some(true));
+        Ok(())
     }
 
     pub(super) fn revoke(&self, sid: &str) -> Result<()> {
