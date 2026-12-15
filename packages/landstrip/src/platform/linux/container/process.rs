@@ -89,7 +89,10 @@ impl TargetProcess {
     }
 
     pub(super) fn read_vec(&self, addr: usize, len: usize) -> SysResult<Vec<u8>> {
-        let mut buf = vec![0_u8; len];
+        let mut buf = Vec::new();
+        buf.try_reserve_exact(len)
+            .map_err(|_| BrokerError::syscall(Errno::ENOMEM))?;
+        buf.resize(len, 0);
         self.read_exact(addr, &mut buf)?;
         Ok(buf)
     }
@@ -107,16 +110,16 @@ impl TargetProcess {
             let chunk = &mut page[..step];
             let n = self.read_memory(cursor, chunk)?;
             if let Some(end) = chunk[..n].iter().position(|byte| *byte == 0) {
-                if out.is_empty() {
-                    return Ok(chunk[..end].to_vec());
-                }
-                out.reserve_exact(end);
+                out.try_reserve_exact(end)
+                    .map_err(|_| BrokerError::syscall(Errno::ENOMEM))?;
                 out.extend_from_slice(&chunk[..end]);
                 return Ok(out);
             }
             if n < step {
                 return Err(BrokerError::BadAddress);
             }
+            out.try_reserve(step)
+                .map_err(|_| BrokerError::syscall(Errno::ENOMEM))?;
             out.extend_from_slice(chunk);
             remaining -= step;
             if remaining > 0 {

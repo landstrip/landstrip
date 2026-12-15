@@ -508,7 +508,7 @@ impl GuestMemory {
 
     /// Reads `count` consecutive guest objects, checking the range before
     /// allocating.
-    pub(crate) fn read_slice<T: FromBytes + IntoBytes + Clone>(
+    pub(crate) fn read_slice<T: FromBytes + IntoBytes>(
         &self,
         offset: u64,
         count: u64,
@@ -517,16 +517,18 @@ impl GuestMemory {
             .checked_mul(size_of::<T>() as u64)
             .context("guest buffer length")?;
         let range = self.range(offset, length)?;
-        let mut values = vec![T::new_zeroed(); usize::try_from(count)?];
+        let count = usize::try_from(count)?;
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(count)
+            .context("guest read buffer")?;
+        values.resize_with(count, T::new_zeroed);
         self.try_copy_into(range, values.as_mut_bytes())?;
         Ok(values)
     }
 
     pub(crate) fn read(&self, offset: u64, length: u64) -> Result<Vec<u8>> {
-        let range = self.range(offset, length)?;
-        let mut buffer = vec![0u8; range.len()];
-        self.try_copy_into(range, &mut buffer)?;
-        Ok(buffer)
+        self.read_slice(offset, length)
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -702,15 +704,11 @@ impl GuestMemory {
                 .map_err(|_| Errno::EFAULT)?;
             if let Some(pos) = chunk.iter().position(|&b| b == 0) {
                 let keep = pos + extra;
-                if bytes.is_empty() {
-                    let mut out = Vec::with_capacity(keep);
-                    out.extend_from_slice(&chunk[..keep]);
-                    return Ok(out);
-                }
-                bytes.reserve_exact(keep);
+                bytes.try_reserve_exact(keep).map_err(|_| Errno::ENOMEM)?;
                 bytes.extend_from_slice(&chunk[..keep]);
                 return Ok(bytes);
             }
+            bytes.try_reserve(step).map_err(|_| Errno::ENOMEM)?;
             bytes.extend_from_slice(chunk);
             cursor = page_end;
         }
