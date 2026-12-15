@@ -767,7 +767,7 @@ impl GuestMemory {
         if offset == 0 {
             return Ok(values);
         }
-        let mut total = 0usize;
+        let mut remaining = max_total_bytes;
         for index in 0..max_count {
             let Some(slot) = u64::try_from(index)
                 .ok()
@@ -783,7 +783,7 @@ impl GuestMemory {
                 return Ok(values);
             }
             let item = self
-                .scan_cstring(at, max_item_len, false)
+                .scan_cstring(at, max_item_len.min(remaining), false)
                 .map_err(|errno| {
                     if errno == Errno::ENAMETOOLONG {
                         Errno::E2BIG
@@ -791,10 +791,9 @@ impl GuestMemory {
                         errno
                     }
                 })?;
-            total = total.saturating_add(item.len() + 1);
-            if total > max_total_bytes {
-                return Err(Errno::E2BIG);
-            }
+            // The scan limit includes the terminator, which is not in `item`.
+            remaining -= item.len() + 1;
+            values.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
             values.push(OsString::from_vec(item));
         }
         Err(Errno::E2BIG)
