@@ -20,7 +20,7 @@ use nix::sys::signal::{SigSet, SigmaskHow, Signal};
 use nix::sys::signalfd::{SfdFlags, SignalFd};
 use nix::sys::socket::{ControlMessageOwned, MsgFlags, recvmsg};
 use nix::sys::stat::{Mode, umask};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::fs;
 use std::io::{self, IoSliceMut};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -29,7 +29,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
-use varlink::{Call, CallTrait, ConnectionHandler, VarlinkService};
+use varlink::{ConnectionHandler, VarlinkService};
 
 /// Longest request a client may send, including the terminating NUL.
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
@@ -44,37 +44,19 @@ const SCM_MAX_FD: usize = 253;
 /// Clients are served one at a time, so a stalled client is dropped.
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The parameters of a call, checked against what its method takes.
-struct Parameters(Map<String, Value>);
-
-impl Parameters {
-    /// The parameters of `call`, if they name only `known`. Otherwise reply
-    /// with the first unknown one and return `None`.
-    fn of(call: &mut Call, known: &[&str]) -> varlink::Result<Option<Self>> {
-        let parameters = call
-            .get_request()
-            .and_then(|request| request.parameters.as_ref())
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        if let Some(unknown) = parameters
-            .keys()
-            .find(|name| !known.contains(&name.as_str()))
-        {
-            let unknown = unknown.clone();
-            call.reply_invalid_parameter(unknown)?;
-            return Ok(None);
-        }
-        Ok(Some(Self(parameters)))
+/// Each method accepts at most one named parameter. Borrow its value from
+/// the request, or return the first unexpected name for the error reply.
+fn parameter<'a>(
+    parameters: Option<&'a Value>,
+    known: Option<&str>,
+) -> Result<Option<&'a Value>, &'a str> {
+    let Some(object) = parameters.and_then(Value::as_object) else {
+        return Ok(None);
+    };
+    if let Some(name) = object.keys().find(|name| Some(name.as_str()) != known) {
+        return Err(name);
     }
-
-    fn string(&self, name: &str) -> Option<&str> {
-        self.0.get(name).and_then(Value::as_str)
-    }
-
-    fn int(&self, name: &str) -> Option<i64> {
-        self.0.get(name).and_then(Value::as_i64)
-    }
+    Ok(known.and_then(|name| object.get(name)))
 }
 
 type RequestFds = [Option<OwnedFd>; MAX_REQUEST_FDS];

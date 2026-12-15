@@ -4,7 +4,7 @@
 //! `io.github.landstrip.Instances`: the running sandboxes of the calling
 //! user.
 
-use super::{Attachments, Parameters};
+use super::{Attachments, parameter};
 use crate::platform::linux::instance::{InstanceRecord, LookupError, Registry, Running, Usage};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -43,13 +43,14 @@ impl Method {
 
     /// The call with its parameter, or the name of a parameter that is
     /// missing or of the wrong type.
-    fn bind(self, parameters: &Parameters) -> Result<Request<'_>, &'static str> {
+    fn bind(self, parameters: Option<&Value>) -> Result<Request<'_>, &str> {
+        let value = parameter(parameters, self.parameter())?;
         match self {
             Self::List => Ok(Request::List),
-            Self::Info => parameters.string("id").map(Request::Info).ok_or("id"),
-            Self::Kill => parameters.string("id").map(Request::Kill).ok_or("id"),
-            Self::Identify => parameters
-                .int("pidfd")
+            Self::Info => value.and_then(Value::as_str).map(Request::Info).ok_or("id"),
+            Self::Kill => value.and_then(Value::as_str).map(Request::Kill).ok_or("id"),
+            Self::Identify => value
+                .and_then(Value::as_i64)
                 .map(Request::Identify)
                 .ok_or("pidfd"),
         }
@@ -171,11 +172,7 @@ impl Interface for Instances {
             let method = request.method.to_string();
             return call.reply_method_not_found(method);
         };
-        let known = method.parameter();
-        let Some(parameters) = Parameters::of(call, known.as_slice())? else {
-            return Ok(());
-        };
-        let result = match method.bind(&parameters) {
+        let result = match method.bind(request.parameters.as_ref()) {
             Ok(Request::List) => self.list(),
             Ok(Request::Info(id)) => self.info(id),
             Ok(Request::Identify(index)) => self.identify(index),

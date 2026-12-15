@@ -3,7 +3,7 @@
 
 //! `io.github.landstrip.Diagnostics`: the host check of `landstrip doctor`.
 
-use super::Parameters;
+use super::parameter;
 use crate::platform::LinuxBackend;
 use std::io::BufRead;
 use varlink::{Call, CallTrait, Interface, Reply};
@@ -62,8 +62,8 @@ impl Interface for Diagnostics {
             let method = request.method.to_string();
             return call.reply_method_not_found(method);
         }
-        if Parameters::of(call, &[])?.is_none() {
-            return Ok(());
+        if let Err(name) = parameter(request.parameters.as_ref(), None) {
+            return call.reply_invalid_parameter(name.to_owned());
         }
         let reply = self.doctor();
         if call.is_oneway() {
