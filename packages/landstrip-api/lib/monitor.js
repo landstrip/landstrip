@@ -3,6 +3,7 @@
 'use strict';
 
 const { mkdtemp, rm } = require('node:fs/promises');
+const { once } = require('node:events');
 const { createServer, createConnection } = require('node:net');
 const { randomBytes } = require('node:crypto');
 const { tmpdir } = require('node:os');
@@ -294,25 +295,21 @@ async function createMonitorPair() {
   let client;
   let peer;
   try {
+    await once(server.listen(path), 'listening');
+    let onError;
     await new Promise((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(path, () => {
-        server.removeListener('error', reject);
-        resolve();
-      });
-    });
-    await new Promise((resolve, reject) => {
+      onError = reject;
       let connected = false;
       const complete = () => {
         if (connected && peer) resolve();
       };
-      server.once('error', reject);
+      server.once('error', onError);
       server.once('connection', (socket) => {
         peer = socket;
         complete();
       });
       client = createConnection(path);
-      client.once('error', reject);
+      client.once('error', onError);
       client.once('connect', () => {
         connected = true;
         complete();
@@ -320,7 +317,8 @@ async function createMonitorPair() {
     });
     server.close();
     await rm(directory, { recursive: true, force: true });
-    client.removeAllListeners('error');
+    server.off('error', onError);
+    client.off('error', onError);
     return [client, peer];
   } catch (error) {
     client?.destroy();
@@ -347,15 +345,17 @@ class MonitorPipe {
     this.name = name;
     this.#server = server;
     this.#accepted = new Promise((resolve) => {
-      server.once('connection', (socket) => {
-        server.close();
+      const onClose = () => finish(undefined);
+      function finish(socket) {
+        server.off('connection', finish);
+        server.off('close', onClose);
+        server.off('error', onClose);
+        if (server.listening) server.close();
         resolve(socket);
-      });
-      server.once('close', () => resolve(undefined));
-      server.once('error', () => {
-        server.close();
-        resolve(undefined);
-      });
+      }
+      server.once('connection', finish);
+      server.once('close', onClose);
+      server.once('error', onClose);
     });
   }
 
@@ -363,13 +363,7 @@ class MonitorPipe {
     const name = `landstrip-monitor-${randomBytes(16).toString('hex')}`;
     const server = createServer();
     server.maxConnections = 1;
-    await new Promise((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(`\\\\.\\pipe\\${name}`, () => {
-        server.removeListener('error', reject);
-        resolve();
-      });
-    });
+    await once(server.listen(`\\\\.\\pipe\\${name}`), 'listening');
     return new MonitorPipe(name, server);
   }
 
