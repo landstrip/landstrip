@@ -139,6 +139,7 @@ impl Drop for Listener {
 struct Connection<'a> {
     stream: &'a UnixStream,
     buffer: Vec<u8>,
+    start: usize,
     control: Vec<u8>,
     fds: RequestFds,
 }
@@ -150,19 +151,28 @@ impl<'a> Connection<'a> {
         Ok(Self {
             stream,
             buffer: Vec::new(),
+            start: 0,
             control: nix::cmsg_space!([RawFd; SCM_MAX_FD]),
             fds: RequestFds::default(),
         })
     }
 
-    /// The next request and its descriptors, or `None` at the end of the
-    /// stream.
-    fn next_request(&mut self) -> io::Result<Option<(Vec<u8>, RequestFds)>> {
+    /// Borrow the next NUL-terminated frame until the next read. Scan each
+    /// byte once and compact the unread suffix only when a refill is needed.
+    fn next_request(&mut self) -> io::Result<Option<(&[u8], RequestFds)>> {
+        let mut scan = self.start;
         loop {
-            if let Some(end) = self.buffer.iter().position(|&byte| byte == 0) {
-                let request = self.buffer.drain(..=end).collect();
-                return Ok(Some((request, std::mem::take(&mut self.fds))));
+            if let Some(offset) = self.buffer[scan..].iter().position(|&byte| byte == 0) {
+                let end = scan + offset + 1;
+                let frame = &self.buffer[self.start..end];
+                self.start = end;
+                return Ok(Some((frame, std::mem::take(&mut self.fds))));
             }
+            if self.start != 0 {
+                self.buffer.drain(..self.start);
+                self.start = 0;
+            }
+            scan = self.buffer.len();
             if self.buffer.len() >= MAX_REQUEST_BYTES {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -287,10 +297,10 @@ fn handle(
 ) -> io::Result<()> {
     let mut connection = Connection::new(stream)?;
     let mut writer = stream;
-    while let Some((request, fds)) = connection.next_request()? {
+    while let Some((mut request, fds)) = connection.next_request()? {
         attachments.replace(fds);
         let handled = service
-            .handle(&mut request.as_slice(), &mut writer, None)
+            .handle(&mut request, &mut writer, None)
             .map_err(io::Error::other);
         attachments.replace(RequestFds::default());
         handled?;
