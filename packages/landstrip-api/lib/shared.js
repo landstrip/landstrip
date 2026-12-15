@@ -1603,6 +1603,7 @@ module.exports = {
   decodeMonitorCall,
   parseMonitorFrame,
   parseMonitorEvents,
+  monitorEvents,
   serializeMonitorEvent,
   isFilesystemDenial,
   isDenial,
