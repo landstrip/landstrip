@@ -7,12 +7,19 @@ license = "LGPL-2.1-or-later"
 homepage = "https://github.com/landstrip/landstrip"
 repository = "https://github.com/landstrip/landstrip"
 name = "landstrip"
+default-run = "landstrip"
 readme = "README.md"
 rust-version = "1.95"
 version = "0.24.4"
 
+[[bin]]
+name = "landstrip-broker"
+path = "src/broker.rs"
+required-features = ["appimage"]
+
 [features]
 default = []
+appimage = []
 selftest = ["dep:hegeltest"]
 
 [build-dependencies]

@@ -18,13 +18,8 @@ use std::io::{self, Write};
 use std::process;
 
 pub fn execute() {
-    #[cfg(linux_supported)]
-    if let Some(result) = platform::resume_if_requested() {
-        process::exit(result.unwrap_or_else(|error| {
-            eprintln!("broker restart: {error:#}");
-            127
-        }));
-    }
+    #[cfg(all(linux_supported, not(feature = "appimage")))]
+    crate::run_broker();
     let mut invocation = match ParseOutcome::parse() {
         Ok(ParseOutcome::Invocation(invocation)) => invocation,
         Ok(ParseOutcome::Display(output)) => {

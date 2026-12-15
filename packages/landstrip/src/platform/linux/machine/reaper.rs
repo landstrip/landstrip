@@ -12,7 +12,7 @@
 
 use super::super::process::open_pidfd;
 use super::fds::{BrokerFd, GuestFd};
-use super::handoff::Inherited;
+use super::handoff::{Inherited, RestartImage};
 use anyhow::{Context, Result, ensure};
 use kvm_ioctls::VmFd;
 use nix::errno::Errno;
@@ -49,8 +49,9 @@ impl Reaper {
     pub(super) fn spawn() -> Result<OwnedFd> {
         let (receiver, sender) = Self::socket_pair()?;
         let raw = receiver.as_raw_fd();
-        let mut command = Command::new("/proc/self/exe");
+        let mut command = Command::new(RestartImage::executable()?);
         command
+            .env_clear()
             .arg0("landstrip")
             .arg(REAP)
             .arg(raw.to_string())

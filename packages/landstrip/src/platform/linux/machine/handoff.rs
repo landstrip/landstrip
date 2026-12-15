@@ -19,7 +19,7 @@ use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Seek, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::FileExt;
-use std::sync::OnceLock;
+use std::path::PathBuf;
 
 pub(super) const RESUME: &str = "--kvm-resume";
 const SEALS: libc::c_int =
@@ -28,52 +28,60 @@ const SEALS: libc::c_int =
 pub(super) struct RestartImage(BrokerFd);
 
 impl RestartImage {
-    pub(super) fn can_restart_self() -> bool {
-        static SAFE: OnceLock<bool> = OnceLock::new();
-        if cfg!(target_feature = "crt-static") {
-            return true;
+    pub(super) fn executable() -> Result<PathBuf> {
+        if cfg!(feature = "appimage") {
+            // Resolve the sibling from the running ELF, never from argv or APPDIR.
+            let host = std::env::current_exe().context("locate AppImage host")?;
+            return Ok(host.with_file_name("landstrip-broker"));
         }
-        *SAFE.get_or_init(|| {
-            let Ok(mut exe) = File::open("/proc/self/exe") else {
-                return false;
-            };
-            let Ok(header) = header64::Header::from_fd(&mut exe) else {
-                return false;
-            };
-            if &header.e_ident[..SELFMAG] != ELFMAG
-                || header.e_ident[EI_CLASS] != ELFCLASS64
-                || header.e_ident[EI_DATA] != ELFDATA2LSB
-                || usize::from(header.e_phentsize) != SIZEOF_PHDR
-                || header.e_phnum > 256
-            {
-                return false;
-            }
-            let mut phdr_bytes = vec![0_u8; usize::from(header.e_phnum) * SIZEOF_PHDR];
-            if exe.read_exact_at(&mut phdr_bytes, header.e_phoff).is_err() {
-                return false;
-            }
-            let phdrs = ProgramHeader::from_bytes(&phdr_bytes, usize::from(header.e_phnum));
-            let Ok(dynamic) = dyn64::from_fd(&exe, &phdrs) else {
-                return false;
-            };
-            dynamic.is_none_or(|entries| {
-                entries
-                    .iter()
-                    .all(|entry| !matches!(entry.d_tag, DT_RPATH | DT_RUNPATH))
-            })
+        Ok(PathBuf::from("/proc/self/exe"))
+    }
+
+    pub(super) fn can_restart_self() -> bool {
+        File::open("/proc/self/exe").is_ok_and(Self::can_restart)
+    }
+
+    fn can_restart(mut exe: File) -> bool {
+        let Ok(header) = header64::Header::from_fd(&mut exe) else {
+            return false;
+        };
+        if &header.e_ident[..SELFMAG] != ELFMAG
+            || header.e_ident[EI_CLASS] != ELFCLASS64
+            || header.e_ident[EI_DATA] != ELFDATA2LSB
+            || usize::from(header.e_phentsize) != SIZEOF_PHDR
+            || header.e_phnum > 256
+        {
+            return false;
+        }
+        let mut phdr_bytes = vec![0_u8; usize::from(header.e_phnum) * SIZEOF_PHDR];
+        if exe.read_exact_at(&mut phdr_bytes, header.e_phoff).is_err() {
+            return false;
+        }
+        let phdrs = ProgramHeader::from_bytes(&phdr_bytes, usize::from(header.e_phnum));
+        let Ok(dynamic) = dyn64::from_fd(&exe, &phdrs) else {
+            return false;
+        };
+        dynamic.is_none_or(|entries| {
+            entries
+                .iter()
+                .all(|entry| !matches!(entry.d_tag, DT_RPATH | DT_RUNPATH))
         })
     }
 
     pub(super) fn pin() -> Result<Option<Self>> {
-        if !Self::can_restart_self() {
+        let mut flags = OFlag::O_PATH | OFlag::O_CLOEXEC;
+        if cfg!(feature = "appimage") {
+            flags |= OFlag::O_NOFOLLOW;
+        } else if !Self::can_restart_self() {
             return Ok(None);
         }
-        let fd = open(
-            "/proc/self/exe",
-            OFlag::O_PATH | OFlag::O_CLOEXEC,
-            Mode::empty(),
-        )
-        .context("pin broker executable")?;
+        let fd =
+            open(&Self::executable()?, flags, Mode::empty()).context("pin broker executable")?;
+        if cfg!(feature = "appimage") {
+            let exe = File::open(format!("/proc/self/fd/{}", fd.as_raw_fd()))
+                .context("inspect pinned AppImage broker")?;
+            ensure!(Self::can_restart(exe), "AppImage broker is not restartable");
+        }
         Ok(Some(Self(GuestFd::relocate_above(fd)?)))
     }
 

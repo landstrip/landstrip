@@ -20,3 +20,15 @@ pub(crate) mod policy;
 pub(crate) mod protocol;
 #[cfg(feature = "selftest")]
 pub(crate) mod selftest;
+
+/// Handle a private KVM broker or reaper invocation before parsing CLI options.
+#[cfg(linux_supported)]
+#[doc(hidden)]
+pub fn run_broker() {
+    if let Some(result) = platform::resume_if_requested() {
+        std::process::exit(result.unwrap_or_else(|error| {
+            eprintln!("broker restart: {error:#}");
+            127
+        }));
+    }
+}
