@@ -313,10 +313,14 @@ impl ResolvedDenyPaths {
 
     fn merge_always(&mut self, always: &Self, allow: &mut Vec<PathBuf>) {
         allow.retain(|path| !always.matches(path));
-        self.concrete.extend(always.concrete.iter().cloned());
-        self.concrete.normalize_roots();
-        self.patterns.extend(always.patterns.iter().cloned());
-        self.patterns.normalize_patterns();
+        if !always.concrete.is_empty() {
+            self.concrete.extend(always.concrete.iter().cloned());
+            self.concrete.normalize_roots();
+        }
+        if !always.patterns.is_empty() {
+            self.patterns.extend(always.patterns.iter().cloned());
+            self.patterns.normalize_patterns();
+        }
     }
 }
 
