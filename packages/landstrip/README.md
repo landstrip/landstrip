@@ -15,6 +15,10 @@ macOS and Windows it receives only failure notifications.
 
 ## Linux
 
+The Linux releases for x86-64 and arm64 are glibc AppImages. Each includes
+`libssl.so.3`, `libcrypto.so.3` and a separate KVM broker. On systems without
+FUSE, set `APPIMAGE_EXTRACT_AND_RUN=1` before starting Landstrip.
+
 The default `container` backend requires Landlock ABI 6 or newer (upstream Linux
 6.12 or later). It can also run a headless application with a private runtime
 and application directory instead of a policy. The `machine` backend requires
@@ -34,6 +38,9 @@ clients list, inspect, identify and stop the user's running sandboxes. Neither
 [Instances]: ../landstrip-api/varlink/io.github.landstrip.Instances.varlink
 
 ## Build
+
+On Linux, install `pkg-config` and the OpenSSL development files (`libssl-dev`
+on Debian and Ubuntu) before building from source.
 
 ```sh
 make all

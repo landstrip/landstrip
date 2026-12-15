@@ -15,7 +15,7 @@ pub(crate) use super::placement::cgroup::Usage;
 use super::placement::{Placement, Tier};
 use crate::error::Error;
 use crate::policy::resources::ResourceLimits;
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, ensure};
 use nix::fcntl::{FcntlArg, SealFlag, fcntl};
 use nix::sys::memfd::{MFdFlags, memfd_create};
 use nix::sys::signal::{Signal, kill};
@@ -37,7 +37,7 @@ pub(crate) struct InstanceName(String);
 impl InstanceName {
     fn generate() -> Result<Self> {
         let mut bytes = [0_u8; 8];
-        getrandom::fill(&mut bytes).map_err(|error| anyhow!("generate sandbox name: {error}"))?;
+        openssl::rand::rand_bytes(&mut bytes).context("generate sandbox name")?;
         let mut name = String::from("landstrip-");
         for byte in bytes {
             write!(name, "{byte:02x}")?;

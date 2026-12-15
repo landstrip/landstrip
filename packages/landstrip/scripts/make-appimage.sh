@@ -30,7 +30,7 @@ appdir="$PWD/AppDir"
 host="$appdir/usr/bin/landstrip"
 broker="$appdir/usr/bin/landstrip-broker"
 licenses="$appdir/usr/share/licenses/landstrip"
-mkdir -p "$appdir/usr/bin" "$licenses" /out
+mkdir -p "$appdir/usr/bin" "$appdir/usr/lib" "$licenses" /out
 install -m 755 "$release/landstrip" "$release/landstrip-broker" "$appdir/usr/bin/"
 ln -s usr/bin/landstrip "$appdir/AppRun"
 
@@ -40,6 +40,8 @@ check_arch "$broker"
 host_dynamic="$(readelf -dW "$host")"
 broker_dynamic="$(readelf -dW "$broker")"
 [[ "$host_dynamic" == *'Shared library: [libc.so.6]'* ]] || die 'host must use glibc'
+paths="$(awk '/\((RPATH|RUNPATH)\)/ { print $2, $NF }' <<<"$host_dynamic")"
+[[ "$paths" == "(RUNPATH) [\$ORIGIN/../lib]" ]] || die "unexpected host search path: $paths"
 if [[ "$broker_dynamic" =~ \((RPATH|RUNPATH)\) ||
   "$broker_dynamic" =~ lib(crypto|ssl)\.so ]]; then
   die 'landstrip-broker must not have RPATH, RUNPATH or OpenSSL dependencies'
@@ -56,7 +58,28 @@ resume="$(env -i "$broker" --kvm-resume 0 2>&1)" || status=$?
 [[ $status == 127 && "$resume" == 'broker restart: invalid broker handoff descriptor: 0' ]] \
   || die "broker failed to reach handoff validation: $resume"
 
-cp LICENSE scripts/appimage-runtime.LICENSE "$licenses/"
+# RUNPATH applies only to direct dependencies. Require both DT_NEEDED entries
+# and check the loader actually selects the bundled copies, not system DSOs.
+libdir="/usr/lib/$(gcc -print-multiarch)"
+for lib in libcrypto.so.3 libssl.so.3; do
+  [[ "$host_dynamic" == *"Shared library: [$lib]"* ]] || die "host does not need $lib"
+  dso="$appdir/usr/lib/$lib"
+  install -m 644 "$libdir/$lib" "$dso"
+  check_arch "$dso"
+  dynamic="$(readelf -dW "$dso")"
+  [[ "$dynamic" == *"Library soname: [$lib]"* ]] || die "invalid SONAME for $lib"
+  if [[ "$dynamic" =~ \((RPATH|RUNPATH)\) ]]; then
+    die "unexpected search path in $lib"
+  fi
+done
+loaded="$(ldd "$host")"
+for lib in libcrypto.so.3 libssl.so.3; do
+  path="$(awk -v lib="$lib" '$1 == lib { print $3 }' <<<"$loaded")"
+  [[ "$path" -ef "$appdir/usr/lib/$lib" ]] || die "host resolved $lib to $path"
+done
+
+cp LICENSE scripts/appimage-runtime.LICENSE /usr/share/common-licenses/Apache-2.0 "$licenses/"
+cp /usr/share/doc/libssl3/copyright "$licenses/OpenSSL.copyright"
 cat >"$appdir/landstrip.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
