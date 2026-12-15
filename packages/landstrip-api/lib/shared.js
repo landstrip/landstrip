@@ -1425,34 +1425,52 @@ function stripTrailingSeatbeltTag(target, logTag) {
   return value.replace(/^['"]|['"]$/g, '');
 }
 
-function extractSeatbeltMessages(logOutput) {
+function* diagnosticLines(output) {
+  let start = 0;
+  while (start < output.length) {
+    const end = output.indexOf('\n', start);
+    if (end < 0) {
+      yield output.slice(start);
+      return;
+    }
+    yield output.slice(start, output[end - 1] === '\r' ? end - 1 : end);
+    start = end + 1;
+  }
+}
+
+function* extractSeatbeltMessages(logOutput) {
   const trimmed = logOutput.trim();
-  if (!trimmed) return [];
   if (trimmed.startsWith('[')) {
+    let entries;
     try {
-      const parsed = JSON.parse(trimmed);
-      if (Array.isArray(parsed)) {
-        return parsed.flatMap((entry) =>
-          isRecord(entry) && typeof entry.eventMessage === 'string' ? [entry.eventMessage] : [],
-        );
-      }
+      entries = JSON.parse(trimmed);
     } catch {
       // Fall through to line-by-line parsing.
     }
-  }
-  return trimmed.split(/\r?\n/).flatMap((line) => {
-    const candidate = line.trim();
-    if (!candidate) return [];
-    if (candidate.startsWith('{') && candidate.endsWith('}')) {
-      try {
-        const parsed = JSON.parse(candidate);
-        if (isRecord(parsed) && typeof parsed.eventMessage === 'string') {
-          return [parsed.eventMessage];
-        }
-      } catch {}
+    if (Array.isArray(entries)) {
+      for (const entry of entries) {
+        if (isRecord(entry) && typeof entry.eventMessage === 'string') yield entry.eventMessage;
+      }
+      return;
     }
-    return [line];
-  });
+  }
+  for (const line of diagnosticLines(trimmed)) {
+    const candidate = line.trim();
+    if (!candidate) continue;
+    if (candidate.startsWith('{') && candidate.endsWith('}')) {
+      let parsed;
+      try {
+        parsed = JSON.parse(candidate);
+      } catch {
+        // Keep non-JSON diagnostics as plain text.
+      }
+      if (isRecord(parsed) && typeof parsed.eventMessage === 'string') {
+        yield parsed.eventMessage;
+        continue;
+      }
+    }
+    yield line;
+  }
 }
 
 function parseSeatbeltDenials(logOutput, options) {
@@ -1460,13 +1478,12 @@ function parseSeatbeltDenials(logOutput, options) {
   const cwd = typeof options?.cwd === 'string' ? options.cwd : process.cwd();
   const logTag =
     typeof options?.logTag === 'string' && options.logTag.length > 0 ? options.logTag : undefined;
-  const messages = extractSeatbeltMessages(logOutput);
   const results = [];
   const seen = new Set();
 
-  for (const message of messages) {
+  for (const message of extractSeatbeltMessages(logOutput)) {
     if (logTag && !message.includes(logTag)) continue;
-    for (const line of message.split(/\r?\n/)) {
+    for (const line of diagnosticLines(message)) {
       const match = line.match(/\bdeny(?:\([^)]*\))?\s+([a-z0-9*-]+)(?:\s+([^\r\n]+))?/i);
       if (!match) continue;
       const action = match[1].toLowerCase();
@@ -1562,11 +1579,12 @@ async function querySeatbeltDenials(logTag, options) {
 // named on a permission-error line of the command output explains a failure.
 function findReportedSeatbeltDenial(denials, output, operation) {
   if (!Array.isArray(denials) || !denials.length || typeof output !== 'string') return undefined;
-  const lines = output
-    .split(/\r?\n/)
-    .filter((line) =>
-      /operation not permitted|permission denied|access is denied|\bE(?:PERM|ACCES)\b/i.test(line),
-    );
+  const lines = [];
+  const permissionError =
+    /operation not permitted|permission denied|access is denied|\bE(?:PERM|ACCES)\b/i;
+  for (const line of diagnosticLines(output)) {
+    if (permissionError.test(line)) lines.push(line);
+  }
   if (lines.length === 0) return undefined;
   return denials.find((denial) => {
     if (!isRecord(denial) || denial.kind !== 'filesystem') return false;
