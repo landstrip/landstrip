@@ -77,14 +77,15 @@ impl Parameters {
     }
 }
 
+type RequestFds = [Option<OwnedFd>; MAX_REQUEST_FDS];
+
 /// The file descriptors that the call being handled carries.
 #[derive(Clone, Default)]
-struct Attachments(Arc<Mutex<Vec<Option<OwnedFd>>>>);
+struct Attachments(Arc<Mutex<RequestFds>>);
 
 impl Attachments {
-    fn replace(&self, fds: Vec<OwnedFd>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
-            fds.into_iter().map(Some).collect();
+    fn replace(&self, fds: RequestFds) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = fds;
     }
 
     /// Take the descriptor a parameter names by index.
@@ -138,7 +139,8 @@ impl Drop for Listener {
 struct Connection<'a> {
     stream: &'a UnixStream,
     buffer: Vec<u8>,
-    fds: Vec<OwnedFd>,
+    control: Vec<u8>,
+    fds: RequestFds,
 }
 
 impl<'a> Connection<'a> {
@@ -148,13 +150,14 @@ impl<'a> Connection<'a> {
         Ok(Self {
             stream,
             buffer: Vec::new(),
-            fds: Vec::new(),
+            control: nix::cmsg_space!([RawFd; SCM_MAX_FD]),
+            fds: RequestFds::default(),
         })
     }
 
     /// The next request and its descriptors, or `None` at the end of the
     /// stream.
-    fn next_request(&mut self) -> io::Result<Option<(Vec<u8>, Vec<OwnedFd>)>> {
+    fn next_request(&mut self) -> io::Result<Option<(Vec<u8>, RequestFds)>> {
         loop {
             if let Some(end) = self.buffer.iter().position(|&byte| byte == 0) {
                 let request = self.buffer.drain(..=end).collect();
@@ -183,36 +186,37 @@ impl<'a> Connection<'a> {
     /// here, so they belong to the request the chunk continues or starts.
     fn receive(&mut self) -> io::Result<usize> {
         let mut chunk = [0_u8; 4096];
-        let mut control = nix::cmsg_space!([RawFd; SCM_MAX_FD]);
         let capacity = chunk.len().min(MAX_REQUEST_BYTES - self.buffer.len());
         let mut iov = [IoSliceMut::new(&mut chunk[..capacity])];
-        let (bytes, fds) = {
-            let message = recvmsg::<()>(
-                self.stream.as_raw_fd(),
-                &mut iov,
-                Some(control.as_mut_slice()),
-                MsgFlags::MSG_CMSG_CLOEXEC,
-            )?;
-            let mut fds = Vec::new();
-            for control in message.cmsgs()? {
-                if let ControlMessageOwned::ScmRights(raw) = control {
+        let message = recvmsg::<()>(
+            self.stream.as_raw_fd(),
+            &mut iov,
+            Some(self.control.as_mut_slice()),
+            MsgFlags::MSG_CMSG_CLOEXEC,
+        )?;
+        let mut slots = self.fds.iter_mut().filter(|slot| slot.is_none());
+        let mut overflow = false;
+        for control in message.cmsgs()? {
+            if let ControlMessageOwned::ScmRights(raw) = control {
+                for fd in raw {
                     // SAFETY: the kernel installed these descriptors for this
-                    // process, and nothing else owns them.
-                    fds.extend(
-                        raw.into_iter()
-                            .map(|fd| unsafe { OwnedFd::from_raw_fd(fd) }),
-                    );
+                    // process. Own every one, even after the slots fill up.
+                    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+                    if let Some(slot) = slots.next() {
+                        *slot = Some(fd);
+                    } else {
+                        overflow = true;
+                    }
                 }
             }
-            (message.bytes, fds)
-        };
-        if self.fds.len() + fds.len() > MAX_REQUEST_FDS {
+        }
+        if overflow {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "request carries too many file descriptors",
             ));
         }
-        self.fds.extend(fds);
+        let bytes = message.bytes;
         self.buffer.extend_from_slice(&chunk[..bytes]);
         Ok(bytes)
     }
@@ -288,7 +292,7 @@ fn handle(
         let handled = service
             .handle(&mut request.as_slice(), &mut writer, None)
             .map_err(io::Error::other);
-        attachments.replace(Vec::new());
+        attachments.replace(RequestFds::default());
         handled?;
     }
     Ok(())
