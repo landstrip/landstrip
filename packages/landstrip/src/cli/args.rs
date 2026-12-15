@@ -371,7 +371,7 @@ impl ParseOutcome {
         if is_restricted_user_runner()? {
             return Invocation::try_from_worker_args(&args).map(Self::Invocation);
         }
-        let input = Argv(&args);
+        let mut input = Argv(args.iter().map(OsString::as_os_str).collect());
         let strings = input.strings()?;
         let args: Vec<_> = strings.iter().map(AsRef::as_ref).collect();
         #[cfg(feature = "selftest")]
@@ -421,19 +421,27 @@ impl ParseOutcome {
 
 /// argh expects UTF-8. A NUL cannot occur in argv, so use it to identify
 /// non-UTF-8 values and recover the original OS strings for paths and tools.
-struct Argv<'a>(&'a [OsString]);
+struct Argv<'a>(Vec<&'a OsStr>);
 
-impl Argv<'_> {
+impl<'a> Argv<'a> {
     // Normalize global --debug and attached option values only on the launcher
     // side. The program and its arguments must pass through unchanged.
-    fn strings(&self) -> Result<Vec<Cow<'_, str>>, Error> {
+    fn strings(&mut self) -> Result<Vec<Cow<'a, str>>, Error> {
         let mut tokens = Vec::with_capacity(self.0.len());
-        let mut args = self.0.iter().enumerate().map(|(index, arg)| {
+        let token = |(index, arg): (usize, &mut &'a OsStr)| {
             arg.to_str()
                 .map_or_else(|| Cow::Owned(format!("\0{index}")), Cow::Borrowed)
-        });
+        };
+        let mut args = self.0.iter_mut().enumerate();
         let mut run = false;
-        while let Some(arg) = args.next() {
+        while let Some((index, raw)) = args.next() {
+            if let Some((key, value)) = Self::attached_value(raw) {
+                *raw = value;
+                tokens.push(Cow::Borrowed(key));
+                tokens.push(token((index, raw)));
+                continue;
+            }
+            let arg = token((index, raw));
             match arg.as_ref() {
                 "--" => {
                     tokens.push(arg);
@@ -442,13 +450,8 @@ impl Argv<'_> {
                 "--debug" => tokens.insert(0, arg),
                 "--help" | "-h" | "-V" | "--version" => tokens.push(arg),
                 flag if flag.starts_with('-') => {
-                    if let Some((key, val)) = Self::attached_value(flag) {
-                        tokens.push(Cow::Owned(key.to_owned()));
-                        tokens.push(Cow::Owned(val.to_owned()));
-                        continue;
-                    }
                     tokens.push(arg);
-                    if let Some(value) = args.next() {
+                    if let Some(value) = args.next().map(token) {
                         if value.starts_with('-') && value != "-" {
                             return Err(Error::Usage {
                                 message: format!("missing value before {value}"),
@@ -467,17 +470,26 @@ impl Argv<'_> {
                 }
             }
         }
-        tokens.extend(args);
+        tokens.extend(args.map(token));
         Ok(tokens)
     }
 
-    fn attached_value(flag: &str) -> Option<(&str, &str)> {
-        if let Some(path) = flag.strip_prefix("-p").filter(|s| !s.is_empty()) {
-            return Some(("-p", path.strip_prefix('=').unwrap_or(path)));
-        }
-        let (key, value) = flag.split_once('=')?;
-        (key.starts_with("--") && !matches!(key, "--" | "--version" | "--debug" | "--help"))
-            .then_some((key, value))
+    fn attached_value(flag: &OsStr) -> Option<(&str, &OsStr)> {
+        let bytes = flag.as_encoded_bytes();
+        let (key, value) = if let Some(path) = bytes.strip_prefix(b"-p").filter(|p| !p.is_empty()) {
+            ("-p", path.strip_prefix(b"=").unwrap_or(path))
+        } else if bytes.starts_with(b"--") {
+            let end = bytes.iter().position(|&b| b == b'=')?;
+            let key = std::str::from_utf8(&bytes[..end]).ok()?;
+            if matches!(key, "--" | "--version" | "--debug" | "--help") {
+                return None;
+            }
+            (key, &bytes[end + 1..])
+        } else {
+            return None;
+        };
+        // SAFETY: value is a suffix of flag split immediately after ASCII 'p' or '='.
+        Some((key, unsafe { OsStr::from_encoded_bytes_unchecked(value) }))
     }
 
     fn native(&self, value: String) -> OsString {
@@ -485,7 +497,7 @@ impl Argv<'_> {
             .strip_prefix('\0')
             .and_then(|s| s.parse::<usize>().ok())
         {
-            return self.0[index].clone();
+            return self.0[index].to_owned();
         }
         value.into()
     }
