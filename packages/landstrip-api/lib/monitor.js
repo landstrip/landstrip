@@ -153,6 +153,7 @@ function frameBytes(chunk, start, end, pending = 0) {
 /** Bounded byte framing; rejects invalid UTF-8 and unfinished final frames. */
 class VarlinkDecoder {
   #pending;
+  #highSurrogate = '';
   #length = 0;
   #closed = false;
 
@@ -178,6 +179,19 @@ class VarlinkDecoder {
     const events = [];
     let start = 0;
     try {
+      // String chunks may split a UTF-16 pair before UTF-8 encoding.
+      if (this.#highSurrogate && chunk.length) {
+        if (typeof chunk === 'string') chunk = this.#highSurrogate + chunk;
+        else this.#append(frameBytes(this.#highSurrogate, 0, 1, this.#length));
+        this.#highSurrogate = '';
+      }
+      if (typeof chunk === 'string') {
+        const last = chunk.charCodeAt(chunk.length - 1);
+        if (last >= 0xd800 && last <= 0xdbff) {
+          this.#highSurrogate = chunk.slice(-1);
+          chunk = chunk.slice(0, -1);
+        }
+      }
       while (start < chunk.length) {
         const end = chunk.indexOf(delimiter, start);
         const part = frameBytes(chunk, start, end < 0 ? chunk.length : end, this.#length);
@@ -207,7 +221,8 @@ class VarlinkDecoder {
 
   end() {
     this.#closed = true;
-    if (this.#length !== 0) {
+    if (this.#length !== 0 || this.#highSurrogate) {
+      this.#highSurrogate = '';
       this.#pending = undefined;
       this.#length = 0;
       throw new TypeError('Truncated monitor frame');
