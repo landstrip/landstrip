@@ -18,7 +18,7 @@ use crate::error::PathIo;
 use crate::error::{Error, PolicyViolation, Result};
 use crate::paths::{GlobPattern, NormalizePatterns, NormalizeRoots, OverridesDeny, PathExt};
 use std::cell::OnceCell;
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::io;
@@ -185,45 +185,32 @@ impl<'a> WriteAnchorRoot<'a> {
     }
 }
 
-#[derive(Default)]
-struct SymlinkAncestorCollector {
-    checked: HashMap<PathBuf, Vec<PathBuf>>,
-    links: Vec<DeniedLink>,
-}
-
-impl SymlinkAncestorCollector {
-    fn collect(&mut self, check_paths: &[PathBuf], tier: DenialTier) {
-        let mut current = PathBuf::new();
-        for check_path in check_paths {
-            current.clear();
-            for component in check_path.components() {
-                current.push(component);
-                let spellings = if let Some(cached) = self.checked.get(&current) {
-                    cached.as_slice()
-                } else {
-                    let computed = match fs::symlink_metadata(&current) {
-                        Ok(metadata) if metadata.file_type().is_symlink() => {
-                            Self::link_spellings(&current)
-                        }
-                        _ => Vec::new(),
-                    };
-                    self.checked.entry(current.clone()).or_insert(computed)
-                };
-                self.links.extend(
-                    spellings
-                        .iter()
-                        .cloned()
-                        .map(|path| DeniedLink::new(path, tier)),
-                );
+impl DeniedLinks {
+    fn from_ancestors(always: &[PathBuf], queryable: &[PathBuf]) -> Self {
+        let mut checked = HashSet::new();
+        let mut links = Vec::new();
+        // Visit the stronger tier first so a shared ancestor only needs one lookup.
+        for (paths, tier) in [
+            (always, DenialTier::Always),
+            (queryable, DenialTier::Queryable),
+        ] {
+            for path in paths {
+                for ancestor in path.ancestors() {
+                    if !checked.insert(ancestor) {
+                        break;
+                    }
+                    if ancestor.is_symlink() {
+                        links.extend(
+                            Self::link_spellings(ancestor).map(|path| DeniedLink::new(path, tier)),
+                        );
+                    }
+                }
             }
         }
+        Self::new(links)
     }
 
-    fn finish(self) -> DeniedLinks {
-        DeniedLinks::new(self.links)
-    }
-
-    fn link_spellings(link: &Path) -> Vec<PathBuf> {
+    fn link_spellings(link: &Path) -> impl Iterator<Item = PathBuf> {
         let lexical = link.clean_lexically();
         let canonical = match (lexical.parent(), lexical.file_name()) {
             (Some(parent), Some(name)) => fs::canonicalize(parent)
@@ -231,12 +218,8 @@ impl SymlinkAncestorCollector {
                 .map(|parent| parent.join(name)),
             _ => None,
         };
-        let mut spellings = Vec::with_capacity(2);
-        if let Some(canonical) = canonical.filter(|canonical| *canonical != lexical) {
-            spellings.push(canonical);
-        }
-        spellings.push(lexical);
-        spellings
+        let alias = canonical.filter(|path| *path != lexical);
+        alias.into_iter().chain(std::iter::once(lexical))
     }
 }
 
@@ -537,10 +520,8 @@ impl PolicyResolver {
         )?;
         let carveouts =
             resolved_deny.apply_write_carveouts(&resolved_always, &allow, resolved_allow.patterns);
-        let mut symlink_ancestors = SymlinkAncestorCollector::default();
-        symlink_ancestors.collect(&resolved_deny.check_paths, DenialTier::Queryable);
-        symlink_ancestors.collect(&resolved_always.check_paths, DenialTier::Always);
-        let denied_links = symlink_ancestors.finish();
+        let denied_links =
+            DeniedLinks::from_ancestors(&resolved_always.check_paths, &resolved_deny.check_paths);
 
         resolved_deny.merge_always(&resolved_always, &mut allow);
         #[allow(unused_mut)]
