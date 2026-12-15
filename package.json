@@ -1,6 +1,6 @@
 {
   "name": "landstrip-monorepo",
-  "version": "0.24.4",
+  "version": "0.24.5",
   "private": true,
   "description": "Monorepo for Landstrip sandbox and extensions",
   "homepage": "https://github.com/landstrip/landstrip#readme",
