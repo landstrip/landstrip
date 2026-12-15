@@ -161,13 +161,13 @@ impl RootNameMatcher {
     }
 }
 
-struct WriteAnchorRoot {
-    path: PathBuf,
+struct WriteAnchorRoot<'a> {
+    path: &'a Path,
     is_dir: OnceCell<bool>,
 }
 
-impl WriteAnchorRoot {
-    fn new(path: PathBuf) -> Self {
+impl<'a> WriteAnchorRoot<'a> {
+    fn new(path: &'a Path) -> Self {
         Self {
             path,
             is_dir: OnceCell::new(),
@@ -175,9 +175,7 @@ impl WriteAnchorRoot {
     }
 
     fn is_dir(&self) -> bool {
-        *self
-            .is_dir
-            .get_or_init(|| fs::metadata(&self.path).is_ok_and(|md| md.is_dir()))
+        *self.is_dir.get_or_init(|| self.path.is_dir())
     }
 }
 
@@ -508,23 +506,20 @@ impl PolicyResolver {
         #[cfg(target_os = "windows")]
         allow.retain_windows_allow_roots();
 
-        let mut anchor_paths = allow.clone();
-        anchor_paths.extend(
-            resolved_allow
-                .patterns
-                .iter()
-                .map(|pattern| pattern.base().to_path_buf()),
-        );
-        anchor_paths.normalize_roots();
-        let mut anchor_roots: Vec<WriteAnchorRoot> =
-            anchor_paths.into_iter().map(WriteAnchorRoot::new).collect();
+        let mut anchor_roots: Vec<_> = allow
+            .iter()
+            .map(PathBuf::as_path)
+            .chain(resolved_allow.patterns.iter().map(GlobPattern::base))
+            .map(WriteAnchorRoot::new)
+            .collect();
+        anchor_roots.sort_unstable_by_key(|root| root.path);
+        anchor_roots.dedup_by_key(|root| root.path);
 
         let always_selectors =
             self.anchor_write_deny_selectors(&filesystem.deny_write_always, &anchor_roots, true)?;
         let mut resolved_always = Self::lower_deny_selectors(always_selectors, true)?;
         resolved_always.merge_expanded();
-        allow.retain(|path| !resolved_always.matches(path));
-        anchor_roots.retain(|root| !resolved_always.matches(&root.path));
+        anchor_roots.retain(|root| !resolved_always.matches(root.path));
 
         let deny_selectors =
             self.anchor_write_deny_selectors(&filesystem.deny_write, &anchor_roots, false)?;
@@ -735,7 +730,7 @@ impl PolicyResolver {
     fn anchor_write_deny_selectors(
         &self,
         paths: &[PathSelector],
-        write_allow: &[WriteAnchorRoot],
+        write_allow: &[WriteAnchorRoot<'_>],
         anchor_root_name: bool,
     ) -> Result<Vec<ResolvedSelector>> {
         let mut anchored = Vec::new();
@@ -764,12 +759,12 @@ impl PolicyResolver {
                             .file_name()
                             .is_some_and(|name| matcher.matches(Path::new(name)))
                     {
-                        push(ResolvedSelector::Concrete(root.path.clone()))?;
+                        push(ResolvedSelector::Concrete(root.path.to_path_buf()))?;
                     }
                     if !root.is_dir() {
                         continue;
                     }
-                    push(ResolvedSelector::under(mode, &root.path, rel)?)?;
+                    push(ResolvedSelector::under(mode, root.path, rel)?)?;
                 }
             }
         }
