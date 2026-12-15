@@ -302,10 +302,11 @@ pub(super) fn fork() -> ProbeResult<Vec<u8>> {
         let waited = unsafe { libc::waitpid(pid, &raw mut status, 0) }.os_result();
         let parent_alarm = unsafe { libc::alarm(0) };
         waited?;
+        let left = remaining(id)?.it_value;
         if !libc::WIFEXITED(status)
             || libc::WEXITSTATUS(status) != 0
             || parent_alarm == 0
-            || remaining(id)?.it_value.tv_sec == 0
+            || (left.tv_sec == 0 && left.tv_nsec == 0)
         {
             return Err(ProbeError::broken("fork did not isolate timers"));
         }
