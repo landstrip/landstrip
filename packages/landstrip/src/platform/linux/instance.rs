@@ -12,7 +12,7 @@ pub(crate) use self::registry::{LookupError, Registry, Running};
 use super::Backend;
 use super::namespace::{ForkResult, Launch, NamespaceChild, NamespaceParent, kill_and_reap};
 pub(crate) use super::placement::cgroup::Usage;
-use super::placement::{Placement, Tier};
+use super::placement::{Placement, PlacementRecord};
 use crate::error::Error;
 use crate::policy::resources::ResourceLimits;
 use anyhow::{Context, Result, ensure};
@@ -25,7 +25,6 @@ use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
-use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A name unique to one sandbox, for its record, scope, or cgroup.
@@ -119,7 +118,7 @@ impl<'a> HostLaunch<'a> {
 
 /// What a launcher publishes about its sandbox.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct InstanceRecord {
     pub(crate) id: InstanceName,
     pub(crate) backend: Backend,
@@ -128,9 +127,8 @@ pub(crate) struct InstanceRecord {
     pub(crate) launcher_pid: i32,
     pub(crate) init_pid: i32,
     pub(crate) started_usec: u64,
-    pub(crate) tier: Tier,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) cgroup: Option<PathBuf>,
+    #[serde(flatten)]
+    placement: PlacementRecord,
 }
 
 impl InstanceRecord {
@@ -217,7 +215,7 @@ impl Instance {
             LaunchMode::Host { backend, limits } => {
                 (backend, Layout::Host, Placement::new(&id, init, limits)?)
             }
-            LaunchMode::PrivateContainer => (Backend::Container, Layout::Private, Placement::Pid),
+            LaunchMode::PrivateContainer => (Backend::Container, Layout::Private, Placement::pid()),
         };
         let started_usec = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -232,8 +230,7 @@ impl Instance {
             launcher_pid: getpid().as_raw(),
             init_pid: init.as_raw(),
             started_usec,
-            tier: Tier::from(&placement),
-            cgroup: placement.cgroup().map(|cgroup| cgroup.name().to_owned()),
+            placement: placement.record(),
         };
         tracing::debug!(
             instance_id = record.id.as_str(),

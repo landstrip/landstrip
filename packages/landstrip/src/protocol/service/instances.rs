@@ -107,7 +107,7 @@ impl Instances {
         let running = self.registry.find(id)?;
         Self::encode(&InfoReply {
             instance: running.record(),
-            usage: running.usage()?,
+            usage: running.usage(),
         })
     }
 

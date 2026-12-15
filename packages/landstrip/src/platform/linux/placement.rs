@@ -60,28 +60,38 @@ impl PlacementReport {
     }
 }
 
-/// Where one sandbox runs. Dropping it removes a cgroup Landstrip created.
-#[derive(Debug, strum::EnumDiscriminants)]
-#[strum_discriminants(
-    name(Tier),
-    derive(Deserialize, Serialize),
-    serde(rename_all = "lowercase")
-)]
-pub(crate) enum Placement {
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, strum::EnumDiscriminants)]
+#[serde(tag = "tier", rename_all = "lowercase", deny_unknown_fields)]
+#[strum_discriminants(name(Tier), derive(Serialize), serde(rename_all = "lowercase"))]
+pub(crate) enum PlacementRecord {
     /// A transient scope that the systemd service manager owns.
-    Systemd(Cgroup),
+    Systemd { cgroup: Cgroup },
     /// A cgroup that Landstrip creates under one delegated to it.
-    Cgroup(Cgroup),
+    Cgroup { cgroup: Cgroup },
     /// The PID namespace alone, without accounting or limits.
-    Pid,
+    Pid {},
 }
 
-impl Placement {
-    pub(crate) const fn cgroup(&self) -> Option<&Cgroup> {
+impl PlacementRecord {
+    pub(super) const fn cgroup(&self) -> Option<&Cgroup> {
         match self {
-            Self::Systemd(cgroup) | Self::Cgroup(cgroup) => Some(cgroup),
-            Self::Pid => None,
+            Self::Systemd { cgroup } | Self::Cgroup { cgroup } => Some(cgroup),
+            Self::Pid {} => None,
         }
+    }
+}
+
+/// Where one sandbox runs. Dropping it removes a cgroup Landstrip created.
+#[derive(Debug)]
+pub(super) struct Placement(PlacementRecord);
+
+impl Placement {
+    pub(super) const fn pid() -> Self {
+        Self(PlacementRecord::Pid {})
+    }
+
+    pub(super) fn record(&self) -> PlacementRecord {
+        self.0.clone()
     }
 
     /// Move init, which must not have forked yet, into the best tier the
@@ -98,14 +108,14 @@ impl Placement {
         match Self::scope(name, init, limits, wanted) {
             Ok(cgroup) => {
                 tracing::debug!(cgroup = %cgroup.name().display(), "sandbox in systemd scope");
-                return Ok(Self::Systemd(cgroup));
+                return Ok(Self(PlacementRecord::Systemd { cgroup }));
             }
             Err(error) => failures.push(error.context("systemd scope")),
         }
         match Self::leaf(name, init, limits, wanted) {
             Ok(cgroup) => {
                 tracing::debug!(cgroup = %cgroup.name().display(), "sandbox in delegated cgroup");
-                return Ok(Self::Cgroup(cgroup));
+                return Ok(Self(PlacementRecord::Cgroup { cgroup }));
             }
             Err(error) => failures.push(error.context("delegated cgroup")),
         }
@@ -118,7 +128,7 @@ impl Placement {
             return Err(Error::resource_limits(reasons));
         }
         tracing::debug!(%reasons, "sandbox runs without a cgroup");
-        Ok(Self::Pid)
+        Ok(Self::pid())
     }
 
     fn scope(
@@ -166,7 +176,7 @@ impl Placement {
 
 impl Drop for Placement {
     fn drop(&mut self) {
-        if let Self::Cgroup(leaf) = self
+        if let PlacementRecord::Cgroup { cgroup: leaf } = &self.0
             && let Err(error) = leaf
                 .dispose(DISPOSE_TIMEOUT)
                 .context("remove sandbox cgroup")

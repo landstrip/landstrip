@@ -9,7 +9,7 @@ use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::statfs::{CGROUP2_SUPER_MAGIC, statfs};
 use nix::unistd::{AccessFlags, Pid, access, geteuid, getpid};
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek};
 use std::iter;
@@ -153,10 +153,28 @@ pub(crate) struct Usage {
 }
 
 /// One cgroup directory in the unified hierarchy.
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
 pub(crate) struct Cgroup {
     /// The path relative to the cgroup root, as `/proc/PID/cgroup` names it.
     name: PathBuf,
+}
+
+impl<'de> Deserialize<'de> for Cgroup {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = PathBuf::deserialize(deserializer)?;
+        if !name.has_root()
+            || name
+                .components()
+                .any(|part| !matches!(part, Component::RootDir | Component::Normal(_)))
+        {
+            return Err(serde::de::Error::custom(format_args!(
+                "{} is not a cgroup name",
+                name.display()
+            )));
+        }
+        Ok(Self { name })
+    }
 }
 
 impl Cgroup {
@@ -187,19 +205,6 @@ impl Cgroup {
         ensure!(
             name.starts_with('/') && !name.ends_with(" (deleted)"),
             "process cgroup {name} is not reachable"
-        );
-        Ok(Self { name: name.into() })
-    }
-
-    /// A cgroup by the name a launcher recorded for it.
-    pub(crate) fn named(name: &Path) -> Result<Self> {
-        ensure!(
-            name.has_root()
-                && name
-                    .components()
-                    .all(|part| matches!(part, Component::RootDir | Component::Normal(_))),
-            "{} is not a cgroup name",
-            name.display()
         );
         Ok(Self { name: name.into() })
     }

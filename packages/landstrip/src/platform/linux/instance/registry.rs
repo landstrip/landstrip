@@ -159,13 +159,9 @@ impl Running {
         &self.record
     }
 
-    fn cgroup(&self) -> anyhow::Result<Option<Cgroup>> {
-        self.record.cgroup.as_deref().map(Cgroup::named).transpose()
-    }
-
     /// Resource use, for a sandbox placed in a cgroup.
-    pub(crate) fn usage(&self) -> anyhow::Result<Option<Usage>> {
-        Ok(self.cgroup()?.map(|cgroup| cgroup.usage()))
+    pub(crate) fn usage(&self) -> Option<Usage> {
+        self.record.placement.cgroup().map(Cgroup::usage)
     }
 
     /// Kill namespace init, which takes the whole sandbox with it.
@@ -300,7 +296,7 @@ impl Registry {
         if !pinned.all(Process::is_alive) {
             return Err(Self::vanished(target));
         }
-        if let Some(cgroup) = running.cgroup()? {
+        if let Some(cgroup) = running.record.placement.cgroup() {
             let actual = Cgroup::of_process(target.pid)?;
             if !cgroup.encloses(&actual) {
                 return Err(anyhow!(
