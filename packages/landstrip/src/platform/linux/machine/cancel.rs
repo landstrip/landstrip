@@ -23,7 +23,7 @@ use linux_raw_sys::ptrace::{
     PTRACE_GET_SYSCALL_INFO, PTRACE_SYSCALL_INFO_ENTRY, PTRACE_SYSCALL_INFO_EXIT,
     PTRACE_SYSCALL_INFO_NONE, ptrace_syscall_info,
 };
-use nix::sys::socket::{ControlMessage, ControlMessageOwned, MsgFlags, recvmsg, sendmsg};
+use nix::sys::socket::{ControlMessage, ControlMessageOwned, MsgFlags, recv, recvmsg, sendmsg};
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::io::{self, IoSlice, IoSliceMut};
@@ -227,37 +227,42 @@ impl Client {
     }
 
     pub(super) fn request(&self, request: Request<'_>) -> Result<()> {
+        self.exchange(&request.encode(), &mut [0; size_of::<i32>()])
+            .context("cancel guest workers")
+    }
+
+    // Serialize the entire exchange, including deferred retirement replies.
+    fn exchange(&self, message: &[u8], reply: &mut [u8]) -> Result<()> {
         let response = self
             .response
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let message = request.encode();
         let descriptors = [self.reply.as_raw_fd()];
         let length = sendmsg::<()>(
             self.request.as_raw_fd(),
-            &[IoSlice::new(&message)],
+            &[IoSlice::new(message)],
             &[ControlMessage::ScmRights(&descriptors)],
             MsgFlags::empty(),
             None,
         )?;
         if length != message.len() {
-            bail!("short cancellation request");
+            bail!("short supervisor request");
         }
-        let mut reply = [0u8; 4];
-        loop {
-            match response.get().recv(&mut reply) {
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                result => {
-                    if result? != reply.len() {
-                        bail!("short cancellation reply");
-                    }
-                    break;
-                }
+        // MSG_TRUNC reports the full datagram length even for a status buffer.
+        let length = loop {
+            match recv(response.as_raw_fd(), reply, MsgFlags::MSG_TRUNC) {
+                Err(nix::errno::Errno::EINTR) => {}
+                result => break result.map_err(io::Error::from)?,
+            }
+        };
+        if length == size_of::<i32>() {
+            let errno = i32::from_ne_bytes(reply[..length].try_into()?);
+            if errno != 0 {
+                return Err(Errno::new(errno).into_io().into());
             }
         }
-        let errno = i32::from_ne_bytes(reply);
-        if errno != 0 {
-            return Err(Errno::new(errno).into_io()).context("cancel guest workers");
+        if length != reply.len() {
+            bail!("invalid supervisor reply length");
         }
         Ok(())
     }
@@ -473,8 +478,13 @@ impl Supervisor {
     }
 
     fn respond(socket: &UnixDatagram, errno: i32) -> Result<()> {
-        match socket.send(&errno.to_ne_bytes()) {
-            Ok(_) => Ok(()),
+        Self::send_reply(socket, &errno.to_ne_bytes())
+    }
+
+    fn send_reply(socket: &UnixDatagram, bytes: &[u8]) -> Result<()> {
+        match socket.send(bytes) {
+            Ok(length) if length == bytes.len() => Ok(()),
+            Ok(_) => bail!("short supervisor reply"),
             Err(error)
                 if matches!(
                     error.raw_os_error(),
