@@ -688,11 +688,10 @@ impl PolicyResolver {
     }
 
     fn resolve_allow_paths(&self, paths: &[PathSelector]) -> Result<ResolvedAllowPaths> {
-        let selectors = self.resolve_selectors(paths)?;
         let mut roots = Vec::new();
         let mut glob_selectors = Vec::new();
-        for selector in selectors {
-            match selector {
+        for selector in paths {
+            match self.resolve_selector(selector)? {
                 ResolvedSelector::Concrete(path) => roots.extend(path.spellings()),
                 ResolvedSelector::Glob {
                     glob,
