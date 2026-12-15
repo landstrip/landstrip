@@ -92,20 +92,14 @@ interface SettledWaiter {
 
 interface ChildSession {
   readonly child: RpcChildProcess;
-  readonly exitedPromise: Promise<void>;
-  readonly settledPromise: Promise<void>;
+  readonly started: Promise<void>;
+  readonly exited: Promise<void>;
+  readonly settled: Promise<Error>;
+  readonly abort: (error: Error) => void;
+  phase: 'starting' | 'running' | 'draining' | 'settled';
   promptQueue: Promise<void>;
-  spawned: boolean;
-  exited: boolean;
-  settled: boolean;
   stopped: boolean;
-  exitCode: number | null;
-  exitSignal: NodeJS.Signals | null;
-  stdoutEnded: boolean;
-  stderrEnded: boolean;
-  drainTimer?: NodeJS.Timeout;
   disposeAuthPipe?: () => void;
-  abortStartup: () => void;
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
@@ -114,6 +108,9 @@ const DEFAULT_STOP_TIMEOUT_MS = 1_000;
 const DEFAULT_KILL_TIMEOUT_MS = 1_000;
 const DEFAULT_DRAIN_TIMEOUT_MS = 100;
 const DEFAULT_STDOUT_FRAME_LIMIT_BYTES = 64 * 1024 * 1024;
+
+// A late pipe error must not crash Node or keep the finished session alive.
+function ignoreLateError(): void {}
 
 function defaultSpawn(
   command: string,
@@ -175,55 +172,12 @@ export class RpcProcess {
     const session = this.createSession(child);
     this.session = session;
 
-    await new Promise<void>((resolve, reject) => {
-      const onSpawn = () => {
-        session.spawned = true;
-        cleanup();
-        resolve();
-      };
-      const onError = (error: Error) => {
-        cleanup();
-        session.abortStartup();
-        const spawnError = this.asError(error, 'Failed to spawn RPC process');
-        this.failAll(spawnError);
-        reject(spawnError);
-      };
-      const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
-        cleanup();
-        void (async () => {
-          await session.settledPromise;
-          if (this.stopping) await this.stopping.catch(() => undefined);
-          reject(
-            session.stopped
-              ? new Error('RPC process stopped during startup')
-              : new Error(this.exitMessage(code, signal)),
-          );
-        })();
-      };
-      const cleanup = () => {
-        child.off('spawn', onSpawn);
-        child.off('error', onError);
-        child.off('exit', onExit);
-      };
-      child.once('spawn', onSpawn);
-      child.once('error', onError);
-      child.once('exit', onExit);
-    });
-    if (session.stopped || this.stopping) {
+    await session.started;
+    if (session.stopped || session.phase !== 'running') {
+      const error = await session.settled;
       if (this.stopping) await this.stopping;
-      else if (this.session === session) await this.stop();
-      if (this.fatalError) throw this.fatalError;
-      await session.settledPromise;
-      throw new Error('RPC process stopped during startup');
-    }
-    if (this.session !== session || session.exited) {
-      await session.settledPromise;
-      if (this.stopping) await this.stopping;
-      if (session.stopped) {
-        if (this.fatalError) throw this.fatalError;
-        throw new Error('RPC process stopped during startup');
-      }
-      throw new Error(this.exitMessage(session.exitCode, session.exitSignal));
+      if (session.stopped) throw this.fatalError ?? new Error('RPC process stopped during startup');
+      throw error;
     }
     if (this.fatalError) {
       const error = this.fatalError;
@@ -366,26 +320,25 @@ export class RpcProcess {
     const stopTimeout = this.options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
     const killTimeout = this.options.killTimeoutMs ?? DEFAULT_KILL_TIMEOUT_MS;
 
-    if (!session.exited) {
+    if (session.phase === 'starting' || session.phase === 'running') {
       const abort = this.abort().catch(() => undefined);
       await this.waitWithin(abort, stopTimeout);
       session.child.stdin.end();
     }
-    if (!session.exited && !(await this.waitWithin(session.exitedPromise, stopTimeout))) {
+    if (!(await this.waitWithin(session.exited, stopTimeout))) {
       session.child.kill('SIGTERM');
-      if (!session.exited && !(await this.waitWithin(session.exitedPromise, killTimeout))) {
+      if (!(await this.waitWithin(session.exited, killTimeout))) {
         session.child.kill('SIGKILL');
-        if (!session.exited && !(await this.waitWithin(session.exitedPromise, killTimeout))) {
+        if (!(await this.waitWithin(session.exited, killTimeout))) {
           const error = this.withStderr('RPC process did not exit after SIGKILL');
-          session.abortStartup();
           this.fatalError = error;
-          this.failAll(error);
+          session.abort(error);
           this.reportError(error);
           throw error;
         }
       }
     }
-    await session.settledPromise;
+    await session.settled;
   }
 
   private async waitWithin(promise: Promise<unknown>, timeoutMs: number): Promise<boolean> {
@@ -403,129 +356,133 @@ export class RpcProcess {
   }
 
   private createSession(child: RpcChildProcess): ChildSession {
+    let resolveStarted!: () => void;
     let resolveExited!: () => void;
-    let resolveSettled!: () => void;
-    const exitedPromise = new Promise<void>((resolve) => {
-      resolveExited = resolve;
-    });
-    const settledPromise = new Promise<void>((resolve) => {
-      resolveSettled = resolve;
-    });
-    let detachStdout = (): void => {};
+    let resolveSettled!: (error: Error) => void;
+    let stdoutEnded = child.stdout.readableEnded || child.stdout.destroyed;
+    let stderrEnded = child.stderr.readableEnded || child.stderr.destroyed;
+    let drainTimer: NodeJS.Timeout | undefined;
+    let exitStatus: string;
 
     const session: ChildSession = {
       child,
-      exitedPromise,
-      settledPromise,
+      started: new Promise<void>((resolve) => {
+        resolveStarted = resolve;
+      }),
+      exited: new Promise<void>((resolve) => {
+        resolveExited = resolve;
+      }),
+      settled: new Promise<Error>((resolve) => {
+        resolveSettled = resolve;
+      }),
+      phase: 'starting',
       promptQueue: Promise.resolve(),
-      spawned: false,
-      exited: false,
-      settled: false,
       stopped: false,
-      exitCode: null,
-      exitSignal: null,
-      stdoutEnded: child.stdout.readableEnded || child.stdout.destroyed,
-      stderrEnded: child.stderr.readableEnded || child.stderr.destroyed,
-      abortStartup: () => {
-        if (session.settled) return;
-        session.exited = true;
-        session.settled = true;
-        if (session.drainTimer) {
-          clearTimeout(session.drainTimer);
-          session.drainTimer = undefined;
-        }
-        detachStreams();
-        child.off('exit', onSessionExit);
-        this.disposeAuthPipe(session);
-        if (this.session === session) this.session = null;
-        resolveExited();
-        resolveSettled();
+      abort: (error) => {
+        if (session.phase === 'settled') return;
+        markExited();
+        finalize(error);
+        child.stdin.destroy();
+        child.stdout.destroy();
+        child.stderr.destroy();
       },
     };
 
-    const finalizeExit = (): void => {
-      if (session.settled) return;
-      session.settled = true;
-      if (session.drainTimer) {
-        clearTimeout(session.drainTimer);
-        session.drainTimer = undefined;
-      }
-      detachStreams();
-      if (this.session === session) {
-        this.session = null;
-        this.failAll(
-          this.fatalError ?? new Error(this.exitMessage(session.exitCode, session.exitSignal)),
-        );
-      }
-      resolveSettled();
-    };
-
-    const maybeFinalizeExit = (): void => {
-      if (session.exited && session.stdoutEnded && session.stderrEnded) {
-        finalizeExit();
-      }
-    };
-
-    const onStdoutClose = (): void => {
-      session.stdoutEnded = true;
-      maybeFinalizeExit();
-    };
-    const onStderrData = (chunk: Buffer | string): void => {
-      if (this.session === session && !session.settled) {
-        this.stderr.append(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
-      }
-    };
-    const onStderrEnd = (): void => {
-      session.stderrEnded = true;
-      maybeFinalizeExit();
-    };
-    const detachStreams = (): void => {
+    const finalize = (error: Error): void => {
+      if (session.phase === 'settled') return;
+      session.phase = 'settled';
+      clearTimeout(drainTimer);
       detachStdout();
+      child.off('exit', onExit);
+      child.off('error', onError).on('error', ignoreLateError);
+      child.stdin.off('error', onStdinError).on('error', ignoreLateError);
+      child.stdout.off('error', onStdoutError).on('error', ignoreLateError);
       child.stdout.off('close', onStdoutClose);
+      child.stderr.off('error', onStderrError).on('error', ignoreLateError);
       child.stderr.off('data', onStderrData);
       child.stderr.off('end', onStderrEnd);
       child.stderr.off('close', onStderrEnd);
+      if (this.session === session) {
+        this.session = null;
+        this.failAll(error);
+      }
+      resolveSettled(error);
     };
-
-    detachStdout = this.attachStdout(session, onStdoutClose);
-    child.stdout.on('close', onStdoutClose);
-    child.stdout.on('error', (error) => {
+    const finishDrain = (): void => {
+      if (session.phase === 'draining' && stdoutEnded && stderrEnded) {
+        finalize(this.fatalError ?? this.withStderr(`RPC process exited with ${exitStatus}`));
+      }
+    };
+    const onSpawn = (): void => {
+      session.phase = 'running';
+      resolveStarted();
+    };
+    const markExited = (): void => {
+      // Unblock start() even if the child never emitted spawn.
+      if (session.phase === 'starting') resolveStarted();
+      child.off('spawn', onSpawn);
+      session.phase = 'draining';
+      this.disposeAuthPipe(session);
+      resolveExited();
+    };
+    const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+      exitStatus = signal ? `signal ${signal}` : `code ${code ?? 'unknown'}`;
+      markExited();
+      if (stdoutEnded && stderrEnded) {
+        finishDrain();
+        return;
+      }
+      drainTimer = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        stdoutEnded = stderrEnded = true;
+        finishDrain();
+      }, DEFAULT_DRAIN_TIMEOUT_MS);
+    };
+    const onError = (error: Error): void => {
+      if (session.phase === 'starting') {
+        session.abort(this.asError(error, 'Failed to spawn RPC process'));
+      } else {
+        this.handleChildError(session, error, 'RPC process error');
+      }
+    };
+    const onStdinError = (error: Error): void =>
+      this.handleChildError(session, error, 'RPC stdin error');
+    const onStdoutClose = (): void => {
+      stdoutEnded = true;
+      finishDrain();
+    };
+    const onStdoutError = (error: Error): void => {
       this.handleChildError(session, error, 'RPC stdout error');
       onStdoutClose();
-    });
+    };
+    const onStderrData = (chunk: Buffer | string): void => {
+      this.stderr.append(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+    };
+    const onStderrEnd = (): void => {
+      stderrEnded = true;
+      finishDrain();
+    };
+    const onStderrError = (error: Error): void => {
+      this.handleChildError(session, error, 'RPC stderr error');
+      onStderrEnd();
+    };
+
+    const detachStdout = this.attachStdout(session, onStdoutClose);
+    child.stdout.on('close', onStdoutClose);
+    child.stdout.on('error', onStdoutError);
     child.stderr.on('data', onStderrData);
     child.stderr.on('end', onStderrEnd);
     child.stderr.on('close', onStderrEnd);
-    child.stderr.on('error', (error) => {
-      this.handleChildError(session, error, 'RPC stderr error');
-      onStderrEnd();
-    });
-    child.stdin.on('error', (error) => this.handleChildError(session, error, 'RPC stdin error'));
-    child.on('error', (error) => this.handleChildError(session, error, 'RPC process error'));
+    child.stderr.on('error', onStderrError);
+    child.stdin.on('error', onStdinError);
+    child.on('error', onError);
+    child.once('spawn', onSpawn);
+    child.once('exit', onExit);
     if (this.options.onAuthPipe) {
       const pipe = this.authPipe(child);
-      if (pipe instanceof Duplex) pipe.on('error', () => {});
+      if (pipe instanceof Duplex) pipe.on('error', ignoreLateError);
     }
-    const onSessionExit = (code: number | null, signal: NodeJS.Signals | null): void => {
-      if (session.settled) return;
-      session.exited = true;
-      session.exitCode = code;
-      session.exitSignal = signal;
-      this.disposeAuthPipe(session);
-      resolveExited();
-      if (session.stdoutEnded && session.stderrEnded) {
-        finalizeExit();
-        return;
-      }
-      session.drainTimer = setTimeout(() => {
-        session.drainTimer = undefined;
-        child.stdout.destroy();
-        child.stderr.destroy();
-        finalizeExit();
-      }, DEFAULT_DRAIN_TIMEOUT_MS);
-    };
-    child.once('exit', onSessionExit);
-
     return session;
   }
 
@@ -542,7 +499,7 @@ export class RpcProcess {
       this.handleLine(session, line.endsWith('\r') ? line.slice(0, -1) : line);
     };
     const onData = (chunk: Buffer | string): void => {
-      if (this.session !== session || session.settled || this.fatalError) return;
+      if (this.session !== session || this.fatalError) return;
       const bytes = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
       // Scan only new bytes, even when a large JSON line spans many chunks.
       let start = 0;
@@ -565,7 +522,7 @@ export class RpcProcess {
       }
     };
     const onEnd = (): void => {
-      if (this.session === session && !session.settled && !this.fatalError && frameBytes) {
+      if (this.session === session && !this.fatalError && frameBytes) {
         finishLine(decoder.end());
       }
       onEnded();
@@ -694,8 +651,7 @@ export class RpcProcess {
   private canWrite(session: ChildSession | null): session is ChildSession {
     return (
       !!session &&
-      !session.exited &&
-      !session.settled &&
+      (session.phase === 'starting' || session.phase === 'running') &&
       !session.child.stdin.destroyed &&
       !session.child.stdin.writableEnded
     );
@@ -715,7 +671,7 @@ export class RpcProcess {
   }
 
   private handleChildError(session: ChildSession, error: Error, prefix: string): void {
-    if (this.session !== session || !session.spawned || session.exited || session.settled) return;
+    if (this.session !== session || session.phase !== 'running') return;
     const processError = this.asError(error, prefix);
     this.fatalError = processError;
     this.failAll(processError);
@@ -747,11 +703,6 @@ export class RpcProcess {
 
   private notRunningError(): Error {
     return this.fatalError ?? new Error('RPC process is not running');
-  }
-
-  private exitMessage(code: number | null, signal: NodeJS.Signals | null): string {
-    const status = signal ? `signal ${signal}` : `code ${code ?? 'unknown'}`;
-    return this.withStderr(`RPC process exited with ${status}`).message;
   }
 
   private withStderr(message: string): Error {
