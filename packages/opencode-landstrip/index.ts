@@ -37,7 +37,7 @@ import {
   isFilesystemDenial,
   isQuestion,
   isRecord,
-  parseMonitorEvents,
+  monitorEvents,
   parseCommandReply,
   MonitorDecoder,
   normalizeBlockedPath,
@@ -968,7 +968,7 @@ const plugin: Plugin.Plugin = {
       if (state.tuiConnected) return;
       const summary = state.monitorServer?.summary ?? new MonitorSummary();
       if (!state.monitorServer) {
-        for (const event of parseMonitorEvents(outputText)) {
+        for (const event of monitorEvents(outputText)) {
           if (!isQuestion(event)) summary.record(event);
         }
       }
