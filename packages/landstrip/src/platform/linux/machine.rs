@@ -36,8 +36,8 @@ pub(crate) mod service;
 pub(crate) mod vm;
 
 use super::errno::ErrnoExt;
-use super::instance::{Instance, LaunchMode};
-use super::namespace::{self, ForkResult, Launch};
+use super::instance::{HostBackend, HostLaunch};
+use super::namespace::{self, NamespaceChild};
 use super::placement::PlacementReport;
 use super::process::open_pidfd;
 use super::remote_memory::RemoteMemory;
@@ -57,7 +57,7 @@ use nix::unistd::Pid;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::path::{Path, PathBuf};
 use syscalls::Errno;
 
@@ -113,7 +113,7 @@ impl SandboxBackend for Sandbox {
 
     fn doctor(&self) -> Result<DoctorReport> {
         Ok(doctor_report(SandboxPlatform::Linux, Self::probe())
-            .with_backend(super::Backend::Machine)
+            .with_backend(MachineLaunch::BACKEND)
             .with_placement(PlacementReport::probe()))
     }
 
@@ -160,53 +160,64 @@ impl SandboxBackend for Sandbox {
                 |error| tracing::debug!(error = %format_args!("{error:#}"), "start KVM reaper"),
             )
             .ok();
-        let launch = Launch::new().map_err(Self::setup_error)?;
         let (reader, writer) = UnixStream::pair().context("create the payload channel")?;
         let (supervisor, cancellation) = cancel::Client::pair()?;
-
-        match unsafe { launch.fork() }.map_err(Self::setup_error)? {
-            ForkResult::Child(child) => {
-                drop(reader);
-                drop(supervisor);
-                let code = PayloadChild {
-                    cwd_fd,
-                    target_cwd: &target_cwd,
-                    cwd,
-                    path: &path,
-                    loaded: &loaded,
-                    policy,
-                    monitor_socket,
-                    inherited,
-                    cancellation,
-                    reaper: vm_reaper,
-                }
-                .run(child, writer);
-                unsafe { libc::_exit(code) }
-            }
-            ForkResult::Parent(init) => {
-                drop(cwd_fd);
-                drop(writer);
-                drop(cancellation);
-                drop(vm_reaper);
-                let mut supervisor = cancel::Supervisor::new(supervisor, init.pid().as_raw());
-                let mode = LaunchMode::HostMachine(policy.resources.as_ref());
-                match Instance::admit(mode, tool, init, |child| {
-                    Self::wait_payload(child, &mut supervisor, reader)
-                })? {
-                    PayloadOutcome::Exited(code) => Ok(code),
-                    PayloadOutcome::LaunchFailed(message) => {
-                        Call::emit_record(&message, monitor_socket.as_deref());
-                        Ok(1)
-                    }
-                }
-            }
-        }
+        let backend = MachineLaunch {
+            reader,
+            writer,
+            supervisor,
+            payload: PayloadChild {
+                cwd_fd,
+                target_cwd: &target_cwd,
+                cwd,
+                path: &path,
+                loaded: &loaded,
+                policy,
+                monitor_socket,
+                inherited,
+                cancellation,
+                reaper: vm_reaper,
+            },
+        };
+        HostLaunch::run(tool, policy.resources.as_ref(), backend)
     }
+}
+
+struct MachineLaunch<'a> {
+    reader: UnixStream,
+    writer: UnixStream,
+    supervisor: UnixDatagram,
+    payload: PayloadChild<'a>,
 }
 
 enum PayloadOutcome {
     Exited(i32),
     LaunchFailed(String),
+}
+
+impl HostBackend for MachineLaunch<'_> {
+    const BACKEND: super::Backend = super::Backend::Machine;
+
+    fn exec(self, child: NamespaceChild) -> ! {
+        drop(self.reader);
+        drop(self.supervisor);
+        let code = self.payload.run(child, self.writer);
+        unsafe { libc::_exit(code) }
+    }
+
+    fn supervise(mut self, launch: HostLaunch<'_>) -> Result<i32> {
+        let monitor_socket = self.payload.monitor_socket.take();
+        drop(self.payload);
+        drop(self.writer);
+        let mut supervisor = cancel::Supervisor::new(self.supervisor, launch.pid().as_raw());
+        match launch.admit(|child| Sandbox::wait_payload(child, &mut supervisor, self.reader))? {
+            PayloadOutcome::Exited(code) => Ok(code),
+            PayloadOutcome::LaunchFailed(message) => {
+                Call::emit_record(&message, monitor_socket.as_deref());
+                Ok(1)
+            }
+        }
+    }
 }
 
 /// State the forked payload process takes over from `execute`.
@@ -224,7 +235,7 @@ struct PayloadChild<'a> {
 }
 
 impl PayloadChild<'_> {
-    fn run(self, child: namespace::NamespaceChild, writer: UnixStream) -> i32 {
+    fn run(self, child: NamespaceChild, writer: UnixStream) -> i32 {
         // Keep the original channel until we can report failures on the relocated one.
         let channel = fds::GuestFd::init_limits(self.inherited).and_then(|()| {
             fds::BrokerHandle::duplicate_above(&writer).context("relocate payload error channel")
@@ -247,11 +258,7 @@ impl PayloadChild<'_> {
         1
     }
 
-    fn launch(
-        self,
-        child: namespace::NamespaceChild,
-        writer: &fds::BrokerHandle<UnixStream>,
-    ) -> Result<i32> {
+    fn launch(self, child: NamespaceChild, writer: &fds::BrokerHandle<UnixStream>) -> Result<i32> {
         let Self {
             cwd_fd,
             target_cwd,

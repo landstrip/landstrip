@@ -10,7 +10,7 @@ mod registry;
 
 pub(crate) use self::registry::{LookupError, Registry, Running};
 use super::Backend;
-use super::namespace::{NamespaceParent, kill_and_reap};
+use super::namespace::{ForkResult, Launch, NamespaceChild, NamespaceParent, kill_and_reap};
 pub(crate) use super::placement::cgroup::Usage;
 use super::placement::{Placement, Tier};
 use crate::error::Error;
@@ -66,9 +66,55 @@ pub(crate) enum Layout {
 /// How a sandbox was launched, as its launcher knows before forking.
 #[derive(Clone, Copy)]
 pub(super) enum LaunchMode<'a> {
-    HostContainer(Option<&'a ResourceLimits>),
-    HostMachine(Option<&'a ResourceLimits>),
+    Host {
+        backend: Backend,
+        limits: Option<&'a ResourceLimits>,
+    },
     PrivateContainer,
+}
+
+pub(super) trait HostBackend {
+    const BACKEND: Backend;
+
+    fn exec(self, child: NamespaceChild) -> !;
+    fn supervise(self, launch: HostLaunch<'_>) -> Result<i32>;
+}
+
+pub(super) struct HostLaunch<'a> {
+    mode: LaunchMode<'a>,
+    program: &'a OsStr,
+    init: NamespaceParent,
+}
+
+impl<'a> HostLaunch<'a> {
+    pub(super) fn run<B: HostBackend>(
+        program: &'a OsStr,
+        limits: Option<&'a ResourceLimits>,
+        backend: B,
+    ) -> Result<i32> {
+        let mode = LaunchMode::Host {
+            backend: B::BACKEND,
+            limits,
+        };
+        let setup_error = |error: anyhow::Error| Error::sandbox_setup(error.into_boxed_dyn_error());
+        let launch = Launch::new().map_err(setup_error)?;
+        match unsafe { launch.fork() }.map_err(setup_error)? {
+            ForkResult::Child(child) => backend.exec(child),
+            ForkResult::Parent(init) => backend.supervise(Self {
+                mode,
+                program,
+                init,
+            }),
+        }
+    }
+
+    pub(super) fn pid(&self) -> Pid {
+        self.init.pid()
+    }
+
+    pub(super) fn admit<T>(self, supervise: impl FnOnce(Pid) -> Result<T>) -> Result<T> {
+        Instance::admit(self.mode, self.program, self.init, supervise)
+    }
 }
 
 /// What a launcher publishes about its sandbox.
@@ -168,16 +214,9 @@ impl Instance {
     fn establish(mode: LaunchMode<'_>, program: &OsStr, init: Pid) -> crate::error::Result<Self> {
         let id = InstanceName::generate().map_err(Error::supervise)?;
         let (backend, layout, placement) = match mode {
-            LaunchMode::HostContainer(limits) => (
-                Backend::Container,
-                Layout::Host,
-                Placement::new(&id, init, limits)?,
-            ),
-            LaunchMode::HostMachine(limits) => (
-                Backend::Machine,
-                Layout::Host,
-                Placement::new(&id, init, limits)?,
-            ),
+            LaunchMode::Host { backend, limits } => {
+                (backend, Layout::Host, Placement::new(&id, init, limits)?)
+            }
             LaunchMode::PrivateContainer => (Backend::Container, Layout::Private, Placement::Pid),
         };
         let started_usec = SystemTime::now()
