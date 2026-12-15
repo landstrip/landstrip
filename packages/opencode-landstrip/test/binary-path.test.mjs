@@ -156,7 +156,7 @@ test('binaryPath rejects unsupported targets', (t) => {
 });
 
 async function importShared(fixture) {
-  for (const dependency of ['ipaddr.js', 'picomatch']) {
+  for (const dependency of ['ipaddr.js', 'picomatch', 'semver']) {
     symlinkSync(
       dirname(require.resolve(`${dependency}/package.json`)),
       join(fixture.root, 'node_modules', dependency),

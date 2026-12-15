@@ -8,7 +8,6 @@ import { spawnSync } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
 import { basename } from 'node:path';
-import { gte, parse } from 'semver';
 import { parse as parseShell, quote as quoteShell } from 'shell-quote';
 
 import {
@@ -49,6 +48,7 @@ import {
 import {
   SandboxConfigStore,
   MonitorPortDiscovery,
+  createLandstripCheck,
   landstripBinaryPath,
   normalizeOptions,
   monitorSessionHello,
@@ -87,8 +87,6 @@ interface SandboxPermissionDecision {
 
 type ToastVariant = 'info' | 'success' | 'warning' | 'error';
 
-const REQUIRED_LANDSTRIP_VERSION = '0.17.0';
-const SUPPORTED_PLATFORMS = new Set<NodeJS.Platform>(['linux', 'darwin', 'win32']);
 const SHELL_CREATION_EVENT_TIMEOUT_MS = 30_000;
 
 function evaluateReadPermission(
@@ -523,7 +521,7 @@ const plugin: Plugin.Plugin = {
     const shellEventsAbort = new AbortController();
     const notified = new Set<string>();
     let enabledNotified = false;
-    let landstripCheck: { ok: true; version: string } | { ok: false; reason: string } | undefined;
+    const checkLandstrip = createLandstripCheck();
     async function notifyOnce(key: string, message: string, variant: ToastVariant): Promise<void> {
       if (notified.has(key)) return;
       notified.add(key);
@@ -535,53 +533,6 @@ const plugin: Plugin.Plugin = {
       const output =
         variant === 'error' ? console.error : variant === 'warning' ? console.warn : console.info;
       output(`opencode-landstrip: ${message}`);
-    }
-
-    function checkLandstrip(): typeof landstripCheck {
-      if (landstripCheck) return landstripCheck;
-
-      if (!SUPPORTED_PLATFORMS.has(process.platform)) {
-        landstripCheck = {
-          ok: false,
-          reason: `landstrip sandboxing is not supported on ${process.platform}`,
-        };
-        return landstripCheck;
-      }
-
-      let version: string | null;
-      try {
-        const result = spawnSync(landstripBinaryPath(), ['--version'], { encoding: 'utf-8' });
-        version = result.status === 0 ? result.stdout.trim() : null;
-      } catch (error) {
-        landstripCheck = {
-          ok: false,
-          reason: error instanceof Error ? error.message : String(error),
-        };
-        return landstripCheck;
-      }
-
-      if (!version) {
-        landstripCheck = {
-          ok: false,
-          reason: `landstrip was not found. Reinstall with: npm install @landstrip/landstrip-api`,
-        };
-        return landstripCheck;
-      }
-
-      const parsedVersion = parse(
-        version.startsWith('landstrip ') ? version.slice('landstrip '.length) : version,
-      );
-      // Include prereleases at the minimum release, matching the historical release-number gate.
-      if (!parsedVersion || !gte(parsedVersion, `${REQUIRED_LANDSTRIP_VERSION}-0`)) {
-        landstripCheck = {
-          ok: false,
-          reason: `landstrip ${REQUIRED_LANDSTRIP_VERSION} or newer is required; found: ${version}`,
-        };
-        return landstripCheck;
-      }
-
-      landstripCheck = { ok: true, version };
-      return landstripCheck;
     }
 
     async function activeConfig(): Promise<SandboxConfig | null> {
@@ -596,8 +547,8 @@ const plugin: Plugin.Plugin = {
       }
 
       const check = checkLandstrip();
-      if (!check?.ok) {
-        const reason = check?.reason ?? 'Unknown Landstrip installation error';
+      if (!check.ok) {
+        const { reason } = check;
         await notifyOnce(`broken-installation:${reason}`, reason, 'error');
         throw new Error(`Broken @landstrip/landstrip-api installation: ${reason}`);
       }

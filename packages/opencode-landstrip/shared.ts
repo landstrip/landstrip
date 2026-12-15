@@ -9,12 +9,14 @@ import {
   parseSandboxConfig,
 } from '@landstrip/landstrip-api/shared';
 import type { SandboxConfig, SandboxConfigOverrides } from '@landstrip/landstrip-api/shared';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { connect } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { dirname, isAbsolute, join } from 'node:path';
+import { gte, parse } from 'semver';
 
 const packageDir = dirname(fileURLToPath(import.meta.url));
 
@@ -131,6 +133,53 @@ export class SandboxConfigStore {
     const { globalPath, projectPath } = this;
     return new Error(`${message}\n\nUpdate sandbox config in:\n  ${projectPath}\n  ${globalPath}`);
   }
+}
+
+const REQUIRED_LANDSTRIP_VERSION = '0.17.0';
+const SUPPORTED_PLATFORMS = new Set<NodeJS.Platform>(['linux', 'darwin', 'win32']);
+
+type LandstripCheck = { ok: true; version: string } | { ok: false; reason: string };
+
+export function createLandstripCheck(): () => LandstripCheck {
+  let cached: LandstripCheck | undefined;
+  return () => (cached ??= checkLandstripInstallation());
+}
+
+function checkLandstripInstallation(): LandstripCheck {
+  if (!SUPPORTED_PLATFORMS.has(process.platform)) {
+    return {
+      ok: false,
+      reason: `landstrip sandboxing is not supported on ${process.platform}`,
+    };
+  }
+
+  let version: string | null;
+  try {
+    const result = spawnSync(landstripBinaryPath(), ['--version'], { encoding: 'utf-8' });
+    version = result.status === 0 ? result.stdout.trim() : null;
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+  }
+
+  if (!version) {
+    return {
+      ok: false,
+      reason: 'landstrip was not found. Reinstall with: npm install @landstrip/landstrip-api',
+    };
+  }
+
+  const parsedVersion = parse(
+    version.startsWith('landstrip ') ? version.slice('landstrip '.length) : version,
+  );
+  // Include prereleases at the minimum release, matching the historical release-number gate.
+  if (!parsedVersion || !gte(parsedVersion, `${REQUIRED_LANDSTRIP_VERSION}-0`)) {
+    return {
+      ok: false,
+      reason: `landstrip ${REQUIRED_LANDSTRIP_VERSION} or newer is required; found: ${version}`,
+    };
+  }
+
+  return { ok: true, version };
 }
 
 let _landstripBinaryPath: string | undefined;
