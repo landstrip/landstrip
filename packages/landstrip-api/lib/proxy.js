@@ -475,13 +475,22 @@ function startFilterProxy(options) {
   async function checkDomain(host, client) {
     if (stopped || client.destroyed) return false;
     const controller = new AbortController();
-    const abort = () => controller.abort();
+    const allowed = isDomainAllowed(host, controller.signal);
+    if (typeof allowed === 'boolean') return allowed;
+    // A caller may ignore the signal or leave its prompt pending after abort.
+    let abort;
+    const closed = new Promise((resolve) => {
+      abort = () => {
+        resolve(false);
+        controller.abort();
+      };
+    });
     client.once('close', abort);
     // A CONNECT socket is half-open after a client FIN until we close our end.
     const disconnect = () => client.destroy();
     client.once('end', disconnect);
     try {
-      return await isDomainAllowed(host, controller.signal);
+      return await Promise.race([closed, allowed]);
     } finally {
       client.off('close', abort);
       client.off('end', disconnect);
