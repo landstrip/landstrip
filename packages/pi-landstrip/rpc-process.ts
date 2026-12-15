@@ -761,6 +761,6 @@ export class RpcProcess {
 
   private asError(error: unknown, prefix: string): Error {
     const detail = formatError(error);
-    return new Error(`${prefix}: ${detail}`);
+    return new Error(`${prefix}: ${detail}`, { cause: error });
   }
 }
