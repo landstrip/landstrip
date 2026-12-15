@@ -190,18 +190,23 @@ impl SandboxBackend for Sandbox {
                 drop(vm_reaper);
                 let mut supervisor = cancel::Supervisor::new(supervisor, init.pid().as_raw());
                 let mode = LaunchMode::HostMachine(policy.resources.as_ref());
-                let (code, message) = Instance::admit(mode, tool, init, |child| {
+                match Instance::admit(mode, tool, init, |child| {
                     Self::wait_payload(child, &mut supervisor, reader)
-                })?;
-                if message.is_empty() {
-                    Ok(code)
-                } else {
-                    Call::emit_record(&message, monitor_socket.as_deref());
-                    Ok(1)
+                })? {
+                    PayloadOutcome::Exited(code) => Ok(code),
+                    PayloadOutcome::LaunchFailed(message) => {
+                        Call::emit_record(&message, monitor_socket.as_deref());
+                        Ok(1)
+                    }
                 }
             }
         }
     }
+}
+
+enum PayloadOutcome {
+    Exited(i32),
+    LaunchFailed(String),
 }
 
 /// State the forked payload process takes over from `execute`.
@@ -377,7 +382,7 @@ impl Sandbox {
         child: Pid,
         supervisor: &mut cancel::Supervisor,
         mut reader: UnixStream,
-    ) -> Result<(i32, String)> {
+    ) -> Result<PayloadOutcome> {
         let mut signals = ForwardSignals::new(child)?;
         let pidfd = open_pidfd(child, 0).context("open child pidfd")?;
         let mut message = Vec::new();
@@ -427,7 +432,11 @@ impl Sandbox {
             Some(status) => bail!("unexpected traced payload status: {status}"),
             None => namespace::wait_for_init(child).context("wait for the payload")?,
         };
-        Ok((code, message))
+        Ok(if message.is_empty() {
+            PayloadOutcome::Exited(code)
+        } else {
+            PayloadOutcome::LaunchFailed(message)
+        })
     }
 
     fn resolve(cwd: &Path, tool: &OsStr) -> Result<PathBuf> {
