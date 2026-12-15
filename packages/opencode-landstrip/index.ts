@@ -511,11 +511,15 @@ const plugin: Plugin.Plugin = {
     const directory = context.location?.directory ?? process.cwd();
     const configStore = new SandboxConfigStore(directory, normalizeOptions(context.options));
     const discovery = new MonitorPortDiscovery(directory);
-    const pendingByCommand = new Map<string, { callID: string; sessionID: string | undefined }>();
+    let commandSequence = 0;
+    const pendingByCommand = new Map<
+      string,
+      { callID: string; sessionID: string | undefined; sequence: number }
+    >();
     const activeBash = new Map<string, BashSandboxState>();
     const preparingBash = new Map<string, Promise<void>>();
     const callByShellID = new Map<string, string>();
-    const exitedShells = new Set<string>();
+    const exitedShells = new Map<string, number>();
     const shellEventsAbort = new AbortController();
     const notified = new Set<string>();
     let enabledNotified = false;
@@ -631,7 +635,13 @@ const plugin: Plugin.Plugin = {
     function forgetPendingCommand(command: string, callID: string): void {
       if (pendingByCommand.get(command)?.callID !== callID) return;
       pendingByCommand.delete(command);
-      if (pendingByCommand.size === 0) exitedShells.clear();
+      // An early exit can only belong to a command already pending when it arrived.
+      // Both maps are in arrival order, even if the pending queue never empties.
+      const oldest = pendingByCommand.values().next().value;
+      for (const [id, sequence] of exitedShells) {
+        if (oldest && sequence >= oldest.sequence) break;
+        exitedShells.delete(id);
+      }
     }
 
     async function releaseBashResources(
@@ -782,7 +792,7 @@ const plugin: Plugin.Plugin = {
           }, SHELL_CREATION_EVENT_TIMEOUT_MS).unref();
         }
         activeBash.set(callID, state);
-        pendingByCommand.set(wrappedCommand, { callID, sessionID });
+        pendingByCommand.set(wrappedCommand, { callID, sessionID, sequence: ++commandSequence });
       } catch (error) {
         try {
           await releaseBashResources(policy?.dir, stopProxy, monitorServer, false);
@@ -931,7 +941,9 @@ const plugin: Plugin.Plugin = {
         const { id } = event.data;
         const callID = callByShellID.get(id);
         if (callID === undefined) {
-          if (pendingByCommand.size > 0) exitedShells.add(id);
+          if (pendingByCommand.size > 0 && !exitedShells.has(id)) {
+            exitedShells.set(id, commandSequence);
+          }
           continue;
         }
         callByShellID.delete(id);
