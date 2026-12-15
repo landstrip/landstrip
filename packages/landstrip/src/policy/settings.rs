@@ -3,7 +3,7 @@
 
 use super::resources::ResourceLimits;
 use crate::error::{Error, PolicyViolation, Result};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::ffi::OsStr;
 use std::fs;
@@ -44,13 +44,26 @@ impl PolicyFormat {
             "/network/allowUnixSockets",
         ] {
             if let Some(paths) = value.pointer_mut(pointer) {
-                let resolved = deserialize_paths(paths.take()).map_err(Error::parse_failed)?;
-                *paths = serde_json::to_value(resolved).map_err(Error::parse_failed)?;
+                match paths {
+                    Value::Null => *paths = Value::Array(Vec::new()),
+                    Value::String(lines) => {
+                        *paths = Value::Array(
+                            lines
+                                .lines()
+                                .map(str::trim)
+                                .filter(|line| !line.is_empty())
+                                .map(Value::from)
+                                .collect(),
+                        );
+                    }
+                    _ => {}
+                }
             }
         }
-        if let Some(services) = value.pointer_mut("/macos/allowMachLookup") {
-            let resolved = deserialize_strings(services.take()).map_err(Error::parse_failed)?;
-            *services = serde_json::to_value(resolved).map_err(Error::parse_failed)?;
+        if let Some(services) = value.pointer_mut("/macos/allowMachLookup")
+            && services.is_null()
+        {
+            *services = Value::Array(Vec::new());
         }
         Settings::deserialize(&value).map_err(Error::parse_failed)?;
         Ok(value)
@@ -301,42 +314,6 @@ fn read_policy_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
         Ok(bytes) => Ok(bytes),
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(Error::policy_io(source)),
-    }
-}
-
-fn deserialize_paths<'de, D>(deserializer: D) -> std::result::Result<Vec<PathSelector>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let input = Option::<PathInput>::deserialize(deserializer)?;
-    Ok(input.map_or_else(Vec::new, Vec::from))
-}
-
-fn deserialize_strings<'de, D>(deserializer: D) -> std::result::Result<Vec<String>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Ok(Option::<Vec<String>>::deserialize(deserializer)?.unwrap_or_default())
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum PathInput {
-    List(Vec<PathSelector>),
-    Lines(String),
-}
-
-impl From<PathInput> for Vec<PathSelector> {
-    fn from(input: PathInput) -> Self {
-        match input {
-            PathInput::List(paths) => paths,
-            PathInput::Lines(lines) => lines
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(|line| PathSelector::Bare(line.to_owned()))
-                .collect(),
-        }
     }
 }
 
