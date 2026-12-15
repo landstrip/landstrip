@@ -1770,10 +1770,21 @@ function createLandstripIntegrationWithPrompts(
   ): void {
     const decoder = new MonitorDecoder();
     let prompts = Promise.resolve();
-    const reportedErrors = new Set<string>();
+    const reportedErrors = new Map<string, number>();
+    let retainedBytes = 0;
     const reportMonitorError = (message: string): void => {
       if (reportedErrors.has(message)) return;
-      reportedErrors.add(message);
+      // Bound the deduplication history, not the errors delivered to the user.
+      const bytes = Buffer.byteLength(message) + 1;
+      if (bytes <= DIAGNOSTIC_LIMIT_BYTES) {
+        for (const [oldest, size] of reportedErrors) {
+          if (retainedBytes + bytes <= DIAGNOSTIC_LIMIT_BYTES) break;
+          reportedErrors.delete(oldest);
+          retainedBytes -= size;
+        }
+        reportedErrors.set(message, bytes);
+        retainedBytes += bytes;
+      }
       notify(ctx, message, 'error');
       if (!ctx.hasUI) console.error(`pi-landstrip: ${message}`);
     };
