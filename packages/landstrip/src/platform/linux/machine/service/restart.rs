@@ -205,6 +205,8 @@ impl State {
         machine.set_regs(vcpu.get_mut(), &Regs::start(launch.start, stack.pointer))?;
         nix::sys::prctl::set_name(&loaded.comm).context("set resumed payload name")?;
         drop(loaded);
+        drop(self.environment);
+        drop(self.invoked);
         let mut broker = Broker::new(
             (machine, vcpu),
             &launch,
