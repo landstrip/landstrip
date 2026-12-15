@@ -31,6 +31,7 @@ import {
 import {
   SandboxConfigStore,
   MonitorPortDiscovery,
+  createLandstripCheck,
   decodeMonitorSessionHello,
   normalizeOptions,
   nextSandboxPermissionIndex,
@@ -136,6 +137,19 @@ const tui: TuiPlugin.Definition = {
     const enabledManagedByOptions = optionOverrides.enabled !== undefined;
     const configStore = new SandboxConfigStore(directory, optionOverrides);
     const discovery = new MonitorPortDiscovery(directory);
+    const checkLandstrip = createLandstripCheck();
+
+    function reportBrokenInstallation(): boolean {
+      const check = checkLandstrip();
+      if (check.ok) return false;
+      context.ui.toast.show({
+        title: 'Broken Landstrip installation',
+        message: check.reason,
+        variant: 'error',
+        duration: 8000,
+      });
+      return true;
+    }
 
     function LandstripPermissionPrompt(props: PermissionPromptProps) {
       const theme = resolveThemeColors(context.theme);
@@ -765,6 +779,7 @@ const tui: TuiPlugin.Definition = {
       const enabled = !config.enabled;
       const scope = configStore.setEnabled(enabled);
       setSandboxRevision((revision) => revision + 1);
+      if (enabled && reportBrokenInstallation()) return;
       context.ui.toast.show({
         title: 'Landstrip',
         message: `Sandbox ${enabled ? 'enabled' : 'disabled'} (${scope} config)`,
@@ -807,6 +822,8 @@ const tui: TuiPlugin.Definition = {
           sandboxRevision();
           const config = configStore.load();
           const target = configStore.target();
+          const check = config.enabled ? checkLandstrip() : undefined;
+          const broken = check?.ok === false;
           const values = (items: readonly string[]) => items.join(', ') || 'none';
           const status = enabledManagedByOptions
             ? config.enabled
@@ -839,11 +856,12 @@ const tui: TuiPlugin.Definition = {
                 children: [
                   jsx('text', { fg: theme.primary, children: 'Landstrip' }),
                   jsx('text', {
-                    fg: config.enabled ? theme.success : theme.warning,
-                    children: status,
+                    fg: broken ? theme.error : config.enabled ? theme.success : theme.warning,
+                    children: broken ? 'Broken installation' : status,
                   }),
                 ],
               }),
+              broken ? row('Installation error', check.reason) : null,
               row('Network', config.network.allowNetwork ? 'Unrestricted' : 'Proxied'),
               row('Allowed Domains', values(config.network.allowedDomains)),
               row('Denied Domains', values(config.network.deniedDomains)),
@@ -908,6 +926,9 @@ const tui: TuiPlugin.Definition = {
       const theme = resolveThemeColors(context.theme);
 
       if (!config.enabled) return jsx('text', { fg: theme.textMuted, children: 'sandbox off' });
+      if (!checkLandstrip().ok) {
+        return jsx('text', { fg: theme.error, children: 'sandbox · broken installation' });
+      }
 
       const open = config.network.allowNetwork;
       return jsx('text', {
@@ -940,7 +961,7 @@ const tui: TuiPlugin.Definition = {
         'opencode-landstrip',
         { initial: { onboarded: false } },
       );
-      if (!persisted.onboarded && configStore.load().enabled) {
+      if (!persisted.onboarded && configStore.load().enabled && !reportBrokenInstallation()) {
         void setPersisted((draft) => {
           draft.onboarded = true;
         }).catch(() => undefined);
