@@ -13,6 +13,7 @@ use crate::policy::{
 use crate::protocol::outcome::{DoctorReport, SandboxPlatform};
 use crate::protocol::socket::Socket;
 use anyhow::Result;
+use std::borrow::Cow;
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fmt::{self, Write};
 use std::fs;
@@ -187,10 +188,10 @@ impl ProfileBuilder {
         }
         for service in &macos.allow_mach_lookup {
             if let Some(prefix) = service.strip_suffix('*') {
-                let escaped = escape_sbpl_literal(prefix);
+                let escaped = escape_sbpl_literal(Cow::Borrowed(prefix));
                 writeln!(self.sb, "  (global-name-prefix \"{escaped}\")")?;
             } else {
-                let escaped = escape_sbpl_literal(service);
+                let escaped = escape_sbpl_literal(Cow::Borrowed(service));
                 writeln!(self.sb, "  (global-name \"{escaped}\")")?;
             }
         }
@@ -271,7 +272,7 @@ impl ProfileBuilder {
 
         write!(self.sb, "(deny {action} (require-all {filter}")?;
         for root in roots {
-            let escaped = escape_sbpl_literal(&root.to_string_lossy());
+            let escaped = escape_sbpl_literal(root.to_string_lossy());
             write!(self.sb, " (require-not (subpath \"{escaped}\"))")?;
         }
         for pattern in patterns {
@@ -284,7 +285,7 @@ impl ProfileBuilder {
 
     fn soft_denial_rules(&mut self, action: &str, scope: &DenialScope) -> fmt::Result {
         for root in &scope.roots {
-            let escaped = escape_sbpl_literal(&root.to_string_lossy());
+            let escaped = escape_sbpl_literal(root.to_string_lossy());
             self.soft_denial_rule(
                 action,
                 root,
@@ -308,7 +309,7 @@ impl ProfileBuilder {
     fn hard_denial_rules(&mut self, action: &str, scope: &DenialScope) -> fmt::Result {
         let message = &self.message;
         for root in &scope.always_roots {
-            let escaped = escape_sbpl_literal(&root.to_string_lossy());
+            let escaped = escape_sbpl_literal(root.to_string_lossy());
             writeln!(self.sb, "(deny {action} (subpath \"{escaped}\"){message})")?;
         }
         for pattern in &scope.always_patterns {
@@ -326,7 +327,7 @@ impl ProfileBuilder {
 
     fn write_rules(&mut self, policy: &AccessPolicy) -> fmt::Result {
         for root in &policy.write_roots {
-            let escaped = escape_sbpl_literal(&root.to_string_lossy());
+            let escaped = escape_sbpl_literal(root.to_string_lossy());
             writeln!(self.sb, "(allow file-write* (subpath \"{escaped}\"))")?;
         }
         for pattern in &policy.write_denials.carveouts.patterns {
@@ -354,7 +355,7 @@ impl ProfileBuilder {
         self.soft_denial_rules("file-write-unlink", &policy.read_denials)?;
         let message = &self.message;
         for link in policy.write_denied_links.iter() {
-            let escaped = escape_sbpl_literal(&link.path.to_string_lossy());
+            let escaped = escape_sbpl_literal(link.path.to_string_lossy());
             writeln!(
                 self.sb,
                 "(deny file-write-unlink (literal \"{escaped}\"){message})"
@@ -408,7 +409,7 @@ impl ProfileBuilder {
         ancestors.sort_unstable();
         ancestors.dedup();
         for ancestor in &ancestors {
-            let escaped = escape_sbpl_literal(&ancestor.to_string_lossy());
+            let escaped = escape_sbpl_literal(ancestor.to_string_lossy());
             writeln!(
                 self.sb,
                 "(deny file-write-unlink (literal \"{escaped}\"){message})"
@@ -425,7 +426,7 @@ impl ProfileBuilder {
                 writeln!(self.sb, "(deny file-read*{})", self.message)?;
                 writeln!(self.sb, "(allow file-read* (literal \"/\"))")?;
                 for root in roots {
-                    let escaped = escape_sbpl_literal(&root.to_string_lossy());
+                    let escaped = escape_sbpl_literal(root.to_string_lossy());
                     writeln!(self.sb, "(allow file-read* (subpath \"{escaped}\"))")?;
                 }
                 for pattern in &policy.read_denials.carveouts.patterns {
@@ -464,7 +465,7 @@ impl ProfileBuilder {
         ancestors.sort_unstable();
         ancestors.dedup();
         for ancestor in &ancestors {
-            let escaped = escape_sbpl_literal(&ancestor.to_string_lossy());
+            let escaped = escape_sbpl_literal(ancestor.to_string_lossy());
             writeln!(
                 self.sb,
                 "(allow file-read-metadata (literal \"{escaped}\"))"
@@ -484,7 +485,7 @@ impl ProfileBuilder {
         }
         self.sb.push_str("(allow file-read-metadata");
         for sym in symlinks {
-            let escaped = escape_sbpl_literal(&sym.to_string_lossy());
+            let escaped = escape_sbpl_literal(sym.to_string_lossy());
             write!(self.sb, "\n  (literal \"{escaped}\")")?;
         }
         self.sb.push_str(")\n");
@@ -565,7 +566,7 @@ impl ProfileBuilder {
 
     fn unix_socket_path_rules(&mut self, paths: &[PathBuf]) -> fmt::Result {
         for path in paths {
-            let escaped = escape_sbpl_literal(&path.to_string_lossy());
+            let escaped = escape_sbpl_literal(path.to_string_lossy());
             writeln!(
                 self.sb,
                 "(allow network-outbound (remote unix-socket (subpath \"{escaped}\")))"
@@ -579,7 +580,10 @@ impl ProfileBuilder {
     }
 }
 
-fn escape_sbpl_literal(path: &str) -> String {
+fn escape_sbpl_literal(path: Cow<'_, str>) -> Cow<'_, str> {
+    if !path.contains(['"', '\\', '\n']) {
+        return path;
+    }
     let mut escaped = String::with_capacity(path.len());
     for ch in path.chars() {
         match ch {
@@ -589,10 +593,13 @@ fn escape_sbpl_literal(path: &str) -> String {
             _ => escaped.push(ch),
         }
     }
-    escaped
+    Cow::Owned(escaped)
 }
 
-fn escape_sbpl_regex_literal(regex: &str) -> String {
+fn escape_sbpl_regex_literal(regex: &str) -> Cow<'_, str> {
+    if !regex.contains(['"', '\n']) {
+        return Cow::Borrowed(regex);
+    }
     let mut escaped = String::with_capacity(regex.len());
     for ch in regex.chars() {
         match ch {
@@ -601,7 +608,7 @@ fn escape_sbpl_regex_literal(regex: &str) -> String {
             _ => escaped.push(ch),
         }
     }
-    escaped
+    Cow::Owned(escaped)
 }
 
 fn take_sandbox_error(errorbuf: *mut libc::c_char) -> String {
