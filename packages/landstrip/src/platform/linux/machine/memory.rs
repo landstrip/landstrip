@@ -533,12 +533,12 @@ impl GuestMemory {
     }
 
     #[cfg(target_arch = "x86_64")]
-    pub(crate) fn read_supervisor_words(&self, offset: u64, count: usize) -> Result<Vec<u64>> {
-        let mut words = vec![0_u64; count];
-        let length = u64::try_from(words.as_bytes().len()).context("supervisor read length")?;
+    pub(crate) fn read_supervisor_words(&self, offset: u64, words: &mut [u64]) -> Result<()> {
+        let bytes = words.as_mut_bytes();
+        let length = u64::try_from(bytes.len()).context("supervisor read length")?;
         let range = self.supervisor_range(offset, length)?;
-        self.copy_into(range.start, words.as_mut_bytes());
-        Ok(words)
+        self.copy_into(range.start, bytes);
+        Ok(())
     }
 
     pub(crate) fn read_supervisor_u64(&self, offset: u64) -> Result<u64> {

@@ -627,9 +627,9 @@ impl Machine {
         let has_err = ERROR_CODE_VECTORS.contains(&vector);
         // [rax] [error code] rip cs rflags rsp
         let words_needed = 4 + usize::from(pushed_rax) + usize::from(has_err);
-        let frame = self
-            .memory
-            .read_supervisor_words(raw.rsp, words_needed)
+        let frame = &mut [0; 6][..words_needed];
+        self.memory
+            .read_supervisor_words(raw.rsp, frame)
             .context("read interrupted exception frame")?;
         let (prefix, iret) = frame.split_at(frame.len() - 4);
         if pushed_rax {
@@ -909,9 +909,9 @@ impl Machine {
         let vector = registers.rax;
         let has_err = ERROR_CODE_VECTORS.contains(&vector);
         // rax [error code] rip cs rflags rsp ss
-        let frame = self
-            .memory
-            .read_supervisor_words(registers.rsp, 6 + usize::from(has_err))
+        let frame = &mut [0; 7][..6 + usize::from(has_err)];
+        self.memory
+            .read_supervisor_words(registers.rsp, frame)
             .context("read guest exception frame")?;
         let saved_rax = frame[0];
         let error_code = if has_err { frame[1] } else { 0 };
