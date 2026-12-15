@@ -241,7 +241,7 @@ grep -q "^version = \"$next_ver\"" packages/landstrip/Cargo.toml \
   cd packages/landstrip
   cargo metadata --format-version 1 >/dev/null
 )
-grep -A2 '^name = "landstrip"' packages/landstrip/Cargo.lock | grep -q "^version = \"$next_ver\"" \
+grep -A2 '^name = "landstrip"' packages/landstrip/Cargo.lock | grep -Fx "version = \"$next_ver\"" >/dev/null \
   || die "failed to update version in Cargo.lock"
 
 date="$(LC_TIME=C date '+%B %e, %Y' | sed 's/  / /')"
