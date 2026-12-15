@@ -297,7 +297,8 @@ describe('Tasks Tool (list, inspect, cancel)', () => {
         () => {},
         ctx,
       );
-      expect(cancelResult.content[0].text).toContain('Cancelled task');
+      expect(cancelResult.details.cancelled).toBe(false);
+      expect(cancelResult.content[0].text).toContain('No active tasks to cancel');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

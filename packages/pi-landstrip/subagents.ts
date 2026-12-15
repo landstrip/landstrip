@@ -3576,7 +3576,9 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             content: [
               {
                 type: 'text',
-                text: `Cancelled task ${task.id.slice(0, 8)} (${count} task cancelled)`,
+                text: count
+                  ? `Cancelled ${count} task${count === 1 ? '' : 's'} in ${task.id.slice(0, 8)}'s task tree`
+                  : `No active tasks to cancel for ${task.id.slice(0, 8)}`,
               },
             ],
             details: { taskId: task.id, cancelled: count > 0 },
