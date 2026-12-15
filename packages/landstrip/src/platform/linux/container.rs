@@ -18,7 +18,7 @@ pub(crate) mod supervise;
 
 pub(crate) use self::private::PrivateLaunch;
 use super::errno::ErrnoExt;
-use super::instance::{Instance, Layout, Origin, PlacementRequest};
+use super::instance::{Instance, LaunchMode};
 use super::namespace::{self, ForkResult, Launch};
 use super::placement::PlacementReport;
 use super::signals::ForwardSignals;
@@ -300,13 +300,8 @@ impl Sandbox {
                 drop(child_sock);
                 let mut signals = ForwardSignals::new(child)
                     .map_err(|error| LandstripError::supervise(error.into_boxed_dyn_error()))?;
-                let origin = Origin {
-                    backend: super::Backend::Container,
-                    layout: Layout::Host,
-                    program: command.tool,
-                };
-                let request = PlacementRequest::Best(policy.resources.as_ref());
-                let result = Instance::admit(&origin, child, gate, request)
+                let mode = LaunchMode::HostContainer(policy.resources.as_ref());
+                let result = Instance::admit(mode, command.tool, child, gate)
                     .map_err(Into::into)
                     .and_then(|_instance| {
                         Self::supervise_child(

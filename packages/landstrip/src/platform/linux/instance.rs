@@ -65,10 +65,11 @@ pub(crate) enum Layout {
 }
 
 /// How a sandbox was launched, as its launcher knows before forking.
-pub(super) struct Origin<'a> {
-    pub(super) backend: Backend,
-    pub(super) layout: Layout,
-    pub(super) program: &'a OsStr,
+#[derive(Clone, Copy)]
+pub(super) enum LaunchMode<'a> {
+    HostContainer(Option<&'a ResourceLimits>),
+    HostMachine(Option<&'a ResourceLimits>),
+    PrivateContainer,
 }
 
 /// What a launcher publishes about its sandbox.
@@ -139,16 +140,6 @@ impl InstanceRecord {
 /// A published record, withdrawn when dropped.
 struct Publication(#[expect(dead_code, reason = "held to keep the record published")] OwnedFd);
 
-/// Whether to place a sandbox in a cgroup.
-#[derive(Clone, Copy)]
-pub(super) enum PlacementRequest<'a> {
-    /// Use the best tier; limits make a cgroup mandatory.
-    Best(Option<&'a ResourceLimits>),
-    /// Stay in the launcher's cgroup, for launches that take no limits and
-    /// must start fast.
-    Inherit,
-}
-
 /// A sandbox its launcher has placed and published. Dropping it withdraws
 /// the record, then removes a cgroup Landstrip created.
 pub(super) struct Instance {
@@ -161,12 +152,12 @@ impl Instance {
     /// let init start the tool. A sandbox that cannot be admitted is killed
     /// instead.
     pub(super) fn admit(
-        origin: &Origin<'_>,
+        mode: LaunchMode<'_>,
+        program: &OsStr,
         init: Pid,
         gate: LaunchGate,
-        request: PlacementRequest<'_>,
     ) -> crate::error::Result<Self> {
-        match Self::establish(origin, init, request) {
+        match Self::establish(mode, program, init) {
             Ok(instance) => {
                 gate.open();
                 Ok(instance)
@@ -180,15 +171,20 @@ impl Instance {
         }
     }
 
-    fn establish(
-        origin: &Origin<'_>,
-        init: Pid,
-        request: PlacementRequest<'_>,
-    ) -> crate::error::Result<Self> {
+    fn establish(mode: LaunchMode<'_>, program: &OsStr, init: Pid) -> crate::error::Result<Self> {
         let id = InstanceName::generate().map_err(Error::supervise)?;
-        let placement = match request {
-            PlacementRequest::Best(limits) => Placement::new(&id, init, limits)?,
-            PlacementRequest::Inherit => Placement::Pid,
+        let (backend, layout, placement) = match mode {
+            LaunchMode::HostContainer(limits) => (
+                Backend::Container,
+                Layout::Host,
+                Placement::new(&id, init, limits)?,
+            ),
+            LaunchMode::HostMachine(limits) => (
+                Backend::Machine,
+                Layout::Host,
+                Placement::new(&id, init, limits)?,
+            ),
+            LaunchMode::PrivateContainer => (Backend::Container, Layout::Private, Placement::Pid),
         };
         let started_usec = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -197,9 +193,9 @@ impl Instance {
             .map_err(Error::supervise)?;
         let record = InstanceRecord {
             id,
-            backend: origin.backend,
-            layout: origin.layout,
-            program: origin.program.to_string_lossy().into_owned(),
+            backend,
+            layout,
+            program: program.to_string_lossy().into_owned(),
             launcher_pid: getpid().as_raw(),
             init_pid: init.as_raw(),
             started_usec,

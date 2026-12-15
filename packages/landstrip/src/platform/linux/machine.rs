@@ -36,7 +36,7 @@ pub(crate) mod service;
 pub(crate) mod vm;
 
 use super::errno::ErrnoExt;
-use super::instance::{Instance, Layout, Origin, PlacementRequest};
+use super::instance::{Instance, LaunchMode};
 use super::namespace::{self, ForkResult, Launch};
 use super::placement::PlacementReport;
 use super::process::open_pidfd;
@@ -187,13 +187,8 @@ impl SandboxBackend for Sandbox {
                 drop(cancellation);
                 drop(vm_reaper);
                 let mut supervisor = cancel::Supervisor::new(supervisor, child.as_raw());
-                let origin = Origin {
-                    backend: super::Backend::Machine,
-                    layout: Layout::Host,
-                    program: tool,
-                };
-                let request = PlacementRequest::Best(policy.resources.as_ref());
-                let instance = Instance::admit(&origin, child, gate, request);
+                let mode = LaunchMode::HostMachine(policy.resources.as_ref());
+                let instance = Instance::admit(mode, tool, child, gate);
                 let (code, message) = instance
                     .map_err(anyhow::Error::from)
                     .and_then(|_instance| Self::wait_payload(child, &mut supervisor, reader))
