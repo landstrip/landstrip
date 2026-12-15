@@ -211,11 +211,14 @@ impl Denials {
         }
     }
 
-    pub(super) fn query_snapshot(&self) -> QueryState {
+    fn lock_query(&self) -> std::sync::MutexGuard<'_, QueryState> {
         self.query
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+    }
+
+    pub(super) fn query_snapshot(&self) -> QueryState {
+        self.lock_query().clone()
     }
 
     pub(super) fn child_clone(&self, query_state: QueryState) -> Result<Self> {
@@ -244,7 +247,7 @@ impl Denials {
     }
 
     pub(super) fn can_query(&self) -> bool {
-        self.monitor.is_some() && self.query_snapshot().queryable
+        self.monitor.is_some() && self.lock_query().queryable
     }
 
     pub(super) fn release_forked_fds(&self) {
@@ -285,10 +288,7 @@ impl Denials {
             return QueryOutcome::Denied;
         };
         let subject = denial.subject();
-        let mut state = self
-            .query
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.lock_query();
         if let Some(action) = state.approvals.get(&subject) {
             return action.into();
         }
@@ -861,12 +861,7 @@ impl Denials {
 
     pub(super) fn is_cached_allow(&self, access: Access, path: &std::path::Path) -> bool {
         let subject = QuerySubject::filesystem(access.into(), path);
-        self.query
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .approvals
-            .get(&subject)
-            == Some(ReplyAction::Allow)
+        self.lock_query().approvals.get(&subject) == Some(ReplyAction::Allow)
     }
 
     /// An unnamed temporary file inherits its directory's approval only
