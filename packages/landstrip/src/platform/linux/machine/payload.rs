@@ -680,14 +680,14 @@ pub(crate) struct LoadRequest<'a> {
     source: LoadSource<'a>,
     cwd_dirfd: RawFd,
     invoked: &'a OsStr,
-    arguments: &'a [OsString],
+    arguments: Vec<OsString>,
     follow: SymlinkMode,
     relocate_fds: bool,
     path_inaccessible: bool,
 }
 
 impl<'a> LoadRequest<'a> {
-    pub(crate) fn initial(cwd_dirfd: RawFd, path: &'a Path, arguments: &'a [OsString]) -> Self {
+    pub(crate) fn initial(cwd_dirfd: RawFd, path: &'a Path, arguments: Vec<OsString>) -> Self {
         Self {
             source: LoadSource::Path {
                 dirfd: libc::AT_FDCWD,
@@ -706,7 +706,7 @@ impl<'a> LoadRequest<'a> {
         dirfd: RawFd,
         path: &'a Path,
         invoked: &'a OsStr,
-        arguments: &'a [OsString],
+        arguments: Vec<OsString>,
     ) -> Self {
         Self {
             source: LoadSource::Path { dirfd, path },
@@ -722,7 +722,7 @@ impl<'a> LoadRequest<'a> {
     pub(crate) const fn guest_fd(
         fd: std::os::fd::BorrowedFd<'a>,
         invoked: &'a OsStr,
-        arguments: &'a [OsString],
+        arguments: Vec<OsString>,
     ) -> Self {
         Self {
             source: LoadSource::Descriptor(fd),
@@ -760,8 +760,7 @@ impl<'a> LoadRequest<'a> {
         {
             return Err(LoadError::Denied(errno));
         }
-        let mut argv = self.arguments.to_vec();
-        let mut script_name = self.invoked.to_os_string();
+        let mut argv = self.arguments;
         for depth in 0..=MAX_SHEBANG_DEPTH {
             let Some(shebang) = Shebang::parse(&bytes) else {
                 break;
@@ -772,16 +771,8 @@ impl<'a> LoadRequest<'a> {
             if depth == 0 && self.path_inaccessible {
                 return Err(LoadError::Io(Errno::ENOENT.into_io()));
             }
-            let interpreter = PathBuf::from(OsString::from_vec(shebang.interpreter.to_vec()));
-            let mut next_argv = vec![interpreter.as_os_str().to_os_string()];
-            if let Some(argument) = shebang.argument {
-                next_argv.push(OsString::from_vec(argument.to_vec()));
-            }
-            next_argv.push(script_name);
-            if let Some(rest) = argv.get(1..) {
-                next_argv.extend_from_slice(rest);
-            }
-            if let Some(errno) = authorize(&interpreter) {
+            let interpreter = Path::new(OsStr::from_bytes(shebang.interpreter));
+            if let Some(errno) = authorize(interpreter) {
                 return Err(LoadError::Denied(errno));
             }
             let base_fd = if interpreter.is_absolute() {
@@ -791,14 +782,25 @@ impl<'a> LoadRequest<'a> {
             };
             let (next_bytes, next_canonical, next_comm) = Executable::open_path(
                 base_fd,
-                &interpreter,
+                interpreter,
                 SymlinkMode::Follow,
                 self.relocate_fds,
             )?;
+            let mut next_argv = Vec::with_capacity(argv.len() + 2);
+            next_argv.push(interpreter.as_os_str().to_owned());
+            if let Some(argument) = shebang.argument {
+                next_argv.push(OsString::from_vec(argument.to_vec()));
+            }
+            // After the first script, argv[0] already names the interpreter.
+            if depth == 0 {
+                next_argv.push(self.invoked.to_owned());
+                next_argv.extend(argv.into_iter().skip(1));
+            } else {
+                next_argv.extend(argv);
+            }
             bytes = next_bytes;
             canonical = next_canonical;
             comm = next_comm;
-            script_name = interpreter.into_os_string();
             argv = next_argv;
         }
         let image = Image::parse(bytes, PAYLOAD_BASE).map_err(LoadError::InvalidElf)?;

@@ -143,7 +143,7 @@ impl SandboxBackend for Sandbox {
         let mut arguments = Vec::with_capacity(args.len() + 1);
         arguments.push(tool.to_os_string());
         arguments.extend_from_slice(args);
-        let loaded = payload::LoadRequest::initial(cwd_fd.as_raw_fd(), &path, &arguments)
+        let loaded = payload::LoadRequest::initial(cwd_fd.as_raw_fd(), &path, arguments)
             .load(|_| None)
             .map_err(|error| match error {
                 payload::LoadError::Io(io_err) => Error::launch(path.clone(), io_err),

@@ -1466,7 +1466,7 @@ impl Process {
             empty_fd,
             follow,
             path,
-            &argv,
+            argv,
         )?;
         PreparedExec::new(invoked, loaded, environment, &self.cancellation)
     }
@@ -1478,7 +1478,7 @@ impl Process {
         empty_fd: bool,
         follow: SymlinkMode,
         path: &Path,
-        argv: &[OsString],
+        argv: Vec<OsString>,
     ) -> std::result::Result<(OsString, payload::LoadedProgram), Errno> {
         let authorize = |target: &Path| {
             self.policy
