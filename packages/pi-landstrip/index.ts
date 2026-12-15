@@ -1769,6 +1769,11 @@ function createLandstripIntegrationWithPrompts(
     signal?: AbortSignal,
   ): void {
     const decoder = new MonitorDecoder();
+    const disconnected = new AbortController();
+    const querySignal = signal
+      ? AbortSignal.any([signal, disconnected.signal])
+      : disconnected.signal;
+    socket.once('close', () => disconnected.abort());
     let prompts = Promise.resolve();
     const reportedErrors = new Map<string, number>();
     let retainedBytes = 0;
@@ -1798,12 +1803,13 @@ function createLandstripIntegrationWithPrompts(
     const handleQuery = (trap: Question): void => {
       prompts = prompts
         .then(async () => {
-          const result = await resolveMonitorQuery(trap, ctx, cwd, allowances, true, signal);
+          if (socket.destroyed) return;
+          const result = await resolveMonitorQuery(trap, ctx, cwd, allowances, true, querySignal);
           respond(trap.question, result.action);
         })
         .catch((error) => {
           respond(trap.question, 'deny');
-          if (!signal?.aborted && formatError(error) !== 'Permission request cancelled') {
+          if (!querySignal.aborted && formatError(error) !== 'Permission request cancelled') {
             const target = isFilesystemDenial(trap) ? trap.path : trap.target;
             reportMonitorError(
               `Sandbox permission request failed (${trap.operation} "${target}"): ${formatError(error)}`,
