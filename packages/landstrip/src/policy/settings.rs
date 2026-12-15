@@ -5,6 +5,7 @@ use super::resources::ResourceLimits;
 use crate::error::{Error, PolicyViolation, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read};
@@ -317,6 +318,24 @@ fn read_policy_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
+fn merge_array(base: &mut Vec<Value>, mut overlay: Vec<Value>) {
+    if overlay.is_empty() {
+        return;
+    }
+    // Decide which entries to keep while borrowing them, then move them in order.
+    let mut seen = HashSet::with_capacity(base.len() + overlay.len());
+    seen.extend(base.iter());
+    let keep: Vec<_> = overlay.iter().map(|value| seen.insert(value)).collect();
+    drop(seen);
+    let mut keep = keep.into_iter();
+    overlay.retain(|_| keep.next() == Some(true));
+    if base.is_empty() {
+        *base = overlay;
+    } else {
+        base.extend(overlay);
+    }
+}
+
 fn merge_json(base: &mut Value, overlay: Value) {
     match (base, overlay) {
         (base, Value::Object(overlay)) => {
@@ -331,14 +350,10 @@ fn merge_json(base: &mut Value, overlay: Value) {
         }
         (base, Value::Array(overlay)) => {
             if !base.is_array() {
-                *base = Value::Array(Vec::with_capacity(overlay.len()));
+                *base = Value::Array(Vec::new());
             }
             if let Value::Array(base) = base {
-                for value in overlay {
-                    if !base.contains(&value) {
-                        base.push(value);
-                    }
-                }
+                merge_array(base, overlay);
             }
         }
         (base, overlay) => {
