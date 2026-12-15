@@ -51,17 +51,20 @@ pub(super) fn interrupt() -> ProbeResult<Vec<u8>> {
                 std::thread::sleep(Duration::from_millis(100));
                 writer.write_all(b"x")
             });
-            let armed = arm(id, 0, &spec(PERIOD, Duration::ZERO));
+            // If delivery precedes read(), the next tick can still interrupt it.
+            let armed = arm(id, 0, &spec(PERIOD, PERIOD));
             let mut byte = 0_u8;
             let read = if armed.is_ok() {
                 unsafe { libc::read(reader.as_raw_fd(), (&raw mut byte).cast(), 1) }.os_result()
             } else {
                 Err(io::Error::other("timer could not be armed"))
             };
+            let stopped = arm(id, 0, &spec(Duration::ZERO, Duration::ZERO));
             let sent = sender
                 .join()
                 .map_err(|_| ProbeError::broken("pipe writer panicked"))?;
             armed?;
+            stopped?;
             sent?;
             let correct = if restart {
                 read.is_ok_and(|length| length == 1 && byte == b'x')
