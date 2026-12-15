@@ -32,6 +32,7 @@ use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixDatagram;
 use std::sync::Mutex;
 use syscalls::{Errno, Sysno};
+use zerocopy::IntoBytes;
 
 const KVM_RUN: u64 = nix::request_code_none!(kvm_bindings::KVMIO, 0x80);
 const FUTEX_OPCODE_MASK: u64 = (FUTEX_PRIVATE_FLAG - 1) as u64;
@@ -831,54 +832,30 @@ impl Supervisor {
             )
         }
         .is_err();
+        if failed || native == 0 {
+            return;
+        }
+        let Ok(address) = usize::try_from(native) else {
+            return;
+        };
+        let memory = RemoteMemory::new(tid);
         let mut head = NativeHead::default();
-        if failed
-            || native == 0
-            || !Self::transfer(
-                tid,
-                native,
-                (&raw mut head).cast(),
-                size_of::<NativeHead>(),
-                false,
-            )
-        {
+        if memory.read(address, head.as_mut_bytes()) != Ok(size_of::<NativeHead>()) {
             return;
         }
         let read = |address: u64| {
             let mut word = 0u64;
-            Self::transfer(tid, address, (&raw mut word).cast(), 8, false).then_some(word)
+            let copied = memory.read(usize::try_from(address).ok()?, word.as_mut_bytes());
+            (copied == Ok(size_of::<u64>())).then_some(word)
         };
-        for (address, mut value) in head.exit_writes(native, read) {
-            if !Self::transfer(tid, address, (&raw mut value).cast(), 8, true) {
+        for (address, value) in head.exit_writes(native, read) {
+            let Ok(address) = usize::try_from(address) else {
+                return;
+            };
+            if memory.write(address, value.as_bytes()) != Ok(size_of::<u64>()) {
                 return;
             }
         }
-    }
-
-    /// Copies `length` bytes between `local` and `remote` in thread `tid`.
-    fn transfer(
-        tid: i32,
-        remote: u64,
-        local: *mut libc::c_void,
-        length: usize,
-        write: bool,
-    ) -> bool {
-        let Ok(address) = usize::try_from(remote) else {
-            return false;
-        };
-        let memory = RemoteMemory::new(tid);
-        // SAFETY: callers pass `local` valid for `length` bytes.
-        let moved = unsafe {
-            if write {
-                memory.write(address, std::slice::from_raw_parts(local.cast(), length))
-            } else {
-                memory.read(
-                    address,
-                    std::slice::from_raw_parts_mut(local.cast(), length),
-                )
-            }
-        };
-        moved == Ok(length)
     }
 
     fn syscall_phase(tid: i32) -> Result<u32> {

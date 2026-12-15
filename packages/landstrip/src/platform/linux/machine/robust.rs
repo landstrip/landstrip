@@ -24,6 +24,7 @@ use linux_raw_sys::general::{FUTEX_OWNER_DIED, FUTEX_TID_MASK, FUTEX_WAITERS, RO
 use std::cell::UnsafeCell;
 use std::collections::BTreeSet;
 use syscalls::{Errno, Sysno};
+use zerocopy::{FromBytes, IntoBytes};
 
 /// The size of `struct robust_list_head`, the only length the kernel accepts.
 pub(crate) const HEAD_BYTES: u64 = 24;
@@ -34,7 +35,7 @@ const TAG_KEY: u64 = 0x6c61_6e64_7374_7270;
 
 /// A native `struct robust_list_head` followed by broker data.
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, FromBytes, IntoBytes)]
 pub(crate) struct NativeHead {
     next: u64,
     offset: u64,
