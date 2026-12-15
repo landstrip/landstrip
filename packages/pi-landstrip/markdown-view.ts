@@ -150,20 +150,34 @@ export function renderPlainLines(
   theme: MarkdownRenderTheme,
   colorToken: Foreground = 'toolOutput',
 ): string[] {
+  return plainLinePreview(text, width, theme, colorToken, Infinity).lines;
+}
+
+function plainLinePreview(
+  text: string,
+  width: number,
+  theme: MarkdownRenderTheme,
+  colorToken: Foreground,
+  limit: number,
+): { lines: string[]; hidden: number } {
   const trimmed = text.trimEnd();
-  if (!trimmed) return [];
   const normalized = normalizeRenderWidth(width);
   const fg = foreground(theme);
-  const out: string[] = [];
-  for (const rawLine of trimmed.split('\n')) {
+  const lines: string[] = [];
+  let hidden = 0;
+  // Count wrapped rows for the omission marker without buffering the whole result.
+  for (let start = 0; start < trimmed.length;) {
+    const end = trimmed.indexOf('\n', start);
+    const rawLine = trimmed.slice(start, end === -1 ? trimmed.length : end);
     const wrapped = wrapTextWithAnsi(fg(colorToken, rawLine), normalized);
-    if (wrapped.length === 0) {
-      out.push('');
-      continue;
-    }
-    for (const line of wrapped) out.push(clampLineToWidth(line, normalized));
+    const count = Math.max(1, wrapped.length);
+    const shown = Math.min(count, limit - lines.length);
+    for (let i = 0; i < shown; i++) lines.push(clampLineToWidth(wrapped[i] ?? '', normalized));
+    hidden += count - shown;
+    if (end === -1) break;
+    start = end + 1;
   }
-  return out;
+  return { lines, hidden };
 }
 
 export interface SubagentLogMessagePart {
@@ -222,15 +236,17 @@ export function renderSubagentSessionLog(
       const rawText = entry.parts
         .filter((part) => part.type === 'text')
         .map((part) => part.text)
-        .join('\n')
-        .trimEnd();
-      if (!rawText) continue;
-      const wrapped = renderPlainLines(rawText, innerWidth, theme, 'dim');
-      const shown = wrapped.slice(0, LOG_TOOL_RESULT_PREVIEW_LINES);
+        .join('\n');
+      const { lines: shown, hidden } = plainLinePreview(
+        rawText,
+        innerWidth,
+        theme,
+        'dim',
+        LOG_TOOL_RESULT_PREVIEW_LINES,
+      );
       for (const line of shown) {
         lines.push(clampLineToWidth(`${indent}${line}`, normalized));
       }
-      const hidden = wrapped.length - shown.length;
       if (hidden > 0) {
         lines.push(
           clampLineToWidth(
