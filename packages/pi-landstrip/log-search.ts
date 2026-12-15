@@ -36,13 +36,13 @@ export class LogSearch {
     };
   }
 
-  update(key: string, width: number, load: () => string[]): readonly string[] {
+  update(key: string, width: number, load: () => string): readonly string[] {
     const query = this.input.getValue().trim();
     if (key === this.key && query === this.query) return this.rows;
     const previous = this.currentRow();
     if (key !== this.key) {
       this.key = key;
-      this.text = stripTerminalSequences(load().join('\n'))
+      this.text = stripTerminalSequences(load())
         .split(/\r\n?|\n/)
         .map(replaceControlCharacters)
         .join('\n');

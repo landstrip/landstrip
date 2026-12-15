@@ -943,29 +943,31 @@ function commandTranscriptPage(path: string, page: TranscriptPage): string[] {
   }
 }
 
-function taskTranscript(task: TaskRecord, page?: TranscriptPage): string[] {
-  const fallbackLines = (text: string) => {
+function taskTranscript(task: TaskRecord, page?: TranscriptPage): string {
+  const fallbackText = (text: string) => {
+    if (!page) return text;
     const lines = text.split('\n');
-    if (!page) return lines;
-    return page.offset === undefined
-      ? lines.slice(-page.lines)
-      : lines.slice(page.offset, page.offset + page.lines);
+    return (
+      page.offset === undefined
+        ? lines.slice(-page.lines)
+        : lines.slice(page.offset, page.offset + page.lines)
+    ).join('\n');
   };
   if (task.kind === 'command') {
     if (task.outputFile) {
       try {
-        if (page) return commandTranscriptPage(task.outputFile, page);
+        if (page) return commandTranscriptPage(task.outputFile, page).join('\n');
         const content = readFileSync(task.outputFile, 'utf8');
-        return content.trim() ? content.split('\n') : ['Command running... (no output yet)'];
+        return content.trim() ? content : 'Command running... (no output yet)';
       } catch {}
     }
     const fallback = task.error ?? task.output ?? 'Command output is not available yet.';
-    return fallbackLines(fallback);
+    return fallbackText(fallback);
   }
 
   if (!task.sessionFile || !existsSync(task.sessionFile)) {
     const fallback = task.error ?? task.output ?? 'Child session is not available yet.';
-    return fallbackLines(fallback);
+    return fallbackText(fallback);
   }
   try {
     const session = SessionManager.open(task.sessionFile, task.sessionDir);
@@ -1007,10 +1009,10 @@ function taskTranscript(task: TaskRecord, page?: TranscriptPage): string[] {
       lines.push(line);
       if (page && (lines.length === page.lines || remaining < 3)) break;
     }
-    if (!hasMessages) return ['Child session has no messages yet.'];
-    return tail ? lines.reverse() : lines;
+    if (!hasMessages) return 'Child session has no messages yet.';
+    return (tail ? lines.reverse() : lines).join('\n');
   } catch (error) {
-    return [`Could not read child session: ${formatError(error)}`];
+    return `Could not read child session: ${formatError(error)}`;
   }
 }
 
@@ -3490,7 +3492,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           const outputText = taskTranscript(task, {
             lines: Math.max(1, Math.min(500, input.lines ?? 100)),
             offset: input.offset,
-          }).join('\n');
+          });
           const modeLabel = details.background ? 'background' : 'foreground';
           const activeGuidance =
             details.background && (details.state === 'queued' || details.state === 'running')
