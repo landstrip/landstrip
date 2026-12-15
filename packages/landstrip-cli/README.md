@@ -10,6 +10,10 @@ command runs each program in a new sandbox without a background service.
 npm install --save-dev @landstrip/landstrip
 ```
 
+On Linux the package installs an AppImage for glibc 2.36 or later. If FUSE is
+unavailable, run `APPIMAGE_EXTRACT_AND_RUN=1 npx landstrip doctor` to check the
+host without mounting the image.
+
 ## Usage
 
 The command accepts JSON or YAML policies. On Linux or macOS, save the

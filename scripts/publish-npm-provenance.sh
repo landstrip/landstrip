@@ -18,6 +18,35 @@ cd "$repo_root"
 source scripts/sha256.sh
 NODE="${NODE:-node}"
 NPM="${NPM:-npm}"
+FILE="${FILE:-file}"
+
+verify_appimage() {
+  local platform="$1" archive="$2" arch description digest
+  local image="$assets/landstrip-$version-$platform.AppImage"
+
+  [[ -f "$image" && -f "$image.sha256" && -f "$image.commit" ]] \
+    || { printf 'missing AppImage or sidecars: %s\n' "$image" >&2; exit 1; }
+  digest="$(sha256_digest "$image")"
+  [[ "$(<"$image.sha256")" == "$digest  ${image##*/}" ]] \
+    || { printf 'checksum mismatch: %s\n' "$image" >&2; exit 1; }
+  [[ "$(<"$image.commit")" == "$tag_commit" ]] \
+    || { printf '%s was not built from tag %s\n' "$image" "$version" >&2; exit 1; }
+
+  case "$platform" in
+    linux-x64) arch=x86-64 ;;
+    linux-arm64) arch=aarch64 ;;
+    *) printf 'unsupported Linux platform: %s\n' "$platform" >&2; exit 1 ;;
+  esac
+  description="$("$FILE" -b "$image")"
+  [[ "${description,,}" == "elf 64-bit lsb"*"$arch"* ]] \
+    || { printf 'wrong architecture for %s: %s\n' "$image" "$description" >&2; exit 1; }
+  [[ "$(od -An -tx1 -j8 -N3 "$image" | tr -d '[:space:]')" == 414902 ]] \
+    || { printf '%s is not a type-2 AppImage\n' "$image" >&2; exit 1; }
+  tar -xOzf "$archive" package/bin/landstrip | cmp -s - "$image" \
+    || { printf 'binary in %s differs from %s\n' "$archive" "$image" >&2; exit 1; }
+}
+
+tag_commit="$(git rev-parse --verify "refs/tags/$version^{commit}")"
 
 package_dirs=(npm/* packages/landstrip-cli packages/landstrip-api)
 while IFS= read -r extension_dir; do
@@ -50,6 +79,9 @@ for package_dir in "${package_dirs[@]}"; do
       }
     });
   ' "$name" "$version" "$file"
+  if [[ "$package_dir" == npm/linux-* ]]; then
+    verify_appimage "${package_dir#npm/}" "$path"
+  fi
   archives+=("$path")
 done
 

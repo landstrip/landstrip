@@ -39,6 +39,11 @@ clients list, inspect, identify and stop the user's running sandboxes. Neither
 make all
 ```
 
+To build a Linux release, run `make package PLATFORMS=linux-arm64` or use
+`linux-x64` from a clean checkout. The build runs in a Debian 12 container and
+requires Docker with BuildKit or Apple `container`. The result in `artifacts/`
+requires glibc 2.36 or later.
+
 Default builds and release packages omit `selftest` and its Hegel dependency. To
 run the generated tests from this directory:
 

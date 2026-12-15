@@ -52,12 +52,12 @@ jobs:
           test "$(gh release view "$VERSION" --json isDraft --jq .isDraft)" = true
           mkdir -p "$RUNNER_TEMP/npm-release"
           gh release download "$VERSION" --dir "$RUNNER_TEMP/npm-release" \
-            --pattern '*.tgz' --pattern '*.tgz.sha256'
-      - name: Verify all tarballs before publishing any
+            --pattern '*.tgz' --pattern '*.tgz.sha256' --pattern '*.AppImage*'
+      - name: Verify all tarballs and Linux AppImages before publishing any
         env:
           VERSION: ${{ inputs.version }}
         run: .npm-publisher/scripts/publish-npm-provenance.sh verify "$VERSION" "$RUNNER_TEMP/npm-release"
-      - name: Smoke test the packaged Linux binary
+      - name: Smoke test the packaged Linux AppImage without FUSE
         env:
           VERSION: ${{ inputs.version }}
         run: |
@@ -65,7 +65,7 @@ jobs:
           trap 'rm -rf "$smoke_dir"' EXIT
           tar -xzf "$RUNNER_TEMP/npm-release/landstrip-landstrip-linux-x64-$VERSION.tgz" \
             -C "$smoke_dir" package/bin/landstrip
-          actual="$("$smoke_dir/package/bin/landstrip" --version)"
+          actual="$(APPIMAGE_EXTRACT_AND_RUN=1 "$smoke_dir/package/bin/landstrip" --version)"
           test "$actual" = "landstrip $VERSION"
       - name: Publish exact tarballs to npm with provenance
         env:

@@ -3,11 +3,11 @@
 # Copyright (C) Jarkko Sakkinen 2026
 #
 # Multi-platform release packaging.
-#   host-native triples — cargo
-#   cross-compiled triples — cargo-zigbuild (Zig linker)
+#   Linux — native GNU builds in target-platform containers
+#   Other triples — cargo (native) or cargo-zigbuild (cross)
 #
 # Platforms:
-#   linux-x64, linux-arm64 — x86_64/aarch64-unknown-linux-musl (static ELF)
+#   linux-x64, linux-arm64 — x86_64/aarch64-unknown-linux-gnu (AppImage)
 #   win32-x64 — x86_64-pc-windows-gnu
 #   win32-arm64 — aarch64-pc-windows-gnullvm
 #   darwin-arm64, darwin-x64 — aarch64/x86_64-apple-darwin
@@ -28,6 +28,7 @@ source "$script_dir/../../../scripts/sha256.sh"
 CARGO="${CARGO:-cargo}"
 RUSTC="${RUSTC:-rustc}"
 CARGO_ZIGBUILD="${CARGO_ZIGBUILD:-cargo-zigbuild}"
+CONTAINER="${CONTAINER:-docker}"
 NODE="${NODE:-node}"
 FILE="${FILE:-file}"
 GZIP="${GZIP:-gzip}"
@@ -73,7 +74,7 @@ create_tar_artifact() {
   mv "$temporary" "$output"
 }
 
-for command in "$CARGO" "$RUSTC" "$NODE" git "$TAR" "$GZIP" "$FILE"; do
+for command in "$NODE" git "$TAR" "$GZIP" "$FILE"; do
   require_command "$command"
 done
 if ! command -v sha256sum >/dev/null 2>&1 && \
@@ -110,8 +111,6 @@ cargo_version="$(
 [[ "$version" == "$cargo_version" ]] \
   || die "package.json version $version does not match Cargo.toml $cargo_version"
 printf 'packaging landstrip %s (%s)\n' "$version" "${head_commit:0:12}"
-rust_host_triple="$("$RUSTC" --print host-tuple)"
-[[ -n "$rust_host_triple" ]] || die "cannot determine rustc host triple"
 
 package_target_root="${CARGO_TARGET_DIR:-$repo_root/packages/landstrip/target/package}"
 
@@ -141,8 +140,8 @@ fi
 
 # platform|rust-triple|binary-name
 platforms=(
-  'linux-x64|x86_64-unknown-linux-musl|landstrip'
-  'linux-arm64|aarch64-unknown-linux-musl|landstrip'
+  'linux-x64|x86_64-unknown-linux-gnu|landstrip'
+  'linux-arm64|aarch64-unknown-linux-gnu|landstrip'
   'win32-x64|x86_64-pc-windows-gnu|landstrip.exe'
   'win32-arm64|aarch64-pc-windows-gnullvm|landstrip.exe'
   'darwin-arm64|aarch64-apple-darwin|landstrip'
@@ -172,6 +171,17 @@ platform_entry() {
   return 1
 }
 
+set_artifact_names() {
+  local base="landstrip-$version-$1"
+  if [[ "$1" == linux-* ]]; then
+    artifact="$base.AppImage"
+    stale_artifact="artifacts/$base.tar.gz"
+  else
+    artifact="$base.tar.gz"
+    stale_artifact="artifacts/$base.AppImage"
+  fi
+}
+
 host_platform() {
   "$NODE" -e 'process.stdout.write(process.platform + "-" + process.arch)'
 }
@@ -185,18 +195,21 @@ smoke_host_binary() {
     if [[ "$platform" == darwin-* ]] && command -v codesign >/dev/null 2>&1; then
       codesign --force -s - "$bin" >/dev/null 2>&1 || true
     fi
-    "$bin" --version >/dev/null
+    if [[ "$platform" == linux-* ]]; then
+      APPIMAGE_EXTRACT_AND_RUN=1 "$bin" --version >/dev/null
+    else
+      "$bin" --version >/dev/null
+    fi
   fi
 }
 
 stage_prebuilt() {
   local platform="$1" binary="$2" stage_package_dir="$3"
-  local artifact="landstrip-$version-$platform.tar.gz"
   local source_binary="$prebuilt_root/npm/$platform/bin/$binary"
   local source_artifact="$prebuilt_root/artifacts/$artifact"
   local digest name
 
-  [[ -n "$prebuilt_root" ]] || return 1
+  [[ -n "$prebuilt_root" && "$platform" != linux-* ]] || return 1
   [[ -f "$source_binary" && -f "$source_artifact" ]] || return 1
   [[ -f "$source_artifact.sha256" && -f "$source_artifact.commit" ]] \
     || die "prebuilt $platform artifact is missing its receipts"
@@ -259,46 +272,51 @@ build_with_cargo() {
   )
 }
 
-verify_static_elf() {
-  "$NODE" -e '
-    const fs = require("node:fs");
-    const buf = fs.readFileSync(process.argv[1]);
-    if (
-      buf.length < 64 ||
-      buf[0] !== 0x7f || buf[1] !== 0x45 || buf[2] !== 0x4c || buf[3] !== 0x46 ||
-      buf[4] !== 2 || buf[5] !== 1 || buf[6] !== 1
-    ) {
-      process.exit(1);
-    }
-    const phoff = Number(buf.readBigUInt64LE(32));
-    const phentsize = buf.readUInt16LE(54);
-    const phnum = buf.readUInt16LE(56);
-    if (phentsize !== 56 || phnum === 0 || phoff + phnum * phentsize > buf.length) {
-      process.exit(1);
-    }
-    for (let i = 0; i < phnum; i++) {
-      const base = phoff + i * phentsize;
-      const ptype = buf.readUInt32LE(base);
-      if (ptype === 3) {
-        process.exit(1);
-      }
-      if (ptype === 2) {
-        const offset = Number(buf.readBigUInt64LE(base + 8));
-        const filesz = Number(buf.readBigUInt64LE(base + 32));
-        if (offset + filesz > buf.length || filesz % 16 !== 0) {
-          process.exit(1);
-        }
-        for (let pos = 0; pos < filesz; pos += 16) {
-          const tag = buf.readBigUInt64LE(offset + pos);
-          if (tag === 0n) break;
-          if (tag === 1n) process.exit(1);
-        }
-      }
-    }
-  ' "$1"
+build_appimage() {
+  local target="$1" output="$2" context="$stage_root/$1"
+  local arch="${target%%-*}" oci_arch runtime sha
+  local cache="${APPIMAGE_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/landstrip/appimage}"
+
+  case "$arch" in
+    x86_64)
+      oci_arch=amd64
+      runtime="${APPIMAGE_RUNTIME_X86_64:-}"
+      sha=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+      ;;
+    aarch64)
+      oci_arch=arm64
+      runtime="${APPIMAGE_RUNTIME_AARCH64:-}"
+      sha=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
+      ;;
+    *) die "unsupported Linux target: $target" ;;
+  esac
+
+  mkdir -p "$context" || return 1
+  # The crate's varlink descriptions are symlinks into landstrip-api.
+  git archive "$head_commit" packages/landstrip packages/landstrip-api/varlink \
+    | "$TAR" -xf - -C "$context" || return 1
+  if [[ -z "$runtime" && -f "$cache/runtime-20251108-$arch" ]]; then
+    runtime="$cache/runtime-20251108-$arch"
+  fi
+  if [[ -n "$runtime" ]]; then
+    cp "$runtime" "$context/runtime" || return 1
+  else
+    require_command "${CURL:-curl}"
+    "${CURL:-curl}" -fL --retry 3 -o "$context/runtime" \
+      "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$arch" || return 1
+  fi
+  [[ "$(sha256_digest "$context/runtime")" == "$sha" ]] \
+    || die "AppImage runtime checksum mismatch for $arch"
+
+  # Apple container otherwise exports into a linux_<arch> subdirectory.
+  "$CONTAINER" build --platform "linux/$oci_arch" \
+    --file "$context/packages/landstrip/scripts/Containerfile" \
+    --build-arg "RUST_TARGET=$target" --build-arg "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH" \
+    --output "type=local,dest=$output,platform-split=false" "$context"
 }
 
 needs_zigbuild=0
+rust_host_triple=
 validated=()
 for platform in "${requested[@]}"; do
   entry="$(platform_entry "$platform")" \
@@ -307,6 +325,16 @@ for platform in "${requested[@]}"; do
     [[ "$platform" != "$previous" ]] || die "duplicate platform: $platform"
   done
   validated+=("$platform")
+  if [[ "$platform" == linux-* ]]; then
+    require_command "$CONTAINER"
+    continue
+  fi
+  if [[ -z "$rust_host_triple" ]]; then
+    require_command "$CARGO"
+    require_command "$RUSTC"
+    rust_host_triple="$("$RUSTC" --print host-tuple)"
+    [[ -n "$rust_host_triple" ]] || die "cannot determine rustc host triple"
+  fi
   IFS='|' read -r _ triple _ <<<"$entry"
   if [[ "$(package_build_driver "$rust_host_triple" "$triple")" == zigbuild ]]; then
     needs_zigbuild=1
@@ -368,19 +396,25 @@ for platform in "${requested[@]}"; do
   package_dir="npm/$platform"
   stage_package_dir="$stage_root/$package_dir"
   [[ -f "$package_dir/package.json" ]] || die "missing $package_dir/package.json"
+  set_artifact_names "$platform"
 
   if stage_prebuilt "$platform" "$binary" "$stage_package_dir"; then
     built+=("$platform")
     continue
   fi
 
-  if [[ "$triple" != "$rust_host_triple" ]] && ! rustup_has_target "$triple"; then
+  if [[ "$platform" == linux-* ]]; then
+    printf '==> %s (%s via %s)\n' "$platform" "$triple" "$CONTAINER"
+    if ! build_appimage "$triple" "$stage_package_dir/bin"; then
+      failed+=("$platform: AppImage build failed")
+      printf 'fail: %s (AppImage build failed)\n' "$platform" >&2
+      continue
+    fi
+  elif [[ "$triple" != "$rust_host_triple" ]] && ! rustup_has_target "$triple"; then
     failed+=("$platform: rustup target not installed: $triple")
     printf 'fail: %s (rustup target add %s)\n' "$platform" "$triple" >&2
     continue
-  fi
-
-  if [[ "$(package_build_driver "$rust_host_triple" "$triple")" == cargo ]]; then
+  elif [[ "$(package_build_driver "$rust_host_triple" "$triple")" == cargo ]]; then
     printf '==> %s (%s via cargo)\n' "$platform" "$triple"
     if ! build_with_cargo "$triple"; then
       failed+=("$platform: cargo build failed")
@@ -402,21 +436,16 @@ for platform in "${requested[@]}"; do
     fi
   fi
 
-  source_bin="$package_target_root/$triple/$triple/release/$binary"
-  if [[ ! -f "$source_bin" ]]; then
-    failed+=("$platform: missing $source_bin")
-    printf 'fail: %s (missing %s)\n' "$platform" "$source_bin" >&2
-    continue
+  if [[ "$platform" != linux-* ]]; then
+    source_bin="$package_target_root/$triple/$triple/release/$binary"
+    if [[ ! -f "$source_bin" ]]; then
+      failed+=("$platform: missing $source_bin")
+      printf 'fail: %s (missing %s)\n' "$platform" "$source_bin" >&2
+      continue
+    fi
+    mkdir -p "$stage_package_dir/bin"
+    cp "$source_bin" "$stage_package_dir/bin/$binary"
   fi
-
-  mkdir -p "$stage_package_dir/bin"
-  if [[ "$platform" == linux-* ]] && ! verify_static_elf "$source_bin"; then
-    failed+=("$platform: broker must be a static ELF")
-    printf 'fail: %s (broker must be a static ELF)\n' "$platform" >&2
-    continue
-  fi
-  cp "$source_bin" "$stage_package_dir/bin/$binary"
-  artifact="landstrip-$version-$platform.tar.gz"
   chmod 755 "$stage_package_dir/bin/$binary"
 
   if ! smoke_host_binary "$platform" "$stage_package_dir/bin/$binary"; then
@@ -425,8 +454,12 @@ for platform in "${requested[@]}"; do
     continue
   fi
 
-  create_tar_artifact \
-    "$stage_package_dir/bin" "$binary" "$stage_root/artifacts/$artifact"
+  if [[ "$platform" == linux-* ]]; then
+    cp "$stage_package_dir/bin/$binary" "$stage_root/artifacts/$artifact"
+  else
+    create_tar_artifact \
+      "$stage_package_dir/bin" "$binary" "$stage_root/artifacts/$artifact"
+  fi
   digest="$(sha256_digest "$stage_root/artifacts/$artifact")"
   printf '%s  %s\n' "$digest" "$artifact" \
     >"$stage_root/artifacts/$artifact.sha256"
@@ -457,8 +490,7 @@ fi
 for platform in "${built[@]}"; do
   entry="$(platform_entry "$platform")"
   IFS='|' read -r _ _ binary <<<"$entry"
-  artifact="landstrip-$version-$platform.tar.gz"
-  stale_artifact="artifacts/landstrip-$version-$platform.AppImage"
+  set_artifact_names "$platform"
 
   [[ -f "$stage_root/npm/$platform/bin/$binary" ]] \
     || die "staged binary is missing for $platform"
@@ -485,8 +517,7 @@ for platform in "${built[@]}"; do
   entry="$(platform_entry "$platform")"
   IFS='|' read -r _ _ binary <<<"$entry"
   package_dir="npm/$platform"
-  artifact="landstrip-$version-$platform.tar.gz"
-  stale_artifact="artifacts/landstrip-$version-$platform.AppImage"
+  set_artifact_names "$platform"
 
   mkdir -p "$package_dir/bin" artifacts \
     || die "cannot prepare release output for $platform"
@@ -505,7 +536,7 @@ publication_committed=1
 for platform in "${built[@]}"; do
   entry="$(platform_entry "$platform")"
   IFS='|' read -r _ _ binary <<<"$entry"
-  artifact="landstrip-$version-$platform.tar.gz"
+  set_artifact_names "$platform"
   printf 'packaged %s -> npm/%s/bin/%s and artifacts/%s{,.sha256,.commit}\n' \
     "$platform" "$platform" "$binary" "$artifact"
 done
