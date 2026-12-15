@@ -183,7 +183,12 @@ fn resolve_policy(request: &PolicyRequest) -> Result<CommandOutcome> {
     let policy = request
         .policy
         .resolve(&request.cwd, request.tool.as_deref())?;
-    Ok(CommandOutcome::report(true, ResolvedPolicy { policy })?)
+    CommandOutcome::report(true, ResolvedPolicy { policy }).map_err(|error| {
+        Error::Usage {
+            message: format!("resolve requires UTF-8 paths and globs for JSON output: {error}"),
+        }
+        .into()
+    })
 }
 
 fn exit_with_error(error: &anyhow::Error, invocation: Option<&Invocation>) -> ! {

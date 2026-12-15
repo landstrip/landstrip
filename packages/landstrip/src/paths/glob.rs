@@ -42,19 +42,26 @@ fn split_glob(path: &Path) -> Option<(PathBuf, String)> {
     has_glob.then(|| (base, suffix.to_string_lossy().into_owned()))
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(transparent)]
+#[derive(Clone, Debug)]
 pub(crate) struct GlobPattern {
     pattern: String,
-    #[serde(skip)]
     base: PathBuf,
-    #[serde(skip)]
     suffix_offset: usize,
-    #[serde(skip)]
     matcher: GlobSet,
-    #[serde(skip)]
     #[cfg(target_os = "macos")]
     regex: String,
+}
+
+impl Serialize for GlobPattern {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        if self.base.to_str().is_none() {
+            return Err(serde::ser::Error::custom("non-UTF-8 glob base"));
+        }
+        serializer.serialize_str(&self.pattern)
+    }
 }
 
 impl PartialEq for GlobPattern {
