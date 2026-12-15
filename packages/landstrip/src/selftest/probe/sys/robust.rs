@@ -14,18 +14,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 /// Offset of the futex word in `pthread_mutex_t`.
-#[cfg(target_env = "musl")]
-const LOCK_WORD: usize = 4;
-#[cfg(not(target_env = "musl"))]
 const LOCK_WORD: usize = 0;
 const FUTEX_WAITERS: u32 = 0x8000_0000;
 const FUTEX_OWNER_DIED: u32 = 0x4000_0000;
-
-/// Whether locking a robust mutex registers a kernel robust list; musl
-/// releases process-private robust mutexes itself at thread exit.
-const fn kernel_list(shared: bool) -> bool {
-    shared || cfg!(not(target_env = "musl"))
-}
 
 fn robust_list(tid: i32, head: &mut usize, length: &mut usize) -> io::Result<libc::c_long> {
     // SAFETY: both outputs refer to writable kernel-sized words.
@@ -195,7 +186,7 @@ fn thread_death(shared: bool, pi: bool, consistent: bool) -> ProbeResult<()> {
     let parent = query(0)?;
     let owner = std::thread::spawn(move || {
         let locked = unsafe { libc::pthread_mutex_lock(pointer as *mut _) };
-        let registered = query(0).map(|head| (head.0 != 0) == kernel_list(shared) && head.1 == 24);
+        let registered = query(0).map(|head| head.0 != 0 && head.1 == 24);
         (locked, registered)
     });
     let (locked, registered) = owner
