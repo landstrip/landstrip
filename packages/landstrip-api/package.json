@@ -45,6 +45,9 @@
     "ipaddr.js": "^2.5.0",
     "picomatch": "^4.0.7"
   },
+  "peerDependencies": {
+    "@types/node": ">=18"
+  },
   "engines": {
     "node": ">=18"
   }
