@@ -392,13 +392,19 @@ function startFilterProxy(options) {
       rawSocket.destroy();
       throw new Error('Proxy connection was cancelled');
     }
-    return new Promise((resolve, reject) => {
-      let secured = false;
-      const tlsSocket = connectTls({
+    let tlsSocket;
+    try {
+      tlsSocket = connectTls({
         socket: rawSocket,
         servername: isIP(serverHost) ? undefined : serverHost,
         ...(ca !== undefined ? { ca } : {}),
       });
+    } catch (error) {
+      rawSocket.destroy();
+      throw error;
+    }
+    return new Promise((resolve, reject) => {
+      let secured = false;
       const destroyTls = () => tlsSocket.destroy();
       trackSocket(tlsSocket);
       client.once('close', destroyTls);
