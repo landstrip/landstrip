@@ -738,14 +738,13 @@ impl GuestMemory {
         while cursor < end {
             let page_end = ((cursor + 4096) & !4095).min(end);
             let step = page_end - cursor;
-            let mut chunk = [0u8; 16];
-            self.try_copy_into(cursor..page_end, &mut chunk[..step])
+            let chunk = &mut comm[written..written + step];
+            self.try_copy_into(cursor..page_end, chunk)
                 .map_err(|_| Errno::EFAULT)?;
-            if let Some(pos) = chunk[..step].iter().position(|&b| b == 0) {
-                comm[written..written + pos].copy_from_slice(&chunk[..pos]);
+            if let Some(pos) = chunk.iter().position(|&b| b == 0) {
+                chunk[pos..].fill(0);
                 return Ok(comm);
             }
-            comm[written..written + step].copy_from_slice(&chunk[..step]);
             written += step;
             cursor = page_end;
         }
