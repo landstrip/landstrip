@@ -25,9 +25,9 @@ and application directory instead of a policy. The `machine` backend requires
 read and write access to `/dev/kvm`. Check it with
 `landstrip doctor --backend machine`.
 
-The supervisor uses OpenSSL to generate the sandbox ID and fresh `AT_RANDOM`
-bytes for each guest executable. The broker can restart on guest `exec` without
-loading the bundled libraries. Guest `getrandom()` calls still use the kernel.
+The supervisor uses `libcrypto` for sandbox IDs and fresh guest `AT_RANDOM`
+bytes. The AppImage bundles it to rely on Debian's OpenSSL security maintenance
+rather than a Rust crate for the generator.
 
 Both backends support `linux.resources` in the policy. `doctor` reports the
 available cgroup controllers. A run fails before launch if the host cannot

@@ -565,6 +565,11 @@ and can ask the caller about a denied operation through the endpoint set by
 .Fl -monitor
 without restarting the command.
 .Pp
+For sandbox IDs and guest
+.Dv AT_RANDOM
+bytes, the AppImage bundles libcrypto to rely on Debian's security maintenance
+of OpenSSL.
+.Pp
 .Cm container
 runs the command as a host Linux process in new namespaces.
 It uses Landlock and seccomp notifications to enforce policy and requires
