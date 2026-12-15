@@ -184,7 +184,8 @@ impl<'a> Connection<'a> {
     fn receive(&mut self) -> io::Result<usize> {
         let mut chunk = [0_u8; 4096];
         let mut control = nix::cmsg_space!([RawFd; SCM_MAX_FD]);
-        let mut iov = [IoSliceMut::new(&mut chunk)];
+        let capacity = chunk.len().min(MAX_REQUEST_BYTES - self.buffer.len());
+        let mut iov = [IoSliceMut::new(&mut chunk[..capacity])];
         let (bytes, fds) = {
             let message = recvmsg::<()>(
                 self.stream.as_raw_fd(),
