@@ -1045,7 +1045,7 @@ impl Policy {
                 ..SandboxNetwork::default()
             },
             macos: SandboxDarwin {
-                allow_mach_lookup: services.clone(),
+                allow_mach_lookup: services,
                 ..SandboxDarwin::default()
             },
             ..Settings::default()
