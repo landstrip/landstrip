@@ -1,68 +1,84 @@
 # opencode-landstrip
 
-This plugin runs OpenCode's `shell` tool and commands started through OpenCode's
-shell API in a Landstrip sandbox. File tools run outside the sandbox. The plugin
-checks their paths against the policy before they run. It requires OpenCode
-2.0.18 or newer.
+`opencode-landstrip` runs each command from OpenCode's `shell` tool or shell API
+in a new Landstrip sandbox. File tools run on the host. The plugin checks paths
+for `read`, `write`, `edit`, and `patch`, and the search directory for `glob`
+and `grep`.
 
-## Install
+## Installation
+
+OpenCode 2.0.18 or later is required. Install the server and terminal UI plugins
+for the project or for all projects:
 
 ```sh
 opencode plugin install opencode-landstrip          # project
-opencode plugin install opencode-landstrip --global # global
+opencode plugin install opencode-landstrip --global # all projects
 ```
 
-Installation registers the server and terminal UI plugins. If sandboxing is
-enabled but the sandbox cannot start, the plugin refuses to run the command.
-Setting `enabled: false` lets commands run without Landstrip.
+Sandboxing is enabled by default. If the sandbox cannot start, the plugin
+refuses to run the command. Setting `enabled` to `false` lets commands run
+without Landstrip. The plugin does not require `landstrip serve` or install a
+daemon.
 
-## Usage
+## Status and controls
 
-Open `/landstrip` to check the sandbox status. Press Enter to enable or disable
-sandboxing and Enter again to confirm disabling it. Esc cancels the confirmation
-or closes the pane. If plugin options set `enabled`, change it there instead.
+Open `/landstrip` to inspect the sandbox status. Press Enter to toggle
+sandboxing. Disabling it requires a second Enter to confirm. Esc cancels the
+confirmation or closes the pane.
 
-## Permissions and configuration
+The toggle updates the project file if it already sets `enabled`; otherwise, it
+updates the user file. If plugin options set `enabled`, change it there instead.
 
-On Linux, the terminal UI can ask for permission while a command runs. Allow
-once applies to the current run. The plugin can also remember a decision for the
-session or save a rule for the project or user. A tool approval cannot override
-a rule that forbids access.
+## Configuration
 
-Without an interactive session, the plugin answers filesystem requests using the
-configured rules and denies network requests from the sandbox monitor. On macOS
-and Windows the sandbox cannot ask for permission after launch.
-
-By default, the plugin blocks direct network access. The proxy refuses unlisted
-domains without asking. Add a domain to `network.allowedDomains` to permit proxy
-requests to it.
-
-On Windows in AppContainer mode, the proxy needs `windows.allowLoopback: true`.
-This gives the command access to other local loopback services too, not just the
-proxy.
-
-The plugin reads configuration in this order. Later files add to lists and
-replace values such as booleans and strings:
+The plugin merges the following sources in order. Later sources extend lists and
+replace scalar values such as strings and booleans.
 
 1. Bundled [`sandbox.json`](sandbox.json)
-2. `$XDG_CONFIG_HOME/opencode/sandbox.json` (or
-   `~/.config/opencode/sandbox.json` when `XDG_CONFIG_HOME` is unset, empty, or
-   relative)
-3. `.opencode/sandbox.json`
+2. `$XDG_CONFIG_HOME/opencode/sandbox.json`
+3. `.opencode/sandbox.json` in the project
 4. Plugin options
 
-The bundled rules allow writes in the project, with exceptions for files such as
-`.env` and private keys. The plugin builds a policy for each command from these
-settings. The native sandbox does not save approvals between runs.
+If `XDG_CONFIG_HOME` is unset, empty, or relative, the user file is
+`~/.config/opencode/sandbox.json`. If the user file is missing, the plugin
+creates it from the bundled configuration.
 
-On Linux, `linux.backend` selects `container` (the default) or `machine`. The
-latter requires read and write access to `/dev/kvm`. Run `landstrip doctor` with
-`--backend machine` to check the host.
+The bundled policy allows writes in the project except to paths such as `.env`,
+`.env.*`, `*.pem`, `*.key`, and the sandbox configuration files.
 
-See [landstrip(1)](../landstrip/man/man1/landstrip.1) for the policy rules and
+On Linux, `linux.backend` selects `container` (the default) or `machine`.
+`machine` requires read and write access to `/dev/kvm`. Check host support with
+`landstrip doctor --backend machine`.
+
+## Permissions
+
+The plugin builds a policy for each command. A tool approval cannot override a
+rule that forbids access. The native sandbox does not retain approvals between
+runs.
+
+On Linux, the terminal UI uses a per-run monitor to ask for permission while the
+command runs. **Allow once** applies to the current run. The plugin can also
+remember a grant for the session or save a rule in the project or user file.
+
+Without an interactive session, the Linux monitor applies the configured
+filesystem rules and denies network permission requests. On macOS and Windows,
+the sandbox cannot request access after launch.
+
+### Network access
+
+Direct network access is blocked by default. The HTTP proxy refuses unlisted
+domains without prompting. Add permitted domains to `network.allowedDomains`.
+`network.deniedDomains` takes precedence.
+
+In Windows AppContainer mode, the proxy requires `windows.allowLoopback: true`.
+This setting also grants access to other local loopback services.
+
+See [landstrip(1)](../landstrip/man/man1/landstrip.1) for policy rules and
 platform limits.
 
 ## Development
+
+Run in the package directory:
 
 ```sh
 npm ci && npm run all
