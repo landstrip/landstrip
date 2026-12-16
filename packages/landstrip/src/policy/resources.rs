@@ -82,7 +82,7 @@ pub(crate) struct CpuLimit {
 
 impl CpuLimit {
     /// The smallest quota the kernel accepts per period.
-    const MIN_QUOTA_US: u64 = 1_000;
+    const MIN_CPUS: f64 = 1_000.0 / Self::MICROS_PER_SECOND;
     const MICROS_PER_SECOND: f64 = 1_000_000.0;
     /// Bounds the conversion well inside the range an `f64` holds exactly.
     const MAX_CPUS: f64 = 1_048_576.0;
@@ -102,13 +102,10 @@ impl TryFrom<f64> for CpuLimit {
         reason = "the value is finite, positive, and bounded by MAX_CPUS"
     )]
     fn try_from(cpus: f64) -> Result<Self, LimitError> {
-        if !(cpus.is_finite() && cpus > 0.0 && cpus <= Self::MAX_CPUS) {
+        if !(Self::MIN_CPUS..=Self::MAX_CPUS).contains(&cpus) {
             return Err(LimitError::Cpu);
         }
         let quota = (cpus * Self::MICROS_PER_SECOND).round() as u64;
-        if quota < Self::MIN_QUOTA_US {
-            return Err(LimitError::Cpu);
-        }
         NonZeroU64::new(quota)
             .map(|quota_per_second_us| Self {
                 quota_per_second_us,
