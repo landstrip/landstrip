@@ -8,7 +8,7 @@
 
 mod registry;
 
-pub(crate) use self::registry::{LookupError, Registry, Running};
+pub(crate) use self::registry::{LookupError, Registry};
 use super::Backend;
 use super::namespace::{ForkResult, Launch, NamespaceChild, NamespaceParent, kill_and_reap};
 pub(crate) use super::placement::cgroup::Usage;

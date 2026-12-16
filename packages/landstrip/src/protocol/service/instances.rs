@@ -5,7 +5,7 @@
 //! user.
 
 use super::{Attachments, parameter};
-use crate::platform::linux::instance::{InstanceRecord, LookupError, Registry, Running, Usage};
+use crate::platform::linux::instance::{InstanceRecord, LookupError, Registry, Usage};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::io::BufRead;
@@ -66,8 +66,8 @@ enum Request<'a> {
 }
 
 #[derive(Serialize)]
-struct ListReply<'a> {
-    instances: Vec<&'a InstanceRecord>,
+struct ListReply {
+    instances: Vec<InstanceRecord>,
 }
 
 #[derive(Serialize)]
@@ -97,9 +97,8 @@ impl Instances {
     }
 
     fn list(&self) -> Result<Value, LookupError> {
-        let running = self.registry.list()?;
         Self::encode(&ListReply {
-            instances: running.iter().map(Running::record).collect(),
+            instances: self.registry.list()?,
         })
     }
 

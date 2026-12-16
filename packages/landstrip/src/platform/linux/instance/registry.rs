@@ -205,37 +205,41 @@ impl Registry {
             .filter(|record| init.is_none_or(|init| record.init_pid == init.as_raw()))
     }
 
+    /// Pin only the launcher currently being examined. Listing many instances
+    /// must not require a separate open pidfd for every result.
+    fn scan(&self) -> anyhow::Result<impl Iterator<Item = anyhow::Result<Running>>> {
+        let entries = fs::read_dir("/proc").context("list processes")?;
+        Ok(entries.filter_map(|entry| {
+            let entry = match entry.context("list processes") {
+                Ok(entry) => entry,
+                Err(error) => return Some(Err(error)),
+            };
+            let pid = Pid::from_raw(entry.file_name().to_str()?.parse().ok()?);
+            // Processes can exit during the scan or belong to another user.
+            let launcher = Process::open(pid).ok()?;
+            let record = self.record_of(&launcher, None)?;
+            Some(Ok(Running { record, launcher }))
+        }))
+    }
+
     /// Running instances, oldest first.
-    pub(crate) fn list(&self) -> anyhow::Result<Vec<Running>> {
-        let mut running = Vec::new();
-        for entry in fs::read_dir("/proc").context("list processes")? {
-            let entry = entry.context("list processes")?;
-            let Some(pid) = entry
-                .file_name()
-                .to_str()
-                .and_then(|name| name.parse().ok())
-                .map(Pid::from_raw)
-            else {
-                continue;
-            };
-            // Processes exit during the scan, and those of other users are
-            // closed to it.
-            let Ok(launcher) = Process::open(pid) else {
-                continue;
-            };
-            if let Some(record) = self.record_of(&launcher, None) {
-                running.push(Running { record, launcher });
-            }
+    pub(crate) fn list(&self) -> anyhow::Result<Vec<InstanceRecord>> {
+        let mut records = Vec::new();
+        for running in self.scan()? {
+            records.push(running?.record);
         }
-        running.sort_by_key(|running| running.record.started_usec);
-        Ok(running)
+        records.sort_unstable_by_key(|record| record.started_usec);
+        Ok(records)
     }
 
     pub(crate) fn find(&self, id: &str) -> Result<Running, LookupError> {
-        self.list()?
-            .into_iter()
-            .find(|running| running.record.id.as_str() == id)
-            .ok_or_else(|| LookupError::NoSuchInstance(id.to_owned()))
+        for running in self.scan()? {
+            let running = running?;
+            if running.record.id.as_str() == id {
+                return Ok(running);
+            }
+        }
+        Err(LookupError::NoSuchInstance(id.to_owned()))
     }
 
     /// The instance a process runs in. Its ancestors lead up to namespace
