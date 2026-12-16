@@ -6,6 +6,7 @@ import type {
   LandstripDarwinPolicy,
   LandstripFilesystemPolicy,
   LandstripLinuxBackend,
+  LandstripLinuxPolicy,
   LandstripNetworkPolicy,
   LandstripPathSelector,
   LandstripPolicy,
@@ -108,6 +109,7 @@ export function allowsAllDomains(allowedDomains: string[]): boolean;
 export interface BuildLandstripPolicyOptions {
   filesystem?: LandstripFilesystemPolicy | undefined;
   network?: LandstripNetworkPolicy | undefined;
+  linux?: LandstripLinuxPolicy | undefined;
   macos?: LandstripDarwinPolicy | undefined;
   windows?: LandstripWindowsPolicy | undefined;
   baseDirectory?: string | undefined;

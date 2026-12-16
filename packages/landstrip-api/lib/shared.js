@@ -454,6 +454,12 @@ function buildLandstripPolicy(options) {
   if (options.filesystem) {
     policy.filesystem = resolveFilesystemPolicy(options.filesystem, options.baseDirectory);
   }
+  if (options.linux) {
+    policy.linux = {};
+    if (options.linux.resources !== undefined) {
+      policy.linux.resources = { ...options.linux.resources };
+    }
+  }
   if (options.macos) {
     policy.macos = {
       allowTrustd: Boolean(options.macos.allowTrustd),
