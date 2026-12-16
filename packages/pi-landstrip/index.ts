@@ -890,9 +890,22 @@ export function writeEnvFile(
       lines.push(`export ${name}=${quoteShell([value])}`);
     }
   }
+  const contents = lines.join('\n');
   const dir = mkdtempSync(join(tmpdir(), 'pi-landstrip-env-'));
   const path = join(dir, 'env.sh');
-  writeFileSync(path, lines.join('\n'), 'utf-8');
+  try {
+    writeFileSync(path, contents, 'utf-8');
+  } catch (error) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [error, cleanupError],
+        `Failed to remove partial Landstrip environment directory "${dir}"`,
+      );
+    }
+    throw error;
+  }
   return { dir, path };
 }
 
