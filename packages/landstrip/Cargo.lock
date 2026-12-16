@@ -518,6 +518,7 @@ dependencies = [
  "openssl",
  "path-clean",
  "rand",
+ "rustix",
  "seccompiler",
  "serde",
  "serde_json",

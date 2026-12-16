@@ -1,18 +1,14 @@
-# Syscall layer evaluation
+# Linux system call wrappers
 
-## Decision
+Landstrip uses nix for process and signal operations that interact with libc.
+The KVM backend implements the guest Linux system call ABI independently of the
+host wrappers.
 
-Do not replace Landstrip's Linux syscall layer with rustix. Keep nix for process
-and signal calls that must cooperate with libc. Consider rustix for individual
-groups of host calls. The KVM backend still has to implement the Linux syscall
-interface seen by the guest. This evaluation adds no dependency.
+## Host operations
 
-## What rustix can replace
-
-rustix 1.1.6 has wrappers for host filesystem, descriptor, mount, and socket
-operations. Its raw Linux backend supports Landstrip's Linux architectures,
-x86-64 and AArch64. The wrappers can own file descriptors and check flags
-without taking over process creation or signal handling.
+The Varlink service uses rustix to receive file descriptors. Its ancillary
+buffer owns the descriptors delivered by `recvmsg`, including those in a
+truncated control message. Dropping the buffer closes unclaimed descriptors.
 
 rustix leaves `fork`, `clone`, `clone3`, `sigaction`, `sigaltstack`, and
 `sigprocmask` out of its normal API because they interact with libc. The hidden
@@ -20,7 +16,7 @@ rustix leaves `fork`, `clone`, `clone3`, `sigaction`, `sigaltstack`, and
 not use it to replace libc-aware calls in a program that uses Rust's standard
 library.
 
-## What stays
+## Operations outside the wrapper API
 
 - `src/platform/linux/namespace.rs` uses `clone` to create the namespaces. The
   code that runs in the child must still meet the restrictions after `clone`.
@@ -32,12 +28,7 @@ library.
 - Selftests pass bad syscall arguments and faulting addresses to the kernel.
   Wrappers that reject those arguments first would test the wrapper instead.
 
-At the time of this review, `src/platform/linux` had 16 direct `libc::syscall`
-calls, including seccomp, mount, pidfd, `openat2`, namespace, and capability
-operations. Counting only calls spelled `libc::syscall` does not measure how
-much unsafe code a replacement removes.
-
-## Requirements for a narrower change
+## Criteria for replacing wrappers
 
 1. Replace a group of related host calls together. Do not scatter conversions
    between nix errors, rustix errors, and raw errno across that group.
@@ -49,7 +40,7 @@ much unsafe code a replacement removes.
 5. Run both Linux backend selftests and the existing cross-target checks.
 
 Sources: rustix 1.1.6 [overview], [libc exclusions], and [runtime source]
-(commit `4a563ad6`). This was a source review, not a port or a benchmark.
+(commit `4a563ad6`).
 
 [overview]: https://docs.rs/crate/rustix/1.1.6
 [libc exclusions]:

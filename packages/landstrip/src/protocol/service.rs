@@ -8,9 +8,11 @@
 
 mod diagnostics;
 mod instances;
+mod rights;
 
 use self::diagnostics::Diagnostics;
 use self::instances::Instances;
+use self::rights::{Attachments, RequestFds};
 use crate::platform::LinuxBackend;
 use crate::platform::linux::instance::Registry;
 use anyhow::{Context, Result};
@@ -18,28 +20,19 @@ use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::signal::{SigSet, SigmaskHow, Signal};
 use nix::sys::signalfd::{SfdFlags, SignalFd};
-use nix::sys::socket::{ControlMessageOwned, MsgFlags, recvmsg};
 use nix::sys::stat::{Mode, umask};
 use serde_json::Value;
 use std::fs;
-use std::io::{self, IoSliceMut};
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::io;
+use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use varlink::{ConnectionHandler, VarlinkService};
 
 /// Longest request a client may send, including the terminating NUL.
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
-
-/// Most file descriptors one request may carry.
-const MAX_REQUEST_FDS: usize = 4;
-
-/// Room for the most descriptors the kernel passes in one message
-/// (`SCM_MAX_FD`), so that it never truncates and drops some unseen.
-const SCM_MAX_FD: usize = 253;
 
 /// Clients are served one at a time, so a stalled client is dropped.
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -58,28 +51,6 @@ fn parameter<'a>(
         return Err(name);
     }
     Ok(known.and_then(|name| object.get(name)))
-}
-
-type RequestFds = [Option<OwnedFd>; MAX_REQUEST_FDS];
-
-/// The file descriptors that the call being handled carries.
-#[derive(Clone, Default)]
-struct Attachments(Arc<Mutex<RequestFds>>);
-
-impl Attachments {
-    fn replace(&self, fds: RequestFds) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = fds;
-    }
-
-    /// Take the descriptor a parameter names by index.
-    fn take(&self, index: i64) -> Option<OwnedFd> {
-        let index = usize::try_from(index).ok()?;
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_mut(index)?
-            .take()
-    }
 }
 
 /// A socket path bound by this process. It is removed on drop unless another
@@ -123,7 +94,6 @@ struct Connection<'a> {
     stream: &'a UnixStream,
     buffer: Vec<u8>,
     start: usize,
-    control: Vec<u8>,
     fds: RequestFds,
 }
 
@@ -135,7 +105,6 @@ impl<'a> Connection<'a> {
             stream,
             buffer: Vec::new(),
             start: 0,
-            control: nix::cmsg_space!([RawFd; SCM_MAX_FD]),
             fds: RequestFds::default(),
         })
     }
@@ -174,42 +143,10 @@ impl<'a> Connection<'a> {
         }
     }
 
-    /// Read one chunk. Descriptors arrive with the first byte of the
-    /// `sendmsg` that carried them, and the buffer holds no complete request
-    /// here, so they belong to the request the chunk continues or starts.
     fn receive(&mut self) -> io::Result<usize> {
         let mut chunk = [0_u8; 4096];
         let capacity = chunk.len().min(MAX_REQUEST_BYTES - self.buffer.len());
-        let mut iov = [IoSliceMut::new(&mut chunk[..capacity])];
-        let message = recvmsg::<()>(
-            self.stream.as_raw_fd(),
-            &mut iov,
-            Some(self.control.as_mut_slice()),
-            MsgFlags::MSG_CMSG_CLOEXEC,
-        )?;
-        let mut slots = self.fds.iter_mut().filter(|slot| slot.is_none());
-        let mut overflow = false;
-        for control in message.cmsgs()? {
-            if let ControlMessageOwned::ScmRights(raw) = control {
-                for fd in raw {
-                    // SAFETY: the kernel installed these descriptors for this
-                    // process. Own every one, even after the slots fill up.
-                    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-                    if let Some(slot) = slots.next() {
-                        *slot = Some(fd);
-                    } else {
-                        overflow = true;
-                    }
-                }
-            }
-        }
-        if overflow {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "request carries too many file descriptors",
-            ));
-        }
-        let bytes = message.bytes;
+        let bytes = rights::receive(self.stream.as_fd(), &mut chunk[..capacity], &mut self.fds)?;
         self.buffer.extend_from_slice(&chunk[..bytes]);
         Ok(bytes)
     }
@@ -285,7 +222,7 @@ fn handle(
         let handled = service
             .handle(&mut request, &mut writer, None)
             .map_err(io::Error::other);
-        attachments.replace(RequestFds::default());
+        attachments.clear();
         handled?;
     }
     Ok(())
