@@ -281,7 +281,9 @@ const tui: TuiPlugin.Definition = {
                     'ctrl+f ',
                     jsx('span', {
                       style: { fg: theme.textMuted },
-                      children: expanded() ? 'minimize' : 'fullscreen',
+                      get children() {
+                        return expanded() ? 'minimize' : 'fullscreen';
+                      },
                     }),
                   ],
                 }),
@@ -305,35 +307,30 @@ const tui: TuiPlugin.Definition = {
         }),
       ];
 
-      if (expanded()) {
-        return Portal({
-          children: jsxs('box', {
-            top: dimensions().height * -1 + 1,
-            bottom: 1,
-            left: 2,
-            right: 2,
-            position: 'absolute',
-            border: ['left'],
-            borderColor: theme.warning,
-            customBorderChars: promptBorderChars,
-            backgroundColor: theme.backgroundPanel,
-            children,
-          }),
-        });
-      }
-      return jsxs('box', {
-        top: 0,
-        maxHeight: 15,
-        bottom: 0,
-        left: 0,
-        right: 0,
-        position: 'relative',
+      const panel = {
         border: ['left'],
         borderColor: theme.warning,
         customBorderChars: promptBorderChars,
         backgroundColor: theme.backgroundPanel,
         children,
-      });
+      };
+      return () => {
+        if (!expanded()) {
+          return jsxs('box', { ...panel, position: 'relative', maxHeight: 15 });
+        }
+        return Portal({
+          children: jsxs('box', {
+            ...panel,
+            position: 'absolute',
+            get top() {
+              return 1 - dimensions().height;
+            },
+            bottom: 1,
+            left: 2,
+            right: 2,
+          }),
+        });
+      };
     }
 
     let queue: QueueEntry[] = [];
