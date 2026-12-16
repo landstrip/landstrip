@@ -25,7 +25,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 impl Settings {
-    pub(crate) fn resolve(&self, policy_base: &Path) -> Result<AccessPolicy> {
+    pub(crate) fn resolve(self, policy_base: &Path) -> Result<AccessPolicy> {
         #[cfg(target_os = "windows")]
         if !self.filesystem.deny_read_always.is_empty() {
             return Err(PolicyViolation::DenyReadAlwaysUnsupported.into());
@@ -45,9 +45,7 @@ impl Settings {
         )?;
         // A policy file is portable, so reject invalid macOS settings on
         // every host rather than only where Seatbelt lowers them.
-        let seatbelt = self.macos.normalize()?;
-        #[cfg(not(target_os = "macos"))]
-        drop(seatbelt);
+        self.macos.validate()?;
         Ok(AccessPolicy {
             write_roots: write.roots,
             write_denials: write.denials,
@@ -62,10 +60,10 @@ impl Settings {
             #[cfg(target_os = "macos")]
             macos: MacosPolicy {
                 read_symlinks: read.symlinks,
-                seatbelt,
+                seatbelt: self.macos.normalize(),
             },
             #[cfg(target_os = "windows")]
-            windows: self.windows.clone(),
+            windows: self.windows,
         })
     }
 }
@@ -441,16 +439,12 @@ impl LoweredReadAccess {
 }
 
 impl SandboxDarwin {
-    fn normalize(&self) -> Result<Self> {
-        let mut allow_mach_lookup = Vec::with_capacity(self.allow_mach_lookup.len());
+    fn validate(&self) -> Result<()> {
         for service in &self.allow_mach_lookup {
             if service.strip_suffix('*').unwrap_or(service).is_empty() {
                 return Err(PolicyViolation::InvalidMachLookup.into());
             }
-            allow_mach_lookup.push(service.clone());
         }
-        allow_mach_lookup.sort_unstable();
-        allow_mach_lookup.dedup();
 
         if let Some(tag) = &self.log_tag
             && (tag.is_empty()
@@ -460,14 +454,14 @@ impl SandboxDarwin {
         {
             return Err(PolicyViolation::InvalidLogTag.into());
         }
+        Ok(())
+    }
 
-        Ok(Self {
-            allow_trustd: self.allow_trustd,
-            allow_mach_lookup,
-            allow_apple_events: self.allow_apple_events,
-            allow_pty: self.allow_pty,
-            log_tag: self.log_tag.clone(),
-        })
+    #[cfg(target_os = "macos")]
+    fn normalize(mut self) -> Self {
+        self.allow_mach_lookup.sort_unstable();
+        self.allow_mach_lookup.dedup();
+        self
     }
 }
 
