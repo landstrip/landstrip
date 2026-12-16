@@ -30,6 +30,13 @@ pub(crate) struct PlacementReport {
 }
 
 impl PlacementReport {
+    pub(crate) fn pid() -> Self {
+        Self {
+            tier: Tier::Pid,
+            controllers: Controllers::default(),
+        }
+    }
+
     /// Find the best tier without creating anything.
     pub(crate) fn probe() -> Self {
         match ServiceManager::connect().and_then(|manager| manager.controllers()) {
@@ -52,10 +59,7 @@ impl PlacementReport {
                 tier: Tier::Cgroup,
                 controllers,
             },
-            None => Self {
-                tier: Tier::Pid,
-                controllers: Controllers::default(),
-            },
+            None => Self::pid(),
         }
     }
 }

@@ -8,11 +8,14 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use varlink::Reply;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "platform", rename_all = "lowercase")]
 pub(crate) enum SandboxPlatform {
     #[cfg(linux_supported)]
-    Linux,
+    Linux {
+        backend: crate::platform::LinuxBackend,
+        placement: crate::platform::linux::placement::PlacementReport,
+    },
     #[cfg(target_os = "macos")]
     Macos,
     #[cfg(target_os = "windows")]
@@ -21,7 +24,7 @@ pub(crate) enum SandboxPlatform {
 
 #[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
 impl SandboxPlatform {
-    fn capabilities(self) -> FeatureCapabilities {
+    fn capabilities(&self) -> FeatureCapabilities {
         let capabilities = FeatureCapabilities {
             filesystem_tiers: &[
                 "allowWrite",
@@ -37,7 +40,7 @@ impl SandboxPlatform {
         };
         match self {
             #[cfg(linux_supported)]
-            Self::Linux => FeatureCapabilities {
+            Self::Linux { .. } => FeatureCapabilities {
                 unix_socket_filtering: true,
                 process_isolation: true,
                 ..capabilities
@@ -59,17 +62,12 @@ impl SandboxPlatform {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub(crate) struct DoctorReport {
     pub(crate) ok: bool,
-    pub(crate) platform: SandboxPlatform,
-    #[cfg(linux_supported)]
+    #[serde(flatten)]
+    platform: SandboxPlatform,
+    supported: FeatureCapabilities,
+    available: FeatureCapabilities,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) backend: Option<crate::platform::LinuxBackend>,
-    #[cfg(linux_supported)]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) placement: Option<crate::platform::linux::placement::PlacementReport>,
-    pub(crate) supported: FeatureCapabilities,
-    pub(crate) available: FeatureCapabilities,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) error: Option<String>,
+    error: Option<String>,
 }
 
 #[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
@@ -85,29 +83,10 @@ impl DoctorReport {
         Self {
             ok,
             platform,
-            #[cfg(linux_supported)]
-            backend: None,
-            #[cfg(linux_supported)]
-            placement: None,
             supported,
             available,
             error,
         }
-    }
-
-    #[cfg(linux_supported)]
-    pub(crate) fn with_backend(mut self, backend: crate::platform::LinuxBackend) -> Self {
-        self.backend = Some(backend);
-        self
-    }
-
-    #[cfg(linux_supported)]
-    pub(crate) fn with_placement(
-        mut self,
-        placement: crate::platform::linux::placement::PlacementReport,
-    ) -> Self {
-        self.placement = Some(placement);
-        self
     }
 }
 

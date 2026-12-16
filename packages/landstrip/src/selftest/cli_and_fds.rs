@@ -94,7 +94,10 @@ impl CliAndFds {
     )]
     fn doctor_reply(&mut self, tc: TestCase) {
         #[cfg(linux_supported)]
-        let platform = SandboxPlatform::Linux;
+        let platform = SandboxPlatform::Linux {
+            backend: self.state.ctx.backend,
+            placement: crate::platform::linux::placement::PlacementReport::pid(),
+        };
         #[cfg(target_os = "macos")]
         let platform = SandboxPlatform::Macos;
         #[cfg(target_os = "windows")]

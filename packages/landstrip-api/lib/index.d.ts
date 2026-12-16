@@ -104,8 +104,8 @@ export type DoctorReport = {
   (
     | {
         platform: 'linux';
-        backend?: LandstripLinuxBackend;
-        placement?: PlacementReport;
+        backend: LandstripLinuxBackend;
+        placement: PlacementReport;
       }
     | { platform: 'macos' | 'windows'; backend?: never; placement?: never }
   );

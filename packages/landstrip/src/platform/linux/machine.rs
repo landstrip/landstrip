@@ -112,9 +112,13 @@ impl SandboxBackend for Sandbox {
     }
 
     fn doctor(&self) -> Result<DoctorReport> {
-        Ok(doctor_report(SandboxPlatform::Linux, Self::probe())
-            .with_backend(MachineLaunch::BACKEND)
-            .with_placement(PlacementReport::probe()))
+        Ok(doctor_report(
+            SandboxPlatform::Linux {
+                backend: MachineLaunch::BACKEND,
+                placement: PlacementReport::probe(),
+            },
+            Self::probe(),
+        ))
     }
 
     fn execute(
