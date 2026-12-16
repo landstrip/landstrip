@@ -9,6 +9,7 @@ mod diagnostics;
 mod instances;
 #[cfg(linux_supported)]
 mod rights;
+#[cfg(unix)]
 mod unix;
 
 use self::diagnostics::Diagnostics;
@@ -43,7 +44,11 @@ fn parameter<'a>(
     Ok(known.and_then(|name| object.get(name)))
 }
 
-pub(crate) fn serve(path: &std::path::Path, sandbox: &'static dyn Sandbox) -> Result<()> {
+pub(crate) fn serve(
+    #[cfg(unix)] path: &std::path::Path,
+    #[cfg(windows)] name: &str,
+    sandbox: &'static dyn Sandbox,
+) -> Result<()> {
     #[cfg(linux_supported)]
     let attachments = Attachments::default();
     #[cfg(linux_supported)]
@@ -59,19 +64,23 @@ pub(crate) fn serve(path: &std::path::Path, sandbox: &'static dyn Sandbox) -> Re
             Box::new(instances),
         ],
     );
-    unix::serve(path, |client| {
+    #[cfg(unix)]
+    return unix::serve(path, |client| {
         handle(
             &service,
             client,
             #[cfg(linux_supported)]
             &attachments,
         )
-    })
+    });
+    #[cfg(windows)]
+    crate::platform::serve_pipe(name, |client| handle(&service, client))
 }
 
 fn handle(
     service: &VarlinkService,
-    client: &mut unix::Client<'_>,
+    #[cfg(unix)] client: &mut unix::Client<'_>,
+    #[cfg(windows)] client: &mut crate::platform::Pipe,
     #[cfg(linux_supported)] attachments: &Attachments,
 ) -> io::Result<()> {
     let mut reader = BufReader::new(client);

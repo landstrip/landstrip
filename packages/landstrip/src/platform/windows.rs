@@ -6,10 +6,12 @@
 mod acl;
 mod appcontainer;
 mod null_device;
+mod pipe;
 mod process;
 mod restricted_user;
 mod win32;
 
+pub(crate) use pipe::{Pipe, serve_pipe};
 pub(crate) use restricted_user::run_worker;
 
 use super::{Sandbox, WindowsCommand};

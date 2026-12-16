@@ -2,8 +2,8 @@
 # Copyright (c) 2026 Jarkko Sakkinen
 #
 # Host diagnostics for landstrip serve. Connect to unix:/absolute/path on
-# Linux and macOS. Use org.varlink.service.GetInfo to discover interfaces.
-# Only Linux provides io.github.landstrip.Instances.
+# Linux and macOS or pipe:NAME on Windows. Use org.varlink.service.GetInfo
+# to discover interfaces. Only Linux provides io.github.landstrip.Instances.
 interface io.github.landstrip.Diagnostics
 
 type Capabilities (
@@ -24,7 +24,7 @@ type Placement (
 # ok=false and an error message. Only Linux reports backend and placement.
 method Doctor() -> (
   ok: bool,
-  platform: (linux, macos),
+  platform: (linux, macos, windows),
   backend: ?(container, machine),
   placement: ?Placement,
   supported: Capabilities,

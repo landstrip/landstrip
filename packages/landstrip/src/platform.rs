@@ -25,7 +25,7 @@ pub(crate) use fallback::NativeSandbox;
 pub(crate) use macos::NativeSandbox;
 #[cfg(target_os = "windows")]
 pub(crate) use windows::{
-    NativeSandbox, RESTRICTED_USER_RUNNER, manage as manage_windows, run_worker,
+    NativeSandbox, Pipe, RESTRICTED_USER_RUNNER, manage as manage_windows, run_worker, serve_pipe,
 };
 
 use crate::policy::AccessPolicy;

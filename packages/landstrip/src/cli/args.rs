@@ -52,6 +52,8 @@ pub(super) enum Command {
     Doctor,
     #[cfg(any(linux_supported, target_os = "macos"))]
     Serve(PathBuf),
+    #[cfg(windows)]
+    Serve(String),
     #[cfg(feature = "selftest")]
     Selftest(SelftestArgs),
     #[cfg(feature = "selftest")]
@@ -126,7 +128,7 @@ enum CliCommand {
     Check(CheckArgs),
     Resolve(ResolveArgs),
     Doctor(DoctorArgs),
-    #[cfg(any(linux_supported, target_os = "macos"))]
+    #[cfg(any(linux_supported, target_os = "macos", windows))]
     Serve(ServeArgs),
     #[cfg(feature = "selftest")]
     Selftest(SelftestArgs),
@@ -177,7 +179,7 @@ struct RunArgs {
 
     #[cfg(target_os = "windows")]
     /// monitor at `pipe:NAME`
-    #[argh(option, arg_name = "endpoint", from_str_fn(parse_monitor_pipe))]
+    #[argh(option, arg_name = "endpoint", from_str_fn(parse_pipe_endpoint))]
     monitor: Option<String>,
 
     #[cfg(unix)]
@@ -256,7 +258,7 @@ struct DoctorArgs {
     backend: Option<LinuxBackend>,
 }
 
-#[cfg(any(linux_supported, target_os = "macos"))]
+#[cfg(any(linux_supported, target_os = "macos", windows))]
 /// Serve local Varlink requests in the foreground.
 #[derive(FromArgs)]
 #[argh(subcommand, name = "serve", help_triggers("-h", "--help", "help"))]
@@ -266,8 +268,14 @@ struct ServeArgs {
     #[argh(option)]
     backend: Option<LinuxBackend>,
 
+    #[cfg(unix)]
     /// listen at `unix:/absolute/path`
     #[argh(option, arg_name = "endpoint")]
+    listen: String,
+
+    #[cfg(windows)]
+    /// listen at `pipe:NAME`
+    #[argh(option, arg_name = "endpoint", from_str_fn(parse_pipe_endpoint))]
     listen: String,
 }
 
@@ -548,6 +556,8 @@ impl CliCommand {
                 args.tool,
             )?),
             Self::Doctor(_) => Command::Doctor,
+            #[cfg(windows)]
+            Self::Serve(args) => Command::Serve(args.listen),
             #[cfg(any(linux_supported, target_os = "macos"))]
             Self::Serve(args) => Command::Serve(
                 parse_listen_endpoint(&input.native(args.listen))
@@ -731,10 +741,10 @@ fn parse_unix_endpoint(value: &[u8]) -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "windows")]
-fn parse_monitor_pipe(value: &str) -> Result<String, String> {
+fn parse_pipe_endpoint(value: &str) -> Result<String, String> {
     let name = value
         .strip_prefix("pipe:")
-        .ok_or("monitor endpoint must be pipe:NAME")?;
+        .ok_or("endpoint must be pipe:NAME")?;
     if name.is_empty()
         || name.len() > 247
         || matches!(name, "." | "..")

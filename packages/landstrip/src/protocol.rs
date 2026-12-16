@@ -7,7 +7,7 @@
 mod failure;
 pub(crate) mod monitor;
 pub(crate) mod outcome;
-#[cfg(any(linux_supported, target_os = "macos"))]
+#[cfg(any(linux_supported, target_os = "macos", windows))]
 pub(crate) mod service;
 #[cfg(unix)]
 pub(crate) mod socket;

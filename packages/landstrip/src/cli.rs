@@ -92,7 +92,7 @@ fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
             let report = sandbox.doctor()?;
             Ok(CommandOutcome::report(report.ok, report)?)
         }
-        #[cfg(any(linux_supported, target_os = "macos"))]
+        #[cfg(any(linux_supported, target_os = "macos", windows))]
         Command::Serve(endpoint) => {
             protocol::service::serve(endpoint, sandbox).map(|()| CommandOutcome::Exit(0))
         }
