@@ -70,15 +70,21 @@ impl Drop for Listener<'_> {
 pub(super) struct Client<'a> {
     stream: UnixStream,
     shutdown: &'a mut Shutdown,
+    #[cfg(linux_supported)]
     pub(super) rights: super::rights::RequestFds,
 }
 
 impl<'a> Client<'a> {
     fn new(stream: UnixStream, shutdown: &'a mut Shutdown) -> io::Result<Self> {
+        #[cfg(target_os = "macos")]
+        if !same_user(&stream)? {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         stream.set_nonblocking(true)?;
         Ok(Self {
             stream,
             shutdown,
+            #[cfg(linux_supported)]
             rights: super::rights::RequestFds::default(),
         })
     }
@@ -90,7 +96,10 @@ impl Read for Client<'_> {
             if !self.shutdown.wait(self.stream.as_fd(), Interest::Read)? {
                 return Ok(0);
             }
+            #[cfg(linux_supported)]
             let result = super::rights::receive(self.stream.as_fd(), buf, &mut self.rights);
+            #[cfg(target_os = "macos")]
+            let result = self.stream.read(buf);
             match result {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 result => return result,
@@ -148,12 +157,26 @@ pub(super) fn serve(
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn same_user(stream: &UnixStream) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    let mut uid = 0;
+    let mut gid = 0;
+    // SAFETY: the connected stream is live and both output pointers are valid.
+    if unsafe { libc::getpeereid(stream.as_raw_fd(), &raw mut uid, &raw mut gid) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(uid == nix::unistd::geteuid().as_raw())
+}
+
+#[cfg(linux_supported)]
 struct Shutdown {
     signal: nix::sys::signalfd::SignalFd,
     mask: nix::sys::signal::SigSet,
     stopped: bool,
 }
 
+#[cfg(linux_supported)]
 impl Shutdown {
     fn new() -> nix::Result<Self> {
         use nix::sys::signal::{SigSet, SigmaskHow};
@@ -201,10 +224,103 @@ impl Shutdown {
     }
 }
 
+#[cfg(linux_supported)]
 impl Drop for Shutdown {
     fn drop(&mut self) {
         if let Err(error) = self.mask.thread_set_mask() {
             tracing::warn!(%error, "restore signal mask");
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+struct Shutdown {
+    queue: nix::sys::event::Kqueue,
+    previous: Vec<(Signal, nix::sys::signal::SigAction)>,
+    stopped: bool,
+}
+
+#[cfg(target_os = "macos")]
+impl Shutdown {
+    fn new() -> nix::Result<Self> {
+        use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent, Kqueue};
+        use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, sigaction};
+        let mut shutdown = Self {
+            queue: Kqueue::new()?,
+            previous: Vec::with_capacity(SIGNALS.len()),
+            stopped: false,
+        };
+        let events = SIGNALS.map(|signal| {
+            KEvent::new(
+                signal as usize,
+                EventFilter::EVFILT_SIGNAL,
+                EvFlags::EV_ADD,
+                FilterFlag::empty(),
+                0,
+                0,
+            )
+        });
+        shutdown.queue.kevent(&events, &mut [], None)?;
+        // EVFILT_SIGNAL observes ignored signals. Suppress the default action
+        // only while the foreground service owns the listener.
+        let ignore = SigAction::new(SigHandler::SigIgn, SaFlags::empty(), SigSet::empty());
+        for signal in SIGNALS {
+            // SAFETY: SIG_IGN installs no user callback.
+            let old = unsafe { sigaction(signal, &ignore) }?;
+            shutdown.previous.push((signal, old));
+        }
+        Ok(shutdown)
+    }
+
+    fn wait(&mut self, fd: BorrowedFd<'_>, interest: Interest) -> io::Result<bool> {
+        use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent};
+        use std::os::fd::AsRawFd;
+        let watch = KEvent::new(
+            fd.as_raw_fd().cast_unsigned() as usize,
+            match interest {
+                Interest::Accept | Interest::Read => EventFilter::EVFILT_READ,
+                Interest::Write => EventFilter::EVFILT_WRITE,
+            },
+            EvFlags::EV_ADD | EvFlags::EV_ONESHOT,
+            FilterFlag::empty(),
+            0,
+            0,
+        );
+        let mut events = [watch; 2];
+        let timeout = interest.timeout().map(|duration| libc::timespec {
+            tv_sec: duration.as_secs().cast_signed(),
+            tv_nsec: duration.subsec_nanos().into(),
+        });
+        let count = loop {
+            match self.queue.kevent(&[watch], &mut events, timeout) {
+                Ok(0) => return Err(io::ErrorKind::TimedOut.into()),
+                Ok(count) => break count,
+                Err(nix::errno::Errno::EINTR) => {}
+                Err(error) => return Err(error.into()),
+            }
+        };
+        for event in &events[..count] {
+            if event.flags().contains(EvFlags::EV_ERROR) {
+                return Err(io::Error::from_raw_os_error(
+                    i32::try_from(event.data()).map_err(io::Error::other)?,
+                ));
+            }
+            if event.filter()? == EventFilter::EVFILT_SIGNAL {
+                self.stopped = true;
+            }
+        }
+        Ok(!self.stopped)
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Shutdown {
+    fn drop(&mut self) {
+        for (signal, action) in &self.previous {
+            // SAFETY: restore the disposition saved for this signal at startup.
+            if let Err(error) = unsafe { nix::sys::signal::sigaction(*signal, action) } {
+                tracing::warn!(%signal, %error, "restore signal disposition");
+            }
         }
     }
 }

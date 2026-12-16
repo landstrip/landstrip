@@ -4,7 +4,7 @@
 //! `io.github.landstrip.Diagnostics`: the host check of `landstrip doctor`.
 
 use super::parameter;
-use crate::platform::LinuxBackend;
+use crate::platform::Sandbox;
 use std::io::BufRead;
 use varlink::{Call, CallTrait, Interface, Reply};
 
@@ -14,17 +14,12 @@ const DOCTOR_FAILED: &str = "io.github.landstrip.Diagnostics.DoctorFailed";
 const DESCRIPTION: &str = include_str!("../../../varlink/io.github.landstrip.Diagnostics.varlink");
 
 /// Checks the backend selected when the service started.
-pub(super) struct Diagnostics(LinuxBackend);
+pub(super) struct Diagnostics(pub(super) &'static dyn Sandbox);
 
 impl Diagnostics {
-    pub(super) const fn new(backend: LinuxBackend) -> Self {
-        Self(backend)
-    }
-
     fn doctor(&self) -> Reply {
         let report = self
             .0
-            .sandbox()
             .doctor()
             .and_then(|report| Ok(serde_json::to_value(report)?));
         match report {

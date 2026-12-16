@@ -50,7 +50,7 @@ pub(super) enum Command {
     Check(PolicyRequest),
     Resolve(PolicyRequest),
     Doctor,
-    #[cfg(linux_supported)]
+    #[cfg(any(linux_supported, target_os = "macos"))]
     Serve(PathBuf),
     #[cfg(feature = "selftest")]
     Selftest(SelftestArgs),
@@ -126,7 +126,7 @@ enum CliCommand {
     Check(CheckArgs),
     Resolve(ResolveArgs),
     Doctor(DoctorArgs),
-    #[cfg(linux_supported)]
+    #[cfg(any(linux_supported, target_os = "macos"))]
     Serve(ServeArgs),
     #[cfg(feature = "selftest")]
     Selftest(SelftestArgs),
@@ -256,16 +256,17 @@ struct DoctorArgs {
     backend: Option<LinuxBackend>,
 }
 
-#[cfg(linux_supported)]
-/// Serve running sandboxes over Varlink.
+#[cfg(any(linux_supported, target_os = "macos"))]
+/// Serve local Varlink requests in the foreground.
 #[derive(FromArgs)]
 #[argh(subcommand, name = "serve", help_triggers("-h", "--help", "help"))]
 struct ServeArgs {
+    #[cfg(linux_supported)]
     /// container (default) or machine
     #[argh(option)]
     backend: Option<LinuxBackend>,
 
-    /// listen at `unix:/path`
+    /// listen at `unix:/absolute/path`
     #[argh(option, arg_name = "endpoint")]
     listen: String,
 }
@@ -547,7 +548,7 @@ impl CliCommand {
                 args.tool,
             )?),
             Self::Doctor(_) => Command::Doctor,
-            #[cfg(linux_supported)]
+            #[cfg(any(linux_supported, target_os = "macos"))]
             Self::Serve(args) => Command::Serve(
                 parse_listen_endpoint(&input.native(args.listen))
                     .map_err(|message| Error::Usage { message })?,
@@ -715,7 +716,7 @@ fn parse_monitor_socket(value: &OsStr) -> Result<SocketTarget, String> {
         .ok_or_else(|| "monitor endpoint must be unix:/absolute/path or fd:N".to_owned())
 }
 
-#[cfg(linux_supported)]
+#[cfg(any(linux_supported, target_os = "macos"))]
 fn parse_listen_endpoint(value: &OsStr) -> Result<PathBuf, String> {
     parse_unix_endpoint(value.as_bytes())
         .ok_or_else(|| "listen endpoint must be unix:/absolute/path".to_owned())

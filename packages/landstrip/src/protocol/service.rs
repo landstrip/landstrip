@@ -5,14 +5,19 @@
 //! the instance registry. Diagnostics and introspection share the CLI backend.
 
 mod diagnostics;
+#[cfg(linux_supported)]
 mod instances;
+#[cfg(linux_supported)]
 mod rights;
 mod unix;
 
 use self::diagnostics::Diagnostics;
+#[cfg(linux_supported)]
 use self::instances::Instances;
+#[cfg(linux_supported)]
 use self::rights::Attachments;
-use crate::platform::LinuxBackend;
+use crate::platform::Sandbox;
+#[cfg(linux_supported)]
 use crate::platform::linux::instance::Registry;
 use anyhow::Result;
 use serde_json::Value;
@@ -38,23 +43,36 @@ fn parameter<'a>(
     Ok(known.and_then(|name| object.get(name)))
 }
 
-pub(crate) fn serve(path: &std::path::Path, backend: LinuxBackend) -> Result<()> {
+pub(crate) fn serve(path: &std::path::Path, sandbox: &'static dyn Sandbox) -> Result<()> {
+    #[cfg(linux_supported)]
     let attachments = Attachments::default();
+    #[cfg(linux_supported)]
     let instances = Instances::new(Registry::open()?, attachments.clone());
     let service = VarlinkService::new(
         "Landstrip",
         "landstrip",
         env!("CARGO_PKG_VERSION"),
         env!("CARGO_PKG_HOMEPAGE"),
-        vec![Box::new(Diagnostics::new(backend)), Box::new(instances)],
+        vec![
+            Box::new(Diagnostics(sandbox)),
+            #[cfg(linux_supported)]
+            Box::new(instances),
+        ],
     );
-    unix::serve(path, |client| handle(&service, client, &attachments))
+    unix::serve(path, |client| {
+        handle(
+            &service,
+            client,
+            #[cfg(linux_supported)]
+            &attachments,
+        )
+    })
 }
 
 fn handle(
     service: &VarlinkService,
     client: &mut unix::Client<'_>,
-    attachments: &Attachments,
+    #[cfg(linux_supported)] attachments: &Attachments,
 ) -> io::Result<()> {
     let mut reader = BufReader::new(client);
     let mut frame = Vec::new();
@@ -78,8 +96,10 @@ fn handle(
             });
         }
         let client = reader.get_mut();
+        #[cfg(linux_supported)]
         attachments.replace(std::mem::take(&mut client.rights));
         let handled = service.handle(&mut frame.as_slice(), *client, None);
+        #[cfg(linux_supported)]
         attachments.clear();
         handled.map_err(io::Error::other)?;
     }

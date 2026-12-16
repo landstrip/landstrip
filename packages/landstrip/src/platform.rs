@@ -55,7 +55,7 @@ pub(crate) enum WindowsCommand {
     Uninstall,
 }
 
-pub(crate) trait Sandbox {
+pub(crate) trait Sandbox: Sync {
     /// Check whether this backend accepts the lowered policy.
     fn validate(&self, policy: &AccessPolicy) -> crate::error::Result<()>;
 
