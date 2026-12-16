@@ -1,11 +1,10 @@
 # @landstrip/landstrip-api
 
-This library lets a Node.js program start and monitor a command in a Landstrip
-sandbox. The native `landstrip` executable enforces the policy for each run. The
-library requires Node.js 18 or newer and installs the executable through
+`@landstrip/landstrip-api` provides the native executable path, policy helpers,
+monitor protocol, and network proxy for Node.js 18 or later. It depends on
 [`@landstrip/landstrip`](../landstrip-cli/README.md).
 
-## Install
+## Installation
 
 ```sh
 npm install --save-dev @landstrip/landstrip-api
@@ -13,12 +12,12 @@ npm install --save-dev @landstrip/landstrip-api
 
 ## Usage
 
-Use `binaryPath()` to locate the installed binary. The call throws if it cannot
-locate the binary. `packageName()` returns the platform package name without
-looking up the binary.
+`binaryPath()` returns the native executable path or throws if the executable is
+missing. `packageName()` returns the platform package name without checking for
+the executable.
 
-Save the [example policy](../../README.md#usage) as `policy.json` on Linux or
-macOS. Pass the file to `run` and inherit the command's standard streams:
+On Linux or macOS, save the [example policy](../../README.md#usage) as
+`policy.json` and pass it to `run`:
 
 ```js
 const { execFileSync } = require('node:child_process');
@@ -33,15 +32,14 @@ execFileSync(
 
 ## Policy and command replies
 
-[`/shared`](lib/shared.d.ts) provides helpers for building policies, merging
-extension settings and parsing macOS sandbox profiles. Pass a `LandstripPolicy`
-to `writeLandstripPolicyFile()` to get `{ dir, path }`. Remove `dir` when the
-child exits.
+[`/shared`](lib/shared.d.ts) exports `buildLandstripPolicy()` and
+`writeLandstripPolicyFile()`. The latter takes a `LandstripPolicy` and returns
+`{ dir, path }`. Remove `dir` when the child exits or fails to start.
 
-On Linux, set `linux.resources` in the policy to limit memory, CPU time or the
-number of processes and threads in the sandbox. The `linux.backend` setting in
-extension configuration is separate: pass it to `run --backend` to select
-`container` (the default) or `machine`.
+`buildLandstripPolicy({ linux: { resources: { cpu: 0.5, pids: 64 } } })` limits
+the sandbox to half a CPU and 64 processes and threads in total. The policy also
+accepts `memory` in bytes or with a `K`, `M`, `G`, or `T` suffix. Select
+`container` or `machine` separately with `run --backend`.
 
 `parseCommandReply()` takes one NUL-terminated Varlink reply from `doctor`,
 `check` or `resolve` and returns its parameters. A named failure throws
@@ -77,11 +75,29 @@ returned event, use `isQuestion(event)` to see if it needs a reply. Write
 unchanged. Close the stream on a decoding error; a broken connection does not
 grant access. Denied accesses are events, not exceptions.
 
-The optional Linux `serve` command provides a separate Varlink service for host
-diagnostics and running sandboxes. It does not handle permission requests. See
-the [Varlink interfaces](varlink) for message fields and
-[landstrip(1)](../landstrip/man/man1/landstrip.1) for platform limits. The
-[root declarations](lib/index.d.ts) list the exported types.
+## Varlink service
+
+`serve --listen ENDPOINT` accepts local clients independently of `run`. It does
+not handle permission requests. Connect with `node:net` using the socket path
+without `unix:` on Linux and macOS, or `\\.\pipe\NAME` for `pipe:NAME` on
+Windows. Keep the connection open until the reply arrives.
+
+Each request is a UTF-8 JSON object followed by a NUL byte. The limit is 64 KiB
+including the NUL. For example, send this string to check the host:
+
+```js
+socket.write('{"method":"io.github.landstrip.Diagnostics.Doctor"}\0');
+```
+
+Buffer the reply through its terminating NUL before calling `parseCommandReply`.
+A single `data` event need not contain exactly one reply. The result has the
+[`DoctorReport`](lib/index.d.ts) shape. Only the `linux` variant includes
+`backend` and `placement`.
+
+`org.varlink.service.GetInfo` lists the available interfaces. Only Linux
+provides `io.github.landstrip.Instances`. See the
+[interface definitions](varlink) and
+[landstrip(1)](../landstrip/man/man1/landstrip.1).
 
 ## Network proxy
 

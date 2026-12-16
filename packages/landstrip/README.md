@@ -1,71 +1,87 @@
 # landstrip
 
-The native `landstrip` command runs a program in a sandbox on Linux, macOS and
-Windows. The npm CLI and the Node.js API use this same executable. Each run has
-its own filesystem and network policy. Landstrip does not save the policy or
-permission decisions for later runs.
-
-Use `landstrip doctor` to check the host and `landstrip check -p policy.json` to
-validate a [JSON or YAML policy](../../README.md#usage). See
-[landstrip(1)](man/man1/landstrip.1) for the rules each platform can enforce.
-
-`run --monitor ENDPOINT` connects to a Varlink monitor supplied by the caller.
-On Linux the monitor can answer permission requests during a policy run. On
-macOS and Windows it receives only failure notifications.
-
-## Linux
-
-The Linux releases for x86-64 and arm64 are glibc AppImages. Each includes
-`libssl.so.3`, `libcrypto.so.3` and a separate KVM broker. On systems without
-FUSE, set `APPIMAGE_EXTRACT_AND_RUN=1` before starting Landstrip.
-
-The default `container` backend requires Landlock ABI 6 or newer (upstream Linux
-6.12 or later). It can also run a headless application with a private runtime
-and application directory instead of a policy. The `machine` backend requires
-read and write access to `/dev/kvm`. Check it with
-`landstrip doctor --backend machine`.
-
-The supervisor uses `libcrypto` for sandbox IDs and fresh guest `AT_RANDOM`
-bytes. The AppImage bundles it to rely on Debian's OpenSSL security maintenance
-rather than a Rust crate for the generator.
-
-Both backends support `linux.resources` in the policy. `doctor` reports the
-available cgroup controllers. A run fails before launch if the host cannot
-enforce the requested memory, CPU or process limits.
-
-`landstrip serve --listen unix:/absolute/path` starts an optional Varlink
-service. [Diagnostics] runs the same host check as `doctor`. [Instances] lets
-clients list, inspect, identify and stop the user's running sandboxes. Neither
-`run` nor its monitor requires this service.
-
-[Diagnostics]: ../landstrip-api/varlink/io.github.landstrip.Diagnostics.varlink
-[Instances]: ../landstrip-api/varlink/io.github.landstrip.Instances.varlink
+`landstrip` runs a program in a sandbox on Linux, macOS, or Windows. The npm
+launcher and Node.js API use this executable. See [landstrip(1)] for command
+syntax, policy rules, and exit status.
 
 ## Build
 
-On Linux, install `pkg-config` and the OpenSSL development files (`libssl-dev`
-on Debian and Ubuntu) before building from source.
+Use the Rust toolchain specified in [rust-toolchain.toml]. On Linux, install
+`pkg-config` and the OpenSSL development files (`libssl-dev` on Debian and
+Ubuntu).
 
 ```sh
 make all
+target/debug/landstrip doctor
 ```
 
-To build a Linux release, run `make package PLATFORMS=linux-arm64` or use
-`linux-x64` from a clean checkout. The build runs in a Debian 12 container and
-requires Docker with BuildKit or Apple `container`. The result in `artifacts/`
-requires glibc 2.36 or later.
+On Unix, `make install` builds the release executable and installs it and the
+manual under `/usr/local`. Set `PREFIX` to change the installation prefix or
+`DESTDIR` to stage the files. `make uninstall` removes both files.
 
-Default builds and release packages omit `selftest` and its Hegel dependency. To
-run the generated tests from this directory:
+## Commands
+
+```sh
+landstrip check -p policy.json
+landstrip run -p policy.json -- cargo test
+```
+
+See the [example policy](../../README.md#usage) for Linux and macOS.
+`run --monitor ENDPOINT` connects to the caller's monitor. Only Linux policy
+runs support permission requests. Other runs report failures only.
+
+## Varlink service
+
+`serve` runs in the foreground. Neither `run` nor its monitor requires the
+service. Specify a new socket path in a private directory on Unix or a local
+pipe name on Windows:
+
+```sh
+# Linux and macOS
+landstrip serve --listen unix:/absolute/path
+
+# Windows
+landstrip serve --listen pipe:landstrip
+```
+
+[Diagnostics] reports the same capabilities as `doctor`. On Linux, [Instances]
+also provides access to running sandboxes. Query `org.varlink.service.GetInfo`
+for the interfaces available on the host.
+
+## Linux
+
+The default `container` backend requires Landlock ABI 6 or later (upstream Linux
+6.12). The `machine` backend requires read and write access to `/dev/kvm`. Use
+`landstrip doctor --backend machine` to check it. Both backends enforce
+`linux.resources` limits through cgroups.
+
+The x86-64 and arm64 release AppImages require glibc 2.36 or later. Each
+includes `libssl.so.3`, `libcrypto.so.3`, and a separate KVM broker. Without
+FUSE, set `APPIMAGE_EXTRACT_AND_RUN=1`.
+
+To build an AppImage, run `make package PLATFORMS=linux-arm64` or substitute
+`linux-x64`. The build uses a clean checkout, a Debian 12 container, and either
+Docker with BuildKit or Apple `container`. Output goes to `../../artifacts/`.
+
+## Tests
+
+Default and release builds omit `selftest` and its Hegel dependency. From this
+directory, run:
 
 ```sh
 cargo run --features selftest -- selftest
 ```
 
-On Linux, pass `--backend container` or `--backend machine` after `selftest`.
-Use `--seed` to repeat a run, `--cases` to set cases per scenario, or
-`--reproduce BLOB SCENARIO` to replay a failure.
+On Linux, append `--backend container` or `--backend machine`. Use `--seed` to
+repeat a run, `--cases` to set cases per scenario, or
+`--reproduce BLOB SCENARIO` to replay a failure. `make ci` at the repository
+root also checks the extensions.
 
 ## License
 
-Licensed under [LGPL-2.1-or-later](LICENSE).
+[LGPL-2.1-or-later](LICENSE)
+
+[landstrip(1)]: man/man1/landstrip.1
+[rust-toolchain.toml]: ../../rust-toolchain.toml
+[Diagnostics]: ../landstrip-api/varlink/io.github.landstrip.Diagnostics.varlink
+[Instances]: ../landstrip-api/varlink/io.github.landstrip.Instances.varlink
