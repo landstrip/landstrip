@@ -44,15 +44,16 @@ const SCM_MAX_FD: usize = 253;
 /// Clients are served one at a time, so a stalled client is dropped.
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Each method accepts at most one named parameter. Borrow its value from
-/// the request, or return the first unexpected name for the error reply.
+/// Each method accepts at most one named parameter. Return the first
+/// unexpected name for the error reply.
 fn parameter<'a>(
     parameters: Option<&'a Value>,
     known: Option<&str>,
 ) -> Result<Option<&'a Value>, &'a str> {
-    let Some(object) = parameters.and_then(Value::as_object) else {
+    let Some(parameters) = parameters else {
         return Ok(None);
     };
+    let object = parameters.as_object().ok_or("parameters")?;
     if let Some(name) = object.keys().find(|name| Some(name.as_str()) != known) {
         return Err(name);
     }
