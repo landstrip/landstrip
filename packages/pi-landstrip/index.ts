@@ -1017,7 +1017,7 @@ export interface SandboxOverview {
   readonly networkMode: 'unrestricted' | 'blocked' | 'proxied';
   readonly shellReadMode: 'host' | 'policy';
   readonly readRuleScope: string;
-  readonly windowsMode?: string;
+  readonly shield: ReturnType<typeof sandboxShield>;
   readonly changeScope: SandboxConfigScope;
   readonly paths: { readonly global: string; readonly project: string; readonly binary: string };
   readonly config: SandboxConfig;
@@ -3118,26 +3118,21 @@ function createLandstripIntegrationWithPrompts(
   function sandboxOverview(cwd: string, includeProject: boolean): SandboxOverview {
     const store = new SandboxConfigStore(cwd);
     const { config, sources } = store.snapshot(includeProject);
-    const windowsImplementation = process.platform === 'win32' ? config.windows.shield : undefined;
+    const shield = sandboxShield(config);
     return {
       enabled: config.enabled,
       running: sandboxEnabled && sandboxReady,
       noSandboxFlag: getNoSandboxFlag(),
       networkMode: config.network.allowNetwork
         ? 'unrestricted'
-        : windowsImplementation === 'appcontainer' && !config.windows.allowLoopback
+        : shield === 'appcontainer' && !config.windows.allowLoopback
           ? 'blocked'
           : 'proxied',
       shellReadMode: process.platform === 'win32' ? 'policy' : config.shell.readAccess,
       readRuleScope: enforcesShellReadPolicy(config.shell.readAccess)
         ? 'Workers and shell'
         : 'Workers only',
-      windowsMode:
-        windowsImplementation === undefined
-          ? undefined
-          : windowsImplementation === 'restricted-user'
-            ? 'Restricted user'
-            : `AppContainer (${config.windows.appContainerMode})`,
+      shield,
       changeScope: store.changeScope(includeProject),
       paths: { global: store.globalPath, project: store.projectPath, binary: binaryPath() },
       config,

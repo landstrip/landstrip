@@ -2684,7 +2684,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         const item = (label: string, value: string): string =>
           `  ${theme.fg('dim', label.padEnd(20))} ${value}`;
         const shellReadLabel = (current: NonNullable<typeof overview>): string =>
-          current.windowsMode !== undefined
+          current.shield === 'appcontainer' || current.shield === 'restricted-user'
             ? 'Policy (required)'
             : current.shellReadMode === 'host'
               ? 'Host-aligned'
@@ -2752,8 +2752,10 @@ export class SubagentRuntime implements CommandSubagentRuntime {
                 item('Global file', truncateToWidth(overview.paths.global, valueWidth)),
                 item('Landstrip binary', truncateToWidth(overview.paths.binary, valueWidth)),
               ];
-              if (overview.windowsMode !== undefined)
-                body.push(item('Windows mode', overview.windowsMode));
+              body.push(item('Shields', overview.shield.split(',').join(', ')));
+              if (overview.shield === 'appcontainer') {
+                body.push(item('AppContainer mode', overview.config.windows.appContainerMode));
+              }
               return body;
             }),
           policy: ({ tabs, pane, contentWidth, paneHeight }) => {
