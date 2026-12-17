@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::write_reply;
 use crate::platform::{Shield, ShieldOrder};
 use serde::Serialize;
 use std::io::{self, Write};
 #[cfg(target_os = "windows")]
 use std::path::PathBuf;
-use varlink::Reply;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct DoctorReport {
@@ -126,14 +124,22 @@ impl WindowsStatusReport {
 #[derive(Debug)]
 pub(crate) enum CommandOutcome {
     Exit(i32),
-    Report { exit_code: i32, reply: Reply },
+    Report { exit_code: i32, frame: Vec<u8> },
 }
 
 impl CommandOutcome {
     pub(crate) fn report(ok: bool, report: impl Serialize) -> serde_json::Result<Self> {
+        // Encode the complete Varlink success reply before writing anything.
+        // A resolved policy can be large; avoid a second tree of JSON values.
+        #[derive(Serialize)]
+        struct Success<T> {
+            parameters: T,
+        }
+        let mut frame = serde_json::to_vec(&Success { parameters: report })?;
+        frame.push(0);
         Ok(Self::Report {
             exit_code: i32::from(!ok),
-            reply: Reply::parameters(Some(serde_json::to_value(report)?)),
+            frame,
         })
     }
 
@@ -147,7 +153,7 @@ impl CommandOutcome {
     pub(crate) fn write_to(&self, mut output: impl Write) -> io::Result<()> {
         match self {
             Self::Exit(_) => Ok(()),
-            Self::Report { reply, .. } => write_reply(&mut output, reply),
+            Self::Report { frame, .. } => output.write_all(frame),
         }
     }
 }
