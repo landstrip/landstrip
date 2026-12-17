@@ -15,10 +15,11 @@ use crate::policy::AccessPolicy;
 use crate::policy::settings::AppContainerMode;
 use anyhow::{Context, Result};
 use std::collections::hash_map::DefaultHasher;
-use std::ffi::{OsStr, OsString, c_void};
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::hash::{Hash, Hasher};
 use std::io;
+use std::marker::PhantomData;
 use std::mem;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
@@ -737,7 +738,6 @@ fn create_process_in_appcontainer(
     } else {
         4
     };
-    let mut attribute_list = ProcThreadAttributeList::new(attribute_count)?;
     let mut network_capabilities = NetworkCapabilities::new(grant_network)?;
     let mut capabilities = SECURITY_CAPABILITIES {
         AppContainerSid: sid,
@@ -747,6 +747,7 @@ fn create_process_in_appcontainer(
     };
     let mut all_packages_policy = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
 
+    let mut attribute_list = ProcThreadAttributeList::new(attribute_count)?;
     attribute_list.update(
         PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
         &mut capabilities,
@@ -758,7 +759,7 @@ fn create_process_in_appcontainer(
         )?;
     }
     attribute_list.update(PROC_THREAD_ATTRIBUTE_JOB_LIST, &mut job_handle)?;
-    attribute_list.update_slice(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &mut inherited_handles)?;
+    attribute_list.update(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &mut inherited_handles)?;
     if mitigation_policy != 0 {
         attribute_list.update(
             PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
@@ -783,16 +784,19 @@ fn create_process_in_appcontainer(
         BreakawayError::JobQuery(source) => LandstripError::sandbox_setup(source),
         BreakawayError::Os(source) => LandstripError::launch(tool, source),
     })?;
+    drop(attribute_list);
     drop(standard_handles);
     drop(spawned.thread);
     SpawnedProcess::wait_exit(&spawned.process)
 }
 
-struct ProcThreadAttributeList {
+struct ProcThreadAttributeList<'a> {
     storage: Vec<u8>,
+    // Win32 retains pointers to attribute values until the list is deleted.
+    _values: PhantomData<&'a mut ()>,
 }
 
-impl ProcThreadAttributeList {
+impl<'a> ProcThreadAttributeList<'a> {
     fn new(count: u32) -> Result<Self> {
         let mut size = 0;
         let ok =
@@ -809,33 +813,24 @@ impl ProcThreadAttributeList {
             return Err(LandstripError::sandbox_setup(io::Error::last_os_error()).into());
         }
 
-        Ok(Self { storage })
+        Ok(Self {
+            storage,
+            _values: PhantomData,
+        })
     }
 
     fn as_mut_ptr(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
         self.storage.as_mut_ptr().cast()
     }
 
-    fn update<T>(&mut self, attribute: u32, value: &mut T) -> Result<()> {
-        self.update_raw(attribute, (&raw mut *value).cast(), mem::size_of::<T>())
-    }
-
-    fn update_slice<T>(&mut self, attribute: u32, values: &mut [T]) -> Result<()> {
-        self.update_raw(
-            attribute,
-            values.as_mut_ptr().cast(),
-            mem::size_of_val(values),
-        )
-    }
-
-    fn update_raw(&mut self, attribute: u32, value: *mut c_void, size: usize) -> Result<()> {
+    fn update<T>(&mut self, attribute: u32, value: &'a mut T) -> Result<()> {
         let ok = unsafe {
             UpdateProcThreadAttribute(
                 self.as_mut_ptr(),
                 0,
                 attribute as usize,
-                value,
-                size,
+                (&raw mut *value).cast(),
+                mem::size_of::<T>(),
                 ptr::null_mut(),
                 ptr::null_mut(),
             )
@@ -847,7 +842,7 @@ impl ProcThreadAttributeList {
     }
 }
 
-impl Drop for ProcThreadAttributeList {
+impl Drop for ProcThreadAttributeList<'_> {
     fn drop(&mut self) {
         unsafe { DeleteProcThreadAttributeList(self.as_mut_ptr()) };
     }

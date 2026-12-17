@@ -51,20 +51,20 @@ fn probe(mode: AppContainerMode) -> Result<()> {
     let profile = AppContainerProfile::new(&moniker)?;
     let job = SandboxJob::new()?;
     let mut job_handle = job.as_raw();
-    let mut attributes =
-        ProcThreadAttributeList::new(if mode == AppContainerMode::Lpac { 3 } else { 2 })?;
     let mut capabilities = SECURITY_CAPABILITIES {
         AppContainerSid: profile.sid(),
         Capabilities: ptr::null_mut(),
         CapabilityCount: 0,
         Reserved: 0,
     };
+    let mut all_packages_policy = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
+    let mut attributes =
+        ProcThreadAttributeList::new(if mode == AppContainerMode::Lpac { 3 } else { 2 })?;
     attributes.update(
         PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
         &mut capabilities,
     )?;
     attributes.update(PROC_THREAD_ATTRIBUTE_JOB_LIST, &mut job_handle)?;
-    let mut all_packages_policy = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
     if mode == AppContainerMode::Lpac {
         attributes.update(
             PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
@@ -89,6 +89,7 @@ fn probe(mode: AppContainerMode) -> Result<()> {
     )
     .map_err(BreakawayError::into_io)
     .context("create suspended AppContainer probe")?;
+    drop(attributes);
     let SpawnedProcess {
         process,
         thread: _thread,
