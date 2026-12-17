@@ -118,4 +118,4 @@ TCP access to that port on Linux, macOS, or Windows `restricted-user`.
 [`/monitor`]: lib/monitor.d.ts
 [`/proxy`]: lib/proxy.d.ts
 [doctor report]: lib/index.d.ts
-[interfaces]: varlink
+[interfaces]: ../landstrip/varlink

@@ -1,7 +1,7 @@
 {
   "name": "@landstrip/landstrip-api",
   "version": "0.24.12",
-  "description": "TypeScript APIs for the Landstrip sandbox",
+  "description": "Node.js client and TypeScript declarations for Landstrip",
   "homepage": "https://github.com/landstrip/landstrip#readme",
   "bugs": {
     "url": "https://github.com/landstrip/landstrip/issues"
@@ -13,7 +13,6 @@
   },
   "files": [
     "lib",
-    "varlink",
     "README.md",
     "LICENSE"
   ],

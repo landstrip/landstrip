@@ -1,1 +1,61 @@
-../../landstrip-api/varlink/io.github.landstrip.Instances.varlink
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Jarkko Sakkinen
+#
+# Lists, attests, and stops the running Linux sandboxes of the calling user.
+# `landstrip serve SHIELD --listen unix:/absolute/path` serves this interface. Each
+# launcher publishes a sealed record of its sandbox for as long as it runs.
+# The service trusts only launchers of its own user in its own PID namespace,
+# so no process inside a sandbox can publish or alter a record.
+interface io.github.landstrip.Instances
+
+type Instance (
+  # Unique to the run. A systemd instance runs in unit <id>.scope.
+  id: string,
+  # Linux shields in comma-separated activation order.
+  backend: string,
+  # host is the host root under the policy, private a runtime and an app.
+  layout: (host, private),
+  # The program as given on the command line.
+  program: string,
+  launcherPid: int,
+  # Namespace init. Its death ends every process in the sandbox.
+  initPid: int,
+  # Microseconds since the Unix epoch.
+  startedUsec: int,
+  tier: (systemd, cgroup, pid),
+  # The cgroup v2 path for the systemd and cgroup tiers.
+  cgroup: ?string
+)
+
+# Counters of the instance's cgroup. A counter is absent when its controller
+# is not enabled there.
+type Usage (
+  memoryCurrent: ?int,
+  memoryPeak: ?int,
+  cpuUsec: ?int,
+  pidsCurrent: ?int,
+  pidsPeak: ?int
+)
+
+# Running instances, oldest first.
+method List() -> (instances: []Instance)
+
+# One instance, with its resource use when it runs in a cgroup.
+method Info(id: string) -> (instance: Instance, usage: ?Usage)
+
+# The instance a process runs in. pidfd is the index of a pidfd that the call
+# carries with SCM_RIGHTS. The process belongs to an instance when that
+# instance's namespace init is the process or one of its ancestors, and, in
+# the systemd and cgroup tiers, the process is in the instance's cgroup.
+method Identify(pidfd: int) -> (instance: Instance)
+
+# Send SIGKILL to the instance's namespace init, which ends the sandbox.
+method Kill(id: string) -> ()
+
+error NoSuchInstance(id: string)
+# The process is in no sandbox this service can see.
+error NotSandboxed()
+# The call carries no descriptor at that index, or it is not a pidfd.
+error InvalidPidfd()
+error ProcessExited()
+error LookupFailed(message: string)

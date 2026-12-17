@@ -109,8 +109,9 @@ user's running sandboxes. See the [service examples].
 ## Packages
 
 - [Native command and manual](packages/landstrip) (LGPL-2.1-or-later)
+- [Varlink interfaces](packages/landstrip/varlink) (Apache-2.0)
 - [npm launcher](packages/landstrip-cli) (Apache-2.0)
-- [Node.js API](packages/landstrip-api) (Apache-2.0)
+- [Node.js client and TypeScript types](packages/landstrip-api) (Apache-2.0)
 - [OpenCode plugin](packages/opencode-landstrip) (Apache-2.0)
 - [Pi extension](packages/pi-landstrip) (Apache-2.0)
 

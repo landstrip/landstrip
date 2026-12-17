@@ -1,1 +1,37 @@
-../../landstrip-api/varlink/io.github.landstrip.Diagnostics.varlink
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Jarkko Sakkinen
+#
+# Host diagnostics for landstrip serve. Connect to unix:/absolute/path on
+# Linux and macOS or pipe:NAME on Windows. Use org.varlink.service.GetInfo
+# to discover interfaces. Only Linux provides io.github.landstrip.Instances.
+interface io.github.landstrip.Diagnostics
+
+type Capabilities (
+  filesystemTiers: []string,
+  networkMediation: bool,
+  unixSocketFiltering: bool,
+  processIsolation: bool
+)
+
+# The resource tier a launch would use and the controllers it offers. See
+# io.github.landstrip.Sandbox.Placement.
+type Placement (
+  tier: (systemd, cgroup, pid),
+  controllers: [](cpu, memory, pids)
+)
+
+# Return the same report as landstrip doctor SHIELD. An unhealthy host returns
+# ok=false and an error message. Only Linux reports backend and placement.
+method Doctor() -> (
+  ok: bool,
+  platform: (linux, macos, windows),
+  # Linux shields in comma-separated activation order.
+  backend: ?string,
+  placement: ?Placement,
+  supported: Capabilities,
+  available: Capabilities,
+  error: ?string
+)
+
+# The check could not produce a report.
+error DoctorFailed(message: string)

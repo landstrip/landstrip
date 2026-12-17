@@ -292,8 +292,7 @@ build_appimage() {
   esac
 
   mkdir -p "$context" || return 1
-  # The crate's varlink descriptions are symlinks into landstrip-api.
-  git archive "$head_commit" packages/landstrip packages/landstrip-api/varlink \
+  git archive "$head_commit" packages/landstrip \
     | "$TAR" -xf - -C "$context" || return 1
   if [[ -z "$runtime" && -f "$cache/runtime-20251108-$arch" ]]; then
     runtime="$cache/runtime-20251108-$arch"

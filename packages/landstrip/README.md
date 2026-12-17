@@ -38,6 +38,16 @@ make install PREFIX="$HOME/.local"
 `DESTDIR` to stage a package. `make uninstall` removes both files using the same
 directory settings.
 
+## Varlink interfaces
+
+The [interface definitions](varlink) describe the wire format for clients in any
+language. `Sandbox` defines command replies and errors. `Monitor` defines
+per-run messages. Neither interface requires a running service.
+
+`serve` provides `Diagnostics` on all platforms and `Instances` on Linux. Call
+`org.varlink.service.GetInterfaceDescription` to read a service interface from
+the running executable.
+
 ## Linux runtime requirements
 
 - `container` uses Landlock ABI 6 or later (upstream Linux 6.12) and seccomp.
