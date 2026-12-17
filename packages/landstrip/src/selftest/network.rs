@@ -19,6 +19,17 @@ pub struct Network {
     state: SandboxState,
 }
 
+#[cfg(target_os = "linux")]
+struct TestBus(std::process::Child);
+
+#[cfg(target_os = "linux")]
+impl Drop for TestBus {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 impl ScenarioMachine for Network {
     const STEPS: i64 = 6;
 
@@ -431,7 +442,7 @@ impl Network {
         let bus_path = rt_dir.join("bus");
         let conf_path = rt_dir.join("dbus.conf");
         Self::write_dbus_config(rt_dir, &marker, &bus_path, &conf_path);
-        let Ok(mut daemon) = std::process::Command::new(dbus_daemon)
+        let Ok(daemon) = std::process::Command::new(dbus_daemon)
             .arg(format!("--config-file={}", conf_path.display()))
             .args(["--nofork", "--nopidfile"])
             .stdout(std::process::Stdio::null())
@@ -440,6 +451,7 @@ impl Network {
         else {
             return;
         };
+        let _bus = TestBus(daemon);
         for _ in 0..50 {
             if bus_path.exists() {
                 break;
@@ -502,8 +514,6 @@ impl Network {
             );
             assert!(!marker.exists());
         }
-        let _ = daemon.kill();
-        let _ = daemon.wait();
     }
 
     #[cfg(target_os = "linux")]
