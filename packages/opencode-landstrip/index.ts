@@ -83,121 +83,25 @@ interface BashSandboxState {
   shellTimeout?: number;
 }
 
-type SandboxPermissionKind = 'read' | 'write' | 'domain';
-
-interface SandboxPermissionDecision {
-  status: 'allow' | 'ask' | 'deny';
-  kind: SandboxPermissionKind;
-  resource: string;
-  message: string;
-}
+type SandboxPermissionDecision =
+  | { status: 'ask'; message: string }
+  | { status: 'deny'; kind: 'filesystem' | 'domain'; message: string };
 
 type ToastVariant = 'info' | 'success' | 'warning' | 'error';
 
 const SHELL_CREATION_EVENT_TIMEOUT_MS = 30_000;
 
-function evaluateReadPermission(
-  path: string,
-  config: SandboxConfig,
-  baseDirectory: string,
-  effectiveAllowRead: string[],
-): SandboxPermissionDecision {
-  const filePath = canonicalizePath(path, baseDirectory);
-  const decision = evaluateReadAccess(filePath, config.filesystem, {
-    baseDirectory,
-    allowReadOverrides: effectiveAllowRead,
-    requireAllowMatch: true,
-  });
-
-  if (decision === 'deny') {
-    return {
-      status: 'deny',
-      kind: 'read',
-      resource: filePath,
-      message: `Sandbox: read access denied for "${filePath}" (denyReadAlways).`,
-    };
+function commandDenial(command: string, config: SandboxConfig): string | undefined {
+  if (config.network.allowNetwork) return;
+  for (const domain of extractDomainsFromCommand(command)) {
+    const decision = evaluateDomainAccess(domain, config.network);
+    if (decision === 'deny') {
+      return `Sandbox: network access denied for "${domain}" (is blocked by network.deniedDomains).`;
+    }
+    if (decision !== 'allow') {
+      return `Sandbox: network access denied for "${domain}". Add it to network.allowedDomains in the sandbox configuration to permit access.`;
+    }
   }
-
-  if (decision === 'allow') {
-    return { status: 'allow', kind: 'read', resource: filePath, message: '' };
-  }
-
-  return {
-    status: 'ask',
-    kind: 'read',
-    resource: filePath,
-    message: `Sandbox: read access requires approval for "${filePath}".`,
-  };
-}
-
-function evaluateWritePermission(
-  path: string,
-  config: SandboxConfig,
-  baseDirectory: string,
-  effectiveAllowWrite: string[],
-): SandboxPermissionDecision {
-  const filePath = canonicalizePath(path, baseDirectory);
-  const decision = evaluateWriteAccess(filePath, config.filesystem, {
-    baseDirectory,
-    allowWriteOverrides: effectiveAllowWrite,
-  });
-
-  if (decision === 'deny') {
-    return {
-      status: 'deny',
-      kind: 'write',
-      resource: filePath,
-      message: `Sandbox: write access denied for "${filePath}" (denyWriteAlways).`,
-    };
-  }
-
-  if (decision === 'allow') {
-    return { status: 'allow', kind: 'write', resource: filePath, message: '' };
-  }
-
-  return {
-    status: 'ask',
-    kind: 'write',
-    resource: filePath,
-    message: `Sandbox: write access requires approval for "${filePath}".`,
-  };
-}
-
-function evaluateDomainPermission(
-  domain: string,
-  config: SandboxConfig,
-): SandboxPermissionDecision {
-  const decision = evaluateDomainAccess(domain, config.network);
-
-  if (decision === 'deny') {
-    return {
-      status: 'deny',
-      kind: 'domain',
-      resource: domain,
-      message: `Sandbox: network access denied for "${domain}" (is blocked by network.deniedDomains).`,
-    };
-  }
-
-  if (decision === 'allow') {
-    return { status: 'allow', kind: 'domain', resource: domain, message: '' };
-  }
-
-  return {
-    status: 'deny',
-    kind: 'domain',
-    resource: domain,
-    message: `Sandbox: network access denied for "${domain}". Add it to network.allowedDomains in the sandbox configuration to permit access.`,
-  };
-}
-
-function evaluateCommandDomains(
-  command: string,
-  config: SandboxConfig,
-): SandboxPermissionDecision[] {
-  if (config.network.allowNetwork) return [];
-  return extractDomainsFromCommand(command).map((domain) =>
-    evaluateDomainPermission(domain, config),
-  );
 }
 
 // "windows status" writes a Varlink reply. AppContainer has no per-port policy;
@@ -439,21 +343,9 @@ function extractOriginalCommand(wrappedCommand: string): string | null {
   if (flagIdx === -1) return null;
   return args.slice(flagIdx + 1).join(' ');
 }
-function extractPatchPaths(patchText: string): string[] {
-  const paths: string[] = [];
-
-  for (const line of patchText.split(/\r?\n/)) {
-    const fileMatch = line.match(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/);
-    if (fileMatch?.[1]) {
-      paths.push(fileMatch[1].trim());
-      continue;
-    }
-
-    const moveMatch = line.match(/^\*\*\* Move to: (.+)$/);
-    if (moveMatch?.[1]) paths.push(moveMatch[1].trim());
-  }
-
-  return paths;
+function* extractPatchPaths(patchText: string): Iterable<string> {
+  const header = /(?:^|\n)\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)\r?(?=\n|$)/g;
+  for (const match of patchText.matchAll(header)) yield match[1]!.trim();
 }
 
 function evaluateToolPermissions(
@@ -461,51 +353,50 @@ function evaluateToolPermissions(
   args: Record<string, unknown>,
   config: SandboxConfig,
   baseDirectory: string,
-  effectiveAllowRead: string[],
-  effectiveAllowWrite: string[],
-): SandboxPermissionDecision[] {
-  if (tool === 'read') {
-    const paths = Array.isArray(args.paths)
-      ? args.paths.filter((path): path is string => typeof path === 'string')
-      : typeof args.path === 'string'
-        ? [args.path]
-        : [];
-    return paths.map((path) =>
-      evaluateReadPermission(path, config, baseDirectory, effectiveAllowRead),
-    );
-  }
-
-  if (tool === 'glob' || tool === 'grep') {
-    const searchPath = typeof args.path === 'string' ? args.path : '.';
-    return [evaluateReadPermission(searchPath, config, baseDirectory, effectiveAllowRead)];
-  }
-
-  if (tool === 'write' || tool === 'edit') {
-    const paths = Array.isArray(args.paths)
-      ? args.paths.filter((path): path is string => typeof path === 'string')
-      : typeof args.path === 'string'
-        ? [args.path]
-        : [];
-    return paths.map((path) =>
-      evaluateWritePermission(path, config, baseDirectory, effectiveAllowWrite),
-    );
-  }
-
-  if (tool === 'patch' && typeof args.patchText === 'string') {
-    return extractPatchPaths(args.patchText).map((path) =>
-      evaluateWritePermission(path, config, baseDirectory, effectiveAllowWrite),
-    );
-  }
-
+): SandboxPermissionDecision | undefined {
   if (tool === 'shell') {
-    const commands = Array.isArray(args.commands)
-      ? args.commands.filter((command): command is string => typeof command === 'string')
-      : typeof args.command === 'string'
-        ? [args.command]
-        : [];
-    return commands.flatMap((command) => evaluateCommandDomains(command, config));
+    const commands = Array.isArray(args.commands) ? args.commands : [args.command];
+    for (const command of commands) {
+      if (typeof command !== 'string') continue;
+      const message = commandDenial(command, config);
+      if (message) return { status: 'deny', kind: 'domain', message };
+    }
+    return;
   }
-  return [];
+
+  let paths: Iterable<unknown>;
+  if (tool === 'read' || tool === 'write' || tool === 'edit') {
+    paths = Array.isArray(args.paths) ? args.paths : [args.path];
+  } else if (tool === 'glob' || tool === 'grep') {
+    paths = [typeof args.path === 'string' ? args.path : '.'];
+  } else if (tool === 'patch' && typeof args.patchText === 'string') {
+    paths = extractPatchPaths(args.patchText);
+  } else {
+    return;
+  }
+
+  const read = tool === 'read' || tool === 'glob' || tool === 'grep';
+  const operation = read ? 'read' : 'write';
+  const approvals: string[] = [];
+  for (const path of paths) {
+    if (typeof path !== 'string') continue;
+    const file = canonicalizePath(path, baseDirectory);
+    const decision = read
+      ? evaluateReadAccess(file, config.filesystem, { baseDirectory, requireAllowMatch: true })
+      : evaluateWriteAccess(file, config.filesystem, { baseDirectory });
+    if (decision === 'deny') {
+      const rule = read ? 'denyReadAlways' : 'denyWriteAlways';
+      return {
+        status: 'deny',
+        kind: 'filesystem',
+        message: `Sandbox: ${operation} access denied for "${file}" (${rule}).`,
+      };
+    }
+    if (decision === 'ask') {
+      approvals.push(`Sandbox: ${operation} access requires approval for "${file}".`);
+    }
+  }
+  if (approvals.length) return { status: 'ask', message: approvals.join('\n') };
 }
 
 const plugin: Plugin.Plugin = {
@@ -695,11 +586,8 @@ const plugin: Plugin.Plugin = {
 
       const { network } = config;
       const { allowNetwork } = network;
-      if (!allowNetwork) {
-        for (const decision of evaluateCommandDomains(originalCommand, config)) {
-          if (decision.status !== 'allow') throw configStore.errorWithPaths(decision.message);
-        }
-      }
+      const denial = commandDenial(originalCommand, config);
+      if (denial) throw configStore.errorWithPaths(denial);
 
       const shield = sandboxShield(config);
       const darwinLogTag =
@@ -790,38 +678,21 @@ const plugin: Plugin.Plugin = {
       if (!config) return;
 
       const action = evaluation.action;
-      const resources = [...(evaluation.resources ?? [])];
-      const effectiveAllowRead = config.filesystem.allowRead;
-      const effectiveAllowWrite = config.filesystem.allowWrite;
-      const args: Record<string, unknown> = { ...evaluation.metadata };
-      if (action === 'read' || action === 'external_directory') args.paths = resources;
-      if (action === 'edit') args.paths = resources;
-      if (action === 'shell') args.commands = resources;
-      const toolName = action === 'external_directory' ? 'read' : action;
-      const decisions = evaluateToolPermissions(
-        toolName,
-        args,
-        config,
-        directory,
-        effectiveAllowRead,
-        effectiveAllowWrite,
-      );
-
-      const denied = decisions.find((item) => item.status === 'deny');
-      if (denied) {
-        evaluation.effect = 'deny';
-        evaluation.message =
-          denied.kind === 'domain'
-            ? configStore.errorWithPaths(denied.message).message
-            : denied.message;
-        return;
-      }
-
-      const approvals = decisions.filter((item) => item.status === 'ask');
-      if (approvals.length === 0) return;
-
-      evaluation.effect = 'ask';
-      evaluation.message = approvals.map((item) => item.message).join('\n');
+      const resources = evaluation.resources ?? [];
+      const tool = action === 'external_directory' ? 'read' : action;
+      const args =
+        tool === 'read' || tool === 'edit'
+          ? { paths: resources }
+          : tool === 'shell'
+            ? { commands: resources }
+            : (evaluation.metadata ?? {});
+      const decision = evaluateToolPermissions(tool, args, config, directory);
+      if (!decision) return;
+      evaluation.effect = decision.status;
+      evaluation.message =
+        decision.status === 'deny' && decision.kind === 'domain'
+          ? configStore.errorWithPaths(decision.message).message
+          : decision.message;
     });
 
     context.tool.hook('execute.before', async (event) => {
@@ -837,22 +708,12 @@ const plugin: Plugin.Plugin = {
         return;
       }
 
-      const decisions = evaluateToolPermissions(
-        event.tool,
-        args,
-        config,
-        directory,
-        config.filesystem.allowRead,
-        config.filesystem.allowWrite,
-      );
-      for (const decision of decisions) {
-        if (decision.status === 'allow') continue;
-        if (decision.status === 'ask' && ['read', 'write', 'edit', 'patch'].includes(event.tool)) {
-          // These host tools assert their own permission during execution.
-          continue;
-        }
-        throw configStore.errorWithPaths(decision.message);
-      }
+      const decision = evaluateToolPermissions(event.tool, args, config, directory);
+      if (!decision) return;
+      // These host tools assert their own permission during execution.
+      if (decision.status === 'ask' && ['read', 'write', 'edit', 'patch'].includes(event.tool))
+        return;
+      throw configStore.errorWithPaths(decision.message);
     });
 
     context.shell.hook('create.before', async (invocation) => {
