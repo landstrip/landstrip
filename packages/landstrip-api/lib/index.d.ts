@@ -145,6 +145,7 @@ export interface SandboxLinuxConfig {
 }
 
 export interface SandboxDarwinConfig {
+  shield?: 'seatbelt';
   /**
    * Optional Seatbelt log correlation tag; same restrictions as
    * LandstripDarwinPolicy.logTag.

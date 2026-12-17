@@ -17,7 +17,7 @@ const { domainToASCII } = require('node:url');
 
 const ipaddr = require('ipaddr.js');
 const { compileRe, parse } = require('picomatch');
-const { VarlinkError, parseCommandReply } = require('./protocol.js');
+const { VarlinkError, parseCommandReply, validateShield } = require('./protocol.js');
 
 function isRecord(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -670,24 +670,22 @@ function parseSandboxConfig(value) {
     requireSandboxObject(value.linux, 'linux');
     rejectUnknownSandboxFields(value.linux, ['shield'], 'linux.');
     const { shield } = value.linux;
-    const selections = ['container', 'machine', 'container,machine', 'machine,container'];
-    if (shield !== undefined && !selections.includes(shield)) {
-      throw new Error(
-        'linux.shield must be container or machine, or both in comma-separated activation order',
-      );
-    }
+    if (shield !== undefined) validateShield('linux', shield);
     config.linux = shield === undefined ? {} : { shield };
   }
   if (value.macos !== undefined) {
     requireSandboxObject(value.macos, 'macos');
     rejectUnknownSandboxFields(
       value.macos,
-      ['allowTrustd', 'allowMachLookup', 'allowAppleEvents', 'allowPty', 'logTag'],
+      ['shield', 'allowTrustd', 'allowMachLookup', 'allowAppleEvents', 'allowPty', 'logTag'],
       'macos.',
     );
     validateBooleanFields(value.macos, ['allowTrustd', 'allowAppleEvents', 'allowPty'], 'macos.');
     validateStringArrayFields(value.macos, ['allowMachLookup'], 'macos.');
     config.macos = {};
+    if (value.macos.shield !== undefined) {
+      config.macos.shield = validateShield('macos', value.macos.shield);
+    }
     if (value.macos.allowTrustd !== undefined) {
       config.macos.allowTrustd = value.macos.allowTrustd;
     }
@@ -714,9 +712,7 @@ function parseSandboxConfig(value) {
       'windows.',
     );
     const { shield } = value.windows;
-    if (shield !== undefined && shield !== 'appcontainer' && shield !== 'restricted-user') {
-      throw new Error('windows.shield must be appcontainer or restricted-user');
-    }
+    if (shield !== undefined) validateShield('windows', shield);
     if (
       value.windows.appContainerMode !== undefined &&
       value.windows.appContainerMode !== 'standard' &&
@@ -741,15 +737,13 @@ function parseSandboxConfig(value) {
 }
 
 function sandboxShield(config, platform = process.platform) {
-  if (platform === 'darwin') return 'seatbelt';
-  const shield =
-    platform === 'linux'
-      ? config.linux?.shield
-      : platform === 'win32'
-        ? config.windows?.shield
-        : undefined;
-  if (!shield) throw new Error(`No sandbox shield configured for ${platform}`);
-  return shield;
+  const os = platform === 'darwin' ? 'macos' : platform === 'win32' ? 'windows' : platform;
+  const shield = config[os]?.shield;
+  if (shield === undefined) {
+    if (os === 'macos') return 'seatbelt';
+    throw new Error(`No sandbox shield configured for ${platform}`);
+  }
+  return validateShield(os, shield);
 }
 
 function deepMergeSandboxConfig(base, overrides) {
@@ -801,6 +795,8 @@ function deepMergeSandboxConfig(base, overrides) {
       allowAppleEvents: macos?.allowAppleEvents ?? base.macos?.allowAppleEvents ?? false,
       allowPty: macos?.allowPty ?? base.macos?.allowPty ?? false,
     };
+    const shield = macos?.shield ?? base.macos?.shield;
+    if (shield !== undefined) result.macos.shield = validateShield('macos', shield);
     const logTag = macos?.logTag ?? base.macos?.logTag;
     if (logTag !== undefined) {
       result.macos.logTag = logTag;

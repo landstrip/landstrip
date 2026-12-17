@@ -45,6 +45,8 @@ On Linux, `linux.shield` accepts `container`, `machine`, `container,machine`, or
 include `linux: { resources: { cpu: 0.5, pids: 64, memory: '2G' } }` in the
 policy builder options.
 
+On macOS, `macos.shield` accepts only `seatbelt`, the default.
+
 On Windows, select `appcontainer` or `restricted-user` in `windows.shield`.
 Grant read access to the executable and its dependencies. See [landstrip(1)] for
 account setup and network options.

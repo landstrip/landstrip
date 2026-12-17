@@ -2,6 +2,21 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 'use strict';
 
+const selections = new Map([
+  ['linux', ['container', 'machine', 'container,machine', 'machine,container']],
+  ['macos', ['seatbelt']],
+  ['windows', ['appcontainer', 'restricted-user']],
+]);
+
+function validateShield(platform, shield) {
+  const allowed = selections.get(platform);
+  if (!allowed) throw new TypeError('Unknown sandbox platform');
+  if (!allowed.includes(shield)) {
+    throw new TypeError(`${platform}.shield must be ${allowed.join(' or ')}`);
+  }
+  return shield;
+}
+
 class VarlinkError extends Error {
   constructor(error, parameters) {
     const detail = parameters.diagnostic?.message ?? parameters.message;
@@ -48,4 +63,4 @@ function parseCommandReply(output) {
   return parameters;
 }
 
-module.exports = { VarlinkError, parseCommandReply };
+module.exports = { VarlinkError, parseCommandReply, validateShield };

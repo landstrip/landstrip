@@ -151,7 +151,7 @@ export function mergeArray<T = string>(base: T[], override?: T[]): T[];
 export function parseSandboxConfig(value: unknown): SandboxConfigFile;
 
 export function sandboxShield(
-  config: Pick<SandboxConfig, 'linux' | 'windows'>,
+  config: Pick<SandboxConfigFile, SandboxPlatform>,
   platform?: string,
 ): SandboxLinuxConfig['shield'] | 'seatbelt' | SandboxWindowsConfig['shield'];
 
