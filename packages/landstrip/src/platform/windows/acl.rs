@@ -73,7 +73,7 @@ impl PathAccessEntry {
                 .collect();
             if carved.is_empty() {
                 entries.push(Self::subtree_deny(
-                    path,
+                    path.clone(),
                     FILE_GENERIC_WRITE | FILE_DELETE_CHILD | DELETE,
                 ));
             } else if policy
@@ -90,7 +90,7 @@ impl PathAccessEntry {
             }
         }
         for path in &policy.read_denials.roots {
-            entries.push(Self::subtree_deny(path, FILE_GENERIC_READ | DELETE));
+            entries.push(Self::subtree_deny(path.clone(), FILE_GENERIC_READ | DELETE));
         }
         Ok(entries)
     }
@@ -136,10 +136,10 @@ impl PathAccessEntry {
         }
     }
 
-    fn subtree_deny(path: &Path, access: u32) -> Self {
+    fn subtree_deny(path: PathBuf, access: u32) -> Self {
         Self {
             access_mode: DENY_ACCESS,
-            path: path.to_path_buf(),
+            path,
             access,
             inherit: true,
             propagate: true,
@@ -162,17 +162,18 @@ impl PathAccessEntry {
                 .any(|carveout| carveout.is_strictly_under(&current));
             let is_dir = fs::symlink_metadata(&current).is_ok_and(|md| md.file_type().is_dir());
             if !has_carved_descendant || !is_dir {
-                entries.push(Self::subtree_deny(&current, access));
+                entries.push(Self::subtree_deny(current, access));
                 continue;
             }
+            let children = fs::read_dir(&current).map_err(Error::policy_io)?;
             entries.push(Self {
                 access_mode: DENY_ACCESS,
-                path: current.clone(),
+                path: current,
                 access,
                 inherit: false,
                 propagate: false,
             });
-            for entry in fs::read_dir(&current).map_err(Error::policy_io)? {
+            for entry in children {
                 let entry = entry.map_err(Error::policy_io)?;
                 stack.push(entry.path());
             }
