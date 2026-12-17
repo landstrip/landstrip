@@ -20,7 +20,7 @@ use std::ffi::{OsStr, OsString};
 #[cfg(target_os = "windows")]
 use std::num::NonZeroU16;
 #[cfg(unix)]
-use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -179,7 +179,7 @@ struct RunArgs {
     #[cfg(unix)]
     /// grant access to descriptors (fd,fd,...)
     #[argh(option, arg_name = "fd,...", from_str_fn(parse_fds))]
-    inherit: Vec<Vec<i32>>,
+    inherit: Vec<Vec<RawFd>>,
 
     #[argh(positional, greedy)]
     program: Vec<String>,
@@ -609,7 +609,7 @@ impl RunArgs {
                 });
             }
             if let Some(SocketTarget::Fd(fd)) = monitor
-                && fds.contains(&fd)
+                && fds.binary_search(&fd).is_ok()
             {
                 return Err(Error::Usage {
                     message: "--inherit must not include --monitor".to_owned(),
@@ -710,9 +710,9 @@ fn parse_policy_path(path: &str) -> Result<PathBuf, String> {
 }
 
 #[cfg(unix)]
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 enum SocketTarget {
-    Fd(i32),
+    Fd(RawFd),
     Path(PathBuf),
 }
 
@@ -787,13 +787,13 @@ impl SocketTarget {
 }
 
 #[cfg(unix)]
-fn parse_fds(value: &str) -> Result<Vec<i32>, String> {
+fn parse_fds(value: &str) -> Result<Vec<RawFd>, String> {
     value.split(',').map(parse_fd).collect()
 }
 #[cfg(unix)]
-fn parse_fd(value: &str) -> Result<i32, String> {
+fn parse_fd(value: &str) -> Result<RawFd, String> {
     let fd = value
-        .parse::<i32>()
+        .parse::<RawFd>()
         .map_err(|_| "fd must be an integer greater than or equal to 3".to_owned())?;
     if fd < 3 {
         return Err("fd must be an integer greater than or equal to 3".to_owned());
