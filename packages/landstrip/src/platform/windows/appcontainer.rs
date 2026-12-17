@@ -432,44 +432,9 @@ impl<'a> GrantedAccess<'a> {
 }
 
 /// Roots requiring lookup permissions for `AppContainer` sandboxes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LookupRoots(Vec<PathBuf>);
-
-impl std::ops::Deref for LookupRoots {
-    type Target = [PathBuf];
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl IntoIterator for LookupRoots {
-    type Item = PathBuf;
-    type IntoIter = std::vec::IntoIter<PathBuf>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.into_iter()
-    }
-}
-
-impl<'a> IntoIterator for &'a LookupRoots {
-    type Item = &'a PathBuf;
-    type IntoIter = std::slice::Iter<'a, PathBuf>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
-    }
-}
-
-impl Default for LookupRoots {
-    fn default() -> Self {
-        Self::discover()
-    }
-}
-
+pub(super) struct LookupRoots(Vec<PathBuf>);
 impl LookupRoots {
-    pub(crate) fn discover() -> Self {
-        let mut roots = Vec::new();
+    pub(super) fn discover() -> Self {
         let system_drive = std::env::var_os("SystemDrive").map_or_else(
             || r"C:\".to_string(),
             |drive| {
@@ -479,31 +444,29 @@ impl LookupRoots {
                 )
             },
         );
-        let system_root = PathBuf::from(&system_drive);
-        roots.push(system_root.clone());
-
+        let system_root = PathBuf::from(system_drive);
+        let users = system_root.join("Users");
+        let mut roots = Vec::with_capacity(4);
+        let mut add = |path: PathBuf| {
+            if !roots.contains(&path) && path.is_dir() {
+                roots.push(path);
+            }
+        };
+        add(system_root);
         if let Some(home) = dirs::home_dir() {
             if let Some(profiles) = home.parent() {
-                roots.push(profiles.to_path_buf());
+                add(profiles.to_path_buf());
             }
-            for ancestor in home.ancestors() {
-                if ancestor.parent().is_none() {
-                    roots.push(ancestor.to_path_buf());
-                    break;
-                }
+            if let Some(root) = home.ancestors().last() {
+                add(root.to_path_buf());
             }
-        } else {
-            roots.push(system_root.join("Users"));
         }
-        roots.push(system_root.join("Users"));
-
-        let mut seen = std::collections::HashSet::new();
-        roots.retain(|p| p.is_dir() && seen.insert(p.clone()));
+        add(users);
         Self(roots)
     }
 
-    // ponytail: prepare standard system and profile roots; workspaces outside these need elevation
-    pub(crate) fn prepare(&self) -> Result<()> {
+    // Workspaces outside the standard system and profile roots need elevation.
+    pub(super) fn prepare(&self) -> Result<()> {
         let sids = LocalSid::app_container_groups()?;
 
         let ancestor_access = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
@@ -522,7 +485,7 @@ impl LookupRoots {
         Ok(())
     }
 
-    pub(super) fn probe(&self) -> Result<()> {
+    fn probe(&self) -> Result<()> {
         for root in &self.0 {
             let path_wide = root.to_wide_nul();
             let handle = unsafe {
