@@ -607,7 +607,10 @@ impl Channel {
                 break;
             };
             buffer.truncate(count);
-            records.push(String::from_utf8_lossy(&buffer).into_owned());
+            records
+                .push(String::from_utf8(buffer).unwrap_or_else(|error| {
+                    String::from_utf8_lossy(error.as_bytes()).into_owned()
+                }));
         }
         records
     }
