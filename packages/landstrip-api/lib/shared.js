@@ -225,9 +225,14 @@ function normalizePathSeparators(path) {
 const globRegExpCache = new Map();
 const MAX_CACHED_GLOBS = 256;
 
+// ASCII already has the one-code-unit-per-UTF-8-byte representation we need.
+function globBytes(text) {
+  return /\P{ASCII}/u.test(text) ? Buffer.from(text).toString('latin1') : text;
+}
+
 class ByteGlobRegExp extends RegExp {
   exec(value) {
-    return super.exec(Buffer.from(String(value)).toString('latin1'));
+    return super.exec(globBytes(String(value)));
   }
 }
 
@@ -236,8 +241,10 @@ function globToRegExp(globPattern) {
   const cached = globRegExpCache.get(globPattern);
   if (cached) return cached;
 
-  const pattern = Buffer.from(globPattern).toString('latin1');
-  if (pattern.length > 4096) throw new RangeError('Glob patterns must not exceed 4096 bytes');
+  if (Buffer.byteLength(globPattern) > 4096) {
+    throw new RangeError('Glob patterns must not exceed 4096 bytes');
+  }
+  const pattern = globBytes(globPattern);
   const options = {
     dot: true,
     noextglob: true,
