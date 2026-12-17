@@ -1,121 +1,121 @@
 # @landstrip/landstrip-api
 
-`@landstrip/landstrip-api` provides the native executable path, policy helpers,
-monitor protocol, and network proxy for Node.js 18 or later. It depends on
-[`@landstrip/landstrip`](../landstrip-cli/README.md).
-
-## Installation
+Use Landstrip from Node.js 18 or later to run a command, build a sandbox policy,
+and handle permission requests.
 
 ```sh
 npm install --save-dev @landstrip/landstrip-api
 ```
 
-## Usage
+The package installs the [launcher] and the native executable for your host.
+`binaryPath()` returns the executable path and throws if the file is missing.
+`packageName()` returns the name of the platform package.
 
-`binaryPath()` returns the native executable path or throws if the executable is
-missing. `packageName()` returns the platform package name without checking for
-the executable.
+## Run a command
 
-On Linux or macOS, save the [example policy](../../README.md#usage) as
-`policy.json` and pass it to `run`:
+Compute the checksum of `README.md` on Linux or macOS. The [`/shared`] module
+selects `seatbelt` on macOS and reads `linux.shield` on Linux.
 
 ```js
 const { execFileSync } = require('node:child_process');
+const { rmSync } = require('node:fs');
 const { binaryPath } = require('@landstrip/landstrip-api');
+const {
+  buildLandstripPolicy,
+  sandboxShield,
+  writeLandstripPolicyFile,
+} = require('@landstrip/landstrip-api/shared');
 
-execFileSync(
-  binaryPath(),
-  ['run', 'container', '-p', 'policy.json', '--', 'cargo', 'test'],
-  { stdio: 'inherit' },
-);
+const shield = sandboxShield({ linux: { shield: 'container' } });
+const policy = buildLandstripPolicy({
+  filesystem: { denyRead: ['~/.ssh'] },
+  network: { allowNetwork: false },
+});
+const { dir, path } = writeLandstripPolicyFile(policy);
+try {
+  const args = ['run', shield, '-p', path, '--', 'cksum', 'README.md'];
+  execFileSync(binaryPath(), args, { stdio: 'inherit' });
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}
 ```
 
-## Policy and command replies
+On Linux, `linux.shield` accepts `container`, `machine`, `container,machine`, or
+`machine,container`. Pass the selection as one argument. To set resource limits,
+include `linux: { resources: { cpu: 0.5, pids: 64, memory: '2G' } }` in the
+policy builder options.
 
-[`/shared`](lib/shared.d.ts) exports `buildLandstripPolicy()` and
-`writeLandstripPolicyFile()`. The latter takes a `LandstripPolicy` and returns
-`{ dir, path }`. Remove `dir` when the child exits or fails to start.
+On Windows, select `appcontainer` or `restricted-user` in `windows.shield`.
+Grant read access to the executable and its dependencies. See [landstrip(1)] for
+account setup and network options.
 
-`buildLandstripPolicy({ linux: { resources: { cpu: 0.5, pids: 64 } } })` limits
-the sandbox to half a CPU and 64 processes and threads in total. The policy also
-accepts `memory` in bytes or with a `K`, `M`, `G`, or `T` suffix. Select
-`container`, `machine`, `container,machine` or `machine,container` as a single
-argument after `run`. List `container` first to confine VM setup or last to
-apply it after loading the guest.
+## Read a command reply
 
-`parseCommandReply()` takes one NUL-terminated Varlink reply from `doctor`,
-`check` or `resolve` and returns its parameters. A named failure throws
-`VarlinkError`. Check `ok` in the `doctor` report: an unhealthy host returns
-`ok: false` rather than a Varlink error. On Linux, `placement` reports the
-resource tier (`systemd`, `cgroup` or `pid`) and available controllers. The
-output of the sandboxed command is not a Varlink reply.
+`doctor`, `check`, and `resolve` write one NUL-terminated JSON reply. Pass the
+complete UTF-8 string to `parseCommandReply()` from [`/shared`]. It returns the
+`parameters` object or throws `VarlinkError` for a named error.
 
-## Monitoring a run
+A [doctor report] contains `ok`, `platform`, `supported`, and `available`.
+`ok: false` indicates a failed host check; `error` gives the reason. On Linux,
+`backend` records the activation order and `placement` lists the resource tier
+and available cgroup controllers. `run` sends the program's output directly to
+its standard streams.
 
-[`/monitor`](lib/monitor.d.ts) decodes calls from
-`run SHIELD --monitor ENDPOINT`. Only Linux policy runs can request access
-through the monitor. On macOS and Windows the monitor receives only failure
-notifications. On macOS the connection closes when the program starts.
+## Monitor a run
 
-On Linux and macOS, listen on a Unix socket and pass `unix:/absolute/path`.
-Alternatively, use `createMonitorPair()` and pass one of its connected sockets
-as fd 3 with `--monitor fd:3`. Close the parent's copy of the inherited endpoint
-after spawning, and close the other endpoint when done.
+Create a listener before launching `run SHIELD --monitor ENDPOINT`. The
+[`/monitor`] module provides these transports:
 
-On Windows, listen on a private, local, byte-mode named pipe and pass
-`pipe:NAME` for `\\.\pipe\NAME`. Keep the listener inaccessible to untrusted
-clients. `MonitorPipe.listen()` creates a pipe with a random name and keeps only
-its first connection; pass its `endpoint` and read from the socket that
-`accepted()` resolves to. Call `close()` on the listener when the run ends. If
-Landstrip never connected, `accepted()` then resolves to `undefined`. Closing
-the listener does not close an accepted socket.
+- **Linux and macOS:** Pass `unix:/absolute/path` for a listening Unix socket.
+  Alternatively, call `await createMonitorPair()`, pass one socket as child
+  descriptor 3 and use `fd:3`. Close the parent's copy of that socket after
+  spawning. Close the other socket when the run ends.
+- **Windows:** Set `const pipe = await MonitorPipe.listen()` and pass
+  `pipe.endpoint` to `--monitor`. `await pipe.accepted()` returns the first
+  connected socket or `undefined` if the listener closed first. Close the
+  listener with `pipe.close()` and destroy the accepted socket separately.
 
-Pass data from the connected stream to `MonitorDecoder.push()`. For each
-returned event, use `isQuestion(event)` to see if it needs a reply. Write
-`decisionReply(event.question, 'allow')` or
-`decisionReply(event.question, 'deny')` to the stream. Copy the decimal ID
-unchanged. Close the stream on a decoding error; a broken connection does not
-grant access. Denied accesses are events, not exceptions.
+Pass each chunk to `MonitorDecoder.push()`. It returns complete events. On a
+framing error, close the stream. All platforms report sandbox failures. On macOS
+the connection closes when the program starts.
 
-## Varlink service
+Linux policy runs also report denied operations. When `isQuestion(event)`
+returns true, write `decisionReply(event.question, 'allow')` or
+`decisionReply(event.question, 'deny')` to the stream. Each decision applies to
+the same operation and target for the rest of the run.
 
-`serve SHIELD --listen ENDPOINT` accepts local clients independently of `run`.
-It does not handle permission requests. Connect with `node:net` using the socket
-path without `unix:` on Linux and macOS, or `\\.\pipe\NAME` for `pipe:NAME` on
-Windows. Keep the connection open until the reply arrives.
+## Query the Varlink service
 
-Each request is a UTF-8 JSON object followed by a NUL byte. The limit is 64 KiB
-including the NUL. For example, send this string to check the host:
+Start the [foreground service]. Connect with `node:net` using the absolute
+socket path on Unix or `\\.\pipe\NAME` on Windows. Send a UTF-8 JSON request
+terminated by a NUL byte (up to 64 KiB including the terminator):
 
 ```js
 socket.write('{"method":"io.github.landstrip.Diagnostics.Doctor"}\0');
 ```
 
-Buffer the reply through its terminating NUL before calling `parseCommandReply`.
-A single `data` event need not contain exactly one reply. The result has the
-[`DoctorReport`](lib/index.d.ts) shape. Only the `linux` variant includes
-`backend` and `placement`. `backend` preserves the comma-separated activation
-order, as do Linux instance records.
+Accumulate data through the first NUL byte and pass that reply to
+`parseCommandReply()`. Save trailing bytes for the next reply.
+`org.varlink.service.GetInfo` lists the available [interfaces]. Linux clients
+can use `io.github.landstrip.Instances` to inspect and stop running sandboxes.
 
-`org.varlink.service.GetInfo` lists the available interfaces. Only Linux
-provides `io.github.landstrip.Instances`. See the
-[interface definitions](varlink) and
-[landstrip(1)](../landstrip/man/man1/landstrip.1).
+## Filter HTTP traffic
 
-## Network proxy
-
-[`/proxy`](lib/proxy.d.ts) starts a separate local HTTP proxy with
-`startFilterProxy()`. The caller decides which destination domains to allow and
-can require proxy authentication. It can also restrict HTTP methods, replace
-header tokens for named hosts, or forward local URL paths to configured servers.
-The proxy checks only traffic sent through it. Use the sandbox policy to block
-direct network access.
-
-## Development
-
-Run `make ci` from the repository root.
+`startFilterProxy()` from [`/proxy`] starts a local HTTP proxy. Configure the
+allowed domains, methods, authentication, header substitutions, and upstream
+routes. Direct the program to the proxy. Use `network.httpProxyPort` to limit
+TCP access to that port on Linux, macOS, or Windows `restricted-user`.
 
 ## License
 
-[Apache-2.0](LICENSE); native binaries installed through `@landstrip/landstrip`
-are [LGPL-2.1-or-later](../landstrip/LICENSE).
+[Apache-2.0](LICENSE). Native binaries use
+[LGPL-2.1-or-later](../landstrip/LICENSE).
+
+[launcher]: ../landstrip-cli/README.md
+[foreground service]: ../landstrip-cli/README.md#varlink-service
+[landstrip(1)]: ../landstrip/man/man1/landstrip.1
+[`/shared`]: lib/shared.d.ts
+[`/monitor`]: lib/monitor.d.ts
+[`/proxy`]: lib/proxy.d.ts
+[doctor report]: lib/index.d.ts
+[interfaces]: varlink
