@@ -72,7 +72,7 @@ impl Compat {
             let agrees = match Self::ANSWERS.iter().find(|(answered, _)| answered == name) {
                 Some((_, answer)) => sandbox == *answer,
                 #[cfg(linux_supported)]
-                None if name == "rseq" && self.state.ctx.backend == LinuxBackend::Machine => {
+                None if name == "rseq" && self.state.ctx.backend != LinuxBackend::Container => {
                     sandbox == "ENOSYS"
                 }
                 None => Self::kind(sandbox) == Self::kind(host),

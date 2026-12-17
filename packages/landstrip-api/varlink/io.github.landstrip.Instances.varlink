@@ -11,7 +11,8 @@ interface io.github.landstrip.Instances
 type Instance (
   # Unique to the run. A systemd instance runs in unit <id>.scope.
   id: string,
-  backend: (container, machine),
+  # Linux shields in comma-separated activation order.
+  backend: string,
   # host is the host root under the policy, private a runtime and an app.
   layout: (host, private),
   # The program as given on the command line.

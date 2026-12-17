@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+// Copyright (c) 2026 Jarkko Sakkinen
+
+use super::super::denial::QuerySubject;
+use super::supervise::CONTROL_BUFFER_MAX;
+use crate::protocol::monitor::{FilesystemOperation, NetworkOperation};
+use crate::protocol::socket::Socket;
+use nix::sys::socket::{MsgFlags, recv};
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::io;
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+
+pub(super) struct MonitorRelay {
+    pub(super) socket: Socket,
+    buffer: Vec<u8>,
+    pub(super) pending: HashMap<u64, QuerySubject>,
+}
+
+#[derive(Deserialize)]
+struct Ask {
+    id: String,
+    denial: Access,
+}
+
+#[derive(Deserialize)]
+struct Access {
+    #[serde(flatten)]
+    subject: Subject,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Subject {
+    Filesystem {
+        operation: FilesystemOperation,
+        path: String,
+    },
+    Network {
+        operation: NetworkOperation,
+        target: String,
+    },
+}
+
+impl MonitorRelay {
+    pub(super) fn new(stream: UnixStream) -> Self {
+        Self {
+            socket: Socket::from(OwnedFd::from(stream)),
+            buffer: Vec::new(),
+            pending: HashMap::new(),
+        }
+    }
+
+    pub(super) fn forward(&mut self, monitor: &Socket, query_enabled: bool) -> io::Result<bool> {
+        let mut chunk = [0; 8192];
+        loop {
+            let len = match recv(self.socket.as_raw_fd(), &mut chunk, MsgFlags::MSG_DONTWAIT) {
+                Ok(0) => return Ok(false),
+                Ok(len) => len,
+                Err(nix::errno::Errno::EINTR) => continue,
+                Err(nix::errno::Errno::EAGAIN) => return Ok(true),
+                Err(error) => return Err(error.into()),
+            };
+            for part in chunk[..len].split_inclusive(|byte| *byte == 0) {
+                if self.buffer.len() + part.len() > CONTROL_BUFFER_MAX {
+                    return Err(io::Error::other("oversized broker monitor call"));
+                }
+                self.buffer.extend_from_slice(part);
+                if part.last() == Some(&0) {
+                    let frame = std::str::from_utf8(&self.buffer).map_err(io::Error::other)?;
+                    if query_enabled
+                        && let Some((id, subject)) =
+                            Self::query(&self.buffer[..self.buffer.len() - 1])?
+                        && (self.pending.len() >= 1024
+                            || self.pending.insert(id, subject).is_some())
+                    {
+                        return Err(io::Error::other("invalid pending broker query"));
+                    }
+                    monitor.write_record(frame)?;
+                    self.buffer.clear();
+                }
+            }
+        }
+    }
+
+    fn query(frame: &[u8]) -> io::Result<Option<(u64, QuerySubject)>> {
+        let request: varlink::Request = serde_json::from_slice(frame)?;
+        if request.method != "io.github.landstrip.Monitor.Ask" {
+            return Ok(None);
+        }
+        let params = request
+            .parameters
+            .ok_or_else(|| io::Error::other("missing broker query parameters"))?;
+        let ask: Ask = serde_json::from_value(params)?;
+        let id = ask.id.parse::<u64>().map_err(io::Error::other)?;
+        if u32::try_from(id).is_ok() || id.to_string() != ask.id {
+            return Err(io::Error::other("invalid broker query id"));
+        }
+        let subject = match ask.denial.subject {
+            Subject::Filesystem { operation, path } => {
+                QuerySubject::filesystem(operation, Path::new(&path))
+            }
+            Subject::Network { operation, target } => QuerySubject::network(operation, &target),
+        };
+        Ok(Some((id, subject)))
+    }
+}

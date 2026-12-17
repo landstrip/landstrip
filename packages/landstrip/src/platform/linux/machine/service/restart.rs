@@ -59,7 +59,7 @@ pub(in super::super) struct State {
     reaper: Option<RawFd>,
     lease: Option<RawFd>,
     policy: ExecPolicy,
-    proxies: ExecProxies,
+    proxies: Option<ExecProxies>,
     query: QueryState,
     seen: std::collections::HashSet<String>,
     pending: PendingDenials,
@@ -124,7 +124,11 @@ impl Process {
                 .map(|lease| lease.keep(&mut inherit))
                 .transpose()?,
             policy: self.policy.exec_state(),
-            proxies: self.dbus_proxies.exec_state(&mut inherit)?,
+            proxies: self
+                .dbus_proxies
+                .as_ref()
+                .map(|proxies| proxies.exec_state(&mut inherit))
+                .transpose()?,
             query: self.denials.query_snapshot(),
             seen: self.denials.seen_snapshot(),
             pending: self.denials.pending_snapshot(),
@@ -188,7 +192,10 @@ impl State {
             .map(|fd| Inherited::adopt(fd, floor).map(Socket::from))
             .transpose()?;
         let policy = self.policy.restore()?;
-        let proxies = self.proxies.restore(floor)?;
+        let dbus_proxies = self
+            .proxies
+            .map(|proxies| proxies.restore(floor))
+            .transpose()?;
         let loaded = self.program.restore(floor)?;
         let error_pipe = error.map(BrokerHandle::try_clone).transpose()?;
         let (machine, mut vcpu) = {
@@ -224,11 +231,11 @@ impl State {
                 ptrace,
                 restart_image: Some(image),
                 reaper,
+                dbus_proxies,
             },
         )?;
         let process =
             std::sync::Arc::get_mut(&mut broker.process).context("broker shared before resume")?;
-        process.dbus_proxies = proxies;
         process
             .denials
             .restore_exec(self.seen, self.pending, self.query, self.root);

@@ -68,7 +68,12 @@ impl SocketCall<'_> {
                     allowed,
                 } => {
                     drop(cwd_guard);
-                    return Some(self.connect_session_bus(descriptor, &upstream, target, allowed));
+                    let Some(proxies) = &self.process.dbus_proxies else {
+                        break Some(upstream);
+                    };
+                    return Some(
+                        self.connect_session_bus(proxies, descriptor, &upstream, target, allowed),
+                    );
                 }
                 network::Verdict::Refuse {
                     errno,
@@ -111,12 +116,13 @@ impl SocketCall<'_> {
 
     fn connect_session_bus(
         &self,
+        proxies: &super::DbusProxies,
         descriptor: RawFd,
         upstream: &BrokerFd,
         target: String,
         allowed: bool,
     ) -> Result<u64, Errno> {
-        if !self.process.dbus_proxies.is_available() {
+        if !proxies.is_available() {
             return Err(Errno::EACCES);
         }
         if !allowed {
@@ -140,9 +146,7 @@ impl SocketCall<'_> {
                 }
             }
         }
-        self.process
-            .dbus_proxies
-            .connect(descriptor, std::os::fd::AsFd::as_fd(upstream))?;
+        proxies.connect(descriptor, std::os::fd::AsFd::as_fd(upstream))?;
         Ok(0)
     }
 

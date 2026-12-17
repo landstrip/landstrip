@@ -240,7 +240,7 @@ struct Process {
     machine: Machine,
     denials: Denials,
     policy: Policy,
-    dbus_proxies: DbusProxies,
+    dbus_proxies: Option<DbusProxies>,
     signals: GuestSignals,
     /// Raw kernel timer IDs, shared by guest threads but not inherited by fork.
     timers: Timers,
@@ -468,6 +468,7 @@ pub(super) struct BrokerFiles {
     pub(super) ptrace: PtraceTable,
     pub(super) restart_image: Option<RestartImage>,
     pub(super) reaper: Option<Reaper>,
+    pub(super) dbus_proxies: Option<DbusProxies>,
 }
 
 impl Broker {
@@ -488,6 +489,7 @@ impl Broker {
             ptrace,
             restart_image,
             reaper,
+            dbus_proxies,
         } = files;
         let space = AddressSpace::new(launch.end, &launch.segments, launch.interpreter.clone());
         if space.break_point() >= MAPPING_CEILING {
@@ -503,7 +505,7 @@ impl Broker {
             machine,
             denials: Denials::new(monitor, channel),
             policy,
-            dbus_proxies: DbusProxies::new(),
+            dbus_proxies,
             signals: GuestSignals::new(),
             timers: Timers::default(),
             space: Mutex::new(space),
@@ -1124,7 +1126,9 @@ impl Process {
     fn release_forked_fds(&self) {
         self.machine.release_forked_fds();
         self.denials.release_forked_fds();
-        self.dbus_proxies.release_forked_fds();
+        if let Some(proxies) = &self.dbus_proxies {
+            proxies.release_forked_fds();
+        }
         self.cancellation.release_forked_fds();
         if let Some(lease) = &self.lease {
             lease.close_for_forked_parent();
@@ -1277,7 +1281,7 @@ impl Process {
             space: self.space_snapshot(),
             signals: self.signals.clone(),
             policy: self.policy.snapshot(),
-            dbus_proxies: self.dbus_proxies.fresh(),
+            dbus_proxies: self.dbus_proxies.as_ref().map(DbusProxies::fresh),
             query_state: self.denials.query_snapshot(),
             error_pipe,
         })
@@ -1648,7 +1652,7 @@ struct ForkSnapshot {
     space: AddressSpace,
     signals: GuestSignals,
     policy: Policy,
-    dbus_proxies: DbusProxies,
+    dbus_proxies: Option<DbusProxies>,
     query_state: QueryState,
     error_pipe: Option<BrokerHandle<UnixStream>>,
 }

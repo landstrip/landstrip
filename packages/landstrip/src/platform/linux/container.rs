@@ -13,6 +13,7 @@ pub(crate) mod notify;
 mod private;
 pub(crate) mod process;
 pub(crate) mod procfs;
+mod relay;
 mod subreaper;
 pub(crate) mod supervise;
 
@@ -20,6 +21,7 @@ pub(crate) use self::private::PrivateLaunch;
 use super::errno::ErrnoExt;
 use super::instance::{HostLaunch, HostRequest, HostShield};
 use super::namespace::{self, NamespaceChild};
+use super::supervision::HostEvents;
 use crate::error::Error as LandstripError;
 use crate::platform::unix::close_inherited_fds;
 use crate::policy::{AccessPolicy, ReadAccess};
@@ -231,7 +233,7 @@ impl Container<'_> {
         inherited_fds: &[RawFd],
         payload: impl FnOnce() -> Result<i32>,
     ) -> Result<i32> {
-        let (host, layer) = Layer::prepare(policy, monitor_socket.is_some())?;
+        let (host, layer) = Layer::prepare(policy, monitor_socket.is_some(), false)?;
         let shield = ContainerLaunch {
             container: Container {
                 cwd,
@@ -263,6 +265,11 @@ impl Container<'_> {
     }
 }
 
+pub(super) enum Activation {
+    BeforeVm,
+    AfterVm,
+}
+
 pub(super) struct Layer<'a> {
     policy: &'a AccessPolicy,
     socket: NotifySocket,
@@ -279,6 +286,7 @@ impl<'a> Layer<'a> {
     pub(super) fn prepare(
         policy: &'a AccessPolicy,
         monitored: bool,
+        machine: bool,
     ) -> Result<(ContainerHost<'a>, Self)> {
         NotificationChannel::ensure_supported()?;
         let needs_filesystem = !policy.write_roots.is_empty()
@@ -287,7 +295,11 @@ impl<'a> Layer<'a> {
             || policy.write_denials.carveouts.has_patterns()
             || !matches!(policy.read_access, ReadAccess::Unrestricted)
             || monitored;
-        let filters = FilterSet::new(policy, SyscallClass::notified(policy, needs_filesystem))?;
+        let filters = FilterSet::new(
+            policy,
+            SyscallClass::notified(policy, needs_filesystem),
+            machine,
+        )?;
         let (parent, socket) = NotifySocket::pair()?;
         Ok((
             ContainerHost {
@@ -351,7 +363,8 @@ impl<F: FnOnce() -> Result<i32>> HostShield for ContainerLaunch<'_, F> {
     fn supervise(self, launch: HostLaunch<'_>) -> Result<i32> {
         drop(self.container.layer);
         drop(self.payload);
-        self.host.supervise(launch, self.container.monitor_socket)
+        self.host
+            .supervise(launch, self.container.monitor_socket, None, None)
     }
 }
 
@@ -360,6 +373,8 @@ impl ContainerHost<'_> {
         mut self,
         launch: HostLaunch<'_>,
         monitor: Option<&Socket>,
+        machine: Option<&mut dyn HostEvents>,
+        relay: Option<UnixStream>,
     ) -> Result<i32> {
         self.subreaper.track_descendants();
         let result = launch.admit(|host| match self.parent.receive()? {
@@ -370,13 +385,20 @@ impl ContainerHost<'_> {
                     notify,
                     self.needs_filesystem,
                     monitor,
+                    relay,
                     namespace,
                 );
-                let status = host.wait([&mut supervisor])?;
+                let status = match machine {
+                    Some(events) => host.wait([&mut supervisor, events])?,
+                    None => host.wait([&mut supervisor])?,
+                };
                 Ok(supervisor.finish(status))
             }
             NotifyStartup::Closed => {
-                Err(LandstripError::supervise("notify: unexpected eof").into())
+                let events =
+                    machine.ok_or_else(|| LandstripError::supervise("notify: unexpected eof"))?;
+                host.wait([events])?;
+                Ok(1)
             }
             NotifyStartup::Call(record) => {
                 Call::emit_record(&record, monitor);

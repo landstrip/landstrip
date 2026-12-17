@@ -17,7 +17,9 @@ pub fn run(
 ) -> Result<(), Failure> {
     match ctx.backend {
         LinuxBackend::Container => Machine::<ContainerBroker>::run(config, ctx, progress),
-        LinuxBackend::Machine => Machine::<KvmBroker>::run(config, ctx, progress),
+        LinuxBackend::Machine | LinuxBackend::ContainerMachine | LinuxBackend::MachineContainer => {
+            Machine::<KvmBroker>::run(config, ctx, progress)
+        }
     }
 }
 

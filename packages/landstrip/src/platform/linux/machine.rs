@@ -35,6 +35,7 @@ mod robust;
 pub(crate) mod service;
 pub(crate) mod vm;
 
+use super::container::{Activation, ContainerHost, Layer};
 use super::errno::ErrnoExt;
 use super::instance::{HostLaunch, HostShield};
 use super::namespace::{self, NamespaceChild};
@@ -99,6 +100,7 @@ impl<'a> MachineLaunch<'a> {
         args: &[OsString],
         monitor_socket: Option<&'a mut Socket>,
         inherited: &'a [RawFd],
+        activation: Option<Activation>,
     ) -> Result<Self> {
         let path = Self::resolve(cwd, tool)?;
         let target_cwd = if cwd.is_absolute() {
@@ -136,10 +138,28 @@ impl<'a> MachineLaunch<'a> {
             .ok();
         let (reader, writer) = UnixStream::pair().context("create the payload channel")?;
         let (supervisor, cancellation) = cancel::Client::pair()?;
+        let (host, layer) = activation
+            .map(|order| {
+                Layer::prepare(policy, monitor_socket.is_some(), true)
+                    .map(|(host, layer)| (host, (order, layer)))
+            })
+            .transpose()?
+            .unzip();
+        let relay = if host.is_some()
+            && monitor_socket
+                .as_deref()
+                .is_some_and(Socket::is_stream_socket)
+        {
+            Some(UnixStream::pair().context("create monitor relay")?)
+        } else {
+            None
+        };
         Ok(Self {
             reader,
             writer,
             supervisor,
+            host,
+            relay,
             payload: PayloadChild {
                 cwd_fd,
                 cancellation,
@@ -152,17 +172,25 @@ impl<'a> MachineLaunch<'a> {
                     policy,
                     monitor_socket,
                     inherited,
+                    layer,
                 },
             },
         })
     }
 
     pub(super) fn with_payload(
-        self,
+        mut self,
         start: impl FnOnce(PreparedPayload<'_>) -> Result<i32>,
     ) -> i32 {
         drop(self.reader);
         drop(self.supervisor);
+        drop(self.host);
+        if let Some((parent, child)) = self.relay {
+            drop(parent);
+            if let Some(socket) = self.payload.program.monitor_socket.as_deref_mut() {
+                *socket = Socket::from(OwnedFd::from(child));
+            }
+        }
         let writer = self.writer;
         // Keep the original channel until we can report failures on the relocated one.
         let channel = fds::GuestFd::init_limits(self.payload.program.inherited).and_then(|()| {
@@ -194,6 +222,8 @@ pub(super) struct MachineLaunch<'a> {
     writer: UnixStream,
     supervisor: UnixDatagram,
     payload: PayloadChild<'a>,
+    host: Option<ContainerHost<'a>>,
+    relay: Option<(UnixStream, UnixStream)>,
 }
 
 struct MachineEvents {
@@ -241,7 +271,12 @@ impl HostShield for MachineLaunch<'_> {
     fn exec(self, child: NamespaceChild) -> ! {
         let code = self.with_payload(|payload| {
             child.spawn_tool(&[payload.writer.as_raw_fd()], || {
-                namespace::mount_procfs("/proc", MsFlags::empty())
+                let flags = if payload.program.layer.is_some() {
+                    MsFlags::MS_RDONLY
+                } else {
+                    MsFlags::empty()
+                };
+                namespace::mount_procfs("/proc", flags)
             })?;
             payload.run()
         });
@@ -257,7 +292,15 @@ impl HostShield for MachineLaunch<'_> {
             reader: Some(self.reader),
             message: Vec::new(),
         };
-        let code = HostSupervisor::exit_code(launch.admit(|host| host.wait([&mut events]))?);
+        let code = match self.host {
+            Some(host) => host.supervise(
+                launch,
+                monitor_socket.as_deref(),
+                Some(&mut events),
+                self.relay.map(|(parent, _)| parent),
+            )?,
+            None => HostSupervisor::exit_code(launch.admit(|host| host.wait([&mut events]))?),
+        };
         if let Some(mut reader) = events.reader {
             reader
                 .read_to_end(&mut events.message)
@@ -280,6 +323,7 @@ struct MachineProgram<'a> {
     policy: &'a AccessPolicy,
     monitor_socket: Option<&'a mut Socket>,
     inherited: &'a [RawFd],
+    layer: Option<(Activation, Layer<'a>)>,
 }
 
 struct PayloadChild<'a> {
@@ -330,6 +374,7 @@ impl PreparedPayload<'_> {
             policy,
             monitor_socket,
             inherited,
+            layer,
         } = self.program;
         let exe_path = if loaded.executable.as_os_str().is_empty() {
             &path
@@ -345,6 +390,7 @@ impl PreparedPayload<'_> {
             loaded: &loaded,
             execfn: path.as_os_str(),
             policy: policy::Policy::new(policy, &active_cwd, exe_path),
+            layer,
             monitor_socket,
             inherited,
             error_pipe: Some(
@@ -364,6 +410,7 @@ struct BrokerLaunch<'a> {
     loaded: &'a payload::LoadedProgram,
     execfn: &'a OsStr,
     policy: policy::Policy,
+    layer: Option<(Activation, Layer<'a>)>,
     monitor_socket: Option<&'a mut Socket>,
     inherited: &'a [RawFd],
     error_pipe: Option<fds::BrokerHandle<UnixStream>>,
@@ -377,6 +424,7 @@ impl BrokerLaunch<'_> {
             loaded,
             execfn,
             policy,
+            layer,
             mut monitor_socket,
             inherited,
             error_pipe,
@@ -393,18 +441,32 @@ impl BrokerLaunch<'_> {
             .transpose()?;
         let ptrace = ptrace::PtraceTable::new()?;
         let channel = service::Channel::new()?;
+        let dbus_proxies = layer.is_none().then(dbus::DbusProxies::new);
+        let (mut before, after) = match layer {
+            Some((Activation::BeforeVm, layer)) => (Some(fds::BrokerHandle::register(layer)), None),
+            Some((Activation::AfterVm, layer)) => (None, Some(fds::BrokerHandle::register(layer))),
+            None => (None, None),
+        };
         let (machine, mut vcpu, mqueue) = {
             let _range = fds::Range::reserve(inherited)?;
             let mqueue = service::MqueueNamespace::probe();
             let device = fds::BrokerHandle::register(
                 vm::Machine::open_kvm().map_err(MachineLaunch::setup_error)?,
             );
+            if let Some(layer) = &mut before {
+                layer.get_mut().activate()?;
+            }
             let memory = GuestMemory::new(RAM_SIZE)?;
             let (machine, vcpu) =
                 vm::Machine::create(memory, device).map_err(MachineLaunch::setup_error)?;
             (machine, vcpu, mqueue)
         };
+        drop(before);
         let launch = loaded.payload.load(&machine.memory)?;
+        tracing::debug!("machine guest loaded");
+        if let Some(mut layer) = after {
+            layer.get_mut().activate()?;
+        }
         let stack = launch.initial_stack(
             &machine.memory,
             execfn,
@@ -431,6 +493,7 @@ impl BrokerLaunch<'_> {
                 ptrace,
                 restart_image,
                 reaper,
+                dbus_proxies,
             },
         )?;
         broker.run()

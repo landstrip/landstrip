@@ -43,6 +43,12 @@ pub(crate) enum Backend {
     #[default]
     Container,
     Machine,
+    #[strum(serialize = "container,machine")]
+    #[serde(rename = "container,machine")]
+    ContainerMachine,
+    #[strum(serialize = "machine,container")]
+    #[serde(rename = "machine,container")]
+    MachineContainer,
 }
 
 impl Backend {
@@ -50,6 +56,8 @@ impl Backend {
         match self {
             Self::Container => "container",
             Self::Machine => "machine",
+            Self::ContainerMachine => "container,machine",
+            Self::MachineContainer => "machine,container",
         }
     }
 
@@ -60,6 +68,12 @@ impl Backend {
             },
             Self::Machine => &NativeSandbox {
                 shield: Self::Machine,
+            },
+            Self::ContainerMachine => &NativeSandbox {
+                shield: Self::ContainerMachine,
+            },
+            Self::MachineContainer => &NativeSandbox {
+                shield: Self::MachineContainer,
             },
         }
     }
@@ -80,6 +94,14 @@ impl NativeSandbox {
         match self.shield {
             Shield::Container => Container::probe().map_err(Into::into),
             Shield::Machine => MachineLaunch::probe(),
+            Shield::ContainerMachine => {
+                Container::probe()?;
+                MachineLaunch::probe()
+            }
+            Shield::MachineContainer => {
+                MachineLaunch::probe()?;
+                Container::probe().map_err(Into::into)
+            }
         }
     }
 }
@@ -122,27 +144,33 @@ impl Sandbox for NativeSandbox {
             program: tool,
             limits: policy.resources.as_ref(),
         };
-        match self.shield {
-            Shield::Container => Container::execute(
-                request,
-                policy,
-                cwd,
-                monitor_socket.as_deref(),
-                inherited_fds,
-                || {
-                    let error = Command::new(tool).args(args).exec();
-                    Err(Error::launch(tool, error).into())
-                },
-            ),
-            Shield::Machine => request.run(MachineLaunch::prepare(
-                policy,
-                cwd,
-                tool,
-                args,
-                monitor_socket,
-                inherited_fds,
-            )?),
-        }
+        let layer = match self.shield {
+            Shield::Container => {
+                return Container::execute(
+                    request,
+                    policy,
+                    cwd,
+                    monitor_socket.as_deref(),
+                    inherited_fds,
+                    || {
+                        let error = Command::new(tool).args(args).exec();
+                        Err(Error::launch(tool, error).into())
+                    },
+                );
+            }
+            Shield::Machine => None,
+            Shield::ContainerMachine => Some(container::Activation::BeforeVm),
+            Shield::MachineContainer => Some(container::Activation::AfterVm),
+        };
+        request.run(MachineLaunch::prepare(
+            policy,
+            cwd,
+            tool,
+            args,
+            monitor_socket,
+            inherited_fds,
+            layer,
+        )?)
     }
 }
 

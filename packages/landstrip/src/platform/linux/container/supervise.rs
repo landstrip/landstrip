@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::super::denial::{Approvals, Denial, QueryPermission, QuerySubject};
+use super::super::process::ProcessStatus;
 use super::super::supervision::{HostEvents, HostSupervisor};
 use super::dbus::DbusProxies;
 use super::error::{BrokerError, SysResult};
@@ -10,6 +11,7 @@ use super::grant::Grant;
 use super::network::NetBroker;
 use super::notify::{NotificationChannel, NotificationResponse, NotificationResult, QueryDecision};
 use super::process::TargetProcess;
+use super::relay::MonitorRelay;
 use crate::error::Error as LandstripError;
 use crate::policy::AccessPolicy;
 use crate::protocol::monitor::{Call, Monitor, Reply, ReplyAction};
@@ -22,14 +24,15 @@ use std::fs;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
 use syscalls::Errno;
 
-const CONTROL_BUFFER_MAX: usize = 64 * 1024;
+pub(super) const CONTROL_BUFFER_MAX: usize = 64 * 1024;
 
 pub(crate) struct Denials<'a> {
     monitor_socket: Option<&'a Socket>,
     query_enabled: bool,
-    next_query_id: u64,
+    next_query_id: u32,
     approvals: Approvals,
     seen: HashSet<Denial>,
     pending: Vec<Denial>,
@@ -101,8 +104,9 @@ impl<'a> Denials<'a> {
                         return Err(BrokerError::PolicyDenied);
                     }
                     None if self.query_enabled => {
-                        let query_id = self.next_query_id;
-                        self.next_query_id = query_id.checked_add(1).ok_or(Errno::EOVERFLOW)?;
+                        let counter = self.next_query_id;
+                        let query_id = u64::from(counter);
+                        self.next_query_id = counter.checked_add(1).ok_or(Errno::EOVERFLOW)?;
                         let monitor = denial.to_call(Some(query_id));
                         return Ok(NotificationResult::Query(Box::new(QueryDecision {
                             query_id,
@@ -193,6 +197,7 @@ pub(crate) enum SyscallClass {
     Connect,
     Listen,
     Sendto,
+    BrokerMemory,
     Sendmsg,
     Sendmmsg,
     Open,
@@ -254,6 +259,7 @@ impl SyscallClass {
             libc::SYS_connect => Some(Self::Connect),
             libc::SYS_listen => Some(Self::Listen),
             libc::SYS_sendto => Some(Self::Sendto),
+            libc::SYS_process_vm_readv | libc::SYS_process_vm_writev => Some(Self::BrokerMemory),
             libc::SYS_sendmsg => Some(Self::Sendmsg),
             libc::SYS_sendmmsg => Some(Self::Sendmmsg),
             libc::SYS_openat | libc::SYS_openat2 => Some(Self::Open),
@@ -289,6 +295,7 @@ pub(super) struct Supervisor<'a> {
     mount_namespace: NamespaceId,
     denials: Denials<'a>,
     pending_queries: HashMap<u64, PendingQuery>,
+    relay: Option<MonitorRelay>,
     read_queue: VecDeque<u8>,
     frame_buffer: Vec<u8>,
     dbus_proxies: DbusProxies,
@@ -300,11 +307,14 @@ impl HostEvents for Supervisor<'_> {
         [
             self.notify_fd,
             self.notify_fd.and(self.denials.control_fd()),
-            None,
+            self.relay.as_ref().map(|relay| relay.socket.as_fd()),
         ]
     }
 
-    fn dispatch(&mut self, [notify, control, _]: [PollFlags; 3]) -> Result<()> {
+    fn dispatch(&mut self, [notify, control, relay]: [PollFlags; 3]) -> Result<()> {
+        if !relay.is_empty() {
+            self.forward_calls();
+        }
         if notify.contains(PollFlags::POLLERR) {
             return Err(LandstripError::supervise("notify: listener error").into());
         }
@@ -337,6 +347,7 @@ impl<'a> Supervisor<'a> {
         notify_fd: BorrowedFd<'a>,
         notify_filesystem: bool,
         monitor_socket: Option<&'a Socket>,
+        relay: Option<UnixStream>,
         mount_namespace: NamespaceId,
     ) -> Self {
         Self {
@@ -347,6 +358,7 @@ impl<'a> Supervisor<'a> {
             mount_namespace,
             denials: Denials::new(monitor_socket),
             pending_queries: HashMap::new(),
+            relay: relay.map(MonitorRelay::new),
             read_queue: VecDeque::new(),
             frame_buffer: Vec::new(),
             dbus_proxies: DbusProxies::new(),
@@ -354,7 +366,24 @@ impl<'a> Supervisor<'a> {
         }
     }
 
-    pub(super) fn finish(self, status: WaitStatus) -> i32 {
+    fn forward_calls(&mut self) {
+        if let Some(relay) = &mut self.relay
+            && let Some(monitor) = self.denials.monitor_socket
+        {
+            match relay.forward(monitor, self.denials.query_enabled) {
+                Ok(true) => (),
+                Ok(false) => self.relay = None,
+                Err(error) => {
+                    tracing::warn!(%error, "relay broker monitor calls");
+                    self.relay = None;
+                    self.disconnect_control();
+                }
+            }
+        }
+    }
+
+    pub(super) fn finish(mut self, status: WaitStatus) -> i32 {
+        self.forward_calls();
         self.denials.emit(status)
     }
 
@@ -402,6 +431,21 @@ impl<'a> Supervisor<'a> {
     fn handle_request(&mut self, request: &libc::seccomp_notif) -> HandleResult {
         let syscall = i64::from(request.data.nr);
         let result = match SyscallClass::classify(syscall) {
+            Some(SyscallClass::BrokerMemory) => {
+                let target = TargetProcess::from_raw(request.pid);
+                let status = ProcessStatus::read(target.proc_path("status"));
+                if status.is_ok_and(|status| {
+                    [b"NStgid:".as_slice(), b"NSpid:"].iter().any(|key| {
+                        status
+                            .namespace_id(key)
+                            .is_some_and(|id| u64::from(id.get()) == request.data.args[0])
+                    })
+                }) {
+                    Ok(NotificationResult::Continue)
+                } else {
+                    Err(BrokerError::syscall(Errno::EPERM))
+                }
+            }
             Some(SyscallClass::Bind) => {
                 NetBroker::handle_bind(self.policy, request, &mut self.denials)
             }
@@ -536,6 +580,17 @@ impl<'a> Supervisor<'a> {
             let Ok(reply) = frame.parse::<Reply>() else {
                 return true;
             };
+            if let Some(relay) = &mut self.relay
+                && let Some(subject) = relay.pending.remove(&reply.query_id)
+            {
+                self.denials.cache_decision(subject, reply.action);
+                let mut record = frame;
+                record.push('\0');
+                if relay.socket.write_record(&record).is_err() {
+                    return true;
+                }
+                continue;
+            }
             let Some(pending) = self.pending_queries.remove(&reply.query_id) else {
                 continue;
             };
@@ -577,6 +632,16 @@ impl<'a> Supervisor<'a> {
     }
 
     fn disconnect_control(&mut self) {
+        if let Some(relay) = &mut self.relay {
+            relay.pending.clear();
+            if let Err(error) = nix::sys::socket::shutdown(
+                relay.socket.as_raw_fd(),
+                nix::sys::socket::Shutdown::Write,
+            ) {
+                tracing::warn!(%error, "close broker monitor reply channel");
+                self.relay = None;
+            }
+        }
         for (_id, pending) in self.pending_queries.drain() {
             self.denials.record(pending.denial);
             let id = pending.request.id;

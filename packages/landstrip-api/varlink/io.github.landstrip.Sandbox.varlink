@@ -55,7 +55,8 @@ method Resolve() -> (policy: object)
 method Doctor() -> (
   ok: bool,
   platform: (linux, macos, windows),
-  backend: ?(container, machine),
+  # Linux shields in comma-separated activation order.
+  backend: ?string,
   placement: ?Placement,
   supported: Capabilities,
   available: Capabilities,
