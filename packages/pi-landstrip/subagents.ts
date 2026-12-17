@@ -909,12 +909,14 @@ function commandTranscriptPage(path: string, page: TranscriptPage): string {
       const start = Math.max(0, size - limit);
       const buffer = readRange(fd, start, size - start);
       // Locate the viewport in bytes. Decode only the rows we will display.
-      let offset = buffer.length;
+      // A final newline terminates the last line; it is not an extra empty row.
+      const end = buffer.at(-1) === 0x0a ? buffer.length - 1 : buffer.length;
+      let offset = end;
       for (let line = 0; line < page.lines; line++) {
         offset = offset > 0 ? buffer.lastIndexOf(0x0a, offset - 1) : -1;
         if (offset < 0) break;
       }
-      const text = buffer.toString('utf8', offset + 1);
+      const text = buffer.toString('utf8', offset + 1, end);
       return start && offset < 0
         ? `[Earlier output omitted: ${path}] ${text.replace(/^\uFFFD+/, '')}`
         : text;
