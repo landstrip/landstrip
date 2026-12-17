@@ -13,7 +13,7 @@ use super::{
     AccessPolicy, Carveouts, DenialScope, DenialTier, DeniedLink, DeniedLinks, DenyRuleSet,
     IpBindAccess, NetworkAccess, ReadAccess, UnixSocketAccess,
 };
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(target_os = "windows")]
 use crate::error::PathIo;
 use crate::error::{Error, PolicyViolation, Result};
 use crate::paths::{GlobPattern, NormalizePatterns, NormalizeRoots, OverridesDeny, PathExt};
@@ -59,7 +59,7 @@ impl Settings {
             resources: self.linux.resources.filter(|limits| !limits.is_empty()),
             #[cfg(target_os = "macos")]
             macos: MacosPolicy {
-                read_symlinks: read.symlinks,
+                read_symlinks: Vec::new(),
                 seatbelt: self.macos.normalize(),
             },
             #[cfg(target_os = "windows")]
@@ -77,14 +77,6 @@ struct ResolvedWritePolicy {
 struct ResolvedReadPolicy {
     access: ReadAccess,
     denials: DenialScope,
-    #[cfg(target_os = "macos")]
-    symlinks: Vec<PathBuf>,
-}
-
-struct LoweredReadAccess {
-    access: ReadAccess,
-    #[cfg(target_os = "macos")]
-    symlinks: Vec<PathBuf>,
 }
 
 #[derive(Clone, Copy)]
@@ -305,136 +297,91 @@ impl ResolvedDenyPaths {
     }
 }
 
-impl LoweredReadAccess {
+impl ReadAccess {
+    #[cfg(not(target_os = "windows"))]
     fn lower(
-        read_allow: &[PathBuf],
-        read_deny: &[PathBuf],
-        read_denied_patterns: &[GlobPattern],
-        #[cfg(target_os = "windows")] read_denied_roots: &[PathBuf],
-    ) -> Result<Self> {
-        let fs_root = Path::new("/").normalize();
-        #[cfg(target_os = "windows")]
-        if read_allow.contains(&fs_root) {
-            return Err(PolicyViolation::UnrestrictedRead.into());
+        mut allow_roots: Vec<PathBuf>,
+        #[cfg(target_os = "linux")] denied_roots: Vec<PathBuf>,
+        #[cfg(target_os = "macos")] denied_roots: &[PathBuf],
+        has_patterns: bool,
+        fs_root: PathBuf,
+    ) -> Self {
+        if denied_roots.is_empty() && !has_patterns {
+            return Self::Unrestricted;
+        }
+        // Seatbelt evaluates denials dynamically unless / itself is denied.
+        if denied_roots.is_empty()
+            || (cfg!(target_os = "macos") && !denied_roots.contains(&fs_root))
+            || (allow_roots.contains(&fs_root)
+                && !denied_roots.iter().any(|deny| {
+                    allow_roots
+                        .iter()
+                        .any(|allow| allow.is_strictly_under(deny))
+                }))
+        {
+            return Self::AllowRoots(vec![fs_root]);
         }
 
-        let has_dynamic_patterns =
-            cfg!(not(target_os = "windows")) && !read_denied_patterns.is_empty();
-        let has_windows_allow_roots = cfg!(target_os = "windows") && !read_allow.is_empty();
-        if read_deny.is_empty() && !has_dynamic_patterns && !has_windows_allow_roots {
-            Ok(Self {
-                access: ReadAccess::Unrestricted,
-                #[cfg(target_os = "macos")]
-                symlinks: Vec::new(),
-            })
-        } else if (has_dynamic_patterns && read_deny.is_empty())
-            || (read_allow.contains(&fs_root)
-                && !read_deny
-                    .iter()
-                    .any(|deny| read_allow.iter().any(|allow| allow.is_strictly_under(deny))))
+        // The resolver already normalized both sets. Keep explicit carveouts,
+        // not a grant for the entire filesystem, when lowering nested denials.
+        allow_roots.retain(|allow| *allow != fs_root);
+        #[cfg(target_os = "linux")]
         {
-            Ok(Self {
-                access: ReadAccess::AllowRoots(vec![fs_root]),
-                #[cfg(target_os = "macos")]
-                symlinks: Vec::new(),
-            })
-        } else {
-            Self::restricted(
-                read_allow,
-                read_deny,
-                #[cfg(target_os = "windows")]
-                read_denied_roots,
-            )
+            Self::OutsideDenied {
+                denied_roots,
+                allow_roots,
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Self::AllowRoots(allow_roots)
         }
     }
 
     #[cfg(target_os = "windows")]
-    fn restricted(
-        read_allow: &[PathBuf],
+    fn lower(
+        read_allow: Vec<PathBuf>,
         read_deny: &[PathBuf],
         read_denied_roots: &[PathBuf],
+        fs_root: &Path,
     ) -> Result<Self> {
-        let mut carve_denials: Vec<PathBuf> = read_deny
+        if read_allow.iter().any(|allow| allow == fs_root) {
+            return Err(PolicyViolation::UnrestrictedRead.into());
+        }
+        if read_allow.is_empty() && read_deny.is_empty() {
+            return Ok(Self::Unrestricted);
+        }
+        let carve_denials: Vec<&Path> = read_deny
             .iter()
             .filter(|deny| {
                 deny.parent().is_some()
                     && !read_denied_roots.contains(deny)
                     && read_allow.iter().any(|allow| allow.is_strictly_under(deny))
             })
-            .cloned()
+            .map(PathBuf::as_path)
             .collect();
-        carve_denials.normalize_roots();
 
+        if carve_denials.is_empty() {
+            return Ok(Self::AllowRoots(read_allow));
+        }
         let mut roots = Vec::new();
+        let mut nested_denials = Vec::new();
         for allow in read_allow {
-            let nested_denials: Vec<PathBuf> = carve_denials
-                .iter()
-                .filter(|deny| deny.is_strictly_under(allow))
-                .cloned()
-                .collect();
+            nested_denials.clear();
+            nested_denials.extend(
+                carve_denials
+                    .iter()
+                    .copied()
+                    .filter(|deny| deny.is_strictly_under(&allow)),
+            );
             if nested_denials.is_empty() {
-                roots.push(allow.clone());
+                roots.push(allow);
             } else {
-                let scan = RootScan::scan(allow, &nested_denials)?;
-                roots.extend(scan.roots);
+                Self::scan(allow, &nested_denials, &mut roots)?;
             }
         }
         roots.normalize_roots();
-        Ok(Self {
-            access: ReadAccess::AllowRoots(roots),
-        })
-    }
-
-    #[cfg(target_os = "linux")]
-    #[allow(
-        clippy::unnecessary_wraps,
-        reason = "uniform with macOS and Windows read lowering"
-    )]
-    fn restricted(read_allow: &[PathBuf], read_deny: &[PathBuf]) -> Result<Self> {
-        let mut denied_roots = read_deny.to_vec();
-        denied_roots.normalize_roots();
-        let mut allow_roots: Vec<PathBuf> = read_allow
-            .iter()
-            .filter(|allow| allow.as_path() != Path::new("/"))
-            .cloned()
-            .collect();
-        allow_roots.normalize_roots();
-        Ok(Self {
-            access: ReadAccess::OutsideDenied {
-                denied_roots,
-                allow_roots,
-            },
-        })
-    }
-
-    #[cfg(target_os = "macos")]
-    fn restricted(read_allow: &[PathBuf], read_deny: &[PathBuf]) -> Result<Self> {
-        let fs_root = Path::new("/").normalize();
-        if !read_deny.contains(&fs_root) {
-            // Seatbelt evaluates the deny filters on each access. Do not turn
-            // an open-ended read policy into a snapshot of existing paths.
-            return Ok(Self {
-                access: ReadAccess::AllowRoots(vec![fs_root]),
-                symlinks: Vec::new(),
-            });
-        }
-        let mut denied = read_deny.to_vec();
-        denied.normalize_roots();
-        let scan = RootScan::scan(Path::new("/"), &denied)?;
-        let mut roots = scan.roots;
-        let mut symlinks = scan.symlinks;
-
-        for allow in read_allow {
-            if allow.as_path() != Path::new("/") {
-                roots.push(allow.clone());
-            }
-        }
-        roots.normalize_roots();
-        symlinks.normalize_roots();
-        Ok(Self {
-            access: ReadAccess::AllowRoots(roots),
-            symlinks,
-        })
+        Ok(Self::AllowRoots(roots))
     }
 }
 
@@ -571,20 +518,25 @@ impl PolicyResolver {
             .retain(|deny| deny.as_path() == fs_root || !carveouts.roots.contains(deny));
         resolved_deny.merge_always(&resolved_always, &mut allow);
 
-        let lowered = LoweredReadAccess::lower(
-            &allow,
+        #[cfg(not(target_os = "windows"))]
+        let access = ReadAccess::lower(
+            allow,
+            #[cfg(target_os = "linux")]
+            resolved_deny.concrete,
+            #[cfg(target_os = "macos")]
             &resolved_deny.concrete,
-            &resolved_deny.patterns,
-            #[cfg(target_os = "windows")]
-            &denied_roots,
-        )?;
+            !resolved_deny.patterns.is_empty(),
+            fs_root,
+        );
+        #[cfg(target_os = "windows")]
+        let access = ReadAccess::lower(allow, &resolved_deny.concrete, &denied_roots, &fs_root)?;
         #[cfg(target_os = "windows")]
         denied_roots.retain_windows_deny_roots();
         denied_roots.extend(resolved_always.concrete.iter().cloned());
         denied_roots.normalize_roots();
 
         Ok(ResolvedReadPolicy {
-            access: lowered.access,
+            access,
             denials: DenialScope {
                 roots: denied_roots,
                 #[cfg(not(target_os = "windows"))]
@@ -595,8 +547,6 @@ impl PolicyResolver {
                 #[cfg(not(target_os = "windows"))]
                 always_patterns: resolved_always.patterns,
             },
-            #[cfg(target_os = "macos")]
-            symlinks: lowered.symlinks,
         })
     }
 
@@ -828,23 +778,11 @@ impl PolicyResolver {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-const MAX_TRAVERSAL_DEPTH: u32 = 40;
-
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-struct RootScan {
-    roots: Vec<PathBuf>,
-    #[cfg(target_os = "macos")]
-    symlinks: Vec<PathBuf>,
-}
-
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-impl RootScan {
-    fn scan(root: &Path, denied: &[PathBuf]) -> Result<Self> {
-        let mut results = Vec::new();
-        #[cfg(target_os = "macos")]
-        let mut symlinks = Vec::new();
-        let mut stack = vec![(root.to_path_buf(), true, 0u32)];
+#[cfg(target_os = "windows")]
+impl ReadAccess {
+    fn scan(root: PathBuf, denied: &[&Path], results: &mut Vec<PathBuf>) -> Result<()> {
+        const MAX_TRAVERSAL_DEPTH: u32 = 40;
+        let mut stack = vec![(root, true, 0u32)];
 
         while let Some((current, is_explicit, depth)) = stack.pop() {
             if depth >= MAX_TRAVERSAL_DEPTH {
@@ -870,8 +808,6 @@ impl RootScan {
             let file_type = metadata.file_type();
 
             if file_type.is_symlink() && !is_explicit {
-                #[cfg(target_os = "macos")]
-                symlinks.push(current.clean_lexically());
                 continue;
             }
             if !has_denied_descendant || !file_type.is_dir() {
@@ -902,10 +838,6 @@ impl RootScan {
             }
         }
 
-        Ok(Self {
-            roots: results,
-            #[cfg(target_os = "macos")]
-            symlinks,
-        })
+        Ok(())
     }
 }

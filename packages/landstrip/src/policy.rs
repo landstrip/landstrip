@@ -76,7 +76,7 @@ pub(crate) struct AccessPolicy {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MacosPolicy {
-    /// Symlinks under readable roots whose own metadata stays readable.
+    /// Retain the empty `readSymlinks` array in serialized policies.
     pub(crate) read_symlinks: Vec<PathBuf>,
     #[serde(flatten)]
     pub(crate) seatbelt: SandboxDarwin,

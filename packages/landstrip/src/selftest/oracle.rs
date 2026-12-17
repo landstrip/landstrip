@@ -663,8 +663,7 @@ impl FsOracle {
 
     /// Whether macOS Seatbelt permits `file-read-metadata` (`readlink`) on
     /// `link`. Seatbelt's `read_rules` allows `file-read*` on grants and
-    /// carveouts and `file-read-metadata` on symlinks outside denied roots
-    /// (`RootScan`), applies soft `read_denials`, grants `file-read-metadata`
+    /// carveouts, applies soft `read_denials`, grants `file-read-metadata`
     /// on strict ancestors of grant and carveout bases (`parent_dir_rules`),
     /// and finishes with `always` denials.
     pub fn can_read_symlink(&self, link: &str) -> bool {

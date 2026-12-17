@@ -432,7 +432,6 @@ impl ProfileBuilder {
                         "(allow file-read* (literal \"/dev/ptmx\") (regex #\"^/dev/ttys\"))"
                     )?;
                 }
-                self.symlink_metadata_rules(&policy.macos.read_symlinks)?;
             }
         }
         self.soft_denial_rules("file-read*", &policy.read_denials)?;
@@ -463,24 +462,6 @@ impl ProfileBuilder {
                 "(allow file-read-metadata (literal \"{escaped}\"))"
             )?;
         }
-        Ok(())
-    }
-
-    /// Allow `readlink` on the lexical symlink inodes the read scan skipped.
-    ///
-    /// Mirrors Apple's system.sb: `readlink` only permits resolution; the target
-    /// is still gated by the existing allow/deny rules, so this grants no new read
-    /// access.
-    fn symlink_metadata_rules(&mut self, symlinks: &[PathBuf]) -> fmt::Result {
-        if symlinks.is_empty() {
-            return Ok(());
-        }
-        self.sb.push_str("(allow file-read-metadata");
-        for sym in symlinks {
-            let escaped = escape_sbpl_literal(sym.to_string_lossy());
-            write!(self.sb, "\n  (literal \"{escaped}\")")?;
-        }
-        self.sb.push_str(")\n");
         Ok(())
     }
 
