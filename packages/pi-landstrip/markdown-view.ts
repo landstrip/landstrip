@@ -159,6 +159,7 @@ function plainLinePreview(
   theme: MarkdownRenderTheme,
   colorToken: Foreground,
   limit: number,
+  omission: 'count' | 'hint' = 'count',
 ): { lines: string[]; hidden: number } {
   const trimmed = text.trimEnd();
   const normalized = normalizeRenderWidth(width);
@@ -175,6 +176,11 @@ function plainLinePreview(
     for (let i = 0; i < shown; i++) lines.push(clampLineToWidth(wrapped[i] ?? '', normalized));
     hidden += count - shown;
     if (end === -1) break;
+    // A report only needs to know that another row exists, not how many.
+    if (omission === 'hint' && lines.length === limit) {
+      hidden = 1;
+      break;
+    }
     start = end + 1;
   }
   return { lines, hidden };
@@ -338,45 +344,37 @@ export class SubagentReportComponent implements Component {
     const trimmedBody = (this.options.body ?? '').trimEnd();
     if (trimmedBody) {
       const bodyKind = this.options.bodyKind ?? 'markdown';
-      const renderedBody =
-        bodyKind === 'markdown'
-          ? renderMarkdownLines(trimmedBody, normalized, this.options.theme)
-          : renderPlainLines(
-              trimmedBody,
-              normalized,
-              this.options.theme,
-              bodyKind === 'error' ? 'error' : 'toolOutput',
-            );
-
-      if (renderedBody.length > 0) {
-        if (this.options.expanded) {
-          if (out.length > 0 && bodyKind === 'markdown' && renderedBody.length > 1) {
-            out.push('');
-          }
-          for (const line of renderedBody) out.push(line);
-          if (
-            (this.options.footerLines?.length ?? 0) > 0 &&
-            bodyKind === 'markdown' &&
-            renderedBody.length > 1
-          ) {
-            out.push('');
-          }
-        } else {
-          const previewLimit = Math.max(1, this.options.previewLines ?? 3);
-          const shown = renderedBody.slice(0, previewLimit);
-          const hidden = renderedBody.length > shown.length;
-          if (hidden) {
-            while (shown.length > 1 && shown[shown.length - 1] === '') {
-              shown.pop();
-            }
-          }
-          for (const line of shown) out.push(line);
-          if (hidden) {
-            const hint = this.options.expandHint || formatExpandHint();
-            out.push(clampLineToWidth(fg('muted', `… ${hint}`), normalized));
-          }
-        }
+      const limit = this.options.expanded
+        ? Infinity
+        : Math.max(1, Math.trunc(this.options.previewLines ?? 3));
+      let lines: string[];
+      let hidden: number;
+      if (bodyKind === 'markdown') {
+        lines = renderMarkdownLines(trimmedBody, normalized, this.options.theme);
+        hidden = Math.max(0, lines.length - limit);
+        if (hidden) lines = lines.slice(0, limit);
+      } else {
+        ({ lines, hidden } = plainLinePreview(
+          trimmedBody,
+          normalized,
+          this.options.theme,
+          bodyKind === 'error' ? 'error' : 'toolOutput',
+          limit,
+          'hint',
+        ));
       }
+
+      const separate = this.options.expanded && bodyKind === 'markdown' && lines.length > 1;
+      if (separate && out.length > 0) out.push('');
+      if (hidden) {
+        while (lines.length > 1 && lines.at(-1) === '') lines.pop();
+      }
+      for (const line of lines) out.push(line);
+      if (hidden) {
+        const hint = this.options.expandHint || formatExpandHint();
+        out.push(clampLineToWidth(fg('muted', `… ${hint}`), normalized));
+      }
+      if (separate && this.options.footerLines?.length) out.push('');
     }
 
     for (const footer of this.options.footerLines ?? []) {
