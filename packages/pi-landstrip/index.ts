@@ -1196,17 +1196,14 @@ function createLandstripIntegrationWithPrompts(
     if (!provider) return { decision: 'abstain' };
 
     const result: unknown = await provider.decide(request);
-    if (
-      typeof result !== 'object' ||
-      result === null ||
-      !('decision' in result) ||
-      typeof result.decision !== 'string' ||
-      !['allow', 'deny', 'abstain'].includes(result.decision) ||
-      ('reason' in result && result.reason !== undefined && typeof result.reason !== 'string')
-    ) {
-      throw new Error(`Permission ask provider "${provider.id}" returned an invalid decision`);
+    if (isRecord(result)) {
+      const { decision, reason } = result;
+      if (reason === undefined || typeof reason === 'string') {
+        if (decision === 'allow' || decision === 'abstain') return { decision };
+        if (decision === 'deny') return reason === undefined ? { decision } : { decision, reason };
+      }
     }
-    return result as LandstripPermissionAskDecision;
+    throw new Error(`Permission ask provider "${provider.id}" returned an invalid decision`);
   }
 
   function activeShellProvider(): LandstripShellProvider {
