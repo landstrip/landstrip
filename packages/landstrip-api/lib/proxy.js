@@ -279,8 +279,8 @@ function denyProxyRequest(client, status = '403 Forbidden', headers = {}) {
   if (!client.writable) return;
   let response = `HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n`;
   for (const [name, value] of Object.entries(headers)) response += `${name}: ${value}\r\n`;
-  client.write(`${response}\r\n`);
-  client.end();
+  // Flush the rejection without waiting for the peer to close its half.
+  client.end(`${response}\r\n`, () => client.destroy());
 }
 
 async function resolveProxyEndpoints(host) {
