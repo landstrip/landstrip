@@ -4144,6 +4144,12 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       }
     }
 
+    // A previous run may still be delivering its result to a parent worker.
+    // Give each resumed run its own record so that delivery cannot mark it done.
+    if (input.task_id) {
+      task = { ...task };
+      this.tasks.set(task.id, task);
+    }
     task.state = 'queued';
     task.delivered = false;
     task.background = input.background === true;
@@ -4883,7 +4889,13 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       output = formatError(error);
       state = task.state === 'cancelled' ? 'cancelled' : 'error';
     }
-    if (this.shuttingDown || task.delivered || this.foregroundClaims.has(task.id)) return;
+    if (
+      this.shuttingDown ||
+      task.delivered ||
+      this.tasks.get(task.id) !== task ||
+      this.foregroundClaims.has(task.id)
+    )
+      return;
 
     const status = state === 'error' ? 'failed' : state;
     const title = `Background task ${status}: ${task.description}`;
@@ -4898,7 +4910,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         task,
         `${title}\n\n${renderTaskResult(task.id, state, output)}`,
       );
-      if (!delivered) return;
+      if (!delivered || this.tasks.get(task.id) !== task || task.delivered) return;
       task.delivered = true;
       this.persist(task);
       if (state !== 'completed') ctx.ui.notify(title, state === 'cancelled' ? 'info' : 'error');
@@ -4919,7 +4931,12 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         // The parent may have settled between lookup and delivery; route to root.
       }
     }
-    if (this.activeSessionId !== task.parentSessionId) return false;
+    if (
+      this.activeSessionId !== task.parentSessionId ||
+      this.tasks.get(task.id) !== task ||
+      task.delivered
+    )
+      return false;
     this.pi.sendMessage(
       {
         customType: 'landstrip.task.result',
