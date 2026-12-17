@@ -4,6 +4,8 @@
 PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin
 MANDIR ?= $(PREFIX)/share/man
+VARLINKDIR ?= $(PREFIX)/share/landstrip/varlink
+INTERFACES := $(wildcard varlink/*.varlink)
 CARGO ?= cargo
 CARGO_ZIGBUILD ?= cargo-zigbuild
 CONTAINER ?= $(if $(shell command -v container),container,docker)
@@ -25,12 +27,17 @@ package:
 
 install:
 	$(CARGO) build --release
-	$(INSTALL) -d "$(DESTDIR)$(BINDIR)" "$(DESTDIR)$(MANDIR)/man1"
+	$(INSTALL) -d "$(DESTDIR)$(BINDIR)" "$(DESTDIR)$(MANDIR)/man1" \
+		"$(DESTDIR)$(VARLINKDIR)"
 	$(INSTALL) -m 755 target/release/landstrip "$(DESTDIR)$(BINDIR)/landstrip"
 	$(INSTALL) -m 644 man/man1/landstrip.1 "$(DESTDIR)$(MANDIR)/man1/landstrip.1"
+	$(INSTALL) -m 644 $(INTERFACES) "$(DESTDIR)$(VARLINKDIR)/"
 
 uninstall:
 	$(RM) "$(DESTDIR)$(BINDIR)/landstrip" "$(DESTDIR)$(MANDIR)/man1/landstrip.1"
+	for file in $(notdir $(INTERFACES)); do \
+		$(RM) "$(DESTDIR)$(VARLINKDIR)/$$file" || exit 1; \
+	done
 
 clean:
 	$(CARGO) clean

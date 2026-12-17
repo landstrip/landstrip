@@ -33,10 +33,14 @@ target/debug/landstrip.exe doctor appcontainer
 make install PREFIX="$HOME/.local"
 ```
 
-`make install` builds the release executable and installs `bin/landstrip` and
-`share/man/man1/landstrip.1` under `PREFIX` (default `/usr/local`). Set
-`DESTDIR` to stage a package. `make uninstall` removes both files using the same
-directory settings.
+`make install` builds the release executable and installs these files under
+`PREFIX` (default `/usr/local`):
+
+- `bin/landstrip`
+- `share/man/man1/landstrip.1`
+- `share/landstrip/varlink/*.varlink`
+
+Set `DESTDIR` to stage a package. Use the same settings for `make uninstall`.
 
 ## Varlink interfaces
 
