@@ -415,14 +415,18 @@ impl PolicyResolver {
         #[cfg(target_os = "windows")]
         allow.retain_windows_allow_roots();
 
-        let mut anchor_roots: Vec<_> = allow
-            .iter()
-            .map(PathBuf::as_path)
-            .chain(resolved_allow.patterns.iter().map(GlobPattern::base))
-            .map(WriteAnchorRoot::new)
-            .collect();
-        anchor_roots.sort_unstable_by_key(|root| root.path);
-        anchor_roots.dedup_by_key(|root| root.path);
+        let mut anchor_roots = Vec::new();
+        if !filesystem.deny_write.is_empty() || !filesystem.deny_write_always.is_empty() {
+            anchor_roots.extend(
+                allow
+                    .iter()
+                    .map(PathBuf::as_path)
+                    .chain(resolved_allow.patterns.iter().map(GlobPattern::base))
+                    .map(WriteAnchorRoot::new),
+            );
+            anchor_roots.sort_unstable_by_key(|root| root.path);
+            anchor_roots.dedup_by_key(|root| root.path);
+        }
 
         let resolved_always = self.resolve_write_denials(
             &filesystem.deny_write_always,
@@ -436,6 +440,7 @@ impl PolicyResolver {
             &anchor_roots,
             DenialTier::Queryable,
         )?;
+        drop(anchor_roots);
         let carveouts =
             resolved_deny.apply_write_carveouts(&resolved_always, &allow, resolved_allow.patterns);
         let denied_links =
