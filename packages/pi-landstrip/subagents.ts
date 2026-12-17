@@ -1030,7 +1030,7 @@ function taskTranscript(task: TaskRecord, page?: TranscriptPage): string {
   }
 }
 
-function taskLogCacheKey(task: TaskRecord, contentWidth: number): string {
+function taskLogCacheKey(task: TaskRecord): string {
   let fileStamp = '';
   const filePath = task.kind === 'command' ? task.outputFile : task.sessionFile;
   if (filePath) {
@@ -1041,7 +1041,6 @@ function taskLogCacheKey(task: TaskRecord, contentWidth: number): string {
   }
   return [
     task.id,
-    contentWidth,
     task.state,
     task.toolCalls ?? 0,
     task.finishedAt ?? 0,
@@ -2889,12 +2888,13 @@ export class SubagentRuntime implements CommandSubagentRuntime {
                 : Math.max(1, paneHeight - baseChrome);
             const tailRows =
               follow && !search && task.kind === 'command' ? rawBodyLines + 2 : undefined;
-            const logKey = `${taskLogCacheKey(task, contentWidth)}:${tailRows ?? 'all'}`;
+            const transcriptKey = taskLogCacheKey(task);
+            const logKey = `${transcriptKey}:${contentWidth}:${tailRows ?? 'all'}`;
             // Release old history before loading a new transcript or search index.
             if (search || cachedTaskLog?.key !== logKey) cachedTaskLog = undefined;
             let transcript: readonly string[];
             if (search) {
-              transcript = search.update(logKey, contentWidth, () => taskTranscript(task));
+              transcript = search.update(transcriptKey, contentWidth, () => taskTranscript(task));
             } else {
               cachedTaskLog ??= {
                 key: logKey,

@@ -14,6 +14,7 @@ import {
 export class LogSearch {
   readonly input = new Input({ prompt: '/ ' });
   private key?: string;
+  private width?: number;
   private text = '';
   private rows: string[] = [];
   private offsets: number[] = [];
@@ -38,19 +39,25 @@ export class LogSearch {
 
   update(key: string, width: number, load: () => string): readonly string[] {
     const query = this.input.getValue().trim();
-    if (key === this.key && query === this.query) return this.rows;
+    const reload = key !== this.key;
+    const changed = query !== this.query;
+    if (!reload && !changed && width === this.width) return this.rows;
     const previous = this.currentRow();
-    this.hits = [];
-    if (key !== this.key) {
-      // Drop the previous index before reading and wrapping the full history again.
-      this.key = undefined;
-      this.text = '';
+    if (reload || changed) this.hits = [];
+    if (reload || width !== this.width) {
       this.rows = [];
       this.offsets = [];
+    }
+    if (reload) {
+      this.key = undefined;
+      this.text = '';
       this.text = stripTerminalSequences(load())
         .split(/\r\n?|\n/)
         .map(replaceControlCharacters)
         .join('\n');
+      this.key = key;
+    }
+    if (reload || width !== this.width) {
       this.rows = wrapTextWithAnsi(this.text, width);
       let offset = 0;
       this.offsets = this.rows.map((row) => {
@@ -58,12 +65,11 @@ export class LogSearch {
         offset = start + row.length;
         return start;
       });
-      this.key = key;
+      this.width = width;
     }
-    const changed = query !== this.query;
     if (changed) this.selected = 0;
     this.query = query;
-    if (query) {
+    if (query && (reload || changed)) {
       const literal = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
       for (const match of this.text.matchAll(literal)) this.hits.push(match.index);
     }
