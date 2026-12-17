@@ -291,18 +291,27 @@ function resolveFilesystemPatterns(patterns, baseDirectory) {
   return patterns.map((pattern) => resolvePathSelector(pattern, baseDirectory));
 }
 
+const opaqueErrors = new Set(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO', 'ENOTCONN']);
+
+function selectorParts(selector) {
+  if (isRecord(selector) && typeof selector.literal === 'string') {
+    return { raw: selector.literal, isGlob: false };
+  }
+  const raw =
+    isRecord(selector) && typeof selector.glob === 'string' ? selector.glob : String(selector);
+  return { raw, isGlob: /[*?[\]]/.test(raw) };
+}
+
 // Expand only glob roots; literal roots may not exist yet. Darwin also keeps lexical aliases.
 function resolveWriteRoots(writeRoots, baseDirectory) {
   const roots = new Set();
-  const opaqueErrors = new Set(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO', 'ENOTCONN']);
   const addRoot = (root) => {
     if (process.platform === 'darwin') roots.add(root);
     roots.add(canonicalizePath(root, baseDirectory));
   };
   for (const selector of writeRoots) {
-    const raw = isRecord(selector) ? (selector.literal ?? selector.glob) : selector;
+    const { raw, isGlob } = selectorParts(selector);
     const lexical = expandPath(raw, baseDirectory);
-    const { isGlob } = resolveSelectorForMatch(selector, baseDirectory);
     if (!isGlob) {
       addRoot(lexical);
       continue;
@@ -349,7 +358,7 @@ function resolveWriteRoots(writeRoots, baseDirectory) {
   return roots;
 }
 
-function rootCanHaveChildren(root, opaqueErrors) {
+function rootCanHaveChildren(root) {
   try {
     return statSync(root).isDirectory();
   } catch (error) {
@@ -361,18 +370,18 @@ function rootCanHaveChildren(root, opaqueErrors) {
 // Preserve write-root anchoring when lowering relative denies to absolute selectors.
 function resolveWriteDenyPatterns(patterns, baseDirectory, writeRoots = [], options) {
   const anchorRootName = options?.anchorRootName ?? true;
-  const opaqueErrors = new Set(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO', 'ENOTCONN']);
   const resolved = resolveFilesystemPatterns(patterns, baseDirectory);
-  if (!baseDirectory) return resolved;
+  if (!baseDirectory || resolved.length === 0 || writeRoots.length === 0) return resolved;
   const lexicalBase = resolve(baseDirectory);
   const baseRoot = canonicalizePath(baseDirectory);
   let roots;
   for (const pattern of patterns ?? []) {
-    const raw = isRecord(pattern) ? (pattern.literal ?? pattern.glob) : pattern;
+    const { raw, isGlob } = selectorParts(pattern);
     if (isAbsolute(expandHomePath(raw))) continue;
     roots ??= resolveWriteRoots(writeRoots, baseDirectory);
-    const { isGlob } = resolveSelectorForMatch(pattern, baseDirectory);
-    const relativePattern = normalizePathForComparison(relative(baseRoot, resolve(baseRoot, raw)));
+    const relativePattern = anchorRootName
+      ? normalizePathForComparison(relative(baseRoot, resolve(baseRoot, raw)))
+      : undefined;
     for (const root of roots) {
       if (anchorRootName) {
         const rootName = normalizePathForComparison(basename(root));
@@ -383,7 +392,7 @@ function resolveWriteDenyPatterns(patterns, baseDirectory, writeRoots = [], opti
           resolved.push({ literal: canonicalizePath(root, baseDirectory) });
         }
       }
-      if (root !== baseRoot && root !== lexicalBase && rootCanHaveChildren(root, opaqueErrors)) {
+      if (root !== baseRoot && root !== lexicalBase && rootCanHaveChildren(root)) {
         resolved.push(resolvePathSelector(pattern, root));
       }
     }
@@ -832,25 +841,7 @@ function normalizePathForComparison(filePath) {
 }
 
 function resolveSelectorForMatch(pattern, baseDirectory) {
-  if (isRecord(pattern)) {
-    if (typeof pattern.literal === 'string') {
-      return {
-        canonical: canonicalizePath(pattern.literal, baseDirectory),
-        isGlob: false,
-      };
-    }
-    if (typeof pattern.glob === 'string') {
-      const isGlob = /[*?[\]]/.test(pattern.glob);
-      return {
-        canonical: isGlob
-          ? canonicalizeGlobPattern(pattern.glob, baseDirectory)
-          : canonicalizePath(pattern.glob, baseDirectory),
-        isGlob,
-      };
-    }
-  }
-  const raw = String(pattern);
-  const isGlob = /[*?[\]]/.test(raw);
+  const { raw, isGlob } = selectorParts(pattern);
   return {
     canonical: isGlob
       ? canonicalizeGlobPattern(raw, baseDirectory)
