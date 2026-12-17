@@ -387,9 +387,9 @@ impl PreparedPayload<'_> {
         drop(self.cwd_fd);
         let active_cwd = std::env::current_dir().unwrap_or_else(|_| cwd.to_path_buf());
         BrokerLaunch {
-            loaded: &loaded,
-            execfn: path.as_os_str(),
             policy: policy::Policy::new(policy, &active_cwd, exe_path),
+            loaded,
+            execfn: path.as_os_str(),
             layer,
             monitor_socket,
             inherited,
@@ -407,7 +407,7 @@ impl PreparedPayload<'_> {
 
 /// The initial guest image and the descriptors the broker serves it with.
 struct BrokerLaunch<'a> {
-    loaded: &'a payload::LoadedProgram,
+    loaded: payload::LoadedProgram,
     execfn: &'a OsStr,
     policy: policy::Policy,
     layer: Option<(Activation, Layer<'a>)>,
@@ -479,6 +479,7 @@ impl BrokerLaunch<'_> {
             &vm::Regs::start(launch.start, stack.pointer),
         )?;
         nix::sys::prctl::set_name(&loaded.comm).context("set payload exec name")?;
+        drop(loaded);
         let broker = service::Broker::new(
             (machine, vcpu),
             &launch,
