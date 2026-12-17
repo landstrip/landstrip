@@ -60,6 +60,18 @@ function parseCommandReply(output) {
     }
     throw new VarlinkError(reply.error, parameters);
   }
+  if ('platform' in parameters || 'shields' in parameters) {
+    const { platform, shields } = parameters;
+    if (
+      !Array.isArray(shields) ||
+      shields.length < 1 ||
+      shields.length > 2 ||
+      !shields.every((name) => typeof name === 'string' && !name.includes(','))
+    ) {
+      throw new TypeError('Expected an ordered list of shield names');
+    }
+    validateShield(platform, shields.join(','));
+  }
   return parameters;
 }
 

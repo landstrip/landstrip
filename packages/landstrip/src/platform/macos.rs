@@ -3,14 +3,14 @@
 
 //! macOS Seatbelt (SBPL) sandbox platform.
 
-use super::{NativeSandbox, Sandbox, Shield, doctor_report, unix::close_inherited_fds};
+use super::{NativeSandbox, Sandbox, Shield, unix::close_inherited_fds};
 use crate::error::{Error, PolicyViolation};
 use crate::paths::{GlobPattern, OverridesDeny, PathExt};
 use crate::policy::settings::SandboxDarwin;
 use crate::policy::{
     AccessPolicy, Carveouts, DenialScope, NetworkAccess, ReadAccess, UnixSocketAccess,
 };
-use crate::protocol::outcome::{DoctorReport, SandboxPlatform};
+use crate::protocol::outcome::DoctorReport;
 use crate::protocol::socket::Socket;
 use anyhow::Result;
 use std::borrow::Cow;
@@ -46,7 +46,7 @@ impl Sandbox for NativeSandbox {
     }
 
     fn doctor(&self) -> Result<DoctorReport> {
-        Ok(doctor_report(SandboxPlatform::Macos, self.probe()))
+        Ok(DoctorReport::new(self.shield, self.probe()))
     }
 
     fn execute(

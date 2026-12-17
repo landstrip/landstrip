@@ -21,12 +21,12 @@ type Placement (
 )
 
 # Return the same report as landstrip doctor SHIELD. An unhealthy host returns
-# ok=false and an error message. Only Linux reports backend and placement.
+# ok=false and an error message. Linux also reports resource placement.
 method Doctor() -> (
   ok: bool,
   platform: (linux, macos, windows),
-  # Linux shields in comma-separated activation order.
-  backend: ?string,
+  # Shield names in activation order, e.g. ["machine", "container"].
+  shields: []string,
   placement: ?Placement,
   supported: Capabilities,
   available: Capabilities,

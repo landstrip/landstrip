@@ -26,8 +26,6 @@ pub(crate) use windows::{
 use crate::error::Error;
 use crate::policy::AccessPolicy;
 use crate::protocol::outcome::DoctorReport;
-#[cfg(any(linux_supported, target_os = "macos", windows))]
-use crate::protocol::outcome::SandboxPlatform;
 #[cfg(unix)]
 use crate::protocol::socket::Socket;
 use anyhow::Result;
@@ -73,6 +71,53 @@ pub(crate) enum Shield {
     AppContainer,
     #[cfg(windows)]
     RestrictedUser,
+}
+
+/// The selected shields in activation order, as reported on the wire.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ShieldOrder(pub(crate) Shield);
+
+impl serde::Serialize for ShieldOrder {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.as_ref().split(','))
+    }
+}
+
+#[cfg(linux_supported)]
+impl<'de> serde::Deserialize<'de> for ShieldOrder {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{Error as _, IgnoredAny, SeqAccess, Visitor};
+
+        struct Order;
+
+        impl<'de> Visitor<'de> for Order {
+            type Value = Shield;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("one or two distinct Linux shields")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Shield, A::Error> {
+                let first = seq.next_element::<Shield>()?;
+                let second = seq.next_element::<Shield>()?;
+                if second.is_some() && seq.next_element::<IgnoredAny>()?.is_some() {
+                    return Err(A::Error::invalid_length(3, &self));
+                }
+                match (first, second) {
+                    (Some(shield @ (Shield::Container | Shield::Machine)), None) => Ok(shield),
+                    (Some(Shield::Container), Some(Shield::Machine)) => {
+                        Ok(Shield::ContainerMachine)
+                    }
+                    (Some(Shield::Machine), Some(Shield::Container)) => {
+                        Ok(Shield::MachineContainer)
+                    }
+                    _ => Err(A::Error::custom("invalid shield order")),
+                }
+            }
+        }
+
+        deserializer.deserialize_seq(Order).map(Self)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -134,9 +179,4 @@ pub(crate) trait Sandbox: Sync {
         #[cfg(unix)] monitor_socket: Option<&mut Socket>,
         #[cfg(unix)] inherited_fds: &[RawFd],
     ) -> Result<i32>;
-}
-
-#[cfg(any(linux_supported, target_os = "macos", windows))]
-fn doctor_report(platform: SandboxPlatform, result: anyhow::Result<()>) -> DoctorReport {
-    DoctorReport::new(platform, result.err().map(|error| format!("{error:#}")))
 }

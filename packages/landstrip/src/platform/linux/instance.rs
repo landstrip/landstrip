@@ -9,12 +9,12 @@
 mod registry;
 
 pub(crate) use self::registry::{LookupError, Registry};
-use super::Shield;
 use super::namespace::{ForkResult, Launch, NamespaceChild, NamespaceParent, kill_and_reap};
 pub(crate) use super::placement::cgroup::Usage;
 use super::placement::{Placement, PlacementRecord};
 use super::supervision::HostSupervisor;
 use crate::error::Error;
+use crate::platform::{Shield, ShieldOrder};
 use crate::policy::resources::ResourceLimits;
 use anyhow::{Context, Result, ensure};
 use nix::fcntl::{FcntlArg, SealFlag, fcntl};
@@ -116,7 +116,7 @@ impl HostLaunch<'_> {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct InstanceRecord {
     pub(crate) id: InstanceName,
-    pub(crate) backend: Shield,
+    shields: ShieldOrder,
     pub(crate) layout: Layout,
     pub(crate) program: String,
     pub(crate) launcher_pid: i32,
@@ -227,7 +227,7 @@ impl Instance {
             .map_err(Error::supervise)?;
         let record = InstanceRecord {
             id,
-            backend: shield,
+            shields: ShieldOrder(shield),
             layout,
             program: program.to_string_lossy().into_owned(),
             launcher_pid: getpid().as_raw(),

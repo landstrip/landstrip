@@ -625,6 +625,13 @@ contains the merged policy.
 indicates whether the host passed the check.
 A failed check includes a diagnostic in
 .Va parameters.error .
+The
+.Va parameters.shields
+array lists the shields in activation order.
+For example,
+.Cm machine,container
+produces
+.Li ["machine","container"] .
 .El
 .Pp
 A Varlink error reply contains an
@@ -701,8 +708,9 @@ to list interfaces and
 to retrieve an interface definition.
 .Pp
 .Li io.github.landstrip.Diagnostics.Doctor
-accepts an empty parameter object and returns the report for the shield
-selected at service startup.
+accepts an empty parameter object and returns the same report as
+.Cm doctor
+for the shields selected at service startup.
 A failed host check returns
 .Li ok=false
 and an error message.
@@ -712,7 +720,10 @@ An error generating the report returns
 .Li io.github.landstrip.Instances
 covers all shields for launchers that share the service's user and PID
 namespace.
-Each launcher keeps a sealed record of the instance ID, shield order,
+The
+.Va shields
+array lists the shields in activation order for each instance.
+Each launcher keeps a sealed record of the instance ID, shields,
 layout, program, launcher and namespace init PIDs, start time, resource
 tier, and cgroup path for the duration of the run.
 .Bl -tag -width "Identify pidfd"

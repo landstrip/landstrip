@@ -57,11 +57,12 @@ account setup and network options.
 complete UTF-8 string to `parseCommandReply()` from [`/shared`]. It returns the
 `parameters` object or throws `VarlinkError` for a named error.
 
-A [doctor report] contains `ok`, `platform`, `supported`, and `available`.
-`ok: false` indicates a failed host check; `error` gives the reason. On Linux,
-`backend` records the activation order and `placement` lists the resource tier
-and available cgroup controllers. `run` sends the program's output directly to
-its standard streams.
+A [doctor report] lists `shields` in activation order. The `Shields` type covers
+all platforms. For example, `machine,container` produces
+`["machine", "container"]`. `supported` describes platform capabilities and
+`available` reports the host's capabilities. When `ok` is false, `error` gives
+the reason. Linux also reports the resource tier and cgroup controllers in
+`placement`.
 
 ## Monitor a run
 

@@ -85,6 +85,17 @@ export interface LandstripPolicy {
 
 export type SandboxPlatform = 'linux' | 'macos' | 'windows';
 
+/** Shield names in activation order. A platform narrows the allowed lists. */
+export type Shields<P extends SandboxPlatform = SandboxPlatform> = {
+  linux:
+    | readonly ['container']
+    | readonly ['machine']
+    | readonly ['container', 'machine']
+    | readonly ['machine', 'container'];
+  macos: readonly ['seatbelt'];
+  windows: readonly ['appcontainer'] | readonly ['restricted-user'];
+}[P];
+
 export interface FeatureCapabilities {
   filesystemTiers: (keyof LandstripFilesystemPolicy)[];
   networkMediation: boolean;
@@ -104,10 +115,11 @@ export type DoctorReport = {
   (
     | {
         platform: 'linux';
-        backend: LandstripLinuxBackend;
+        shields: Shields<'linux'>;
         placement: PlacementReport;
       }
-    | { platform: 'macos' | 'windows'; backend?: never; placement?: never }
+    | { platform: 'macos'; shields: Shields<'macos'>; placement?: never }
+    | { platform: 'windows'; shields: Shields<'windows'>; placement?: never }
   );
 
 export interface SandboxFilesystemConfig {
@@ -134,14 +146,8 @@ export interface SandboxNetworkConfig {
   deniedDomains: string[];
 }
 
-export type LandstripLinuxBackend =
-  | 'container'
-  | 'machine'
-  | 'container,machine'
-  | 'machine,container';
-
 export interface SandboxLinuxConfig {
-  shield: LandstripLinuxBackend;
+  shield: 'container' | 'machine' | 'container,machine' | 'machine,container';
 }
 
 export interface SandboxDarwinConfig {
@@ -158,7 +164,7 @@ export interface SandboxDarwinConfig {
 }
 
 export interface SandboxWindowsConfig {
-  shield: 'appcontainer' | 'restricted-user';
+  shield: Shields<'windows'>[0];
   appContainerMode: LandstripWindowsAppContainerMode;
   allowLoopback: boolean;
   /**

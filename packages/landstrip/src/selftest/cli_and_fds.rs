@@ -12,10 +12,10 @@ use super::state::SandboxState;
 use crate::error::{Error, PolicyViolation};
 use crate::protocol;
 use crate::protocol::outcome::CommandOutcome;
+#[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
+use crate::protocol::outcome::DoctorReport;
 #[cfg(target_os = "windows")]
 use crate::protocol::outcome::WindowsStatusReport;
-#[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
-use crate::protocol::outcome::{DoctorReport, SandboxPlatform};
 use hegel::{DefaultGenerator, TestCase, generators as gs};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -57,11 +57,8 @@ impl CliAndFds {
         assert!(res.success(), "landstrip doctor failed: {}", res.stderr);
         let doc = Self::reply_parameters(&res.stdout);
         assert_eq!(doc.get("ok").and_then(Value::as_bool), Some(true));
-        #[cfg(linux_supported)]
-        assert_eq!(
-            doc.get("backend").and_then(Value::as_str),
-            Some(self.state.ctx.shield.as_ref())
-        );
+        let shields: Vec<_> = self.state.ctx.shield.as_ref().split(',').collect();
+        assert_eq!(doc["shields"], json!(shields));
         let tiers = doc
             .pointer("/supported/filesystemTiers")
             .and_then(Value::as_array)
@@ -88,22 +85,16 @@ impl CliAndFds {
 
     #[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
     #[rule]
-    #[allow(
-        clippy::unused_self,
-        reason = "Hegel state machine rules take &mut self"
-    )]
     fn doctor_reply(&mut self, tc: TestCase) {
-        #[cfg(linux_supported)]
-        let platform = SandboxPlatform::Linux {
-            backend: self.state.ctx.shield,
-            placement: crate::platform::linux::placement::PlacementReport::pid(),
-        };
-        #[cfg(target_os = "macos")]
-        let platform = SandboxPlatform::Macos;
-        #[cfg(target_os = "windows")]
-        let platform = SandboxPlatform::Windows;
         let error = tc.draw(gs::optional(gs::from_regex(r"[a-z][a-z :]{0,31}")));
-        let report = DoctorReport::new(platform, error.clone());
+        let report = DoctorReport::new(
+            self.state.ctx.shield,
+            #[cfg(linux_supported)]
+            crate::platform::linux::placement::PlacementReport::pid(),
+            error
+                .as_ref()
+                .map_or(Ok(()), |message| Err(anyhow::anyhow!("{message}"))),
+        );
         let expected = serde_json::to_value(&report).require("doctor parameters");
         let outcome = CommandOutcome::report(error.is_none(), report).require("doctor reply");
         let mut bytes = Vec::new();

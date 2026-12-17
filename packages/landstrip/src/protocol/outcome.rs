@@ -2,30 +2,37 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::write_reply;
+use crate::platform::{Shield, ShieldOrder};
 use serde::Serialize;
 use std::io::{self, Write};
 #[cfg(target_os = "windows")]
 use std::path::PathBuf;
 use varlink::Reply;
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(tag = "platform", rename_all = "lowercase")]
-pub(crate) enum SandboxPlatform {
+#[derive(Debug, Serialize)]
+pub(crate) struct DoctorReport {
+    pub(crate) ok: bool,
+    platform: &'static str,
+    shields: ShieldOrder,
     #[cfg(linux_supported)]
-    Linux {
-        backend: crate::platform::Shield,
-        placement: crate::platform::linux::placement::PlacementReport,
-    },
-    #[cfg(target_os = "macos")]
-    Macos,
-    #[cfg(target_os = "windows")]
-    Windows,
+    placement: crate::platform::linux::placement::PlacementReport,
+    supported: FeatureCapabilities,
+    available: FeatureCapabilities,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
 }
 
-#[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
-impl SandboxPlatform {
-    fn capabilities(&self) -> FeatureCapabilities {
-        let capabilities = FeatureCapabilities {
+#[cfg(any(linux_supported, target_os = "macos", windows))]
+impl DoctorReport {
+    pub(crate) fn new(
+        shield: Shield,
+        #[cfg(linux_supported)] placement: crate::platform::linux::placement::PlacementReport,
+        probe: anyhow::Result<()>,
+    ) -> Self {
+        let supported = FeatureCapabilities {
+            #[cfg(windows)]
+            filesystem_tiers: &["allowWrite", "denyWrite", "allowRead", "denyRead"],
+            #[cfg(unix)]
             filesystem_tiers: &[
                 "allowWrite",
                 "denyWrite",
@@ -35,57 +42,23 @@ impl SandboxPlatform {
                 "denyWriteAlways",
             ],
             network_mediation: true,
-            unix_socket_filtering: false,
-            process_isolation: false,
+            unix_socket_filtering: cfg!(unix),
+            process_isolation: cfg!(linux_supported),
         };
-        match self {
-            #[cfg(linux_supported)]
-            Self::Linux { .. } => FeatureCapabilities {
-                unix_socket_filtering: true,
-                process_isolation: true,
-                ..capabilities
-            },
-            #[cfg(target_os = "macos")]
-            Self::Macos => FeatureCapabilities {
-                unix_socket_filtering: true,
-                ..capabilities
-            },
-            #[cfg(target_os = "windows")]
-            Self::Windows => FeatureCapabilities {
-                filesystem_tiers: &["allowWrite", "denyWrite", "allowRead", "denyRead"],
-                ..capabilities
-            },
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub(crate) struct DoctorReport {
-    pub(crate) ok: bool,
-    #[serde(flatten)]
-    platform: SandboxPlatform,
-    supported: FeatureCapabilities,
-    available: FeatureCapabilities,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
-}
-
-#[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
-impl DoctorReport {
-    pub(crate) fn new(platform: SandboxPlatform, error: Option<String>) -> Self {
-        let ok = error.is_none();
-        let supported = platform.capabilities();
-        let available = if ok {
-            supported
-        } else {
-            FeatureCapabilities::default()
-        };
+        let ok = probe.is_ok();
         Self {
             ok,
-            platform,
+            platform: std::env::consts::OS,
+            shields: ShieldOrder(shield),
+            #[cfg(linux_supported)]
+            placement,
             supported,
-            available,
-            error,
+            available: if ok {
+                supported
+            } else {
+                FeatureCapabilities::default()
+            },
+            error: probe.err().map(|error| format!("{error:#}")),
         }
     }
 }
@@ -93,18 +66,18 @@ impl DoctorReport {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[allow(clippy::struct_excessive_bools)]
-pub(crate) struct FeatureCapabilities {
-    pub(crate) filesystem_tiers: &'static [&'static str],
-    pub(crate) network_mediation: bool,
-    pub(crate) unix_socket_filtering: bool,
-    pub(crate) process_isolation: bool,
+struct FeatureCapabilities {
+    filesystem_tiers: &'static [&'static str],
+    network_mediation: bool,
+    unix_socket_filtering: bool,
+    process_isolation: bool,
 }
 
 #[cfg(target_os = "windows")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WindowsStatusReport {
-    pub(crate) active: crate::platform::Shield,
+    pub(crate) active: Shield,
     pub(crate) installed: bool,
     pub(crate) healthy: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -133,7 +106,7 @@ pub(crate) struct WindowsStatusReport {
 impl WindowsStatusReport {
     pub(crate) fn app_container(error: Option<String>) -> Self {
         Self {
-            active: crate::platform::Shield::AppContainer,
+            active: Shield::AppContainer,
             installed: false,
             healthy: error.is_none(),
             version: None,

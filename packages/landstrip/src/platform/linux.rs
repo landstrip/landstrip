@@ -21,10 +21,10 @@ use self::container::Container;
 use self::instance::HostRequest;
 use self::machine::MachineLaunch;
 use self::placement::PlacementReport;
-use super::{NativeSandbox, Sandbox, Shield, doctor_report};
+use super::{NativeSandbox, Sandbox, Shield};
 use crate::error::Error;
 use crate::policy::AccessPolicy;
-use crate::protocol::outcome::{DoctorReport, SandboxPlatform};
+use crate::protocol::outcome::DoctorReport;
 use crate::protocol::socket::Socket;
 use anyhow::Result;
 use std::ffi::{OsStr, OsString};
@@ -54,11 +54,9 @@ impl Sandbox for NativeSandbox {
     }
 
     fn doctor(&self) -> Result<DoctorReport> {
-        Ok(doctor_report(
-            SandboxPlatform::Linux {
-                backend: self.shield,
-                placement: PlacementReport::probe(),
-            },
+        Ok(DoctorReport::new(
+            self.shield,
+            PlacementReport::probe(),
             self.probe(),
         ))
     }
