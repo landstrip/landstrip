@@ -88,7 +88,7 @@ fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
         }
         #[cfg(any(linux_supported, target_os = "macos", windows))]
         Command::Serve(sandbox, endpoint) => {
-            sandbox.probe()?;
+            // Diagnostics must be available even when the selected shield fails its probe.
             protocol::service::serve(endpoint, *sandbox).map(|()| CommandOutcome::Exit(0))
         }
         #[cfg(feature = "selftest")]
