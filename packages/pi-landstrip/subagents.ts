@@ -751,6 +751,22 @@ function formatTaskUsage(usage: TaskUsage | undefined): string | undefined {
   return parts.length > 0 ? parts.join(' ') : undefined;
 }
 
+function appendTaskMetrics(
+  lines: string[],
+  theme: Theme,
+  details: Pick<TaskDetails, 'toolCalls' | 'startedAt' | 'finishedAt' | 'usage'>,
+): void {
+  const metrics: string[] = [];
+  if (details.toolCalls !== undefined) {
+    metrics.push(`${details.toolCalls} tool call${details.toolCalls === 1 ? '' : 's'}`);
+  }
+  const duration = taskDuration(details);
+  if (duration) metrics.push(duration);
+  const usage = formatTaskUsage(details.usage);
+  if (usage) metrics.push(usage);
+  if (metrics.length) lines.push(theme.fg('dim', metrics.join(' · ')));
+}
+
 function formatTaskUsageSummary(usage: TaskUsage | undefined): string | undefined {
   if (!usage) return undefined;
   const parts: string[] = [];
@@ -1579,8 +1595,8 @@ export function renderTaskTree(tasks: readonly SubagentTaskView[]): string {
     .join('\n');
 }
 
-function taskState(theme: Theme, task: SubagentTaskView): string {
-  switch (task.state) {
+function taskState(theme: Theme, state: TaskState): string {
+  switch (state) {
     case 'completed':
       return `${theme.fg('success', '●')} ${theme.fg('success', 'completed')}`;
     case 'running':
@@ -2835,7 +2851,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
                 const progressSuffix =
                   progress.length > 0 ? ` ${theme.fg('dim', `· ${progress.join(' · ')}`)}` : '';
                 listLines.push(
-                  `${cursor} ${selected} ${indent}${taskState(theme, task)} ${modeBadge} ${theme.fg('accent', tag)} ${theme.fg('text', task.description)}${progressSuffix} ${theme.fg('dim', task.id.slice(0, 8))}`,
+                  `${cursor} ${selected} ${indent}${taskState(theme, task.state)} ${modeBadge} ${theme.fg('accent', tag)} ${theme.fg('text', task.description)}${progressSuffix} ${theme.fg('dim', task.id.slice(0, 8))}`,
                 );
               }
               if (status) {
@@ -2950,7 +2966,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               tabs,
               '',
               `${theme.fg('accent', theme.bold(tag))} ${modeBadge} ${theme.fg('text', task.description)}`,
-              `${taskState(theme, task)} ${theme.fg(follow ? 'accent' : 'muted', `Follow: ${followLabel}`)} · ${theme.fg('dim', metrics.join(' · '))}`,
+              `${taskState(theme, task.state)} ${theme.fg(follow ? 'accent' : 'muted', `Follow: ${followLabel}`)} · ${theme.fg('dim', metrics.join(' · '))}`,
               ...(usage ? [theme.fg('dim', usage)] : []),
               search ? search.prompt(theme, contentWidth) : '',
               ...shown,
@@ -3624,12 +3640,6 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         if (details && 'state' in details && 'taskId' in details) {
           const marker = '\n\nRecent Output:\n';
           const markerIndex = text.indexOf(marker);
-          const stateView: SubagentTaskView = {
-            id: details.taskId,
-            agent: details.agent,
-            description: details.description ?? '',
-            state: details.state,
-          };
           const modeBadge = theme.fg(
             details.background ? 'accent' : 'muted',
             details.background ? '[bg]' : '[fg]',
@@ -3639,17 +3649,9 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             ? `${theme.fg('muted', ' — ')}${theme.fg('text', details.description)}`
             : '';
           const headerLines = [
-            `${taskState(theme, stateView)} ${modeBadge} ${theme.fg('accent', theme.bold(tag))}${desc}`,
+            `${taskState(theme, details.state)} ${modeBadge} ${theme.fg('accent', theme.bold(tag))}${desc}`,
           ];
-          const metrics: string[] = [];
-          if (details.toolCalls !== undefined) {
-            metrics.push(`${details.toolCalls} tool call${details.toolCalls === 1 ? '' : 's'}`);
-          }
-          const duration = taskDuration(details);
-          if (duration) metrics.push(duration);
-          const usage = formatTaskUsage(details.usage);
-          if (usage) metrics.push(usage);
-          if (metrics.length > 0) headerLines.push(theme.fg('dim', metrics.join(' · ')));
+          appendTaskMetrics(headerLines, theme, details);
 
           if (markerIndex !== -1) {
             const recentOutput = text.slice(markerIndex + marker.length);
@@ -3952,31 +3954,17 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           });
         }
 
-        const stateView: SubagentTaskView = {
-          id: details.taskId,
-          agent: details.agent,
-          description: details.description ?? '',
-          state: details.state,
-        };
         const modeBadge = theme.fg(
           details.background ? 'accent' : 'muted',
           details.background ? '[bg]' : '[fg]',
         );
-        let statusLine = `${taskState(theme, stateView)} ${modeBadge}`;
+        let statusLine = `${taskState(theme, details.state)} ${modeBadge}`;
         if (details.currentTool) statusLine += theme.fg('muted', `  → ${details.currentTool}`);
         if (details.retryAttempt)
           statusLine += theme.fg('warning', `  retry ${details.retryAttempt}`);
         const headerLines = [statusLine];
 
-        const metrics: string[] = [];
-        if (details.toolCalls !== undefined) {
-          metrics.push(`${details.toolCalls} tool call${details.toolCalls === 1 ? '' : 's'}`);
-        }
-        const duration = taskDuration(details);
-        if (duration) metrics.push(duration);
-        const usage = formatTaskUsage(details.usage);
-        if (usage) metrics.push(usage);
-        if (metrics.length > 0) headerLines.push(theme.fg('dim', metrics.join(' · ')));
+        appendTaskMetrics(headerLines, theme, details);
 
         let body = '';
         let bodyKind: 'markdown' | 'plain' | 'error' =
@@ -4975,12 +4963,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         ? parsed.state
         : (task?.state ?? (parsed?.isError ? 'error' : 'completed'));
 
-    const stateBadge = taskState(theme, {
-      id: taskId ?? '',
-      agent: task?.agent ?? 'subagent',
-      description: task?.description ?? '',
-      state: resolvedState,
-    });
+    const stateBadge = taskState(theme, resolvedState);
     const modeBadge = theme.fg('accent', '[bg]');
     const headerLines: string[] = [];
     if (task) {
@@ -4988,16 +4971,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       headerLines.push(
         `${stateBadge} ${modeBadge} ${theme.fg('accent', theme.bold(tag))}${theme.fg('muted', ' — ')}${theme.fg('text', task.description)}`,
       );
-      const details = taskDetails(task, resolvedState);
-      const metrics: string[] = [];
-      if (details.toolCalls !== undefined) {
-        metrics.push(`${details.toolCalls} tool call${details.toolCalls === 1 ? '' : 's'}`);
-      }
-      const duration = taskDuration(details);
-      if (duration) metrics.push(duration);
-      const usage = formatTaskUsage(details.usage);
-      if (usage) metrics.push(usage);
-      if (metrics.length > 0) headerLines.push(theme.fg('dim', metrics.join(' · ')));
+      appendTaskMetrics(headerLines, theme, task);
     } else {
       const preamble = parsed?.preamble
         ? `${theme.fg('muted', ' — ')}${theme.fg('text', parsed.preamble)}`
@@ -5095,7 +5069,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         render: (width: number) => {
           const header = theme.fg('accent', theme.bold('Tasks')) + theme.fg('dim', `  ${summary}`);
           const shown = visible.map(({ task, prefix }) => {
-            const state = taskState(theme, task);
+            const state = taskState(theme, task.state);
             const tag = task.kind === 'command' ? '$ bash' : `@${task.agent}`;
             const agent = theme.fg('accent', tag);
             const mode = theme.fg(
