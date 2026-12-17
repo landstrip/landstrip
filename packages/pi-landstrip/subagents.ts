@@ -5136,26 +5136,27 @@ export class SubagentRuntime implements CommandSubagentRuntime {
   }
 
   private cancellationTargets(taskIds: readonly string[]): TaskRecord[] {
-    const toCancel = new Set<string>();
-
-    const collectRecursive = (id: string) => {
-      toCancel.add(id);
-      for (const t of this.tasks.values()) {
-        if (t.parentTaskId === id && !toCancel.has(t.id)) {
-          collectRecursive(t.id);
-        }
-      }
-    };
-
-    for (const id of taskIds) {
-      const task = this.tasks.get(id);
-      if (task) collectRecursive(task.id);
+    const children = new Map<string, string[]>();
+    for (const { id, parentTaskId } of this.tasks.values()) {
+      if (!parentTaskId) continue;
+      const siblings = children.get(parentTaskId);
+      if (siblings) siblings.push(id);
+      else children.set(parentTaskId, [id]);
     }
 
     const targets: TaskRecord[] = [];
-    for (const id of toCancel) {
+    const seen = new Set<string>();
+    const stack = [...taskIds].reverse();
+    while (stack.length) {
+      const id = stack.pop()!;
+      if (seen.has(id)) continue;
+      seen.add(id);
       const task = this.tasks.get(id);
-      if (task && (task.state === 'running' || task.state === 'queued')) targets.push(task);
+      if (!task) continue;
+      if (task.state === 'running' || task.state === 'queued') targets.push(task);
+      const descendants = children.get(id);
+      if (!descendants) continue;
+      for (let i = descendants.length - 1; i >= 0; i--) stack.push(descendants[i]);
     }
     return targets;
   }
