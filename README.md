@@ -108,13 +108,22 @@ user's running sandboxes. See the [service examples].
 
 ## Packages
 
-- [Native command and manual](packages/landstrip) (LGPL-2.1-or-later)
-- [Varlink interfaces](packages/landstrip/varlink) (Apache-2.0)
-- [npm launcher](packages/landstrip-cli) (Apache-2.0)
-- [Node.js client and TypeScript types](packages/landstrip-api) (Apache-2.0)
-- [OpenCode plugin](packages/opencode-landstrip) (Apache-2.0)
-- [Pi extension](packages/pi-landstrip) (Apache-2.0)
+| Package                    | Description                | License           |
+| -------------------------- | -------------------------- | ----------------- |
+| [landstrip]                | Native CLI and manual      | LGPL-2.1-or-later |
+| [@landstrip/landstrip]     | npm launcher for the CLI   | Apache-2.0        |
+| [@landstrip/landstrip-api] | Node.js and TypeScript API | Apache-2.0        |
+| [opencode-landstrip]       | OpenCode plugin            | Apache-2.0        |
+| [pi-landstrip]             | Pi extension               | Apache-2.0        |
 
+The `landstrip` crate also ships the [Varlink interfaces] (Apache-2.0).
+
+[landstrip]: packages/landstrip
+[@landstrip/landstrip]: packages/landstrip-cli
+[@landstrip/landstrip-api]: packages/landstrip-api
+[opencode-landstrip]: packages/opencode-landstrip
+[pi-landstrip]: packages/pi-landstrip
+[Varlink interfaces]: packages/landstrip/varlink
 [landstrip(1)]: packages/landstrip/man/man1/landstrip.1
 [Varlink]: https://varlink.org/
 [service examples]: packages/landstrip-cli/README.md#varlink-service
