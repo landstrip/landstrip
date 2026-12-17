@@ -853,8 +853,8 @@ function isSubagentSessionDirForCwd(parentSessionDir: string, targetCwd: string)
 
 function activeTaskRecords(
   tasks: ReadonlyMap<string, TaskRecord>,
-  active: TaskRecord[],
-): TaskRecord[] {
+  active: readonly TaskRecord[],
+): readonly TaskRecord[] {
   const visible = new Set<TaskRecord>();
   for (const task of active) {
     let current: TaskRecord | undefined = task;
@@ -863,7 +863,12 @@ function activeTaskRecords(
       current = current.parentTaskId ? tasks.get(current.parentTaskId) : undefined;
     }
   }
-  return [...tasks.values()].filter((task) => visible.has(task));
+  if (visible.size === active.length) return active;
+  const ordered: TaskRecord[] = [];
+  for (const task of tasks.values()) {
+    if (visible.has(task)) ordered.push(task);
+  }
+  return ordered;
 }
 
 function taskProgress(task: TaskRecord): string[] {
@@ -2392,35 +2397,39 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               ? AGENT_LIST_ROWS
               : Math.max(1, paneHeight - AGENT_TAB_CHROME_ROWS - (diagnostics ? 1 : 0));
           const { shown, start, status } = listWindow(listedAgents, selectedAgent, agentRows);
-          const nameWidth = Math.min(
-            20,
-            Math.max(
-              5,
-              ...listedAgents.map((agent) =>
-                visibleWidth(`@${PermissionPanel.display(agent.name)}`),
-              ),
-            ),
-          );
+          let nameWidth = 5;
+          for (const agent of listedAgents) {
+            nameWidth = Math.max(
+              nameWidth,
+              visibleWidth(`@${PermissionPanel.display(agent.name)}`),
+            );
+            if (nameWidth >= 20) {
+              nameWidth = 20;
+              break;
+            }
+          }
           const modelWidth = Math.max(10, Math.min(24, Math.floor((contentWidth - 2) / 3)));
           const enabledWidth = 13;
           const runtimeWidth = Math.max(
             12,
             contentWidth - 2 - nameWidth - 1 - modelWidth - 1 - enabledWidth - 1,
           );
+          const activity = new Map<string, { running: number; queued: number }>();
+          for (const { agent, state } of this.tasks.values()) {
+            if (state !== 'running' && state !== 'queued') continue;
+            const counts = activity.get(agent) ?? { running: 0, queued: 0 };
+            counts[state]++;
+            activity.set(agent, counts);
+          }
           const runtimeFor = (agent: AgentDefinition): string => {
             const parts: string[] = [];
             if (agent.name === this.primaryAgent?.name) parts.push('★ primary');
-            const byState = (state: TaskState): number =>
-              [...this.tasks.values()].filter(
-                (task) => task.agent === agent.name && task.state === state,
-              ).length;
-            const running = byState('running');
-            const queued = byState('queued');
-            if (running > 0) parts.push(`${running} running`);
-            if (queued > 0) parts.push(`${queued} queued`);
+            const counts = activity.get(agent.name);
+            if (counts?.running) parts.push(`${counts.running} running`);
+            if (counts?.queued) parts.push(`${counts.queued} queued`);
             const rules = catalog.permissions.length + agent.permissions.length;
             parts.push(rules > 0 ? `${rules} rules` : 'ask by default');
-            return parts.length > 0 ? parts.join(' · ') : '—';
+            return parts.join(' · ');
           };
           const lines = [tabs];
           if (filteringAgents || agentFilter) {
@@ -3562,29 +3571,25 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         };
         if (action === 'list') {
           const modeFilter = input.mode ?? 'all';
-          const list = [...this.tasks.values()]
-            .filter((task) => {
-              if (modeFilter === 'background' && !task.background) return false;
-              if (modeFilter === 'foreground' && task.background) return false;
-              if (input.state && task.state !== input.state) return false;
-              return true;
-            })
-            .map((task) => {
-              const details = taskDetails(task);
-              return {
-                id: details.taskId,
-                kind: details.kind,
-                mode: details.mode,
-                background: Boolean(details.background),
-                agent: details.agent,
-                state: details.state,
-                command: details.command,
-                description: details.description,
-                toolCalls: details.toolCalls ?? 0,
-                duration: taskDuration(details),
-                exitCode: details.exitCode,
-              };
+          const list = [];
+          for (const task of this.tasks.values()) {
+            if (modeFilter === 'background' && !task.background) continue;
+            if (modeFilter === 'foreground' && task.background) continue;
+            if (input.state && task.state !== input.state) continue;
+            list.push({
+              id: task.id,
+              kind: task.kind ?? 'subagent',
+              mode: task.background ? 'background' : 'foreground',
+              background: Boolean(task.background),
+              agent: task.agent,
+              state: task.state,
+              command: task.kind === 'command' ? task.command : undefined,
+              description: task.description,
+              toolCalls: task.toolCalls ?? 0,
+              duration: taskDuration(task),
+              exitCode: task.kind === 'command' ? task.exitCode : undefined,
             });
+          }
           return {
             content: [{ type: 'text', text: JSON.stringify(list, null, 2) }],
             details: { count: list.length },
