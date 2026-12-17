@@ -84,9 +84,15 @@ impl FilesystemDenial {
     }
 
     pub(crate) fn into_call(self, query_id: Option<u64>) -> Call {
-        let path = self.path.to_string_lossy().into_owned();
-        let requested = self.requested_path.to_string_lossy();
-        let requested_path = (requested.as_ref() != path).then(|| requested.into_owned());
+        // Reuse the owned path buffers for UTF-8 paths, including cloned queries.
+        let display = |path: PathBuf| {
+            path.into_os_string()
+                .into_string()
+                .unwrap_or_else(|path| path.to_string_lossy().into_owned())
+        };
+        let path = display(self.path);
+        let requested = display(self.requested_path);
+        let requested_path = (requested != path).then_some(requested);
         Call::access(
             Denial {
                 access: Access::Filesystem(FilesystemAccess {
