@@ -1918,7 +1918,6 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       handler: async (ctx) => this.openLandstrip('tasks', ctx, 'subagents'),
     });
     this.pi.on('session_start', async (_event, ctx) => {
-      this.recentCompletions.clear();
       this.activeSessionId = undefined;
       await this.dispose();
       this.shuttingDown = false;
@@ -5255,7 +5254,6 @@ export class SubagentRuntime implements CommandSubagentRuntime {
   }
 
   private restore(ctx: ExtensionContext): void {
-    this.tasks.clear();
     const sessionId = ctx.sessionManager.getSessionId();
     for (const entry of ctx.sessionManager.getBranch()) {
       if (entry.type !== 'custom' || entry.customType !== TASK_ENTRY) continue;
@@ -5406,6 +5404,8 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     this.controllers.clear();
     this.foregroundClaims.clear();
     for (const taskId of this.leases.keys()) this.releaseLease(taskId);
+    this.tasks.clear();
+    this.recentCompletions.clear();
   }
 
   private claimForeground(taskId: string): void {
