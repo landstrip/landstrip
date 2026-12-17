@@ -172,7 +172,7 @@ function expandPath(filePath, baseDirectory) {
   return resolve(baseDirectory, expandHomePath(filePath));
 }
 
-function canonicalizePath(filePath, baseDirectory, seen = new Set()) {
+function canonicalizePath(filePath, baseDirectory, seen) {
   const abs = expandPath(filePath, baseDirectory);
   const missing = [];
   let existing = abs;
@@ -181,6 +181,7 @@ function canonicalizePath(filePath, baseDirectory, seen = new Set()) {
     try {
       const stat = lstatSync(existing);
       if (stat.isSymbolicLink()) {
+        seen ??= new Set();
         if (seen.has(existing)) return abs;
         seen.add(existing);
         const target = resolve(dirname(existing), readlinkSync(existing), ...missing);
