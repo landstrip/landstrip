@@ -568,10 +568,11 @@ impl ProfileBuilder {
 }
 
 fn escape_sbpl_literal(path: Cow<'_, str>) -> Cow<'_, str> {
-    if !path.contains(['"', '\\', '\n']) {
+    let extra_bytes = path.matches(['"', '\\', '\n']).count();
+    if extra_bytes == 0 {
         return path;
     }
-    let mut escaped = String::with_capacity(path.len());
+    let mut escaped = String::with_capacity(path.len() + extra_bytes);
     for ch in path.chars() {
         match ch {
             '"' => escaped.push_str("\\\""),
@@ -584,10 +585,11 @@ fn escape_sbpl_literal(path: Cow<'_, str>) -> Cow<'_, str> {
 }
 
 fn escape_sbpl_regex_literal(regex: &str) -> Cow<'_, str> {
-    if !regex.contains(['"', '\n']) {
+    let extra_bytes = regex.matches(['"', '\n']).count();
+    if extra_bytes == 0 {
         return Cow::Borrowed(regex);
     }
-    let mut escaped = String::with_capacity(regex.len());
+    let mut escaped = String::with_capacity(regex.len() + extra_bytes);
     for ch in regex.chars() {
         match ch {
             '"' => escaped.push_str("\\\""),
