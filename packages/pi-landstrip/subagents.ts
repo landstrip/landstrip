@@ -1448,13 +1448,15 @@ class PermissionBroker {
     if (signal.aborted) throw new Error('Permission request cancelled');
     let abort: (() => void) | undefined;
     try {
-      return await Promise.race([
-        this.resolveAsk(request),
-        new Promise<never>((_resolve, reject) => {
-          abort = () => reject(new Error('Permission request cancelled'));
-          signal.addEventListener('abort', abort, { once: true });
-        }),
-      ]);
+      const cancelled = new Promise<never>((_resolve, reject) => {
+        abort = () => reject(new Error('Permission request cancelled'));
+        signal.addEventListener('abort', abort, { once: true });
+      });
+      const decision = Promise.resolve().then(() => {
+        if (signal.aborted) throw new Error('Permission request cancelled');
+        return this.resolveAsk(request);
+      });
+      return await Promise.race([cancelled, decision]);
     } finally {
       if (abort) signal.removeEventListener('abort', abort);
     }
