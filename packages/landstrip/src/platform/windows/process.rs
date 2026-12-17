@@ -10,6 +10,7 @@ use std::io;
 use std::mem;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
 use std::ptr;
 use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE, WAIT_FAILED};
 use windows_sys::Win32::System::Console::{
@@ -21,9 +22,10 @@ use windows_sys::Win32::System::JobObjects::{
     SetInformationJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
-    GetExitCodeProcess, INFINITE, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW,
+    EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess, INFINITE,
+    PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
+    TerminateProcess, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::{
     SEE_MASK_NO_CONSOLE, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHELLEXECUTEINFOW_0,
@@ -85,10 +87,6 @@ impl CommandLine {
         Ok(Self(out))
     }
 
-    pub(super) fn as_mut_slice(&mut self) -> &mut [u16] {
-        &mut self.0
-    }
-
     pub(super) fn as_mut_ptr(&mut self) -> *mut u16 {
         self.0.as_mut_ptr()
     }
@@ -137,6 +135,13 @@ impl CommandLine {
     }
 }
 
+pub(super) enum AppContainerCommand<'a> {
+    Probe(&'a Path),
+    Run {
+        command_line: &'a mut CommandLine,
+        cwd: &'a Path,
+    },
+}
 pub(super) enum BreakawayError {
     IncompatibleJob(io::Error),
     JobQuery(io::Error),
@@ -175,17 +180,26 @@ impl SpawnedProcess {
     }
 
     pub(super) fn create_extended(
-        application: Option<&[u16]>,
-        command_line: Option<&mut [u16]>,
-        inherit_handles: bool,
-        creation_flags: u32,
-        cwd: Option<&[u16]>,
+        command: AppContainerCommand<'_>,
         startup_info: &mut STARTUPINFOEXW,
     ) -> std::result::Result<Self, BreakawayError> {
-        let app_ptr = application.map_or(ptr::null(), <[u16]>::as_ptr);
-        let command_ptr = command_line.map_or(ptr::null_mut(), <[u16]>::as_mut_ptr);
-        let cwd_ptr = cwd.map_or(ptr::null(), <[u16]>::as_ptr);
-        let inherit = i32::from(inherit_handles);
+        let path;
+        let (app_ptr, command_ptr, cwd_ptr, inherit, creation_flags) = match command {
+            AppContainerCommand::Probe(executable) => {
+                path = executable.to_wide_nul();
+                (
+                    path.as_ptr(),
+                    ptr::null_mut(),
+                    ptr::null(),
+                    0,
+                    CREATE_SUSPENDED | CREATE_NO_WINDOW,
+                )
+            }
+            AppContainerCommand::Run { command_line, cwd } => {
+                path = cwd.to_wide_nul();
+                (ptr::null(), command_line.as_mut_ptr(), path.as_ptr(), 1, 0)
+            }
+        };
         let mut spawn = |flags: u32| -> io::Result<Self> {
             let mut info = unsafe { mem::zeroed::<PROCESS_INFORMATION>() };
             let created = unsafe {

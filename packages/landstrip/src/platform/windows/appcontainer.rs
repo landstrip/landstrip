@@ -8,7 +8,9 @@ mod doctor;
 pub(super) use doctor::{probe_null_device, status};
 
 use super::acl::{FILESYSTEM_ACL_LOCK, PathAccessEntry};
-use super::process::{BreakawayError, CommandLine, SandboxJob, SpawnedProcess};
+use super::process::{
+    AppContainerCommand, BreakawayError, CommandLine, SandboxJob, SpawnedProcess,
+};
 use super::win32::{LocalSid, NamedMutex, OsStatus, ToWideNul};
 use crate::error::{Cause, Error as LandstripError, PolicyViolation};
 use crate::policy::AccessPolicy;
@@ -731,13 +733,11 @@ fn create_process_in_appcontainer(
     }
 
     startup_info.lpAttributeList = attribute_list.as_mut_ptr();
-    let cwd = cwd.as_os_str().to_wide_nul();
     let spawned = SpawnedProcess::create_extended(
-        None,
-        Some(command_line.as_mut_slice()),
-        true,
-        0,
-        Some(&cwd),
+        AppContainerCommand::Run {
+            command_line: &mut command_line,
+            cwd,
+        },
         &mut startup_info,
     )
     .map_err(|error| match error {

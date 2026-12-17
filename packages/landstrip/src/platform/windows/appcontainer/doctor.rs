@@ -3,8 +3,10 @@
 
 use super::{AppContainerProfile, LookupRoots, ProcThreadAttributeList};
 use crate::platform::windows::null_device;
-use crate::platform::windows::process::{BreakawayError, SandboxJob, SpawnedProcess};
-use crate::platform::windows::win32::{OwnedSecurityDescriptor, ToWideNul};
+use crate::platform::windows::process::{
+    AppContainerCommand, BreakawayError, SandboxJob, SpawnedProcess,
+};
+use crate::platform::windows::win32::OwnedSecurityDescriptor;
 use crate::policy::settings::AppContainerMode;
 use crate::protocol::outcome::WindowsStatusReport;
 use anyhow::{Context, Result, anyhow, bail};
@@ -21,9 +23,8 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::System::SystemServices::MAXIMUM_ALLOWED;
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenProcessToken,
-    PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, PROC_THREAD_ATTRIBUTE_JOB_LIST,
-    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTUPINFOEXW,
+    OpenProcessToken, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTUPINFOEXW,
 };
 use windows_sys::Win32::System::WindowsProgramming::PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
 
@@ -76,24 +77,14 @@ fn probe(mode: AppContainerMode) -> Result<()> {
         lpAttributeList: attributes.as_mut_ptr(),
     };
     startup.StartupInfo.cb = u32::try_from(mem::size_of_val(&startup))?;
-    let executable = std::env::current_exe()
-        .context("locate executable for suspended AppContainer probe")?
-        .to_wide_nul();
-    let spawned = SpawnedProcess::create_extended(
-        Some(&executable),
-        None,
-        false,
-        CREATE_SUSPENDED | CREATE_NO_WINDOW,
-        None,
-        &mut startup,
-    )
-    .map_err(BreakawayError::into_io)
-    .context("create suspended AppContainer probe")?;
+    let executable =
+        std::env::current_exe().context("locate executable for suspended AppContainer probe")?;
+    let SpawnedProcess { process, thread } =
+        SpawnedProcess::create_extended(AppContainerCommand::Probe(&executable), &mut startup)
+            .map_err(BreakawayError::into_io)
+            .context("create suspended AppContainer probe")?;
     drop(attributes);
-    let SpawnedProcess {
-        process,
-        thread: _thread,
-    } = spawned;
+    drop(thread);
     let result = ProbeToken::try_from(&process).and_then(|token| token.spawn_probe(mode));
     drop(job);
     let cleanup = SpawnedProcess::wait_exit(&process)
