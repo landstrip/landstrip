@@ -14,6 +14,8 @@ import {
   createProxyCredentials,
   createProxyEnvironment,
   startFilterProxy,
+  type FilterProxyHandle,
+  type ProxyCredentials,
   type ProxyPortRange,
 } from '@landstrip/landstrip-api/proxy';
 
@@ -64,14 +66,14 @@ type ShellMonitor =
   | { kind: 'output' }
   | Awaited<ReturnType<typeof startMonitorServer>>;
 
+type ShellProxy = FilterProxyHandle & Pick<ProxyCredentials, 'token'>;
+
 interface BashSandboxState {
   originalCommand: string;
   wrappedCommand: string;
   sessionID: string | undefined;
   policyDir: string;
-  port: number | null;
-  proxyToken: string | null;
-  stop: (() => Promise<void>) | null;
+  readonly proxy: ShellProxy | null;
   readonly monitor: ShellMonitor;
   darwinLogTag?: string | undefined;
   pendingShellTimer?: NodeJS.Timeout;
@@ -258,8 +260,9 @@ function applyBashSandbox(
   if (typeof args.description === 'string' && !args.description.endsWith(' (landstrip)')) {
     args.description = `${args.description} (landstrip)`;
   }
-  if (env && state.port !== null) {
-    Object.assign(env, createProxyEnvironment(state.port, { token: state.proxyToken }));
+  if (env && state.proxy) {
+    const { port, token } = state.proxy;
+    Object.assign(env, createProxyEnvironment(port, { token }));
   }
 }
 
@@ -599,12 +602,12 @@ const plugin: Plugin.Plugin = {
 
     async function releaseBashResources(
       policyDir: string | undefined,
-      stopProxy: (() => Promise<void>) | null,
+      proxy: FilterProxyHandle | null,
       monitor: ShellMonitor,
       drainMonitor: boolean,
     ): Promise<void> {
       const results = await Promise.allSettled([
-        Promise.resolve().then(() => stopProxy?.()),
+        Promise.resolve().then(() => proxy?.stop()),
         Promise.resolve().then(() =>
           monitor.kind === 'server' ? monitor.stop(drainMonitor) : undefined,
         ),
@@ -630,7 +633,7 @@ const plugin: Plugin.Plugin = {
       clearTimeout(state.pendingShellTimer);
       forgetPendingCommand(state.wrappedCommand, callID);
       if (state.shellID !== undefined) callByShellID.delete(state.shellID);
-      await releaseBashResources(state.policyDir, state.stop, state.monitor, drainMonitor);
+      await releaseBashResources(state.policyDir, state.proxy, state.monitor, drainMonitor);
     }
 
     async function prepareBash(
@@ -676,31 +679,25 @@ const plugin: Plugin.Plugin = {
       }
 
       const shield = sandboxShield(config);
-      const portRange =
-        shield === 'restricted-user' && !allowNetwork ? windowsProxyPortRange() : undefined;
-      const proxyCredentials =
-        allowNetwork || (shield === 'appcontainer' && config.windows?.allowLoopback !== true)
-          ? null
-          : createProxyCredentials();
-      const proxyToken = proxyCredentials?.token ?? null;
       const darwinLogTag =
         process.platform === 'darwin'
           ? createDarwinLogTag('opencode-landstrip', config.macos?.logTag)
           : undefined;
-      const proxy = proxyCredentials
-        ? await startFilterProxy({
-            isDomainAllowed: (domain) => isDomainAllowed(domain, network),
-            authorization: proxyCredentials.authorization,
-            ...(portRange ? { portRange } : {}),
-          })
-        : null;
-      const proxyPort = proxy?.port ?? null;
-      const stopProxy = proxy?.stop ?? null;
+      let proxy: ShellProxy | null = null;
+      if (!allowNetwork && (shield !== 'appcontainer' || config.windows?.allowLoopback === true)) {
+        const { token, authorization } = createProxyCredentials();
+        const handle = await startFilterProxy({
+          isDomainAllowed: (domain) => isDomainAllowed(domain, network),
+          authorization,
+          ...(shield === 'restricted-user' ? { portRange: windowsProxyPortRange() } : {}),
+        });
+        proxy = { ...handle, token };
+      }
       let policy: { dir: string; path: string } | undefined;
       let monitor: ShellMonitor = { kind: 'output' };
 
       try {
-        const policyProxyPort = shield === 'appcontainer' ? null : proxyPort;
+        const policyProxyPort = shield === 'appcontainer' ? null : (proxy?.port ?? null);
         policy = writePolicyFile(config, directory, policyProxyPort, darwinLogTag);
 
         // The TUI owns interactive query handling. Fall back to an in-process
@@ -729,9 +726,7 @@ const plugin: Plugin.Plugin = {
           wrappedCommand,
           sessionID: normalizedSessionID,
           policyDir: policy.dir,
-          port: proxyPort,
-          proxyToken,
-          stop: stopProxy,
+          proxy,
           monitor,
           darwinLogTag,
           finishOnShellExit: standalone,
@@ -749,7 +744,7 @@ const plugin: Plugin.Plugin = {
         pendingByCommand.set(wrappedCommand, { callID, sessionID, sequence: ++commandSequence });
       } catch (error) {
         try {
-          await releaseBashResources(policy?.dir, stopProxy, monitor, false);
+          await releaseBashResources(policy?.dir, proxy, monitor, false);
         } catch (cleanupError) {
           throw new AggregateError([error, cleanupError], 'Shell sandbox setup and cleanup failed');
         }
