@@ -741,7 +741,7 @@ function parseSandboxConfig(value) {
 }
 
 function sandboxShield(config, platform = process.platform) {
-  if (platform === 'darwin') return 'container';
+  if (platform === 'darwin') return 'seatbelt';
   const shield =
     platform === 'linux'
       ? config.linux?.shield

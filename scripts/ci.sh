@@ -49,8 +49,10 @@ binary_name=landstrip
   printf '==> cargo build --features %s\n' "$features"
   "$CARGO" build --features "$features"
 
-  shields=(container)
-  if [[ "$host_platform" == linux-* ]]; then
+  if [[ "$host_platform" == darwin-* ]]; then
+    shields=(seatbelt)
+  elif [[ "$host_platform" == linux-* ]]; then
+    shields=(container)
     if "target/debug/$binary_name" doctor machine >/dev/null 2>&1; then
       shields+=(machine container,machine machine,container)
     fi

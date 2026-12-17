@@ -269,9 +269,11 @@ npm run ci:extensions:local
     if target/debug/landstrip doctor restricted-user >/dev/null 2>&1; then
       target/debug/landstrip selftest restricted-user
     fi
+  elif [[ "$(uname -s)" == Darwin ]]; then
+    target/debug/landstrip selftest seatbelt
   else
     target/debug/landstrip selftest container
-    if [[ "$(uname -s)" == Linux ]] && target/debug/landstrip doctor machine >/dev/null 2>&1; then
+    if target/debug/landstrip doctor machine >/dev/null 2>&1; then
       for shield in machine container,machine machine,container; do
         target/debug/landstrip selftest "$shield"
       done

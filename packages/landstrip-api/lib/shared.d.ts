@@ -153,7 +153,7 @@ export function parseSandboxConfig(value: unknown): SandboxConfigFile;
 export function sandboxShield(
   config: Pick<SandboxConfig, 'linux' | 'windows'>,
   platform?: string,
-): SandboxLinuxConfig['shield'] | SandboxWindowsConfig['shield'];
+): SandboxLinuxConfig['shield'] | 'seatbelt' | SandboxWindowsConfig['shield'];
 
 // A merge preserves required sections, not literal values or extra fields.
 type MergedSandboxConfig<T extends SandboxConfig> = SandboxConfig & {

@@ -115,7 +115,7 @@ pub(crate) struct SelftestArgs {
     #[argh(
         positional,
         arg_name = "shield",
-        description = "container, machine or both in comma-separated activation order (Linux); container (macOS); appcontainer or restricted-user (Windows)"
+        description = "container, machine or both in comma-separated activation order (Linux); seatbelt (macOS); appcontainer or restricted-user (Windows)"
     )]
     sandbox: NativeSandbox,
 

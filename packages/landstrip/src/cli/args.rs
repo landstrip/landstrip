@@ -140,7 +140,7 @@ struct RunArgs {
     #[argh(
         positional,
         arg_name = "shield",
-        description = "container, machine or both in comma-separated activation order (Linux); container (macOS); appcontainer or restricted-user (Windows)"
+        description = "container, machine or both in comma-separated activation order (Linux); seatbelt (macOS); appcontainer or restricted-user (Windows)"
     )]
     sandbox: NativeSandbox,
 
@@ -197,7 +197,7 @@ struct CheckArgs {
     #[argh(
         positional,
         arg_name = "shield",
-        description = "container, machine or both in comma-separated activation order (Linux); container (macOS); appcontainer or restricted-user (Windows)"
+        description = "container, machine or both in comma-separated activation order (Linux); seatbelt (macOS); appcontainer or restricted-user (Windows)"
     )]
     sandbox: NativeSandbox,
 
@@ -256,7 +256,7 @@ struct DoctorArgs {
     #[argh(
         positional,
         arg_name = "shield",
-        description = "container, machine or both in comma-separated activation order (Linux); container (macOS); appcontainer or restricted-user (Windows)"
+        description = "container, machine or both in comma-separated activation order (Linux); seatbelt (macOS); appcontainer or restricted-user (Windows)"
     )]
     sandbox: NativeSandbox,
 }
@@ -274,7 +274,7 @@ struct ServeArgs {
     #[argh(
         positional,
         arg_name = "shield",
-        description = "container, machine or both in comma-separated activation order (Linux); container (macOS); appcontainer or restricted-user (Windows)"
+        description = "container, machine or both in comma-separated activation order (Linux); seatbelt (macOS); appcontainer or restricted-user (Windows)"
     )]
     sandbox: NativeSandbox,
 

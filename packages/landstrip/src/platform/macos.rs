@@ -31,7 +31,7 @@ const SANDBOX_FILTER_NONE: libc::c_int = 0;
 impl Sandbox for NativeSandbox {
     fn validate(&self, policy: &AccessPolicy) -> crate::error::Result<()> {
         match self.shield {
-            Shield::Container => SeatbeltProfile::validate_policy(policy),
+            Shield::Seatbelt => SeatbeltProfile::validate_policy(policy),
         }
     }
 

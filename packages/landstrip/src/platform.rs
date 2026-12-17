@@ -54,7 +54,9 @@ use strum::VariantNames;
 #[strum(serialize_all = "kebab-case")]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Shield {
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    Seatbelt,
+    #[cfg(not(any(windows, target_os = "macos")))]
     Container,
     #[cfg(linux_supported)]
     Machine,

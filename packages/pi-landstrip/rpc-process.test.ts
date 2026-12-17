@@ -50,7 +50,11 @@ it.runIf(['linux', 'darwin', 'win32'].includes(process.platform))(
       command: binaryPath(),
       args: [
         'run',
-        process.platform === 'win32' ? 'appcontainer' : 'container',
+        process.platform === 'win32'
+          ? 'appcontainer'
+          : process.platform === 'darwin'
+            ? 'seatbelt'
+            : 'container',
         '-p',
         policyPath,
         '--',

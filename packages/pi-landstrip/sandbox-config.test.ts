@@ -174,7 +174,7 @@ describe('sandbox config in pi-landstrip', () => {
       }),
     ).toEqual([
       'run',
-      'container',
+      'seatbelt',
       '-p',
       '/tmp/policy.json',
       '--monitor',
