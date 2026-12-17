@@ -141,12 +141,20 @@ function decisionReply(id, verdict) {
   return `${JSON.stringify({ parameters: { id, verdict } })}\0`;
 }
 
-function frameBytes(chunk, start, end, pending = 0) {
-  const remaining = MAX_FRAME_BYTES - pending;
-  if (end - start > remaining) throw new RangeError('Monitor frame is too large');
-  if (typeof chunk !== 'string') return chunk.subarray(start, end);
-  const part = chunk.slice(start, end);
-  if (Buffer.byteLength(part) > remaining) throw new RangeError('Monitor frame is too large');
+function framePart(chunk, start, end, pending = 0) {
+  if (end - start > MAX_FRAME_BYTES - pending) throw new RangeError('Monitor frame is too large');
+  return typeof chunk === 'string' ? chunk.slice(start, end) : chunk.subarray(start, end);
+}
+
+function frameLength(part, pending = 0) {
+  const length = pending + Buffer.byteLength(part);
+  if (length > MAX_FRAME_BYTES) throw new RangeError('Monitor frame is too large');
+  return length;
+}
+
+function frameBytes(part) {
+  if (typeof part !== 'string') return part;
+  frameLength(part);
   return Buffer.from(part);
 }
 
@@ -161,15 +169,16 @@ class VarlinkDecoder {
     return JSON.parse(utf8.decode(frame));
   }
 
-  #append(part) {
-    const length = this.#length + part.length;
+  #append(part, final = false) {
+    const length = frameLength(part, this.#length);
     if (!this.#pending || length > this.#pending.length) {
-      const capacity = Math.max(length, (this.#pending?.length ?? 0) * 2);
+      const capacity = final ? length : Math.max(length, (this.#pending?.length ?? 0) * 2);
       const next = Buffer.allocUnsafe(Math.min(capacity, MAX_FRAME_BYTES));
       this.#pending?.copy(next, 0, 0, this.#length);
       this.#pending = next;
     }
-    this.#pending.set(part, this.#length);
+    if (typeof part === 'string') this.#pending.write(part, this.#length);
+    else this.#pending.set(part, this.#length);
     this.#length = length;
   }
 
@@ -181,8 +190,9 @@ class VarlinkDecoder {
     try {
       // String chunks may split a UTF-16 pair before UTF-8 encoding.
       if (this.#highSurrogate && chunk.length) {
-        if (typeof chunk === 'string') chunk = this.#highSurrogate + chunk;
-        else this.#append(frameBytes(this.#highSurrogate, 0, 1, this.#length));
+        const first = typeof chunk === 'string' ? chunk.charCodeAt(0) : 0;
+        if (first >= 0xdc00 && first <= 0xdfff) start = 1;
+        this.#append(start ? this.#highSurrogate + chunk[0] : this.#highSurrogate);
         this.#highSurrogate = '';
       }
       if (typeof chunk === 'string') {
@@ -194,19 +204,19 @@ class VarlinkDecoder {
       }
       while (start < chunk.length) {
         const end = chunk.indexOf(delimiter, start);
-        const part = frameBytes(chunk, start, end < 0 ? chunk.length : end, this.#length);
+        const part = framePart(chunk, start, end < 0 ? chunk.length : end, this.#length);
         // Borrow complete frames; only fragments surviving this push need storage.
         if (end < 0) {
           this.#append(part);
           break;
         }
         if (this.#pending) {
-          this.#append(part);
+          this.#append(part, true);
           events.push(this.decodeFrame(this.#pending.subarray(0, this.#length)));
           this.#pending = undefined;
           this.#length = 0;
         } else {
-          events.push(this.decodeFrame(part));
+          events.push(this.decodeFrame(frameBytes(part)));
         }
         start = end + 1;
       }
@@ -244,7 +254,8 @@ function parseMonitorFrame(frame) {
     throw new TypeError('Expected one monitor frame');
   }
   if (end < 0) throw new TypeError('Truncated monitor frame');
-  return decodeMonitorCall(JSON.parse(utf8.decode(frameBytes(frame, 0, end))));
+  const bytes = frameBytes(framePart(frame, 0, end));
+  return decodeMonitorCall(JSON.parse(utf8.decode(bytes)));
 }
 
 function* monitorEvents(output) {
