@@ -14,15 +14,21 @@ try {
   process.exit(1);
 }
 
-child.on('error', (error) => {
+function onChildError(error) {
   console.error(error.message);
-  process.exit(1);
-});
+  // A failed signal, unlike a failed spawn, leaves a child to supervise.
+  if (child.pid === undefined) process.exit(1);
+}
+child.on('error', onChildError);
 
 // A supervisor may signal only the npm wrapper, not its process group.
 const signals = process.platform === 'win32' ? [] : ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'];
 function forward(signal) {
-  child.kill(signal);
+  try {
+    child.kill(signal);
+  } catch (error) {
+    onChildError(error);
+  }
 }
 for (const signal of signals) process.on(signal, forward);
 child.on('exit', (code, signal) => {
