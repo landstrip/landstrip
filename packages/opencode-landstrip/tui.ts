@@ -471,7 +471,7 @@ const tui: TuiPlugin.Definition = {
           const { directory } = entry;
           const store = configStore.forDirectory(directory);
           const { filesystem } = store.load();
-          const allowances = sessionAllowances.get(entry.sessionID);
+          const allowances = sessionAllowances.get(entry.sourceSessionID);
           const scopes =
             entry.operation === 'read'
               ? readGrantScopesFor(
@@ -493,7 +493,7 @@ const tui: TuiPlugin.Definition = {
             });
           }
           if (choice !== 'once') {
-            const grants = sessionAllowancesFor(sessionAllowances, entry.sessionID);
+            const grants = sessionAllowancesFor(sessionAllowances, entry.sourceSessionID);
             const sessionPaths = entry.operation === 'read' ? grants.readPaths : grants.writePaths;
             for (const scope of scopes) sessionPaths.add(scope);
           }
@@ -532,7 +532,9 @@ const tui: TuiPlugin.Definition = {
             });
           }
           if (choice !== 'once') {
-            sessionAllowancesFor(sessionAllowances, entry.sessionID).targets.add(entry.target);
+            sessionAllowancesFor(sessionAllowances, entry.sourceSessionID).targets[
+              entry.operation
+            ].add(entry.target);
           }
         }
       } catch (error) {
@@ -602,7 +604,7 @@ const tui: TuiPlugin.Definition = {
                 continue;
               }
 
-              const allowances = sessionAllowances.get(routeSessionID);
+              const allowances = sessionAllowances.get(sourceSessionID);
               if (trap.kind === 'filesystem') {
                 const { filesystem } = config;
                 const sessionAllowed =
@@ -639,7 +641,7 @@ const tui: TuiPlugin.Definition = {
                 });
               } else {
                 const socketAllowed =
-                  allowances?.targets.has(trap.target) ||
+                  allowances?.targets[trap.operation].has(trap.target) ||
                   (path.isAbsolute(trap.target) &&
                     (config.network.allowAllUnixSockets ||
                       matchesPathPattern(

@@ -205,7 +205,7 @@ export interface MonitorSessionHello {
 export interface SessionAllowances {
   readPaths: Set<string>;
   writePaths: Set<string>;
-  targets: Set<string>;
+  targets: Record<'bind' | 'connect', Set<string>>;
 }
 
 export function monitorSessionHello(sessionID: string): string {
@@ -239,7 +239,7 @@ export function sessionAllowancesFor(
   const created: SessionAllowances = {
     readPaths: new Set(),
     writePaths: new Set(),
-    targets: new Set(),
+    targets: { bind: new Set(), connect: new Set() },
   };
   sessions.set(sessionID, created);
   return created;
