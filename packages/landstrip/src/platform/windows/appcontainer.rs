@@ -109,15 +109,17 @@ pub(crate) fn execute(
     let entries = PathAccessEntry::policy_entries(policy)?;
     let _grants = GrantedAccess::new(&entries, &profile.sid)?;
 
-    let exit_code = create_process_in_appcontainer(
-        profile.sid(),
+    let job = SandboxJob::new()?;
+    let process = create_process_in_appcontainer(
+        &job,
+        &profile.sid,
         cwd,
         tool,
         args,
         policy.network_access.is_unrestricted(),
         policy.windows.app_container_mode,
     )?;
-    Ok(exit_code.cast_signed())
+    Ok(SpawnedProcess::wait_exit(&process)?.cast_signed())
 }
 
 pub(super) fn validate_policy(policy: &AccessPolicy) -> crate::error::Result<()> {
@@ -667,13 +669,14 @@ fn is_io_file_type(file_type: u32) -> bool {
 }
 
 fn create_process_in_appcontainer(
-    sid: PSID,
+    job: &SandboxJob,
+    sid: &OwnedSid,
     cwd: &Path,
     tool: &OsStr,
     args: &[OsString],
     grant_network: bool,
     app_container_mode: AppContainerMode,
-) -> Result<u32> {
+) -> Result<OwnedHandle> {
     // Process mitigation policies not enabled:
     //
     // - `IMAGE_LOAD_PREFER_SYSTEM32` (required for MinGW/Cygwin DLL resolution)
@@ -695,7 +698,6 @@ fn create_process_in_appcontainer(
     startup_info.StartupInfo.hStdOutput = inherited_handles[1];
     startup_info.StartupInfo.hStdError = inherited_handles[2];
 
-    let job = SandboxJob::new()?;
     let mut job_handle = job.as_raw();
     let mut mitigation_policy = MITIGATION_POLICY;
     let attribute_count = if app_container_mode == AppContainerMode::Lpac {
@@ -703,13 +705,21 @@ fn create_process_in_appcontainer(
     } else {
         4
     };
-    let mut network_capabilities = NetworkCapabilities::new(grant_network)?;
+    let mut sids = [CapabilitySid::default(); NETWORK_CAPABILITY_SIDS.len()];
+    let mut entries = [SID_AND_ATTRIBUTES::default(); NETWORK_CAPABILITY_SIDS.len()];
     let mut capabilities = SECURITY_CAPABILITIES {
-        AppContainerSid: sid,
-        Capabilities: network_capabilities.as_mut_ptr(),
-        CapabilityCount: network_capabilities.count(),
+        AppContainerSid: sid.0,
+        Capabilities: ptr::null_mut(),
+        CapabilityCount: 0,
         Reserved: 0,
     };
+    if grant_network {
+        for (index, kind) in NETWORK_CAPABILITY_SIDS.into_iter().enumerate() {
+            entries[index] = sids[index].initialize(kind)?;
+        }
+        capabilities.Capabilities = entries.as_mut_ptr();
+        capabilities.CapabilityCount = u32::try_from(entries.len())?;
+    }
     let mut all_packages_policy = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
 
     let mut attribute_list = ProcThreadAttributeList::new(attribute_count)?;
@@ -747,10 +757,7 @@ fn create_process_in_appcontainer(
         BreakawayError::JobQuery(source) => LandstripError::sandbox_setup(source),
         BreakawayError::Os(source) => LandstripError::launch(tool, source),
     })?;
-    drop(attribute_list);
-    drop(standard_handles);
-    drop(spawned.thread);
-    SpawnedProcess::wait_exit(&spawned.process)
+    Ok(spawned.process)
 }
 
 struct ProcThreadAttributeList<'a> {
@@ -812,60 +819,21 @@ impl Drop for ProcThreadAttributeList<'_> {
     }
 }
 
-struct NetworkCapabilities {
-    /// Backing storage for the capability SIDs referenced by `entries`.
-    #[allow(dead_code)]
-    sids: Vec<[u8; SECURITY_MAX_SID_SIZE as usize]>,
-    entries: Vec<SID_AND_ATTRIBUTES>,
-}
+// A Windows SID includes DWORD subauthorities and must be DWORD-aligned.
+#[derive(Clone, Copy, Default)]
+struct CapabilitySid([u32; (SECURITY_MAX_SID_SIZE as usize).div_ceil(mem::size_of::<u32>())]);
 
-impl NetworkCapabilities {
-    fn new(grant_network: bool) -> Result<Self> {
-        if !grant_network {
-            return Ok(Self {
-                sids: Vec::new(),
-                entries: Vec::new(),
-            });
+impl CapabilitySid {
+    fn initialize(&mut self, kind: WELL_KNOWN_SID_TYPE) -> Result<SID_AND_ATTRIBUTES> {
+        let mut size = SECURITY_MAX_SID_SIZE;
+        let sid = self.0.as_mut_ptr().cast();
+        // The caller keeps this backing array in place until the attribute list is deleted.
+        if unsafe { CreateWellKnownSid(kind, ptr::null_mut(), sid, &raw mut size) } == 0 {
+            return Err(LandstripError::sandbox_setup(io::Error::last_os_error()).into());
         }
-
-        let mut sids = Vec::with_capacity(NETWORK_CAPABILITY_SIDS.len());
-        for kind in NETWORK_CAPABILITY_SIDS {
-            let mut sid = [0_u8; SECURITY_MAX_SID_SIZE as usize];
-            let mut size = SECURITY_MAX_SID_SIZE;
-            let ok = unsafe {
-                CreateWellKnownSid(
-                    kind,
-                    ptr::null_mut(),
-                    sid.as_mut_ptr().cast(),
-                    &raw mut size,
-                )
-            };
-            if ok == 0 {
-                return Err(LandstripError::sandbox_setup(io::Error::last_os_error()).into());
-            }
-            sids.push(sid);
-        }
-
-        let entries = sids
-            .iter_mut()
-            .map(|sid| SID_AND_ATTRIBUTES {
-                Sid: sid.as_mut_ptr().cast(),
-                Attributes: SE_GROUP_ENABLED,
-            })
-            .collect();
-
-        Ok(Self { sids, entries })
-    }
-
-    fn as_mut_ptr(&mut self) -> *mut SID_AND_ATTRIBUTES {
-        if self.entries.is_empty() {
-            ptr::null_mut()
-        } else {
-            self.entries.as_mut_ptr()
-        }
-    }
-
-    fn count(&self) -> u32 {
-        u32::try_from(self.entries.len()).unwrap_or(0)
+        Ok(SID_AND_ATTRIBUTES {
+            Sid: sid,
+            Attributes: SE_GROUP_ENABLED,
+        })
     }
 }
