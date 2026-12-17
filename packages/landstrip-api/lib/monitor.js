@@ -324,11 +324,16 @@ async function createMonitorPair() {
   server.maxConnections = 1;
   let client;
   let peer;
+  let failure;
+  let onError;
   try {
     await once(server.listen(path), 'listening');
-    let onError;
     await new Promise((resolve, reject) => {
-      onError = reject;
+      // Both sockets are ours until the directory has been removed.
+      onError = (error) => {
+        failure ??= error;
+        reject(error);
+      };
       let connected = false;
       const complete = () => {
         if (connected && peer) resolve();
@@ -336,6 +341,7 @@ async function createMonitorPair() {
       server.once('error', onError);
       server.once('connection', (socket) => {
         peer = socket;
+        peer.once('error', onError);
         complete();
       });
       client = createConnection(path);
@@ -345,18 +351,24 @@ async function createMonitorPair() {
         complete();
       });
     });
-    server.close();
-    await rm(directory, { recursive: true, force: true });
-    server.off('error', onError);
-    client.off('error', onError);
-    return [client, peer];
   } catch (error) {
+    failure = error;
+  }
+  if (server.listening) server.close();
+  try {
+    await rm(directory, { recursive: true, force: true });
+  } catch (error) {
+    failure = failure ? new AggregateError([failure, error], 'Monitor pair setup failed') : error;
+  }
+  if (failure) {
     client?.destroy();
     peer?.destroy();
-    server.close();
-    await rm(directory, { recursive: true, force: true });
-    throw error;
+    throw failure;
   }
+  server.off('error', onError);
+  client.off('error', onError);
+  peer.off('error', onError);
+  return [client, peer];
 }
 
 /**

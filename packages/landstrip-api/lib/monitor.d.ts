@@ -76,8 +76,8 @@ export class MonitorPipe {
   /** Bare pipe name under `\\.\pipe\`. */
   readonly name: string;
   /** The `--monitor` argument, `pipe:NAME`. */
-  readonly endpoint: string;
-  /** Landstrip's connection, or `undefined` if the pipe closed first. */
+  readonly endpoint: `pipe:${string}`;
+  /** Caller-owned socket to destroy after use, or undefined if closed first. */
   accepted(): Promise<Socket | undefined>;
   /** Stops accepting; an accepted connection stays open. */
   close(): void;
