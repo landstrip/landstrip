@@ -82,7 +82,12 @@ export class SandboxConfigStore {
 
     if (!existsSync(globalPath)) {
       mkdirSync(dirname(globalPath), { recursive: true });
-      writeFileSync(globalPath, template, 'utf-8');
+      try {
+        writeFileSync(globalPath, template, { flag: 'wx' });
+      } catch (error) {
+        // Another instance may have created the file after the existence check.
+        if (!isRecord(error) || error.code !== 'EEXIST') throw error;
+      }
     }
 
     const templateConfig: SandboxConfig = JSON.parse(template);
