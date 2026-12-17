@@ -1473,19 +1473,18 @@ export function renderTaskResult(id: string, state: TaskState, value: string): s
 
 function utf8Slice(value: string, maxBytes: number, fromEnd: boolean): string {
   if (maxBytes <= 0) return '';
-  let low = 0;
-  let high = Math.min(value.length, maxBytes);
-  while (low < high) {
-    const length = Math.ceil((low + high) / 2);
-    const candidate = fromEnd ? value.slice(value.length - length) : value.slice(0, length);
-    if (Buffer.byteLength(candidate) <= maxBytes) low = length;
-    else high = length - 1;
+  if (!fromEnd) {
+    // Buffer.write never emits a partial UTF-8 character.
+    const bytes = Buffer.allocUnsafe(Math.min(maxBytes, value.length * 3));
+    const written = bytes.write(value, 'utf8');
+    return bytes.toString('utf8', 0, written);
   }
-  let result = fromEnd ? value.slice(value.length - low) : value.slice(0, low);
-  if (fromEnd && /^[\uDC00-\uDFFF]/.test(result)) result = result.slice(1);
-  if (!fromEnd && /[\uD800-\uDBFF]$/.test(result)) result = result.slice(0, -1);
-  // Do not retain the full artifact through a sliced string.
-  return Buffer.from(result).toString('utf8');
+  // At most maxBytes UTF-16 code units can fit. Decode a fresh string so a
+  // short preview cannot keep the full artifact alive through a sliced string.
+  const bytes = Buffer.from(value.slice(-maxBytes));
+  let start = Math.max(0, bytes.length - maxBytes);
+  while (start < bytes.length && (bytes[start]! & 0xc0) === 0x80) start++;
+  return bytes.toString('utf8', start);
 }
 
 export function boundTaskOutput(
@@ -1505,8 +1504,8 @@ function taskOutputPreview(
   maxBytes: number,
 ): string {
   const marker = `\n\n[Task output truncated; full output: ${artifactPath}]\n\n`;
-  if (Buffer.byteLength(marker) > maxBytes) return utf8Slice(marker, maxBytes, false);
-  const contentBytes = Math.max(0, maxBytes - Buffer.byteLength(marker));
+  const contentBytes = maxBytes - Buffer.byteLength(marker);
+  if (contentBytes <= 0) return utf8Slice(marker, maxBytes, false);
   const headBytes = Math.ceil(contentBytes / 2);
   const tailBytes = Math.floor(contentBytes / 2);
   return `${utf8Slice(head, headBytes, false)}${marker}${utf8Slice(tail, tailBytes, true)}`;
@@ -4322,6 +4321,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       if (signal.aborted) throw new Error('Task cancelled');
       let turns = 0;
       let streamedText = '';
+      let streamedBytes = 0;
       let workerError: string | undefined;
       const unsubscribe = worker.rpc.onEvent((event) => {
         if (
@@ -4330,14 +4330,17 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           event.message.role === 'assistant'
         ) {
           streamedText = '';
+          streamedBytes = 0;
         }
         if (update && event.type === 'message_update' && isRecord(event.assistantMessageEvent)) {
           const messageEvent = event.assistantMessageEvent;
           if (messageEvent.type === 'text_delta' && typeof messageEvent.delta === 'string') {
             streamedText += messageEvent.delta;
+            streamedBytes += Buffer.byteLength(messageEvent.delta);
             // Keep a rolling preview only. The final result comes from the worker.
-            if (streamedText.length > MAX_TASK_OUTPUT_BYTES) {
+            if (streamedBytes > MAX_TASK_OUTPUT_BYTES) {
               streamedText = `…${utf8Slice(streamedText, MAX_TASK_OUTPUT_BYTES / 2, true)}`;
+              streamedBytes = Buffer.byteLength(streamedText);
             }
             update(streamedText);
           }
