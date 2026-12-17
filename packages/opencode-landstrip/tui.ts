@@ -19,6 +19,7 @@ import {
   formatMonitorEvent,
 } from '@landstrip/landstrip-api/monitor';
 import {
+  type SandboxConfig,
   decisionReply,
   evaluateReadAccess,
   evaluateWriteAccess,
@@ -567,11 +568,13 @@ const tui: TuiPlugin.Definition = {
         }
         const routeSessionID = context.data.session.root(sourceSessionID);
         const sessionDirectory = source.location.directory || directory;
+        const sessionConfig = configStore.forDirectory(sessionDirectory);
         const pending = new Set<string>();
         sockets.set(socket, { source: sourceSessionID, root: routeSessionID, pending });
         const decoder = new MonitorDecoder();
         socket.on('data', (chunk: Buffer) => {
           try {
+            let config: SandboxConfig | undefined;
             for (const trap of decoder.push(chunk)) {
               if (!isQuestion(trap)) {
                 console.error(`opencode-landstrip: ${formatMonitorEvent(trap)}`);
@@ -580,7 +583,7 @@ const tui: TuiPlugin.Definition = {
               if (pending.has(trap.question)) continue;
               pending.add(trap.question);
 
-              const config = configStore.forDirectory(sessionDirectory).load();
+              config ??= sessionConfig.load();
               if (!config.enabled) {
                 respondQuery(socket, trap.question, 'allow');
                 continue;
