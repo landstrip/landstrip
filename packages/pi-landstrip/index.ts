@@ -2333,7 +2333,7 @@ function createLandstripIntegrationWithPrompts(
 
           const darwinLogTag =
             process.platform === 'darwin'
-              ? createDarwinLogTag('pi-landstrip', loadConfig(ctx).macos?.logTag)
+              ? createDarwinLogTag('pi-landstrip', config.macos?.logTag)
               : undefined;
           processAllowances = {
             ...allowances,
