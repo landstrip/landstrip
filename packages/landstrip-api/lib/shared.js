@@ -373,7 +373,7 @@ function resolveWriteDenyPatterns(patterns, baseDirectory, writeRoots = [], opti
   const resolved = resolveFilesystemPatterns(patterns, baseDirectory);
   if (!baseDirectory || resolved.length === 0 || writeRoots.length === 0) return resolved;
   const lexicalBase = resolve(baseDirectory);
-  const baseRoot = canonicalizePath(baseDirectory);
+  const baseRoot = canonicalizePath('.', lexicalBase);
   let roots;
   for (const pattern of patterns ?? []) {
     const { raw, isGlob } = selectorParts(pattern);
