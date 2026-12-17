@@ -30,11 +30,10 @@ pub(crate) fn close_inherited_fds(excluded: &[RawFd], inherited: &[RawFd]) -> io
     for &fd in inherited {
         set_cloexec(fd, false)?;
     }
-    let retained: Vec<RawFd> = excluded.iter().chain(inherited).copied().collect();
     #[cfg(target_os = "linux")]
-    close_inherited_except(&retained)?;
+    close_inherited_except(excluded, inherited)?;
     #[cfg(target_os = "macos")]
-    close_inherited_except(&retained);
+    close_inherited_except(excluded, inherited);
     Ok(())
 }
 
@@ -58,19 +57,20 @@ fn set_cloexec(fd: RawFd, enabled: bool) -> io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn close_inherited_except(excluded: &[RawFd]) -> io::Result<()> {
+fn close_inherited_except(excluded: &[RawFd], inherited: &[RawFd]) -> io::Result<()> {
     const FIRST: u32 = 3;
 
-    let mut excluded: Vec<u32> = excluded
+    let mut retained: Vec<u32> = excluded
         .iter()
+        .chain(inherited)
         .filter_map(|fd| u32::try_from(*fd).ok())
         .filter(|fd| *fd >= FIRST)
         .collect();
-    excluded.sort_unstable();
-    excluded.dedup();
+    retained.sort_unstable();
+    retained.dedup();
 
     let mut first = Some(FIRST);
-    for fd in excluded {
+    for fd in retained {
         let Some(start) = first else {
             break;
         };
@@ -99,8 +99,9 @@ fn close_range(first: u32, last: u32) -> io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn close_inherited_except(excluded: &[RawFd]) {
+fn close_inherited_except(excluded: &[RawFd], inherited: &[RawFd]) {
     const FALLBACK_FD_LIMIT: RawFd = 1_048_576;
+    let retained = |fd| excluded.contains(&fd) || inherited.contains(&fd);
 
     if let Ok(entries) = std::fs::read_dir("/dev/fd") {
         let mut fds: Vec<RawFd> = entries
@@ -111,7 +112,7 @@ fn close_inherited_except(excluded: &[RawFd]) {
 
         fds.sort_unstable();
         for fd in fds {
-            if !excluded.contains(&fd) {
+            if !retained(fd) {
                 unsafe { libc::close(fd) };
             }
         }
@@ -119,7 +120,7 @@ fn close_inherited_except(excluded: &[RawFd]) {
     }
 
     for fd in FIRST_INHERITED_FD..open_fd_limit(FALLBACK_FD_LIMIT) {
-        if !excluded.contains(&fd) {
+        if !retained(fd) {
             unsafe { libc::close(fd) };
         }
     }
