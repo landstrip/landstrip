@@ -129,6 +129,72 @@ impl ResolvedSelector {
     }
 }
 
+// Validate the full selector list before walking any trees. Keep literal paths
+// separate so each one doesn't reserve space for a compiled glob.
+#[derive(Default)]
+struct DenySelectors {
+    paths: Vec<PathBuf>,
+    globs: Vec<GlobPattern>,
+}
+
+impl DenySelectors {
+    fn push(&mut self, selector: ResolvedSelector) -> Result<()> {
+        fn try_push<T>(items: &mut Vec<T>, item: T) -> Result<()> {
+            items
+                .try_reserve(1)
+                .map_err(|error| Error::policy_io(io::Error::other(error)))?;
+            items.push(item);
+            Ok(())
+        }
+
+        match selector {
+            ResolvedSelector::Concrete(path) => try_push(&mut self.paths, path),
+            ResolvedSelector::Glob(glob) => try_push(&mut self.globs, glob),
+        }
+    }
+
+    fn lower(self, kind: DenyKind) -> Result<ResolvedDenyPaths> {
+        let mut concrete: Vec<_> = self
+            .paths
+            .iter()
+            .flat_map(|path| path.spellings())
+            .collect();
+        let mut check_paths = match kind {
+            DenyKind::Read => {
+                drop(self.paths);
+                Vec::new()
+            }
+            DenyKind::Write(_) => self.paths,
+        };
+        let mut expanded = Vec::new();
+        let mut patterns = Vec::new();
+        for glob in self.globs {
+            if let DenyKind::Write(_) = kind {
+                check_paths.push(glob.base().to_path_buf());
+            }
+            // Unix mediates queryable write globs dynamically. Windows
+            // needs their matches separately until carveouts are applied.
+            let roots = match kind {
+                DenyKind::Read | DenyKind::Write(DenialTier::Always) => Some(&mut concrete),
+                DenyKind::Write(DenialTier::Queryable) => cfg!(windows).then_some(&mut expanded),
+            };
+            if let Some(roots) = roots {
+                glob.expand_into(roots)?;
+            }
+            patterns.extend(glob.into_spellings()?);
+        }
+        concrete.normalize_roots();
+        expanded.normalize_roots();
+        patterns.normalize_patterns();
+        Ok(ResolvedDenyPaths {
+            concrete,
+            expanded,
+            patterns,
+            check_paths,
+        })
+    }
+}
+
 struct WriteAnchorRoot<'a> {
     path: &'a Path,
     is_dir: OnceCell<bool>,
@@ -563,11 +629,11 @@ impl PolicyResolver {
     }
 
     fn resolve_read_denials(&self, paths: &[PathSelector]) -> Result<ResolvedDenyPaths> {
-        let selectors = paths
-            .iter()
-            .map(|selector| self.resolve_selector(selector))
-            .collect::<Result<_>>()?;
-        Self::lower_deny_selectors(selectors, DenyKind::Read)
+        let mut selectors = DenySelectors::default();
+        for selector in paths {
+            selectors.push(self.resolve_selector(selector)?)?;
+        }
+        selectors.lower(DenyKind::Read)
     }
 
     #[cfg(target_os = "linux")]
@@ -632,17 +698,13 @@ impl PolicyResolver {
         write_allow: &[WriteAnchorRoot<'_>],
         tier: DenialTier,
     ) -> Result<ResolvedDenyPaths> {
-        let mut anchored = Vec::new();
-        let mut push = |selector| -> Result<()> {
+        let mut anchored = DenySelectors::default();
+        let mut push = |selector| {
             const LIMIT: usize = 65_536;
-            if anchored.len() >= LIMIT {
+            if anchored.paths.len() + anchored.globs.len() >= LIMIT {
                 return Err(PolicyViolation::SelectorLimit.into());
             }
-            anchored
-                .try_reserve(1)
-                .map_err(|error| Error::policy_io(io::Error::other(error)))?;
-            anchored.push(selector);
-            Ok(())
+            anchored.push(selector)
         };
         for selector in paths {
             let (mode, path) = selector.parse()?;
@@ -667,56 +729,7 @@ impl PolicyResolver {
                 }
             }
         }
-        Self::lower_deny_selectors(anchored, DenyKind::Write(tier))
-    }
-
-    fn lower_deny_selectors(
-        selectors: Vec<ResolvedSelector>,
-        kind: DenyKind,
-    ) -> Result<ResolvedDenyPaths> {
-        let mut concrete: Vec<PathBuf> = Vec::new();
-        let mut expanded: Vec<PathBuf> = Vec::new();
-        let mut patterns: Vec<GlobPattern> = Vec::new();
-        let mut check_paths = Vec::new();
-
-        for selector in selectors {
-            match selector {
-                ResolvedSelector::Concrete(resolved) => {
-                    concrete.extend(resolved.spellings());
-                    if let DenyKind::Write(_) = kind {
-                        check_paths.push(resolved);
-                    }
-                }
-                ResolvedSelector::Glob(glob) => {
-                    if let DenyKind::Write(_) = kind {
-                        check_paths.push(glob.base().to_path_buf());
-                    }
-                    // Unix mediates queryable write globs dynamically. Windows
-                    // needs their matches separately until carveouts are applied.
-                    let roots = match kind {
-                        DenyKind::Read | DenyKind::Write(DenialTier::Always) => Some(&mut concrete),
-                        DenyKind::Write(DenialTier::Queryable) => {
-                            cfg!(windows).then_some(&mut expanded)
-                        }
-                    };
-                    if let Some(roots) = roots {
-                        glob.expand_into(roots)?;
-                    }
-                    patterns.extend(glob.into_spellings()?);
-                }
-            }
-        }
-
-        concrete.normalize_roots();
-        expanded.normalize_roots();
-        patterns.normalize_patterns();
-
-        Ok(ResolvedDenyPaths {
-            concrete,
-            expanded,
-            patterns,
-            check_paths,
-        })
+        anchored.lower(DenyKind::Write(tier))
     }
 
     fn lower_network_policy(
