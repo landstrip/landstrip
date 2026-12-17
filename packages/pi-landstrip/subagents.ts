@@ -2215,9 +2215,11 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           );
         });
       }
-      const visibleTaskIds = new Set(tasks.map((task) => task.id));
-      for (const taskId of selectedTaskIds) {
-        if (!visibleTaskIds.has(taskId)) selectedTaskIds.delete(taskId);
+      if (selectedTaskIds.size > 0) {
+        const visible = query ? new Set(tasks.map((task) => task.id)) : this.tasks;
+        for (const taskId of selectedTaskIds) {
+          if (!visible.has(taskId)) selectedTaskIds.delete(taskId);
+        }
       }
       const nextSelected = selectedId
         ? tasks.findIndex((task) => task.id === selectedId)
@@ -2225,8 +2227,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       selectedTask = Math.max(0, Math.min(nextSelected < 0 ? 0 : nextSelected, tasks.length - 1));
     };
     const taskTargets = (): TaskRecord[] => {
-      const selected = tasks.filter((task) => selectedTaskIds.has(task.id));
-      if (selected.length > 0) return selected;
+      if (selectedTaskIds.size > 0) return tasks.filter((task) => selectedTaskIds.has(task.id));
       const task = tasks[selectedTask];
       return task ? [task] : [];
     };
