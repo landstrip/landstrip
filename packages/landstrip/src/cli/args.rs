@@ -4,8 +4,7 @@
 #[cfg(target_os = "windows")]
 use super::monitor_pipe::MonitorPipe;
 use crate::error::Error;
-#[cfg(linux_supported)]
-use crate::platform::LinuxBackend;
+use crate::platform::NativeSandbox;
 #[cfg(target_os = "windows")]
 use crate::platform::{RESTRICTED_USER_RUNNER, WindowsCommand};
 use crate::policy::AccessPolicy;
@@ -33,8 +32,6 @@ const PROGRAM_NAME: &str = "landstrip";
 #[derive(Debug)]
 pub(super) struct Invocation {
     pub(super) debug: bool,
-    #[cfg(linux_supported)]
-    pub(super) backend: LinuxBackend,
     pub(super) command: Command,
 }
 
@@ -46,14 +43,14 @@ pub(super) enum ParseOutcome {
 
 #[derive(Debug)]
 pub(super) enum Command {
-    Run(RunCommand),
-    Check(PolicyRequest),
+    Run(NativeSandbox, RunCommand),
+    Check(NativeSandbox, PolicyRequest),
     Resolve(PolicyRequest),
-    Doctor,
+    Doctor(NativeSandbox),
     #[cfg(any(linux_supported, target_os = "macos"))]
-    Serve(PathBuf),
+    Serve(NativeSandbox, PathBuf),
     #[cfg(windows)]
-    Serve(String),
+    Serve(NativeSandbox, String),
     #[cfg(feature = "selftest")]
     Selftest(SelftestArgs),
     #[cfg(feature = "selftest")]
@@ -108,11 +105,6 @@ struct Cli {
     #[argh(switch)]
     debug: bool,
 
-    #[cfg(linux_supported)]
-    /// container (default) or machine
-    #[argh(option)]
-    backend: Option<LinuxBackend>,
-
     /// print version
     #[argh(switch, short = 'V')]
     version: bool,
@@ -141,14 +133,16 @@ enum CliCommand {
 #[argh(
     subcommand,
     name = "run",
-    usage = "[options] [--] <program> [<args>...]",
+    usage = "<shield> [options] [--] <program> [<args>...]",
     help_triggers("-h", "--help", "help")
 )]
 struct RunArgs {
-    #[cfg(linux_supported)]
-    /// container (default) or machine
-    #[argh(option)]
-    backend: Option<LinuxBackend>,
+    #[argh(
+        positional,
+        arg_name = "shield",
+        description = "container, machine or both in comma-separated activation order (Linux); container (macOS); appcontainer or restricted-user (Windows)"
+    )]
+    sandbox: NativeSandbox,
 
     /// policy file (repeat to merge, - for stdin)
     #[argh(option, short = 'p', arg_name = "file", from_str_fn(parse_policy_path))]
@@ -196,14 +190,16 @@ struct RunArgs {
 #[argh(
     subcommand,
     name = "check",
-    usage = "[options]",
+    usage = "<shield> [options]",
     help_triggers("-h", "--help", "help")
 )]
 struct CheckArgs {
-    #[cfg(linux_supported)]
-    /// container (default) or machine
-    #[argh(option)]
-    backend: Option<LinuxBackend>,
+    #[argh(
+        positional,
+        arg_name = "shield",
+        description = "container, machine or both in comma-separated activation order (Linux); container (macOS); appcontainer or restricted-user (Windows)"
+    )]
+    sandbox: NativeSandbox,
 
     /// policy file (repeat to merge, - for stdin)
     #[argh(option, short = 'p', arg_name = "file", from_str_fn(parse_policy_path))]
@@ -250,23 +246,37 @@ struct ResolveArgs {
 
 /// Report sandbox capabilities.
 #[derive(FromArgs)]
-#[argh(subcommand, name = "doctor", help_triggers("-h", "--help", "help"))]
+#[argh(
+    subcommand,
+    name = "doctor",
+    usage = "<shield>",
+    help_triggers("-h", "--help", "help")
+)]
 struct DoctorArgs {
-    #[cfg(linux_supported)]
-    /// container (default) or machine
-    #[argh(option)]
-    backend: Option<LinuxBackend>,
+    #[argh(
+        positional,
+        arg_name = "shield",
+        description = "container, machine or both in comma-separated activation order (Linux); container (macOS); appcontainer or restricted-user (Windows)"
+    )]
+    sandbox: NativeSandbox,
 }
 
 #[cfg(any(linux_supported, target_os = "macos", windows))]
 /// Serve local Varlink requests in the foreground.
 #[derive(FromArgs)]
-#[argh(subcommand, name = "serve", help_triggers("-h", "--help", "help"))]
+#[argh(
+    subcommand,
+    name = "serve",
+    usage = "<shield> --listen <endpoint>",
+    help_triggers("-h", "--help", "help")
+)]
 struct ServeArgs {
-    #[cfg(linux_supported)]
-    /// container (default) or machine
-    #[argh(option)]
-    backend: Option<LinuxBackend>,
+    #[argh(
+        positional,
+        arg_name = "shield",
+        description = "container, machine or both in comma-separated activation order (Linux); container (macOS); appcontainer or restricted-user (Windows)"
+    )]
+    sandbox: NativeSandbox,
 
     #[cfg(unix)]
     /// listen at `unix:/absolute/path`
@@ -391,8 +401,6 @@ impl ParseOutcome {
                 })?;
             return Ok(Self::Invocation(Invocation {
                 debug: false,
-                #[cfg(linux_supported)]
-                backend: LinuxBackend::default(),
                 command: Command::SelftestWorker(worker),
             }));
         }
@@ -417,12 +425,8 @@ impl ParseOutcome {
         let command = cli.command.ok_or_else(|| Error::Usage {
             message: "expected a command; see landstrip --help".to_owned(),
         })?;
-        #[cfg(linux_supported)]
-        let backend = command.backend().or(cli.backend).unwrap_or_default();
         Ok(Self::Invocation(Invocation {
             debug: cli.debug,
-            #[cfg(linux_supported)]
-            backend,
             command: command.into_command(&input)?,
         }))
     }
@@ -436,13 +440,18 @@ impl<'a> Argv<'a> {
     // Normalize global --debug and attached option values only on the launcher
     // side. The program and its arguments must pass through unchanged.
     fn strings(&mut self) -> Result<Vec<Cow<'a, str>>, Error> {
+        enum Position {
+            Command,
+            Shield,
+            Program,
+        }
         let mut tokens = Vec::with_capacity(self.0.len());
         let token = |(index, arg): (usize, &mut &'a OsStr)| {
             arg.to_str()
                 .map_or_else(|| Cow::Owned(format!("\0{index}")), Cow::Borrowed)
         };
         let mut args = self.0.iter_mut().enumerate();
-        let mut run = false;
+        let mut position = Position::Command;
         while let Some((index, raw)) = args.next() {
             if let Some((key, value)) = Self::attached_value(raw) {
                 *raw = value;
@@ -453,6 +462,11 @@ impl<'a> Argv<'a> {
             let arg = token((index, raw));
             match arg.as_ref() {
                 "--" => {
+                    if matches!(position, Position::Shield) {
+                        return Err(Error::Usage {
+                            message: "run requires a shield before --".to_owned(),
+                        });
+                    }
                     tokens.push(arg);
                     break;
                 }
@@ -470,12 +484,16 @@ impl<'a> Argv<'a> {
                     }
                 }
                 _ => {
-                    let program = run;
-                    run = arg == "run";
-                    tokens.push(arg);
-                    if program {
-                        break;
+                    match position {
+                        Position::Command if arg == "run" => position = Position::Shield,
+                        Position::Command => {}
+                        Position::Shield => position = Position::Program,
+                        Position::Program => {
+                            tokens.push(arg);
+                            break;
+                        }
                     }
+                    tokens.push(arg);
                 }
             }
         }
@@ -520,19 +538,6 @@ impl<'a> Argv<'a> {
 }
 
 impl CliCommand {
-    #[cfg(linux_supported)]
-    fn backend(&self) -> Option<LinuxBackend> {
-        match self {
-            Self::Run(args) => args.backend,
-            Self::Check(args) => args.backend,
-            Self::Resolve(_) => None,
-            Self::Doctor(args) => args.backend,
-            Self::Serve(args) => args.backend,
-            #[cfg(feature = "selftest")]
-            Self::Selftest(args) => args.backend,
-        }
-    }
-
     fn into_command(self, input: &Argv<'_>) -> Result<Command, Error> {
         let request = |paths, format, cwd, tool: Option<String>| -> Result<_, Error> {
             Ok(PolicyRequest {
@@ -542,24 +547,23 @@ impl CliCommand {
             })
         };
         Ok(match self {
-            Self::Run(args) => Command::Run(args.into_command(input)?),
-            Self::Check(args) => Command::Check(request(
-                args.policy,
-                args.policy_format,
-                args.cwd,
-                args.tool,
-            )?),
+            Self::Run(args) => Command::Run(args.sandbox, args.into_command(input)?),
+            Self::Check(args) => Command::Check(
+                args.sandbox,
+                request(args.policy, args.policy_format, args.cwd, args.tool)?,
+            ),
             Self::Resolve(args) => Command::Resolve(request(
                 args.policy,
                 args.policy_format,
                 args.cwd,
                 args.tool,
             )?),
-            Self::Doctor(_) => Command::Doctor,
+            Self::Doctor(args) => Command::Doctor(args.sandbox),
             #[cfg(windows)]
-            Self::Serve(args) => Command::Serve(args.listen),
+            Self::Serve(args) => Command::Serve(args.sandbox, args.listen),
             #[cfg(any(linux_supported, target_os = "macos"))]
             Self::Serve(args) => Command::Serve(
+                args.sandbox,
                 parse_listen_endpoint(&input.native(args.listen))
                     .map_err(|message| Error::Usage { message })?,
             ),

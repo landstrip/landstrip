@@ -10,7 +10,8 @@ use super::account;
 use super::lease::Lease;
 use super::state::{INSTALLATION_VERSION, Installation, NetworkMode, StateStore};
 use super::wfp;
-use crate::protocol::outcome::{WindowsBackend, WindowsStatusReport};
+use crate::platform::Shield;
+use crate::protocol::outcome::WindowsStatusReport;
 use anyhow::{Context, Result, bail};
 use std::env;
 use std::fs;
@@ -82,7 +83,7 @@ pub(in crate::platform::windows) fn status() -> Result<Option<WindowsStatusRepor
     let readiness_error = installation.ensure_ready().err();
     let healthy = readiness_error.is_none() && accounts_healthy && runner_healthy;
     Ok(Some(WindowsStatusReport {
-        active: WindowsBackend::RestrictedUser,
+        active: Shield::RestrictedUser,
         installed: true,
         healthy,
         version: Some(installation.version),

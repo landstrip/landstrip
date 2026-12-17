@@ -3,7 +3,7 @@
 
 //! macOS Seatbelt (SBPL) sandbox platform.
 
-use super::{Sandbox, doctor_report, unix::close_inherited_fds};
+use super::{NativeSandbox, Sandbox, Shield, doctor_report, unix::close_inherited_fds};
 use crate::error::{Error, PolicyViolation};
 use crate::paths::{GlobPattern, OverridesDeny, PathExt};
 use crate::policy::settings::SandboxDarwin;
@@ -28,15 +28,25 @@ use std::ptr;
 const SBPL_PROFILE_FLAGS: u64 = 0;
 const SANDBOX_FILTER_NONE: libc::c_int = 0;
 
-pub(crate) struct NativeSandbox;
-
 impl Sandbox for NativeSandbox {
     fn validate(&self, policy: &AccessPolicy) -> crate::error::Result<()> {
-        SeatbeltProfile::validate_policy(policy)
+        match self.shield {
+            Shield::Container => SeatbeltProfile::validate_policy(policy),
+        }
+    }
+
+    fn probe(&self) -> Result<()> {
+        let operation = c"file-read-data";
+        let result =
+            unsafe { ffi::sandbox_check(libc::getpid(), operation.as_ptr(), SANDBOX_FILTER_NONE) };
+        if result < 0 {
+            return Err(Error::sandbox_setup(io::Error::last_os_error()).into());
+        }
+        Ok(())
     }
 
     fn doctor(&self) -> Result<DoctorReport> {
-        Ok(doctor_report(SandboxPlatform::Macos, probe()))
+        Ok(doctor_report(SandboxPlatform::Macos, self.probe()))
     }
 
     fn execute(
@@ -59,16 +69,6 @@ impl Sandbox for NativeSandbox {
         let error = command.exec();
         Err(Error::launch(tool, error).into())
     }
-}
-
-fn probe() -> Result<()> {
-    let operation = c"file-read-data";
-    let result =
-        unsafe { ffi::sandbox_check(libc::getpid(), operation.as_ptr(), SANDBOX_FILTER_NONE) };
-    if result < 0 {
-        return Err(Error::sandbox_setup(io::Error::last_os_error()).into());
-    }
-    Ok(())
 }
 
 struct SeatbeltProfile(CString);

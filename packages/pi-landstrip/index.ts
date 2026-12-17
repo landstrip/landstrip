@@ -39,7 +39,6 @@ import {
   type Verdict,
   type MonitorEvent,
   type LandstripPolicy,
-  type LandstripLinuxBackend,
   type SandboxConfig as BaseSandboxConfig,
   type SandboxConfigFile,
   type SandboxFilesystemConfig,
@@ -67,6 +66,7 @@ import {
   mergeArray,
   parseCommandReply,
   parseSandboxConfig,
+  sandboxShield,
   canonicalizeGlobPattern,
   canonicalizePath,
   createDarwinLogTag,
@@ -261,18 +261,13 @@ export function buildLandstripRunArgs(
   command: string,
   args: readonly string[],
   options: {
-    linuxBackend?: LandstripLinuxBackend;
+    shield: ReturnType<typeof sandboxShield>;
     inheritFd?: number;
     monitorFd?: number;
     monitorPipe?: MonitorPipe;
-    platform?: NodeJS.Platform;
-  } = {},
+  },
 ): string[] {
-  const platform = options.platform ?? process.platform;
-  const runArgs = ['run', '-p', policyPath];
-  if (platform === 'linux' && options.linuxBackend !== undefined) {
-    runArgs.push('--backend', options.linuxBackend);
-  }
+  const runArgs = ['run', options.shield, '-p', policyPath];
   if (options.inheritFd !== undefined) runArgs.push('--inherit', String(options.inheritFd));
   if (options.monitorFd !== undefined) runArgs.push('--monitor', `fd:${options.monitorFd}`);
   if (options.monitorPipe !== undefined) runArgs.push('--monitor', options.monitorPipe.endpoint);
@@ -610,17 +605,15 @@ class SessionGrants {
   }
 }
 
-type WindowsImplementation = 'appContainer' | 'restrictedUser';
-
-interface WindowsStatus {
-  active: WindowsImplementation;
-  installed: boolean;
-  healthy: boolean;
-  proxyPortLow?: number;
-  proxyPortHigh?: number;
+function shouldStartProxy(
+  config: SandboxConfig,
+  shield: ReturnType<typeof sandboxShield>,
+): boolean {
+  if (config.network.allowNetwork) return false;
+  return shield !== 'appcontainer' || config.windows.allowLoopback;
 }
 
-function windowsStatus(): WindowsStatus {
+function restrictedUserProxyPortRange(): ProxyPortRange {
   const result = spawnSync(binaryPath(), ['windows', 'status'], {
     encoding: 'utf-8',
     windowsHide: true,
@@ -628,39 +621,11 @@ function windowsStatus(): WindowsStatus {
   if (result.error) throw result.error;
 
   const status = parseCommandReply(result.stdout);
-  if (
-    result.status !== 0 ||
-    status.healthy !== true ||
-    typeof status.installed !== 'boolean' ||
-    (status.proxyPortLow !== undefined && typeof status.proxyPortLow !== 'number') ||
-    (status.proxyPortHigh !== undefined && typeof status.proxyPortHigh !== 'number') ||
-    (status.active !== 'appContainer' && status.active !== 'restrictedUser')
-  ) {
-    throw new Error(
-      result.stderr.trim() ||
-        'The Windows restricted-user installation is unhealthy. Run "landstrip windows status".',
-    );
-  }
-  return {
-    active: status.active,
-    installed: status.installed,
-    healthy: status.healthy,
-    proxyPortLow: status.proxyPortLow,
-    proxyPortHigh: status.proxyPortHigh,
-  };
-}
-
-function shouldStartProxy(config: SandboxConfig, windows: WindowsStatus | undefined): boolean {
-  if (config.network.allowNetwork) return false;
-  return windows?.active !== 'appContainer' || config.windows.allowLoopback;
-}
-
-function restrictedUserProxyPortRange(
-  status: WindowsStatus | undefined,
-): ProxyPortRange | undefined {
-  if (status?.active !== 'restrictedUser') return undefined;
   const { proxyPortLow: low, proxyPortHigh: high } = status;
   if (
+    result.status !== 0 ||
+    status.active !== 'restrictedUser' ||
+    status.healthy !== true ||
     status.installed !== true ||
     typeof low !== 'number' ||
     typeof high !== 'number' ||
@@ -2031,15 +1996,14 @@ function createLandstripIntegrationWithPrompts(
       await requestWorkerToolchain(options, processAllowances);
     }
     const { token: proxyToken, authorization: proxyAuthorization } = createProxyCredentials();
-    const windows =
-      process.platform === 'win32' && !config.network.allowNetwork ? windowsStatus() : undefined;
-    const proxy = shouldStartProxy(config, windows)
+    const shield = sandboxShield(config);
+    const proxy = shouldStartProxy(config, shield)
       ? await startProxy(
           options.ctx,
           processAllowances,
           options.signal,
           proxyAuthorization,
-          restrictedUserProxyPortRange(windows),
+          shield === 'restricted-user' ? restrictedUserProxyPortRange() : undefined,
         )
       : null;
     let policy: ReturnType<typeof writePolicyFile> | undefined;
@@ -2070,7 +2034,7 @@ function createLandstripIntegrationWithPrompts(
     };
     try {
       if (options.signal?.aborted) throw new Error('Task cancelled');
-      const policyProxyPort = windows?.active === 'appContainer' ? null : (proxy?.port ?? null);
+      const policyProxyPort = shield === 'appcontainer' ? null : (proxy?.port ?? null);
       policy = writePolicyFile(
         options.cwd,
         policyProxyPort,
@@ -2135,7 +2099,7 @@ function createLandstripIntegrationWithPrompts(
         options.command,
         options.args,
         {
-          linuxBackend: config.linux.backend,
+          shield,
           ...(authPipe ? { inheritFd: WORKER_AUTH_FD } : {}),
           ...(workerChildEnd ? { monitorFd: 3 } : {}),
           ...(workerMonitorPipe ? { monitorPipe: workerMonitorPipe } : {}),
@@ -2322,20 +2286,17 @@ function createLandstripIntegrationWithPrompts(
         const provider = activeShellProvider();
         const config = loadConfig(ctx);
         const { token: proxyToken, authorization: proxyAuthorization } = createProxyCredentials();
-        const windows =
-          process.platform === 'win32' && !config.network.allowNetwork
-            ? windowsStatus()
-            : undefined;
+        const shield = sandboxShield(config);
         // Both the proxy and monitor ask on behalf of this attempt only.
         const execAbort = new AbortController();
         const querySignal = signal ? AbortSignal.any([signal, execAbort.signal]) : execAbort.signal;
-        const proxy = shouldStartProxy(config, windows)
+        const proxy = shouldStartProxy(config, shield)
           ? await startProxy(
               ctx,
               allowances,
               querySignal,
               proxyAuthorization,
-              restrictedUserProxyPortRange(windows),
+              shield === 'restricted-user' ? restrictedUserProxyPortRange() : undefined,
             )
           : null;
 
@@ -2384,7 +2345,7 @@ function createLandstripIntegrationWithPrompts(
             invocation.executable,
             cwd,
           );
-          const policyProxyPort = windows?.active === 'appContainer' ? null : (proxy?.port ?? null);
+          const policyProxyPort = shield === 'appcontainer' ? null : (proxy?.port ?? null);
           policy = writePolicyFile(cwd, policyProxyPort, 'shell', processAllowances, ctx);
           if (process.platform === 'win32') monitorPipe = await MonitorPipe.listen();
           landstripArgs = buildLandstripRunArgs(
@@ -2392,7 +2353,7 @@ function createLandstripIntegrationWithPrompts(
             invocation.executable,
             invocation.args,
             {
-              linuxBackend: config.linux.backend,
+              shield,
               ...(monitorPipe ? { monitorPipe } : { monitorFd: 3 }),
             },
           );
@@ -2863,15 +2824,7 @@ function createLandstripIntegrationWithPrompts(
   }
 
   function warnIfWindowsSecurityDowngraded(ctx: ExtensionContext, config: SandboxConfig): void {
-    if (process.platform !== 'win32') return;
-    let implementation: WindowsImplementation;
-    try {
-      implementation = windowsStatus().active;
-    } catch (error) {
-      notify(ctx, formatError(error), 'error');
-      return;
-    }
-    if (implementation !== 'appContainer') return;
+    if (process.platform !== 'win32' || config.windows.shield !== 'appcontainer') return;
     if (config.windows.appContainerMode === 'standard') {
       notify(
         ctx,
@@ -2898,7 +2851,7 @@ function createLandstripIntegrationWithPrompts(
     } else if (
       process.platform === 'win32' &&
       !config.windows.allowLoopback &&
-      windowsStatus().active === 'appContainer'
+      config.windows.shield === 'appcontainer'
     ) {
       network = theme.fg('accent', 'BLOCK');
     } else if (allowsAllDomains(allowedDomains)) {
@@ -3165,14 +3118,14 @@ function createLandstripIntegrationWithPrompts(
   function sandboxOverview(cwd: string, includeProject: boolean): SandboxOverview {
     const store = new SandboxConfigStore(cwd);
     const { config, sources } = store.snapshot(includeProject);
-    const windowsImplementation = process.platform === 'win32' ? windowsStatus().active : undefined;
+    const windowsImplementation = process.platform === 'win32' ? config.windows.shield : undefined;
     return {
       enabled: config.enabled,
       running: sandboxEnabled && sandboxReady,
       noSandboxFlag: getNoSandboxFlag(),
       networkMode: config.network.allowNetwork
         ? 'unrestricted'
-        : windowsImplementation === 'appContainer' && !config.windows.allowLoopback
+        : windowsImplementation === 'appcontainer' && !config.windows.allowLoopback
           ? 'blocked'
           : 'proxied',
       shellReadMode: process.platform === 'win32' ? 'policy' : config.shell.readAccess,
@@ -3182,7 +3135,7 @@ function createLandstripIntegrationWithPrompts(
       windowsMode:
         windowsImplementation === undefined
           ? undefined
-          : windowsImplementation === 'restrictedUser'
+          : windowsImplementation === 'restricted-user'
             ? 'Restricted user'
             : `AppContainer (${config.windows.appContainerMode})`,
       changeScope: store.changeScope(includeProject),

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   deepMergeSandboxConfig,
   parseSandboxConfig,
+  sandboxShield,
   type SandboxConfig as BaseSandboxConfig,
   type SandboxConfigFile,
 } from '@landstrip/landstrip-api/shared';
@@ -25,7 +26,7 @@ describe('sandbox config in pi-landstrip', () => {
     expect(parsed.network?.allowNetwork).toBe(false);
     expect(parsed.filesystem?.allowRead).toContain('.');
     expect(parsed.filesystem?.denyWrite).toContain('**/.env');
-    expect(parsed.linux?.backend).toBe('container');
+    expect(parsed.linux?.shield).toBe('container');
     expect(parsed.windows?.appContainerMode).toBe('standard');
   });
 
@@ -50,9 +51,10 @@ describe('sandbox config in pi-landstrip', () => {
         denyWriteAlways: [],
       },
       linux: {
-        backend: 'container',
+        shield: 'container',
       },
       windows: {
+        shield: 'appcontainer',
         appContainerMode: 'standard',
         allowLoopback: false,
       },
@@ -69,7 +71,7 @@ describe('sandbox config in pi-landstrip', () => {
         readAccess: 'policy',
       },
       linux: {
-        backend: 'machine',
+        shield: 'machine',
       },
     };
 
@@ -78,7 +80,7 @@ describe('sandbox config in pi-landstrip', () => {
     expect(merged.shell?.readAccess).toBe('policy');
     expect(merged.network.allowedDomains).toEqual(['example.com', 'api.example.com']);
     expect(merged.filesystem.denyWriteAlways).toEqual(['/etc/passwd']);
-    expect(merged.linux?.backend).toBe('machine');
+    expect(merged.linux?.shield).toBe('machine');
   });
 
   it('formats 3-line sandbox boundary prompt guidelines', () => {
@@ -102,9 +104,10 @@ describe('sandbox config in pi-landstrip', () => {
         denyWriteAlways: ['**/*.pem'],
       },
       linux: {
-        backend: 'container',
+        shield: 'container',
       },
       windows: {
+        shield: 'appcontainer',
         appContainerMode: 'standard',
         allowLoopback: false,
       },
@@ -124,14 +127,15 @@ describe('sandbox config in pi-landstrip', () => {
     expect(formatSandboxPromptGuidelines({ ...baseConfig, enabled: false })).toEqual([]);
   });
 
-  it('builds landstrip run arguments with Linux backend overrides', () => {
+  it('builds landstrip run arguments with the selected platform shield', () => {
     expect(
       buildLandstripRunArgs('/tmp/policy.json', '/bin/sh', ['-c', 'true'], {
         monitorFd: 3,
-        platform: 'linux',
+        shield: sandboxShield({ linux: { shield: 'machine' } }, 'linux'),
       }),
     ).toEqual([
       'run',
+      'machine',
       '-p',
       '/tmp/policy.json',
       '--monitor',
@@ -144,17 +148,15 @@ describe('sandbox config in pi-landstrip', () => {
 
     expect(
       buildLandstripRunArgs('/tmp/policy.json', '/bin/sh', ['-c', 'true'], {
-        linuxBackend: 'container',
+        shield: 'container',
         inheritFd: 4,
         monitorFd: 3,
-        platform: 'linux',
       }),
     ).toEqual([
       'run',
+      'container',
       '-p',
       '/tmp/policy.json',
-      '--backend',
-      'container',
       '--inherit',
       '4',
       '--monitor',
@@ -167,12 +169,12 @@ describe('sandbox config in pi-landstrip', () => {
 
     expect(
       buildLandstripRunArgs('/tmp/policy.json', '/bin/sh', ['-c', 'true'], {
-        linuxBackend: 'machine',
+        shield: sandboxShield({ linux: { shield: 'machine' } }, 'darwin'),
         monitorFd: 3,
-        platform: 'darwin',
       }),
     ).toEqual([
       'run',
+      'container',
       '-p',
       '/tmp/policy.json',
       '--monitor',

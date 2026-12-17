@@ -3,7 +3,7 @@
 
 //! OS-specific sandbox implementations that enforce a lowered policy.
 //!
-//! The CLI selects one backend and uses the same operations on every target.
+//! The CLI uses the same sandbox operations on every target.
 
 #[cfg(not(any(linux_supported, target_os = "macos", target_os = "windows")))]
 mod fallback;
@@ -17,20 +17,16 @@ mod unix;
 mod windows;
 
 #[cfg(linux_supported)]
-pub(crate) use linux::{Backend as LinuxBackend, resume_if_requested};
-
-#[cfg(not(any(linux_supported, target_os = "macos", target_os = "windows")))]
-pub(crate) use fallback::NativeSandbox;
-#[cfg(target_os = "macos")]
-pub(crate) use macos::NativeSandbox;
+pub(crate) use linux::resume_if_requested;
 #[cfg(target_os = "windows")]
 pub(crate) use windows::{
-    NativeSandbox, Pipe, RESTRICTED_USER_RUNNER, manage as manage_windows, run_worker, serve_pipe,
+    Pipe, RESTRICTED_USER_RUNNER, manage as manage_windows, run_worker, serve_pipe,
 };
 
+use crate::error::Error;
 use crate::policy::AccessPolicy;
 use crate::protocol::outcome::DoctorReport;
-#[cfg(any(linux_supported, target_os = "macos"))]
+#[cfg(any(linux_supported, target_os = "macos", windows))]
 use crate::protocol::outcome::SandboxPlatform;
 #[cfg(unix)]
 use crate::protocol::socket::Socket;
@@ -39,6 +35,59 @@ use std::ffi::{OsStr, OsString};
 #[cfg(unix)]
 use std::os::fd::RawFd;
 use std::path::Path;
+use std::str::FromStr;
+use strum::VariantNames;
+
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    PartialEq,
+    serde::Deserialize,
+    serde::Serialize,
+    strum::AsRefStr,
+    strum::Display,
+    strum::EnumString,
+    VariantNames,
+)]
+#[strum(serialize_all = "kebab-case")]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Shield {
+    #[cfg(not(windows))]
+    Container,
+    #[cfg(linux_supported)]
+    Machine,
+    #[cfg(linux_supported)]
+    #[strum(serialize = "container,machine")]
+    #[serde(rename = "container,machine")]
+    ContainerMachine,
+    #[cfg(linux_supported)]
+    #[strum(serialize = "machine,container")]
+    #[serde(rename = "machine,container")]
+    MachineContainer,
+    #[cfg(windows)]
+    #[strum(serialize = "appcontainer")]
+    AppContainer,
+    #[cfg(windows)]
+    RestrictedUser,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NativeSandbox {
+    pub(crate) shield: Shield,
+}
+
+impl FromStr for NativeSandbox {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let shield = value
+            .parse()
+            .map_err(|_| format!("expected one of: {}", Shield::VARIANTS.join(" or ")))?;
+        Ok(Self { shield })
+    }
+}
 
 #[cfg(target_os = "windows")]
 #[derive(Debug)]
@@ -56,12 +105,19 @@ pub(crate) enum WindowsCommand {
 }
 
 pub(crate) trait Sandbox: Sync {
-    /// Check whether this backend accepts the lowered policy.
+    /// Check whether this shield accepts the lowered policy.
     fn validate(&self, policy: &AccessPolicy) -> crate::error::Result<()>;
 
-    /// Check the policy and any host prerequisites for this backend.
+    fn probe(&self) -> Result<()>;
+
+    /// Check the policy and any host prerequisites for this shield.
     fn check(&self, policy: &AccessPolicy) -> crate::error::Result<()> {
-        self.validate(policy)
+        self.validate(policy)?;
+        self.probe().map_err(|error| {
+            error
+                .downcast::<Error>()
+                .unwrap_or_else(|cause| Error::sandbox_setup(cause.into_boxed_dyn_error()))
+        })
     }
 
     fn doctor(&self) -> Result<DoctorReport>;
@@ -78,7 +134,7 @@ pub(crate) trait Sandbox: Sync {
     ) -> Result<i32>;
 }
 
-#[cfg(any(linux_supported, target_os = "macos"))]
+#[cfg(any(linux_supported, target_os = "macos", windows))]
 fn doctor_report(platform: SandboxPlatform, result: anyhow::Result<()>) -> DoctorReport {
     DoctorReport::new(platform, result.err().map(|error| format!("{error:#}")))
 }

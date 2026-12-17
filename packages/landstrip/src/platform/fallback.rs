@@ -6,7 +6,7 @@
 //! Returns an error to communicate that the current operating system is not yet
 //! supported by landstrip.
 
-use super::Sandbox;
+use super::{NativeSandbox, Sandbox};
 use crate::error::Error;
 use crate::policy::AccessPolicy;
 use crate::protocol::outcome::DoctorReport;
@@ -14,9 +14,10 @@ use crate::protocol::outcome::DoctorReport;
 use crate::protocol::socket::Socket;
 use anyhow::Result;
 
-pub(crate) struct NativeSandbox;
-
 impl Sandbox for NativeSandbox {
+    fn probe(&self) -> Result<()> {
+        Err(Error::PlatformUnsupported.into())
+    }
     fn validate(&self, _policy: &AccessPolicy) -> crate::error::Result<()> {
         Err(Error::PlatformUnsupported)
     }

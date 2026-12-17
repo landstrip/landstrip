@@ -17,7 +17,7 @@ import {
   type ProxyPortRange,
 } from '@landstrip/landstrip-api/proxy';
 
-import type { LandstripLinuxBackend, MonitorEvent } from '@landstrip/landstrip-api';
+import type { MonitorEvent } from '@landstrip/landstrip-api';
 import {
   type SandboxConfig,
   allowsAllDomains,
@@ -36,6 +36,7 @@ import {
   isDomainAllowed,
   isFilesystemDenial,
   isQuestion,
+  sandboxShield,
   isRecord,
   monitorEvents,
   parseCommandReply,
@@ -199,7 +200,7 @@ function evaluateCommandDomains(
 
 // "windows status" writes a Varlink reply. AppContainer has no per-port policy;
 // restricted-user mode requires ports from its installed WFP range.
-function windowsProxyPortRange(): ProxyPortRange | null {
+function windowsProxyPortRange(): ProxyPortRange {
   const result = spawnSync(landstripBinaryPath(), ['windows', 'status'], {
     encoding: 'utf8',
     windowsHide: true,
@@ -212,7 +213,6 @@ function windowsProxyPortRange(): ProxyPortRange | null {
     );
   const status = parseCommandReply(result.stdout);
   if (result.status !== 0 || status.healthy !== true) throw failure();
-  if (status.active === 'appContainer') return null;
 
   const { proxyPortLow: low, proxyPortHigh: high } = status;
   if (
@@ -382,17 +382,15 @@ function buildWrappedCommand(
   shell: string,
   command: string,
   monitorPort: number | null,
+  shield: ReturnType<typeof sandboxShield>,
   sessionID?: string,
-  linuxBackend?: LandstripLinuxBackend,
 ): string {
-  const backendArgs =
-    process.platform === 'linux' && linuxBackend !== undefined ? ['--backend', linuxBackend] : [];
   const monitorArgs = monitorPort === null ? [] : ['--monitor', 'fd:3'];
   const wrapped = quoteShell([
     landstripBinaryPath(),
     'run',
+    shield,
     ...monitorArgs,
-    ...backendArgs,
     '-p',
     policyPath,
     '--',
@@ -678,10 +676,11 @@ const plugin: Plugin.Plugin = {
         }
       }
 
+      const shield = sandboxShield(config);
       const portRange =
-        process.platform === 'win32' && !allowNetwork ? windowsProxyPortRange() : undefined;
+        shield === 'restricted-user' && !allowNetwork ? windowsProxyPortRange() : undefined;
       const proxyCredentials =
-        allowNetwork || (portRange === null && config.windows?.allowLoopback !== true)
+        allowNetwork || (shield === 'appcontainer' && config.windows?.allowLoopback !== true)
           ? null
           : createProxyCredentials();
       const proxyToken = proxyCredentials?.token ?? null;
@@ -702,7 +701,7 @@ const plugin: Plugin.Plugin = {
       let monitor: ShellMonitor = { kind: 'output', port: null };
 
       try {
-        const policyProxyPort = portRange === null ? null : proxyPort;
+        const policyProxyPort = shield === 'appcontainer' ? null : proxyPort;
         policy = writePolicyFile(config, directory, policyProxyPort, darwinLogTag);
 
         // The TUI owns interactive query handling. Fall back to an in-process
@@ -724,8 +723,8 @@ const plugin: Plugin.Plugin = {
           overrideShell ?? process.env.SHELL ?? '/bin/sh',
           originalCommand,
           monitor.port,
+          shield,
           monitor.kind === 'tui' ? interactiveSessionID : undefined,
-          config.linux?.backend,
         );
 
         const state: BashSandboxState = {

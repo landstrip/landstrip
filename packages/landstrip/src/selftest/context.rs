@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-#[cfg(linux_supported)]
-use super::WorkerArgs;
 use super::machine::Require;
 use super::probe::Probe;
-#[cfg(linux_supported)]
-use crate::platform::LinuxBackend;
+use crate::platform::Shield;
 use hegel::DefaultGenerator;
 use serde_json::Value;
 use std::io::{Read, Write};
@@ -40,12 +37,11 @@ pub enum ResponderMode {
 pub struct SandboxContext {
     pub exe: PathBuf,
     pub scratch_root: PathBuf,
-    #[cfg(linux_supported)]
-    pub backend: LinuxBackend,
+    pub shield: Shield,
 }
 
-impl Default for SandboxContext {
-    fn default() -> Self {
+impl SandboxContext {
+    pub(super) fn with_shield(shield: Shield) -> Self {
         let scratch_root = Self::scratch_root();
         let _ = std::fs::create_dir_all(&scratch_root);
         #[cfg(target_os = "linux")]
@@ -55,8 +51,7 @@ impl Default for SandboxContext {
         Self {
             exe,
             scratch_root,
-            #[cfg(linux_supported)]
-            backend: LinuxBackend::default(),
+            shield,
         }
     }
 }
@@ -168,13 +163,6 @@ impl<'a> RunSpec<'a> {
 }
 
 impl SandboxContext {
-    #[cfg(linux_supported)]
-    pub(super) fn with_backend(backend: LinuxBackend) -> Self {
-        Self {
-            backend,
-            ..Self::default()
-        }
-    }
     pub fn scratch_root() -> PathBuf {
         std::env::temp_dir().join(format!("ls-{}", std::process::id()))
     }
@@ -190,12 +178,12 @@ impl SandboxContext {
         env_overrides: &[(&str, &str)],
     ) -> RunResult {
         let mut cmd = Command::new(&self.exe);
-        #[cfg(linux_supported)]
-        if subcmd.first() != Some(&WorkerArgs::SUBCOMMAND) {
-            cmd.args(["--backend", self.backend.as_str()]);
+        if let [name @ ("run" | "check" | "doctor"), args @ ..] = subcmd {
+            cmd.arg(name).arg(self.shield.as_ref()).args(args);
+        } else {
+            cmd.args(subcmd);
         }
-        cmd.args(subcmd)
-            .stdin(Stdio::null())
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         if let Some(dir) = cwd {
@@ -212,9 +200,7 @@ impl SandboxContext {
         let stage = spec.workdir.join(format!(".invoke-{seq}"));
         let _ = std::fs::create_dir_all(&stage);
         let mut cmd = Command::new(&self.exe);
-        cmd.arg("run");
-        #[cfg(linux_supported)]
-        cmd.args(["--backend", self.backend.as_str()]);
+        cmd.args(["run", self.shield.as_ref()]);
         for &(key, val) in spec.env_overrides {
             cmd.env(key, val);
         }
@@ -229,6 +215,13 @@ impl SandboxContext {
                 .collect::<Vec<_>>()
                 .join(",");
             cmd.args(["--inherit", &list]);
+        }
+        #[cfg(windows)]
+        if self.shield == Shield::RestrictedUser {
+            let path = stage.join("restricted-user.json");
+            std::fs::write(&path, br#"{"windows":{"allowAdditiveGrants":true}}"#)
+                .require("write restricted-user test policy");
+            cmd.arg("-p").arg(path);
         }
         let stdin_payload =
             Self::configure_policies(&mut cmd, &stage, spec.policies, spec.delivery);

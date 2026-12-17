@@ -336,8 +336,12 @@ impl Installation {
         }
     }
 
-    pub(in crate::platform::windows) fn load_installed() -> crate::error::Result<Option<Self>> {
+    pub(in crate::platform::windows) const NOT_INSTALLED: &str =
+        "restricted-user is not installed; run landstrip windows install";
+
+    pub(in crate::platform::windows) fn load_installed() -> crate::error::Result<Self> {
         Self::load_optional()
+            .and_then(|installation| installation.context(Self::NOT_INSTALLED))
             .map_err(|error| LandstripError::sandbox_setup(error.into_boxed_dyn_error()))
     }
 
@@ -375,8 +379,7 @@ impl Installation {
         if !policy.windows.allow_additive_grants {
             return Err(LandstripError::sandbox_setup(
                 "restricted-user isolation cannot enforce allowRead/allowWrite allowlists; \
-                 set windows.allowAdditiveGrants to accept additive grants or uninstall it \
-                 to use the AppContainer backend",
+                 set windows.allowAdditiveGrants to accept additive grants or select appcontainer",
             ));
         }
         if policy.network_access.is_unrestricted() {

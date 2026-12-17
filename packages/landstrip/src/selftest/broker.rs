@@ -7,7 +7,7 @@ mod kvm;
 use self::kvm::{AddressSpaceModel, BitmapModel};
 use super::context::SandboxContext;
 use super::machine::{Failure, Machine, Progress, RunConfig, ScenarioMachine};
-use crate::platform::LinuxBackend;
+use crate::platform::Shield;
 use hegel::TestCase;
 
 pub fn run(
@@ -15,9 +15,9 @@ pub fn run(
     ctx: &SandboxContext,
     progress: &dyn Fn(Progress),
 ) -> Result<(), Failure> {
-    match ctx.backend {
-        LinuxBackend::Container => Machine::<ContainerBroker>::run(config, ctx, progress),
-        LinuxBackend::Machine | LinuxBackend::ContainerMachine | LinuxBackend::MachineContainer => {
+    match ctx.shield {
+        Shield::Container => Machine::<ContainerBroker>::run(config, ctx, progress),
+        Shield::Machine | Shield::ContainerMachine | Shield::MachineContainer => {
             Machine::<KvmBroker>::run(config, ctx, progress)
         }
     }

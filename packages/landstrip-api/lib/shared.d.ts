@@ -150,6 +150,11 @@ export function mergeArray<T = string>(base: T[], override?: T[]): T[];
  */
 export function parseSandboxConfig(value: unknown): SandboxConfigFile;
 
+export function sandboxShield(
+  config: Pick<SandboxConfig, 'linux' | 'windows'>,
+  platform?: string,
+): SandboxLinuxConfig['shield'] | SandboxWindowsConfig['shield'];
+
 // A merge preserves required sections, not literal values or extra fields.
 type MergedSandboxConfig<T extends SandboxConfig> = SandboxConfig & {
   [

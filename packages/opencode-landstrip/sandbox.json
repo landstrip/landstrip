@@ -24,6 +24,11 @@
     "denyWriteAlways": []
   },
   "linux": {
-    "backend": "container"
+    "shield": "container"
+  },
+  "windows": {
+    "shield": "appcontainer",
+    "appContainerMode": "lpac",
+    "allowLoopback": false
   }
 }

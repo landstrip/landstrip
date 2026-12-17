@@ -13,7 +13,7 @@ use varlink::Reply;
 pub(crate) enum SandboxPlatform {
     #[cfg(linux_supported)]
     Linux {
-        backend: crate::platform::LinuxBackend,
+        backend: crate::platform::Shield,
         placement: crate::platform::linux::placement::PlacementReport,
     },
     #[cfg(target_os = "macos")]
@@ -101,18 +101,10 @@ pub(crate) struct FeatureCapabilities {
 }
 
 #[cfg(target_os = "windows")]
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum WindowsBackend {
-    AppContainer,
-    RestrictedUser,
-}
-
-#[cfg(target_os = "windows")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WindowsStatusReport {
-    pub(crate) active: WindowsBackend,
+    pub(crate) active: crate::platform::Shield,
     pub(crate) installed: bool,
     pub(crate) healthy: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -141,7 +133,7 @@ pub(crate) struct WindowsStatusReport {
 impl WindowsStatusReport {
     pub(crate) fn app_container(error: Option<String>) -> Self {
         Self {
-            active: WindowsBackend::AppContainer,
+            active: crate::platform::Shield::AppContainer,
             installed: false,
             healthy: error.is_none(),
             version: None,

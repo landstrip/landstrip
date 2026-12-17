@@ -14,11 +14,11 @@ mod win32;
 pub(crate) use pipe::{Pipe, serve_pipe};
 pub(crate) use restricted_user::run_worker;
 
-use super::{Sandbox, WindowsCommand};
+use super::{NativeSandbox, Sandbox, Shield, WindowsCommand, doctor_report};
 use crate::error::PolicyViolation;
 use crate::policy::{AccessPolicy, ReadAccess};
 use crate::protocol::outcome::{DoctorReport, SandboxPlatform, WindowsStatusReport};
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 use process::SpawnedProcess;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
@@ -66,20 +66,33 @@ fn status() -> Result<WindowsStatusReport> {
     Ok(restricted_user::status()?.unwrap_or_else(appcontainer::status))
 }
 
-pub(crate) struct NativeSandbox;
-
 impl Sandbox for NativeSandbox {
     fn validate(&self, policy: &AccessPolicy) -> crate::error::Result<()> {
         validate_common_policy(policy)?;
-        if let Some(installation) = restricted_user::Installation::load_installed()? {
-            restricted_user::validate(&installation, policy)
-        } else {
-            appcontainer::validate_policy(policy)
+        match self.shield {
+            Shield::AppContainer => appcontainer::validate_policy(policy),
+            Shield::RestrictedUser => {
+                restricted_user::validate(&restricted_user::Installation::load_installed()?, policy)
+            }
+        }
+    }
+
+    fn probe(&self) -> Result<()> {
+        match self.shield {
+            Shield::AppContainer => appcontainer::probe_null_device(),
+            Shield::RestrictedUser => {
+                let report = restricted_user::status()?
+                    .context(restricted_user::Installation::NOT_INSTALLED)?;
+                if let Some(error) = report.error {
+                    bail!(error);
+                }
+                Ok(())
+            }
         }
     }
 
     fn doctor(&self) -> Result<DoctorReport> {
-        Ok(DoctorReport::new(SandboxPlatform::Windows, status()?.error))
+        Ok(doctor_report(SandboxPlatform::Windows, self.probe()))
     }
 
     fn execute(
@@ -90,10 +103,15 @@ impl Sandbox for NativeSandbox {
         args: &[OsString],
     ) -> Result<i32> {
         validate_common_policy(policy)?;
-        if let Some(installation) = restricted_user::Installation::load_installed()? {
-            restricted_user::execute(&installation, policy, cwd, tool, args)
-        } else {
-            appcontainer::execute(policy, cwd, tool, args)
+        match self.shield {
+            Shield::AppContainer => appcontainer::execute(policy, cwd, tool, args),
+            Shield::RestrictedUser => restricted_user::execute(
+                &restricted_user::Installation::load_installed()?,
+                policy,
+                cwd,
+                tool,
+                args,
+            ),
         }
     }
 }

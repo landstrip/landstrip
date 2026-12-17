@@ -35,8 +35,7 @@ use self::probe::Probe;
 #[cfg(target_os = "linux")]
 use self::process::Process;
 use crate::error::Error;
-#[cfg(linux_supported)]
-use crate::platform::LinuxBackend;
+use crate::platform::{NativeSandbox, Sandbox};
 use crate::protocol::outcome::CommandOutcome;
 use argh::FromArgs;
 use std::hash::{BuildHasher, RandomState};
@@ -109,14 +108,16 @@ impl Scenario {
 #[argh(
     subcommand,
     name = "selftest",
-    usage = "[options] [<scenario>...]",
+    usage = "<shield> [options] [<scenario>...]",
     help_triggers("-h", "--help", "help")
 )]
 pub(crate) struct SelftestArgs {
-    #[cfg(linux_supported)]
-    /// container (default) or machine
-    #[argh(option)]
-    pub(crate) backend: Option<LinuxBackend>,
+    #[argh(
+        positional,
+        arg_name = "shield",
+        description = "container, machine or both in comma-separated activation order (Linux); container (macOS); appcontainer or restricted-user (Windows)"
+    )]
+    sandbox: NativeSandbox,
 
     /// generation seed
     #[argh(option)]
@@ -155,14 +156,10 @@ impl SelftestArgs {
         Ok(())
     }
 
-    pub(crate) fn run(
-        &self,
-        #[cfg(linux_supported)] backend: LinuxBackend,
-    ) -> io::Result<CommandOutcome> {
-        #[cfg(linux_supported)]
-        let ctx = SandboxContext::with_backend(backend);
-        #[cfg(not(linux_supported))]
-        let ctx = SandboxContext::default();
+    pub(crate) fn run(&self) -> anyhow::Result<CommandOutcome> {
+        self.sandbox.probe()?;
+        let shield = self.sandbox.shield;
+        let ctx = SandboxContext::with_shield(shield);
         let seed = self
             .seed
             .unwrap_or_else(|| RandomState::new().hash_one(Instant::now()));
@@ -214,20 +211,16 @@ impl SelftestArgs {
             if let Err(failure) = result {
                 passed = false;
                 write!(out, "{failure}")?;
-                #[cfg(linux_supported)]
-                let backend_arg = format!("--backend {backend} ");
-                #[cfg(not(linux_supported))]
-                let backend_arg = "";
                 if self.reproduce.is_none() {
                     writeln!(
                         out,
-                        "  replay: landstrip selftest {backend_arg}--seed {seed} {scenario}"
+                        "  replay: landstrip selftest {shield} --seed {seed} {scenario}"
                     )?;
                 }
                 if let Some(blob) = failure.reproduce_blob() {
                     writeln!(
                         out,
-                        "  reproduce: landstrip selftest {backend_arg}--reproduce {blob} {scenario}"
+                        "  reproduce: landstrip selftest {shield} --reproduce {blob} {scenario}"
                     )?;
                 }
             }

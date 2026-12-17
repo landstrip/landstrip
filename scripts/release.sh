@@ -264,13 +264,18 @@ npm run ci:extensions:local
   features=selftest
   [[ "$(uname -s)" == Linux ]] && features+=,appimage
   cargo build --locked --features "$features"
-  if [[ "$(uname -s)" == Linux ]]; then
-    target/debug/landstrip selftest --backend container
-    if target/debug/landstrip doctor --backend machine >/dev/null 2>&1; then
-      target/debug/landstrip selftest --backend machine
+  if [[ "$(node -p process.platform)" == win32 ]]; then
+    target/debug/landstrip selftest appcontainer
+    if target/debug/landstrip doctor restricted-user >/dev/null 2>&1; then
+      target/debug/landstrip selftest restricted-user
     fi
   else
-    target/debug/landstrip selftest
+    target/debug/landstrip selftest container
+    if [[ "$(uname -s)" == Linux ]] && target/debug/landstrip doctor machine >/dev/null 2>&1; then
+      for shield in machine container,machine machine,container; do
+        target/debug/landstrip selftest "$shield"
+      done
+    fi
   fi
   cargo clippy --all-targets --locked -- -D warnings
   cargo clippy --all-targets --locked --features "$features" -- -D warnings

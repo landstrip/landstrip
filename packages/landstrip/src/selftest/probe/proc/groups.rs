@@ -5,6 +5,7 @@
 
 use super::super::{Probe, ProbeReply, sys::ioprio};
 use super::{OsResult, ProbeError, ProbeResult, ProcProbe};
+use crate::platform::Shield;
 use nix::sys::signal::{SigSet, Signal};
 use nix::unistd::{getpgrp, getpid, getuid};
 use std::io::{self, Write};
@@ -30,7 +31,7 @@ fn pending() -> io::Result<bool> {
     Ok(unsafe { libc::sigismember(&raw const set, libc::SIGUSR1) }.os_result()? == 1)
 }
 
-pub(super) fn guard(target: ProcProbe) -> ProbeResult {
+pub(super) fn guard(shield: Shield, target: ProcProbe) -> ProbeResult {
     // SandboxContext gives this disposable native worker its own group. Do not
     // run the potentially leaking operation if it could reach the test runner.
     if getpgrp() != getpid() {
@@ -46,7 +47,15 @@ pub(super) fn guard(target: ProcProbe) -> ProbeResult {
         .argv()
         .map_err(|error| ProbeError::broken(&error.to_string()))?;
     let mut child = Command::new(&exe)
-        .args(["run", "--policy-format", "json", "-p", "-", "--"])
+        .args([
+            "run",
+            shield.as_ref(),
+            "--policy-format",
+            "json",
+            "-p",
+            "-",
+            "--",
+        ])
         .arg(&exe)
         .args(args)
         .stdin(Stdio::piped())

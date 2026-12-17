@@ -141,7 +141,7 @@ export type LandstripLinuxBackend =
   | 'machine,container';
 
 export interface SandboxLinuxConfig {
-  backend: LandstripLinuxBackend;
+  shield: LandstripLinuxBackend;
 }
 
 export interface SandboxDarwinConfig {
@@ -157,6 +157,7 @@ export interface SandboxDarwinConfig {
 }
 
 export interface SandboxWindowsConfig {
+  shield: 'appcontainer' | 'restricted-user';
   appContainerMode: LandstripWindowsAppContainerMode;
   allowLoopback: boolean;
   /**

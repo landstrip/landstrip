@@ -297,12 +297,6 @@ pub struct SandboxState {
     pub next_inode: u64,
 }
 
-impl Default for SandboxState {
-    fn default() -> Self {
-        Self::new(SandboxContext::default())
-    }
-}
-
 impl Drop for SandboxState {
     fn drop(&mut self) {
         let _ = robust_remove(&self.root);

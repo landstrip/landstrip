@@ -41,7 +41,7 @@ test('parseSandboxConfig parses valid config and partial config', () => {
       denyWriteAlways: ['/workspace/.git'],
     },
     linux: {
-      backend: 'container',
+      shield: 'container',
     },
     macos: {
       allowTrustd: true,
@@ -50,6 +50,7 @@ test('parseSandboxConfig parses valid config and partial config', () => {
       allowPty: true,
     },
     windows: {
+      shield: 'restricted-user',
       appContainerMode: 'lpac',
       allowLoopback: false,
     },
@@ -121,8 +122,8 @@ test('parseSandboxConfig rejects invalid types and enums', () => {
     /shell\.readAccess must be host or policy/,
   );
   assert.throws(
-    () => parseSandboxConfig({ linux: { backend: 'auto' } }),
-    /linux\.backend must be container or machine/,
+    () => parseSandboxConfig({ linux: { shield: 'auto' } }),
+    /linux\.shield must be container or machine/,
   );
   assert.throws(
     () => parseSandboxConfig({ windows: { appContainerMode: 'invalid' } }),
@@ -151,7 +152,7 @@ test('deepMergeSandboxConfig deep merges partial config into base config', () =>
       denyWriteAlways: ['/base/denyWriteAlways'],
     },
     linux: {
-      backend: 'container',
+      shield: 'container',
     },
     macos: {
       allowTrustd: false,
@@ -160,6 +161,7 @@ test('deepMergeSandboxConfig deep merges partial config into base config', () =>
       allowPty: false,
     },
     windows: {
+      shield: 'appcontainer',
       appContainerMode: 'standard',
       allowLoopback: false,
     },
@@ -177,7 +179,7 @@ test('deepMergeSandboxConfig deep merges partial config into base config', () =>
       denyWriteAlways: ['/base/overrideDenyWriteAlways'],
     },
     linux: {
-      backend: 'container',
+      shield: 'container',
     },
     macos: {
       allowTrustd: true,
@@ -201,7 +203,7 @@ test('deepMergeSandboxConfig deep merges partial config into base config', () =>
     '/base/overrideDenyWriteAlways',
   ]); // merged
   assert.deepEqual(merged.filesystem.denyRead, ['/base/denyRead']); // preserved
-  assert.equal(merged.linux?.backend, 'container'); // overridden
+  assert.equal(merged.linux?.shield, 'container'); // overridden
   assert.deepEqual(merged.macos, {
     allowTrustd: true,
     allowMachLookup: ['com.example.one', 'com.example.two'],

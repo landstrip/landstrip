@@ -12,10 +12,10 @@ use super::state::SandboxState;
 use crate::error::{Error, PolicyViolation};
 use crate::protocol;
 use crate::protocol::outcome::CommandOutcome;
+#[cfg(target_os = "windows")]
+use crate::protocol::outcome::WindowsStatusReport;
 #[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
 use crate::protocol::outcome::{DoctorReport, SandboxPlatform};
-#[cfg(target_os = "windows")]
-use crate::protocol::outcome::{WindowsBackend, WindowsStatusReport};
 use hegel::{DefaultGenerator, TestCase, generators as gs};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -60,7 +60,7 @@ impl CliAndFds {
         #[cfg(linux_supported)]
         assert_eq!(
             doc.get("backend").and_then(Value::as_str),
-            Some(self.state.ctx.backend.as_str())
+            Some(self.state.ctx.shield.as_ref())
         );
         let tiers = doc
             .pointer("/supported/filesystemTiers")
@@ -95,7 +95,7 @@ impl CliAndFds {
     fn doctor_reply(&mut self, tc: TestCase) {
         #[cfg(linux_supported)]
         let platform = SandboxPlatform::Linux {
-            backend: self.state.ctx.backend,
+            backend: self.state.ctx.shield,
             placement: crate::platform::linux::placement::PlacementReport::pid(),
         };
         #[cfg(target_os = "macos")]
@@ -156,7 +156,7 @@ impl CliAndFds {
         let healthy = error.is_none();
         let report = if tc.draw(gs::booleans()) {
             WindowsStatusReport {
-                active: WindowsBackend::RestrictedUser,
+                active: crate::platform::Shield::RestrictedUser,
                 installed: true,
                 healthy,
                 version: Some(3),
@@ -329,17 +329,25 @@ impl CliAndFds {
         let inherit_arg = if can_use_high_fd { "4,6,5000" } else { "4,6" };
 
         let mut cmd = std::process::Command::new(&self.state.ctx.exe);
-        cmd.args(["run", "--monitor", "fd:3", "--inherit", inherit_arg, "-p"])
-            .arg(&pol_path)
-            .arg("--")
-            .arg(&self.state.ctx.exe)
-            .args(
-                Probe::from(FsProbe::OpenFds { write: true })
-                    .argv()
-                    .require("encode probe"),
-            )
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
+        cmd.args([
+            "run",
+            self.state.ctx.shield.as_ref(),
+            "--monitor",
+            "fd:3",
+            "--inherit",
+            inherit_arg,
+            "-p",
+        ])
+        .arg(&pol_path)
+        .arg("--")
+        .arg(&self.state.ctx.exe)
+        .args(
+            Probe::from(FsProbe::OpenFds { write: true })
+                .argv()
+                .require("encode probe"),
+        )
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
 
         unsafe {
             cmd.pre_exec(move || {

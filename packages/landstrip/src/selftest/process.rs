@@ -71,11 +71,21 @@ impl Process {
             ProbeOutcome::Allowed,
             "PID/procfs namespace isolation check failed"
         );
+        let shield = self.state.ctx.shield;
         for probe in [
-            ProcProbe::GroupIsolation { signal: false },
-            ProcProbe::GroupIsolation { signal: true },
-            ProcProbe::IoPriorityIsolation { user: false },
-            ProcProbe::IoPriorityIsolation { user: true },
+            ProcProbe::GroupIsolation {
+                shield,
+                signal: false,
+            },
+            ProcProbe::GroupIsolation {
+                shield,
+                signal: true,
+            },
+            ProcProbe::IoPriorityIsolation {
+                shield,
+                user: false,
+            },
+            ProcProbe::IoPriorityIsolation { shield, user: true },
         ] {
             let probe = Probe::from(probe);
             let argv = probe.argv().require("encode probe");
@@ -230,11 +240,8 @@ impl Process {
         use std::os::fd::AsRawFd;
         use std::process::{Command, Stdio};
 
-        let mut cmd = Command::new(&ctx.exe);
-        #[cfg(linux_supported)]
-        cmd.args(["--backend", ctx.backend.as_str()]);
-        let mut child = cmd
-            .args(["run", "-p"])
+        let mut child = Command::new(&ctx.exe)
+            .args(["run", ctx.shield.as_ref(), "-p"])
             .arg(pol_file)
             .arg("--")
             .arg(&ctx.exe)

@@ -517,7 +517,12 @@ test(
           await handlers.tool['execute.before'](event);
           const wrapped = event.input.command;
           assert.notEqual(wrapped, command, messages.join('\n'));
-          assert.deepEqual(parseShell(wrapped).slice(5, 8), ['run', '--monitor', 'fd:3']);
+          assert.deepEqual(parseShell(wrapped).slice(5, 9), [
+            'run',
+            'container',
+            '--monitor',
+            'fd:3',
+          ]);
           const invocation = {
             command: wrapped,
             cwd: tempDir,
@@ -574,7 +579,12 @@ test('headless sandbox denies protected file access without hanging', linuxOnly,
 
       try {
         await handlers.tool['execute.before'](event);
-        assert.deepEqual(parseShell(event.input.command).slice(5, 8), ['run', '--monitor', 'fd:3']);
+        assert.deepEqual(parseShell(event.input.command).slice(5, 9), [
+          'run',
+          'container',
+          '--monitor',
+          'fd:3',
+        ]);
         await assert.rejects(
           execFileAsync('/bin/bash', ['-c', event.input.command], {
             cwd: tempDir,
@@ -750,13 +760,13 @@ test('headless trap server answers queries without treating deferred query stanz
 });
 
 test(
-  'linux.backend container passes --backend container and handles seccomp traps',
+  'linux.shield container passes the positional shield and handles seccomp traps',
   linuxOnly,
   async (t) => {
     await withPlugin(
       {
         enabled: true,
-        linux: { backend: 'container' },
+        linux: { shield: 'container' },
         filesystem: {
           allowRead: ['.'],
           allowWrite: ['.'],
@@ -798,12 +808,11 @@ test(
 
         await handlers.tool['execute.before'](event);
         t.mock.method(console, 'error', (message) => errors.push(message));
-        assert.deepEqual(parseShell(event.input.command).slice(5, 10), [
+        assert.deepEqual(parseShell(event.input.command).slice(5, 9), [
           'run',
+          'container',
           '--monitor',
           'fd:3',
-          '--backend',
-          'container',
         ]);
         const trapPort = Number(/\/dev\/tcp\/127\.0\.0\.1\/(\d+)/.exec(event.input.command)[1]);
         const reply = await new Promise((resolve, reject) => {

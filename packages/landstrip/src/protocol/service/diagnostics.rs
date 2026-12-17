@@ -4,7 +4,7 @@
 //! `io.github.landstrip.Diagnostics`: the host check of `landstrip doctor`.
 
 use super::parameter;
-use crate::platform::Sandbox;
+use crate::platform::{NativeSandbox, Sandbox};
 use std::io::BufRead;
 use varlink::{Call, CallTrait, Interface, Reply};
 
@@ -13,8 +13,8 @@ const DOCTOR: &str = "io.github.landstrip.Diagnostics.Doctor";
 const DOCTOR_FAILED: &str = "io.github.landstrip.Diagnostics.DoctorFailed";
 const DESCRIPTION: &str = include_str!("../../../varlink/io.github.landstrip.Diagnostics.varlink");
 
-/// Checks the backend selected when the service started.
-pub(super) struct Diagnostics(pub(super) &'static dyn Sandbox);
+/// Checks the sandbox selected when the service started.
+pub(super) struct Diagnostics(pub(super) NativeSandbox);
 
 impl Diagnostics {
     fn doctor(&self) -> Reply {

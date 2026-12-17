@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 //! Foreground Varlink service. Only Linux accepts descriptors and advertises
-//! the instance registry. Diagnostics and introspection share the CLI backend.
+//! the instance registry. Diagnostics use the sandbox selected by the CLI.
 
 mod diagnostics;
 #[cfg(linux_supported)]
@@ -17,7 +17,7 @@ use self::diagnostics::Diagnostics;
 use self::instances::Instances;
 #[cfg(linux_supported)]
 use self::rights::Attachments;
-use crate::platform::Sandbox;
+use crate::platform::NativeSandbox;
 #[cfg(linux_supported)]
 use crate::platform::linux::instance::Registry;
 use anyhow::Result;
@@ -47,7 +47,7 @@ fn parameter<'a>(
 pub(crate) fn serve(
     #[cfg(unix)] path: &std::path::Path,
     #[cfg(windows)] name: &str,
-    sandbox: &'static dyn Sandbox,
+    sandbox: NativeSandbox,
 ) -> Result<()> {
     #[cfg(linux_supported)]
     let attachments = Attachments::default();

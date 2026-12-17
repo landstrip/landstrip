@@ -7,7 +7,7 @@ mod monitor_pipe;
 
 use self::args::{Command, Invocation, ParseOutcome, PolicyRequest, RunCommand};
 use crate::error::Error;
-use crate::platform;
+use crate::platform::{self, Sandbox};
 use crate::protocol;
 use crate::protocol::monitor::Call;
 #[cfg(target_os = "windows")]
@@ -72,34 +72,27 @@ fn init_logging(debug: bool) -> Result<()> {
 }
 
 fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
-    #[cfg(linux_supported)]
-    let backend = invocation.backend;
-    #[cfg(linux_supported)]
-    let sandbox = backend.sandbox();
-    #[cfg(not(linux_supported))]
-    let sandbox: &dyn platform::Sandbox = &platform::NativeSandbox;
     match &mut invocation.command {
-        Command::Run(command) => {
+        Command::Run(sandbox, command) => {
             #[cfg(linux_supported)]
             if command.runtime.is_some() || command.app.is_some() {
-                return run_private(command, backend);
+                return run_private(command, sandbox.shield);
             }
-            run(command, sandbox)
+            run(command, *sandbox)
         }
-        Command::Check(request) => check_policy(request, sandbox),
+        Command::Check(sandbox, request) => check_policy(request, *sandbox),
         Command::Resolve(request) => resolve_policy(request),
-        Command::Doctor => {
+        Command::Doctor(sandbox) => {
             let report = sandbox.doctor()?;
             Ok(CommandOutcome::report(report.ok, report)?)
         }
         #[cfg(any(linux_supported, target_os = "macos", windows))]
-        Command::Serve(endpoint) => {
-            protocol::service::serve(endpoint, sandbox).map(|()| CommandOutcome::Exit(0))
+        Command::Serve(sandbox, endpoint) => {
+            sandbox.probe()?;
+            protocol::service::serve(endpoint, *sandbox).map(|()| CommandOutcome::Exit(0))
         }
-        #[cfg(all(feature = "selftest", linux_supported))]
-        Command::Selftest(args) => Ok(args.run(backend)?),
-        #[cfg(all(feature = "selftest", not(linux_supported)))]
-        Command::Selftest(args) => Ok(args.run()?),
+        #[cfg(feature = "selftest")]
+        Command::Selftest(args) => args.run(),
         #[cfg(feature = "selftest")]
         Command::SelftestWorker(args) => Ok(args.run()),
         #[cfg(target_os = "windows")]
@@ -112,7 +105,7 @@ fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
     }
 }
 
-fn run(command: &mut RunCommand, sandbox: &dyn platform::Sandbox) -> Result<CommandOutcome> {
+fn run(command: &mut RunCommand, sandbox: platform::NativeSandbox) -> Result<CommandOutcome> {
     let policy = command
         .policy
         .resolve(&command.cwd, Some(command.tool.as_os_str()))?;
@@ -136,10 +129,7 @@ fn run(command: &mut RunCommand, sandbox: &dyn platform::Sandbox) -> Result<Comm
 }
 
 #[cfg(linux_supported)]
-fn run_private(
-    command: &mut RunCommand,
-    backend: platform::LinuxBackend,
-) -> Result<CommandOutcome> {
+fn run_private(command: &mut RunCommand, shield: platform::Shield) -> Result<CommandOutcome> {
     use platform::linux::container::PrivateLaunch;
     use std::path::Path;
 
@@ -149,8 +139,8 @@ fn run_private(
     let (Some(runtime), Some(app)) = (&command.runtime, &command.app) else {
         return Err(usage("--runtime and --app must be specified together").into());
     };
-    if backend != platform::LinuxBackend::Container {
-        return Err(usage("--runtime and --app require the container backend").into());
+    if shield != platform::Shield::Container {
+        return Err(usage("--runtime and --app require the container shield").into());
     }
     if !command.policy.paths.is_empty() || command.policy.format.is_some() {
         return Err(usage("--runtime and --app do not support --policy or --policy-format").into());
@@ -177,7 +167,7 @@ fn run_private(
 
 fn check_policy(
     request: &PolicyRequest,
-    sandbox: &dyn platform::Sandbox,
+    sandbox: platform::NativeSandbox,
 ) -> Result<CommandOutcome> {
     let policy = request
         .policy
@@ -209,7 +199,7 @@ fn exit_with_error(error: &anyhow::Error, invocation: Option<&Invocation>) -> ! 
         1
     };
     match invocation.map(|invocation| &invocation.command) {
-        Some(Command::Run(command)) => {
+        Some(Command::Run(_, command)) => {
             let monitor = Call::from(error);
             #[cfg(unix)]
             monitor.emit_with_fd(command.monitor_socket.as_ref());
@@ -226,7 +216,7 @@ fn exit_with_error(error: &anyhow::Error, invocation: Option<&Invocation>) -> ! 
                 monitor.emit_to(None);
             }
         }
-        Some(Command::Check(_) | Command::Resolve(_) | Command::Doctor) => {
+        Some(Command::Check(..) | Command::Resolve(_) | Command::Doctor(_)) => {
             if let Err(write_error) = protocol::write_failure(&mut io::stdout().lock(), error) {
                 eprintln!("landstrip: write error reply: {write_error}");
             }

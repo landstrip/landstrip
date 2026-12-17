@@ -668,18 +668,15 @@ function parseSandboxConfig(value) {
 
   if (value.linux !== undefined) {
     requireSandboxObject(value.linux, 'linux');
-    rejectUnknownSandboxFields(value.linux, ['backend'], 'linux.');
-    if (
-      value.linux.backend !== undefined &&
-      value.linux.backend !== 'container' &&
-      value.linux.backend !== 'machine'
-    ) {
-      throw new Error('linux.backend must be container or machine');
+    rejectUnknownSandboxFields(value.linux, ['shield'], 'linux.');
+    const { shield } = value.linux;
+    const selections = ['container', 'machine', 'container,machine', 'machine,container'];
+    if (shield !== undefined && !selections.includes(shield)) {
+      throw new Error(
+        'linux.shield must be container or machine, or both in comma-separated activation order',
+      );
     }
-    config.linux = {};
-    if (value.linux.backend !== undefined) {
-      config.linux.backend = value.linux.backend;
-    }
+    config.linux = shield === undefined ? {} : { shield };
   }
   if (value.macos !== undefined) {
     requireSandboxObject(value.macos, 'macos');
@@ -713,9 +710,13 @@ function parseSandboxConfig(value) {
     requireSandboxObject(value.windows, 'windows');
     rejectUnknownSandboxFields(
       value.windows,
-      ['appContainerMode', 'allowLoopback', 'allowAdditiveGrants'],
+      ['shield', 'appContainerMode', 'allowLoopback', 'allowAdditiveGrants'],
       'windows.',
     );
+    const { shield } = value.windows;
+    if (shield !== undefined && shield !== 'appcontainer' && shield !== 'restricted-user') {
+      throw new Error('windows.shield must be appcontainer or restricted-user');
+    }
     if (
       value.windows.appContainerMode !== undefined &&
       value.windows.appContainerMode !== 'standard' &&
@@ -724,7 +725,7 @@ function parseSandboxConfig(value) {
       throw new Error('windows.appContainerMode must be lpac or standard');
     }
     validateBooleanFields(value.windows, ['allowLoopback', 'allowAdditiveGrants'], 'windows.');
-    config.windows = {};
+    config.windows = shield === undefined ? {} : { shield };
     if (value.windows.appContainerMode !== undefined) {
       config.windows.appContainerMode = value.windows.appContainerMode;
     }
@@ -737,6 +738,18 @@ function parseSandboxConfig(value) {
   }
 
   return config;
+}
+
+function sandboxShield(config, platform = process.platform) {
+  if (platform === 'darwin') return 'container';
+  const shield =
+    platform === 'linux'
+      ? config.linux?.shield
+      : platform === 'win32'
+        ? config.windows?.shield
+        : undefined;
+  if (!shield) throw new Error(`No sandbox shield configured for ${platform}`);
+  return shield;
 }
 
 function deepMergeSandboxConfig(base, overrides) {
@@ -778,7 +791,7 @@ function deepMergeSandboxConfig(base, overrides) {
 
   if (base.linux !== undefined || linux !== undefined) {
     result.linux = {
-      backend: linux?.backend ?? base.linux?.backend ?? 'container',
+      shield: linux?.shield ?? base.linux?.shield,
     };
   }
   if (base.macos !== undefined || macos !== undefined) {
@@ -796,6 +809,7 @@ function deepMergeSandboxConfig(base, overrides) {
 
   if (base.windows !== undefined || windows !== undefined) {
     result.windows = {
+      shield: windows?.shield ?? base.windows?.shield,
       appContainerMode: windows?.appContainerMode ?? base.windows?.appContainerMode ?? 'standard',
       allowLoopback: windows?.allowLoopback ?? base.windows?.allowLoopback ?? false,
     };
@@ -1642,6 +1656,7 @@ module.exports = {
   writeLandstripPolicyFile,
   mergeArray,
   parseSandboxConfig,
+  sandboxShield,
   deepMergeSandboxConfig,
 
   normalizePathForComparison,

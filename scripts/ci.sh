@@ -49,17 +49,21 @@ binary_name=landstrip
   printf '==> cargo build --features %s\n' "$features"
   "$CARGO" build --features "$features"
 
+  shields=(container)
   if [[ "$host_platform" == linux-* ]]; then
-    printf '==> landstrip selftest --backend container\n'
-    "target/debug/$binary_name" selftest --backend container
-    if "target/debug/$binary_name" doctor --backend machine >/dev/null 2>&1; then
-      printf '==> landstrip selftest --backend machine\n'
-      "target/debug/$binary_name" selftest --backend machine
+    if "target/debug/$binary_name" doctor machine >/dev/null 2>&1; then
+      shields+=(machine container,machine machine,container)
     fi
-  else
-    printf '==> landstrip selftest\n'
-    "target/debug/$binary_name" selftest
+  elif [[ "$host_platform" == win32-* ]]; then
+    shields=(appcontainer)
+    if "target/debug/$binary_name" doctor restricted-user >/dev/null 2>&1; then
+      shields+=(restricted-user)
+    fi
   fi
+  for shield in "${shields[@]}"; do
+    printf '==> landstrip selftest %s\n' "$shield"
+    "target/debug/$binary_name" selftest "$shield"
+  done
 
   printf '==> cargo clippy --features %s\n' "$features"
   "$CARGO" clippy --all-targets --features "$features"
