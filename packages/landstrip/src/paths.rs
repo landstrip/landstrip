@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 pub(crate) mod glob;
 
@@ -42,16 +42,16 @@ impl PathExt for Path {
             return canonical;
         }
 
-        let mut existing = self;
-        let mut missing = Vec::new();
-        while let (Some(parent), Some(name)) = (existing.parent(), existing.file_name()) {
-            missing.push(name);
-            existing = parent;
+        // Each parent is a prefix of self. Borrow the missing suffix only
+        // after finding a canonical ancestor instead of collecting its names.
+        let mut prefix = self.components();
+        while let Some(Component::Normal(_)) = prefix.next_back() {
+            let existing = prefix.as_path();
             if existing.as_os_str().is_empty() {
                 break;
             }
             if let Ok(mut canonical) = fs::canonicalize(existing) {
-                canonical.extend(missing.into_iter().rev());
+                canonical.extend(self.components().skip(prefix.count()));
                 return canonical;
             }
         }
