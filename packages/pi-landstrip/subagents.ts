@@ -3575,7 +3575,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             task.kind !== 'command' && task.worktreePath ? `\nWorktree: ${task.worktreePath}` : '';
           const header =
             task.kind === 'command'
-              ? `$ bash ${task.command ?? task.description}\nMode: ${modeLabel}\nCWD: ${task.cwd}\nState: ${details.state}\nDuration: ${taskDuration(details) ?? 'unknown'}\nExit code: ${details.exitCode ?? 'none'}${activeGuidance}`
+              ? `$ bash ${task.command}\nMode: ${modeLabel}\nCWD: ${task.cwd}\nState: ${details.state}\nDuration: ${taskDuration(details) ?? 'unknown'}\nExit code: ${details.exitCode ?? 'none'}${activeGuidance}`
               : `@${task.agent}: ${task.description}\nMode: ${modeLabel}${worktreeLine}\nState: ${details.state}\nDuration: ${taskDuration(details) ?? 'unknown'}\nTool calls: ${task.toolCalls ?? 0}${activeGuidance}`;
           return {
             content: [
