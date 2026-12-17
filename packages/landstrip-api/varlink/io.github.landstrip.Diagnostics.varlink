@@ -20,7 +20,7 @@ type Placement (
   controllers: [](cpu, memory, pids)
 )
 
-# Return the same report as landstrip doctor. An unhealthy host returns
+# Return the same report as landstrip doctor SHIELD. An unhealthy host returns
 # ok=false and an error message. Only Linux reports backend and placement.
 method Doctor() -> (
   ok: bool,

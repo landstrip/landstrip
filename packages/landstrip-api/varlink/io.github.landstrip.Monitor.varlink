@@ -2,7 +2,7 @@
 #
 # Receives what a sandbox refuses, and decides about the accesses a user may
 # approve. A monitor serves this interface on the stream that
-# `landstrip run --monitor ENDPOINT` is given, and landstrip calls it.
+# `landstrip run SHIELD --monitor ENDPOINT` is given, and landstrip calls it.
 #
 # Every message is a JSON object terminated by a NUL byte. `Report` and `Fail`
 # are called with "oneway": true and get no reply. `Ask` expects a reply; an

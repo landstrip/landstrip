@@ -12,7 +12,7 @@ Ubuntu).
 
 ```sh
 make all
-target/debug/landstrip doctor
+target/debug/landstrip doctor container
 ```
 
 On Unix, `make install` builds the release executable and installs it and the
@@ -21,14 +21,18 @@ manual under `/usr/local`. Set `PREFIX` to change the installation prefix or
 
 ## Commands
 
+Specify `container`, `machine` or both on Linux, `container` on macOS, or
+`appcontainer` or `restricted-user` on Windows. The examples below use
+`container` on Linux and macOS.
+
 ```sh
-landstrip check -p policy.json
-landstrip run -p policy.json -- cargo test
+landstrip check container -p policy.json
+landstrip run container -p policy.json -- cargo test
 ```
 
 See the [example policy](../../README.md#usage) for Linux and macOS.
-`run --monitor ENDPOINT` connects to the caller's monitor. Only Linux policy
-runs support permission requests. Other runs report failures only.
+`run SHIELD --monitor ENDPOINT` connects to the caller's monitor. Only Linux
+policy runs support permission requests. Other runs report failures only.
 
 ## Varlink service
 
@@ -38,10 +42,10 @@ pipe name on Windows:
 
 ```sh
 # Linux and macOS
-landstrip serve --listen unix:/absolute/path
+landstrip serve container --listen unix:/absolute/path
 
 # Windows
-landstrip serve --listen pipe:landstrip
+landstrip serve appcontainer --listen pipe:landstrip
 ```
 
 [Diagnostics] reports the same capabilities as `doctor`. On Linux, [Instances]
@@ -50,10 +54,15 @@ for the interfaces available on the host.
 
 ## Linux
 
-The default `container` backend requires Landlock ABI 6 or later (upstream Linux
-6.12). The `machine` backend requires read and write access to `/dev/kvm`. Use
-`landstrip doctor --backend machine` to check it. Both backends enforce
-`linux.resources` limits through cgroups.
+The `container` shield requires Landlock ABI 6 or later (upstream Linux 6.12).
+The `machine` shield requires read and write access to `/dev/kvm`. Use
+`landstrip doctor machine` to check it. Both shields enforce `linux.resources`
+limits through cgroups.
+
+Use `container,machine` to confine VM setup or `machine,container` to apply
+container restrictions after loading the guest. Both activate before guest
+execution. Syscalls always reach the machine broker before host enforcement.
+Private filesystems require `container` alone.
 
 The x86-64 and arm64 release AppImages require glibc 2.36 or later. Each
 includes `libssl.so.3`, `libcrypto.so.3`, and a separate KVM broker. Without
@@ -69,13 +78,12 @@ Default and release builds omit `selftest` and its Hegel dependency. From this
 directory, run:
 
 ```sh
-cargo run --features selftest -- selftest
+cargo run --features selftest -- selftest container
 ```
 
-On Linux, append `--backend container` or `--backend machine`. Use `--seed` to
-repeat a run, `--cases` to set cases per scenario, or
-`--reproduce BLOB SCENARIO` to replay a failure. `make ci` at the repository
-root also checks the extensions.
+Replace `container` with the shield you want to test. Use `--seed` to repeat a
+run, `--cases` to set cases per scenario, or `--reproduce BLOB SCENARIO` to
+replay a failure. `make ci` at the repository root also checks the extensions.
 
 ## License
 

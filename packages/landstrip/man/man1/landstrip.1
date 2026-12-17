@@ -8,7 +8,7 @@
 .Nm
 .Op Fl -debug
 .Cm run
-.Op Fl -backend Ar backend
+.Ar shield
 .Oo Fl p Ar file Oc Ns ...
 .Op Fl -policy-format Ar format
 .Op Fl -cwd Ar dir
@@ -20,6 +20,7 @@
 .Nm
 .Op Fl -debug
 .Cm run
+.Cm container
 .Fl -runtime Ar dir
 .Fl -app Ar dir
 .Op Fl -cwd Ar dir
@@ -31,7 +32,7 @@
 .Nm
 .Op Fl -debug
 .Cm check
-.Op Fl -backend Ar backend
+.Ar shield
 .Oo Fl p Ar file Oc Ns ...
 .Op Fl -policy-format Ar format
 .Op Fl -cwd Ar dir
@@ -46,11 +47,11 @@
 .Nm
 .Op Fl -debug
 .Cm doctor
-.Op Fl -backend Ar backend
+.Ar shield
 .Nm
 .Op Fl -debug
 .Cm serve
-.Op Fl -backend Ar backend
+.Ar shield
 .Fl -listen Ar endpoint
 .Nm
 .Op Fl -debug
@@ -87,7 +88,7 @@ does not install a daemon, and no service is required to run a program.
 .Bl -tag -width resolve
 .It Cm run
 Run the specified program under the policy for this invocation.
-On Linux, the container backend also supports a private application and
+On Linux, the container shield also supports a private application and
 runtime in place of a policy.
 .It Cm check
 Resolve the policy and check platform support without running the program.
@@ -99,7 +100,7 @@ support.
 .It Cm doctor
 Report whether the host can run the sandbox and which features are
 available.
-On Linux, also report the selected backend, resource tier, and available
+On Linux, also report the selected shield, resource tier, and available
 cgroup controllers (see
 .Sx Resource limits ) .
 .It Cm serve
@@ -117,30 +118,46 @@ Grant the access needed to open the null device and look up root directories
 in standard and limited AppContainer mode.
 Requires elevation and checks both modes.
 .It Cm windows status
-Report which Windows sandbox is active and whether it can run.
+Report the restricted-user installation status or, if absent, AppContainer health.
 .It Cm windows uninstall
-Remove restricted-user isolation and return to AppContainer.
+Remove restricted-user isolation.
 .El
 .Sh OPTIONS
 .Ss General
 .Bl -tag -width Ds
 .It Fl -debug
 Write debug messages to standard error.
-.It Fl -backend Ar backend
-Linux only.
-Choose
-.Cm container
-(the default) or
-.Cm machine
-(requires read and write access to
-.Pa /dev/kvm ) .
-Specify the backend before the command or after
+.It Ar shield
+Specify the shield selection after
 .Cm run ,
 .Cm check ,
 .Cm doctor ,
+.Cm serve ,
+or the development command
+.Cm selftest .
+On Linux, choose
+.Cm container
 or
-.Cm serve .
-The command-specific setting takes precedence.
+.Cm machine
+(requires read and write access to
+.Pa /dev/kvm ) .
+To activate both, use
+.Cm container,machine
+to confine VM creation and loading, or
+.Cm machine,container
+to confine the broker after loading the guest.
+Both activate before guest execution.
+In either order, guest system calls reach the machine broker before the
+host kernel.
+Repeated shields are invalid.
+On macOS, use
+.Cm container
+for Seatbelt.
+On Windows, choose
+.Cm appcontainer
+or
+.Cm restricted-user .
+There is no default or automatic fallback.
 See
 .Sx Platform limits .
 .It Fl V , Fl -version
@@ -189,7 +206,7 @@ or
 .Ss Private app and runtime layout
 For
 .Cm run
-with the Linux container backend only:
+with the Linux container shield only:
 .Bl -tag -width Ds
 .It Fl -runtime Ar dir
 Mount an absolute host directory read-only at
@@ -565,7 +582,7 @@ The PID namespace ends the sandbox in every tier.
 .Ss Platform limits
 .Bl -tag -width Windows
 .It Linux
-Both backends require user, PID, and mount namespaces.
+Both shields require user, PID, and mount namespaces.
 With a policy, both check file and network system calls, block
 .Li io_uring ,
 and can ask the caller about a denied operation through the endpoint set by
@@ -620,7 +637,7 @@ character (0x00 to 0x1f), or DEL (0x7f).
 .Dv AF_ROUTE
 sockets are available for route and interface discovery.
 .It Windows
-Landstrip uses AppContainer unless restricted-user mode is installed.
+Installing restricted-user support does not change AppContainer launches.
 .Va windows.appContainerMode
 chooses
 .Cm lpac
@@ -746,19 +763,17 @@ to list the available interfaces and
 .Li org.varlink.service.GetInterfaceDescription
 to retrieve an interface definition.
 .Ss Linux instances
-Only Linux supports
-.Fl -backend ,
-file descriptor passing in service requests, and the
+Only Linux supports file descriptor passing in service requests and the
 .Li io.github.landstrip.Instances
 interface.
-The backend selected at startup applies to the host check, not to the
+The shield selected at startup applies to the host check, not to the
 list of instances.
 A request may carry up to four descriptors via
 .Dv SCM_RIGHTS ;
 the service disconnects clients that exceed this limit.
 .Pp
 Each Linux launcher holds a sealed memfd for the lifetime of the run.
-It records the instance ID, backend, layout, program, launcher and namespace
+It records the instance ID, shield order, layout, program, launcher and namespace
 init PIDs, start time, resource tier, and cgroup path, if any.
 Sandboxed processes cannot access or alter this record.
 The service accepts records only from launchers running as the same user
@@ -809,25 +824,25 @@ The policy format and interfaces may change between 0.x releases.
 .Sh EXAMPLES
 Check the host and the policy, then run the test suite:
 .Bd -literal -offset indent
-landstrip doctor
-landstrip check -p policy.json
-landstrip run -p policy.json -- cargo test
+landstrip doctor container
+landstrip check container -p policy.json
+landstrip run container -p policy.json -- cargo test
 .Ed
 .Pp
 Read a YAML policy from standard input:
 .Bd -literal -offset indent
-landstrip check -p - --policy-format yaml < policy.yaml
+landstrip check container -p - --policy-format yaml < policy.yaml
 .Ed
 .Pp
 Run a headless application with a private runtime on Linux:
 .Bd -literal -offset indent
-landstrip run --runtime /path/to/runtime --app /path/to/app \e
+landstrip run container --runtime /path/to/runtime --app /path/to/app \e
     -- /app/bin/demo
 .Ed
 .Pp
 Start the Varlink service on Linux:
 .Bd -literal -offset indent
-landstrip serve --listen "unix:$XDG_RUNTIME_DIR/landstrip.sock"
+landstrip serve container --listen "unix:$XDG_RUNTIME_DIR/landstrip.sock"
 .Ed
 .Pp
 From another terminal, check the host and list running sandboxes:
@@ -840,12 +855,12 @@ varlinkctl call "$XDG_RUNTIME_DIR/landstrip.sock" \e
 .Pp
 Start the service on macOS:
 .Bd -literal -offset indent
-landstrip serve --listen "unix:${TMPDIR%/}/landstrip.sock"
+landstrip serve container --listen "unix:${TMPDIR%/}/landstrip.sock"
 .Ed
 .Pp
 Start the service on Windows:
 .Bd -literal -offset indent
-landstrip serve --listen pipe:landstrip
+landstrip serve appcontainer --listen pipe:landstrip
 .Ed
 .Sh SEE ALSO
 .Xr varlinkctl 1 ,

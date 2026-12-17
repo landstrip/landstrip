@@ -84,11 +84,19 @@ unlisted domain. In Windows AppContainer mode, the proxy requires
 `windows.allowLoopback: true`. This setting also grants access to other local
 loopback services.
 
-### Linux backend
+### Shields
 
-`linux.backend` selects `container` (the default) or `machine`. The latter
-requires read and write access to `/dev/kvm`. Check host support with
-`landstrip doctor --backend machine`.
+The bundled `sandbox.json` selects `linux.shield: "container"` and
+`windows.shield: "appcontainer"`. Rename `linux.backend` to `linux.shield` in
+existing overrides. To use `machine`, check `/dev/kvm` access with
+`landstrip doctor machine`. macOS always uses `container`. Use
+`linux.shield: "container,machine"` to confine VM setup, or
+`"machine,container"` to activate container restrictions after loading the
+guest. Both apply before the guest starts.
+
+On Windows, `restricted-user` requires installation and explicit acceptance of
+additive grants with `windows.allowAdditiveGrants: true`. Installing it does not
+switch the selected shield.
 
 See [landstrip(1)](../landstrip/man/man1/landstrip.1) for policy rules and
 platform limits.

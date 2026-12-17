@@ -345,7 +345,7 @@ async function createMonitorPair() {
 }
 
 /**
- * Windows named pipe for `run --monitor pipe:NAME`. Landstrip connects as the
+ * Windows named pipe for `run SHIELD --monitor pipe:NAME`. Landstrip connects as the
  * client before it starts the command; only that first connection is kept.
  *
  * Node creates the pipe with the default security descriptor, which lets

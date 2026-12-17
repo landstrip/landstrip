@@ -46,9 +46,17 @@ creates it from the bundled configuration.
 The bundled policy allows writes in the project except to paths such as `.env`,
 `.env.*`, `*.pem`, `*.key`, and the sandbox configuration files.
 
-On Linux, `linux.backend` selects `container` (the default) or `machine`.
-`machine` requires read and write access to `/dev/kvm`. Check host support with
-`landstrip doctor --backend machine`.
+The bundled `sandbox.json` selects `linux.shield: "container"` and
+`windows.shield: "appcontainer"`. Rename `linux.backend` to `linux.shield` in
+existing overrides. To use `machine`, check `/dev/kvm` access with
+`landstrip doctor machine`. macOS always uses `container`. Use
+`linux.shield: "container,machine"` to confine VM setup, or
+`"machine,container"` to activate container restrictions after loading the
+guest. Both apply before the guest starts.
+
+On Windows, `restricted-user` requires installation and explicit acceptance of
+additive grants with `windows.allowAdditiveGrants: true`. Installing it does not
+switch the selected shield.
 
 ## Permissions
 

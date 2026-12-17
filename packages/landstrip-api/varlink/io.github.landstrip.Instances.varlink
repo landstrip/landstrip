@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Jarkko Sakkinen
 #
 # Lists, attests, and stops the running Linux sandboxes of the calling user.
-# `landstrip serve --listen unix:/absolute/path` serves this interface. Each
+# `landstrip serve SHIELD --listen unix:/absolute/path` serves this interface. Each
 # launcher publishes a sealed record of its sandbox for as long as it runs.
 # The service trusts only launchers of its own user in its own PID namespace,
 # so no process inside a sandbox can publish or alter a record.

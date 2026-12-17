@@ -17,18 +17,23 @@ On Linux, the executable is an AppImage that requires glibc 2.36 or later. To
 check the host without FUSE, run:
 
 ```sh
-APPIMAGE_EXTRACT_AND_RUN=1 npx landstrip doctor
+APPIMAGE_EXTRACT_AND_RUN=1 npx landstrip doctor container
 ```
 
 ## Commands
 
-On Linux or macOS, save the [example policy](../../README.md#usage) as
-`policy.json`. Check the host, validate the policy, then run the test suite:
+After `run`, `check`, `doctor`, or `serve`, specify `container`, `machine`,
+`container,machine` or `machine,container` on Linux. List `container` first to
+confine VM setup or last to confine the broker after loading the guest. Both
+shields activate before the guest runs. On macOS use `container`; on Windows use
+`appcontainer` or `restricted-user` on Windows. There is no default. On Linux or
+macOS, save the [example policy](../../README.md#usage) as `policy.json`. Check
+the host, validate the policy, then run the test suite:
 
 ```sh
-npx landstrip doctor
-npx landstrip check -p policy.json
-npx landstrip run -p policy.json -- cargo test
+npx landstrip doctor container
+npx landstrip check container -p policy.json
+npx landstrip run container -p policy.json -- cargo test
 ```
 
 `-p` reads JSON by default. For YAML, add `--policy-format yaml`. Repeat `-p` to
@@ -41,7 +46,7 @@ the program and returns its exit status.
 
 ## Per-run monitor
 
-`run --monitor ENDPOINT` connects to a monitor supplied by the caller. If the
+`run SHIELD --monitor ENDPOINT` connects to the caller's monitor. If the
 connection fails, the program does not start. On Linux, the monitor can receive
 denial reports and answer permission requests while the program runs. On macOS
 and Windows, it receives only Landstrip failures.
@@ -57,24 +62,25 @@ node -p "require('@landstrip/landstrip').binaryPath()"
 
 ## Varlink service
 
-`serve --listen ENDPOINT` listens for clients in the foreground. It does not
-provide the monitor used by `run`. It serves one client at a time, disconnects
-idle clients after 5 seconds, and limits each request to 64 KiB including the
-terminating NUL byte.
+`serve SHIELD --listen ENDPOINT` listens for clients in the foreground. It does
+not provide the monitor used by `run`. It serves one client at a time,
+disconnects idle clients after 5 seconds, and limits each request to 64 KiB
+including the terminating NUL byte.
 
-- Linux and macOS: `npx landstrip serve --listen unix:/absolute/path` creates a
-  Unix domain stream socket with mode `0600`. The path must not already exist.
-  `SIGINT`, `SIGTERM`, or `SIGHUP` stops the service and removes the socket.
-- Windows: `npx landstrip serve --listen pipe:NAME` creates a local duplex named
-  pipe at `\\.\pipe\NAME` for the current user only. Press Ctrl+C to stop the
-  service. For both `--listen` and `--monitor`, use a bare name of 1 to 247
-  ASCII letters, digits, hyphens, underscores, or periods, excluding `.` and
-  `..`.
+- Linux and macOS: `npx landstrip serve container --listen unix:/absolute/path`
+  creates a Unix domain stream socket with mode `0600`. The path must not
+  already exist. `SIGINT`, `SIGTERM`, or `SIGHUP` stops the service and removes
+  the socket.
+- Windows: `npx landstrip serve appcontainer --listen pipe:NAME` creates a local
+  duplex named pipe at `\\.\pipe\NAME` for the current user only. Press Ctrl+C
+  to stop the service. For both `--listen` and `--monitor`, use a bare name of 1
+  to 247 ASCII letters, digits, hyphens, underscores, or periods, excluding `.`
+  and `..`.
 
 On all platforms, `io.github.landstrip.Diagnostics.Doctor` returns the same
-report as `landstrip doctor`. `org.varlink.service` provides introspection. Only
-Linux supports `--backend`, file descriptor passing in service requests, and
-`io.github.landstrip.Instances` to list, inspect, identify, or stop running
+report as `landstrip doctor SHIELD`. `org.varlink.service` provides
+introspection. Only Linux supports file descriptor passing in service requests
+and `io.github.landstrip.Instances` to list, inspect, identify, or stop running
 sandboxes.
 
 ## See also

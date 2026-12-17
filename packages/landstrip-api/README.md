@@ -25,7 +25,7 @@ const { binaryPath } = require('@landstrip/landstrip-api');
 
 execFileSync(
   binaryPath(),
-  ['run', '-p', 'policy.json', '--', 'cargo', 'test'],
+  ['run', 'container', '-p', 'policy.json', '--', 'cargo', 'test'],
   { stdio: 'inherit' },
 );
 ```
@@ -39,7 +39,9 @@ execFileSync(
 `buildLandstripPolicy({ linux: { resources: { cpu: 0.5, pids: 64 } } })` limits
 the sandbox to half a CPU and 64 processes and threads in total. The policy also
 accepts `memory` in bytes or with a `K`, `M`, `G`, or `T` suffix. Select
-`container` or `machine` separately with `run --backend`.
+`container`, `machine`, `container,machine` or `machine,container` as a single
+argument after `run`. List `container` first to confine VM setup or last to
+apply it after loading the guest.
 
 `parseCommandReply()` takes one NUL-terminated Varlink reply from `doctor`,
 `check` or `resolve` and returns its parameters. A named failure throws
@@ -50,10 +52,10 @@ output of the sandboxed command is not a Varlink reply.
 
 ## Monitoring a run
 
-[`/monitor`](lib/monitor.d.ts) decodes calls from `run --monitor ENDPOINT`. Only
-Linux policy runs can request access through the monitor. On macOS and Windows
-the monitor receives only failure notifications. On macOS the connection closes
-when the program starts.
+[`/monitor`](lib/monitor.d.ts) decodes calls from
+`run SHIELD --monitor ENDPOINT`. Only Linux policy runs can request access
+through the monitor. On macOS and Windows the monitor receives only failure
+notifications. On macOS the connection closes when the program starts.
 
 On Linux and macOS, listen on a Unix socket and pass `unix:/absolute/path`.
 Alternatively, use `createMonitorPair()` and pass one of its connected sockets
@@ -77,9 +79,9 @@ grant access. Denied accesses are events, not exceptions.
 
 ## Varlink service
 
-`serve --listen ENDPOINT` accepts local clients independently of `run`. It does
-not handle permission requests. Connect with `node:net` using the socket path
-without `unix:` on Linux and macOS, or `\\.\pipe\NAME` for `pipe:NAME` on
+`serve SHIELD --listen ENDPOINT` accepts local clients independently of `run`.
+It does not handle permission requests. Connect with `node:net` using the socket
+path without `unix:` on Linux and macOS, or `\\.\pipe\NAME` for `pipe:NAME` on
 Windows. Keep the connection open until the reply arrives.
 
 Each request is a UTF-8 JSON object followed by a NUL byte. The limit is 64 KiB
@@ -92,7 +94,8 @@ socket.write('{"method":"io.github.landstrip.Diagnostics.Doctor"}\0');
 Buffer the reply through its terminating NUL before calling `parseCommandReply`.
 A single `data` event need not contain exactly one reply. The result has the
 [`DoctorReport`](lib/index.d.ts) shape. Only the `linux` variant includes
-`backend` and `placement`.
+`backend` and `placement`. `backend` preserves the comma-separated activation
+order, as do Linux instance records.
 
 `org.varlink.service.GetInfo` lists the available interfaces. Only Linux
 provides `io.github.landstrip.Instances`. See the
