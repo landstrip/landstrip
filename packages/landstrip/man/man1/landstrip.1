@@ -62,342 +62,298 @@
 .Fl h | Fl -help | Fl V | Fl -version
 .Sh DESCRIPTION
 .Nm
-runs a program in a new sandbox on Linux, macOS, or Windows.
+runs a command in a fresh sandbox.
+The
+.Ar shield
+selects the isolation mechanism.
 A JSON or YAML policy specifies which files the program may read or write
 and which network connections it may make.
-The format extends the policy used by Anthropic Sandbox Runtime.
-Enforcement depends on the operating system (see
-.Sx Platform limits ) .
 .Pp
 .Nm Cm run
-passes standard input, standard output, and standard error to the program.
-With
-.Fl -monitor ,
-it connects to a monitor supplied by the caller for this run.
-On Linux, the monitor can authorize a pending system call without
-restarting the program.
-.Nm
-retains neither the policy nor the decisions between runs.
-.Pp
+passes standard input, standard output, and standard error to the program
+and returns its exit status.
+Use
+.Fl -monitor
+to receive events from one run.
+Use
 .Nm Cm serve
-listens for Varlink clients in the foreground.
-It does not act as a monitor.
-.Nm
-does not install a daemon, and no service is required to run a program.
+to answer local queries about the host and, on Linux, running sandboxes.
 .Sh COMMANDS
 .Bl -tag -width resolve
 .It Cm run
-Run the specified program under the policy for this invocation.
-On Linux, the container shield also supports a private application and
-runtime in place of a policy.
+Apply the policy and start
+.Ar program
+with the supplied arguments.
+The policy and any permission decisions apply for the lifetime of the run.
 .It Cm check
-Resolve the policy and check platform support without running the program.
-On Linux, the final check for required cgroup controllers takes place at
-launch.
+Merge the policies, resolve paths, and check that the host and shield
+support the resulting policy.
+Linux verifies cgroup controller availability at launch.
 .It Cm resolve
-Print the merged policy with paths resolved, without checking platform
-support.
+Print the merged policy with paths resolved.
 .It Cm doctor
-Report whether the host can run the sandbox and which features are
-available.
-On Linux, also report the selected shield, resource tier, and available
-cgroup controllers (see
-.Sx Resource limits ) .
+Report the capabilities of the selected shield and their availability on
+this host.
+On Linux the report includes the shield order, resource tier, and available
+cgroup controllers.
 .It Cm serve
-Accept requests for host diagnostics and interface descriptions.
-On Linux, clients can also list, inspect, identify, and stop running
-sandboxes (see
-.Sx VARLINK SERVICE ) .
+Listen for local Varlink requests in the foreground.
+See
+.Sx VARLINK SERVICE .
 .It Cm windows install
-Install isolation under separate Windows accounts.
-Elevate as the requesting user, not as a different administrator.
-When upgrading from restricted-user installation version 2, stop older
-Landstrip processes and reinstall to remove leftover firewall rules.
+Create the local accounts and network rules for
+.Cm restricted-user .
+Approve elevation as the requesting user.
+To upgrade a version 2 installation, stop older processes and reinstall
+to remove obsolete firewall rules.
 .It Cm windows prepare-appcontainer
-Grant the access needed to open the null device and look up root directories
-in standard and limited AppContainer mode.
-Requires elevation and checks both modes.
+Grant access to the null device and root directory lookups for both
+standard and limited AppContainers, then check both modes.
+This command requires elevation.
 .It Cm windows status
-Report the restricted-user installation status or, if absent, AppContainer health.
+Report the status of the restricted-user installation, or AppContainer
+health on hosts using AppContainer alone.
 .It Cm windows uninstall
-Remove restricted-user isolation.
+Remove the restricted-user installation.
 .El
-.Sh OPTIONS
-.Ss General
-.Bl -tag -width Ds
-.It Fl -debug
-Write debug messages to standard error.
-.It Ar shield
-Specify the shield selection after
+.Sh SHIELDS
+Supply a shield immediately after
 .Cm run ,
 .Cm check ,
 .Cm doctor ,
 .Cm serve ,
 or the development command
 .Cm selftest .
-On Linux, choose
-.Cm container
-or
-.Cm machine
-(requires read and write access to
-.Pa /dev/kvm ) .
-To activate both, use
-.Cm container,machine
-to confine VM creation and loading, or
-.Cm machine,container
-to confine the broker after loading the guest.
-Both activate before guest execution.
-In either order, guest system calls reach the machine broker before the
-host kernel.
-Repeated shields are invalid.
-On macOS, use
-.Cm container
-for Seatbelt.
-On Windows, choose
-.Cm appcontainer
-or
-.Cm restricted-user .
-There is no default or automatic fallback.
-See
-.Sx Platform limits .
-.It Fl V , Fl -version
-Print the version.
+.Ss Linux
+All Linux shields use user, PID, and mount namespaces.
+For policy runs, Landstrip checks file and network operations, blocks
+.Li io_uring ,
+and can ask a monitor for a decision on a pending system call.
+.Bl -tag -width container,machine
+.It Cm container
+Run the program as a host process under Landlock and seccomp.
+Requires Landlock ABI 6 or later (upstream Linux 6.12).
+.It Cm machine
+Run the program in a KVM guest on x86-64 or AArch64.
+A broker on the host handles Linux system calls from the guest.
+Requires read and write access to
+.Pa /dev/kvm .
+.It Cm container,machine
+Apply Landlock and seccomp before the broker creates the VM and loads
+the program.
+.It Cm machine,container
+Apply Landlock and seccomp to the broker after it loads the program.
+.El
+.Pp
+With either pair, both shields are active before the first guest instruction.
+Guest system calls reach the broker first and the host kernel second.
+.Pp
+For a FIFO open handled by the container broker, use
+.Dv O_NONBLOCK
+or open the FIFO for both reading and writing.
+A blocking, one-way open returns
+.Er EOPNOTSUPP .
+A concurrent creation of the same file can cause a nonexclusive
+.Dv O_CREAT
+open to return
+.Er EAGAIN ;
+retry the open.
+In a KVM guest, use
+.Dv SIGCHLD
+as the exit signal for
+.Xr clone 2
+calls that start a new process.
+.Ss macOS
+.Cm seatbelt
+applies a fixed Seatbelt profile at launch.
+The following fields belong to the
+.Va macos
+policy object:
+.Bl -tag -width allowAppleEvents
+.It Va allowMachLookup
+Allow lookups of the listed Mach service names.
+A trailing
+.Sq *
+matches a service name prefix.
+.It Va allowTrustd
+Allow access to the system trust service.
+.It Va allowAppleEvents
+Allow Apple events.
+.It Va allowPty
+Allow pseudo-terminals.
+.It Va logTag
+Label Seatbelt denial messages.
+Supply at least one character.
+Landstrip rejects double quotes, backslashes, ASCII control characters
+(0x00 through 0x1f), and DEL (0x7f).
+.El
+.Pp
+Programs can use
+.Dv AF_ROUTE
+sockets for route and interface discovery.
+.Ss Windows
+.Bl -tag -width restricted-user
+.It Cm appcontainer
+Run the program in a Windows AppContainer.
+Set
+.Va windows.appContainerMode
+to
+.Cm lpac
+(the default) or
+.Cm standard .
+For access errors on
+.Pa NUL ,
+run
+.Nm Cm windows prepare-appcontainer
+from an interactive session after reboot.
+.It Cm restricted-user
+Run the program under a separate local account with Windows Filtering
+Platform rules.
+Run
+.Nm Cm windows install
+before first use.
+The account retains its existing rights, including those of the Windows
+.Sq Users
+group.
+The policy adds file access to those rights.
+Set
+.Va windows.allowAdditiveGrants
+to true to accept this behavior.
+.El
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl -debug
+Write debug messages to standard error.
 .It Fl h , Fl -help
 Print help for the program or the specified command.
+.It Fl V , Fl -version
+Print the version.
 .El
 .Ss Policy input
-For
 .Cm run ,
 .Cm check ,
 and
-.Cm resolve :
+.Cm resolve
+accept the following options:
 .Bl -tag -width Ds
 .It Fl p Ar file , Fl -policy Ar file
 Read a policy from
 .Ar file .
-Repeat this option to merge files in command-line order.
-Specify
+Repeat the option to merge policies in command-line order.
+Use
 .Sq -
-at most once to read standard input to end of file.
-In this case,
-.Fl -policy-format
-is required.
+once to read standard input through end of file and specify
+.Fl -policy-format .
 .It Fl -policy-format Ar format
-Parse all policies as
+Parse all inputs as
 .Cm json
 (the default for files) or
 .Cm yaml .
 .It Fl -cwd Ar dir
-Run the program and resolve relative policy paths from this directory.
+Set the program's working directory and the base for relative paths
+inside policies.
 The default is the caller's working directory.
-On Unix, this directory is also used to look up relative program paths and
-relative or empty
-.Ev PATH
-entries.
-Policy file names passed to
-.Fl -policy
-are still relative to the caller's directory.
+On Unix, Landstrip also uses this directory to resolve relative program
+paths and relative or empty entries in
+.Ev PATH .
+The caller's directory remains the base for policy file names given to
+.Fl p .
 .It Fl -tool Ar program
-Include the policy attached to this program when running
-.Cm check
-or
-.Cm resolve .
-.El
-.Ss Private app and runtime layout
 For
-.Cm run
-with the Linux container shield only:
-.Bl -tag -width Ds
-.It Fl -runtime Ar dir
-Mount an absolute host directory read-only at
-.Pa /usr
-inside a fresh root.
-Requires
-.Fl -app .
-.It Fl -app Ar dir
-Mount an absolute host directory read-only at
-.Pa /app
-inside the same root.
-Requires
-.Fl -runtime .
+.Cm check
+and
+.Cm resolve ,
+include the policy attached to
+.Ar program .
 .El
-.Pp
-Use separate, non-overlapping source directories with no symlinks in their
-host paths.
-Supported source filesystems are Btrfs, EROFS, ext2/3/4, F2FS, NFS, OverlayFS,
-SquashFS, tmpfs, and XFS.
-Use the original paths rather than bind aliases on the same filesystem.
-Nested host mounts are not included.
-These are read-only views, not snapshots; keep their contents stable for the
-lifetime of the launch.
-.Pp
-The program and
-.Fl -cwd
-must be absolute guest paths.
-The program must be a native ELF executable without an attached policy.
-The working directory defaults to
-.Pa /app .
-.Pa /lib
-and
-.Pa /lib64
-point into the supplied runtime.
-.Pa /tmp
-is writable and empty at each launch.
-There is no inherited host root or guest
-.Pa /proc
-or
-.Pa /dev .
-The environment contains only
-.Ev PATH
-(set to
-.Pa /usr/bin:/app/bin )
-and
-.Ev TMPDIR
-(set to
-.Pa /tmp ) .
-.Pp
-Standard input, output, and error must be regular files, character devices,
-or pipes.
-Only pass standard streams the application should access.
-Socket creation is blocked.
-There are no live approvals; the monitor receives startup failures only.
-This mode cannot be combined with
-.Fl -policy
-or
-.Fl -policy-format .
-.Pp
-.Fl -inherit Ar FD
-optionally passes one open, connected Unix stream socket to the program
-at the same descriptor number (3 or higher).
-Only byte-stream I/O is supported; ancillary messages, including file
-descriptor passing, are blocked.
-This endpoint must be separate from
-.Fl -monitor .
-.Pp
-This layout is intended for headless applications.
-It is not a drop-in replacement for Bubblewrap.
-.Ss Run monitoring and descriptors
+.Ss Monitoring and inherited descriptors
 .Bl -tag -width Ds
 .It Fl -monitor Ar endpoint
-Connect to the caller's Varlink monitor before starting the program.
-If the connection fails, the program does not start.
-The program does not inherit the monitor connection.
-.Pp
-On Linux and macOS, specify
-.Li unix:/absolute/path
-for a listening Unix domain stream socket or
-.Li fd:N
-for an open, connected stream socket on file descriptor
-.Ar N
-(3 or greater).
-On Windows, specify
-.Li pipe:NAME
-for a private byte-mode named pipe at
-.Li \e\e.\epipe\eNAME .
-For both
-.Fl -monitor
-and
-.Fl -listen ,
-.Ar NAME
-must consist of 1 to 247 ASCII letters, digits, hyphens, underscores, or
-periods and must not be
-.Ql \&.
-or
-.Ql \&.. .
-.Pp
-On Linux, policy runs can report denials and request permission.
-On macOS and Windows, the monitor receives only Landstrip failures.
-On macOS, the socket closes when the program starts.
+Connect to the caller's monitor before starting the program.
+A connection error aborts the launch.
 See
-.Sx Monitor stream .
+.Sx MONITOR PROTOCOL .
 .It Fl -inherit Ar FD[,FD...]
-Linux and macOS only.
-Pass the listed open file descriptors (3 or greater) to the program.
-For policy runs, specify a comma-separated list or repeat this option.
-Do not specify a descriptor twice or include the monitor socket.
-The program can use these resources regardless of the sandbox's path and
-network rules.
-.Nm
-closes all other descriptors except standard input, output, and error.
-.El
+On Linux and macOS, pass the listed open descriptors to the program at
+their original numbers.
+Specify distinct descriptor numbers of 3 or greater.
+For policy runs, use a comma-separated list or repeat the option.
+Reserve a separate descriptor for the monitor.
 .Pp
-The npm wrapper forwards only the three standard streams.
-Invoke the native executable directly for
+Inherited descriptors grant access to open resources independently of
+path and network rules.
+The program inherits the three standard streams and the listed descriptors.
+The npm launcher forwards the standard streams only.
+Invoke the native executable for
 .Fl -inherit
 or
 .Fl -monitor Li fd:N .
+.El
 .Ss Service endpoint
 .Bl -tag -width Ds
 .It Fl -listen Ar endpoint
-With
-.Cm serve ,
-listen on the specified local endpoint:
-.Bl -tag -width Ds
-.It Li unix:/absolute/path
-On Linux and macOS, create a Unix domain stream socket with mode 0600.
-If the path already exists, the command fails.
-On
-.Dv SIGINT ,
-.Dv SIGTERM ,
-or
-.Dv SIGHUP ,
-.Nm
-removes its socket and exits with status 0.
-.It Li pipe:NAME
-On Windows, create a local duplex named pipe at
-.Li \e\e.\epipe\eNAME
-accessible only to the current user.
-Specify a bare name, not the full pipe path.
-The name restrictions are the same as for
-.Fl -monitor .
-Press Ctrl+C to stop the service.
+Create a local listener for
+.Cm serve .
+On Unix, choose a new socket path in a private directory.
+Landstrip creates the socket with mode 0600 and exits with an error if
+the path exists.
+On Windows the pipe accepts local connections from the current user.
 .El
+.Ss Endpoint syntax
+.Bl -tag -width unix:/absolute/path
+.It Li unix:/absolute/path
+Unix domain stream socket on Linux and macOS.
+.It Li fd:N
+For
+.Fl -monitor
+on Linux and macOS, use a connected stream socket on descriptor
+.Ar N
+(3 or greater).
+.It Li pipe:NAME
+Windows byte-mode named pipe at
+.Li \e\e.\epipe\eNAME .
+Supply a bare name of 1 to 247 ASCII letters, digits, hyphens, underscores,
+or periods.
+The names
+.Ql \&.
+and
+.Ql \&..
+are reserved.
 .El
 .Ss Windows installation
-For
-.Cm windows install :
+.Nm Cm windows install
+accepts these options:
 .Bl -tag -width Ds
 .It Fl -restricted-accounts Ar count
-Set the number of accounts for runs with restricted network access
-(1 to 64; default 8).
+Create 1 to 64 accounts for restricted network access (default 8).
 .It Fl -unrestricted-accounts Ar count
-Set the number of accounts for runs with unrestricted network access
-(0 to 64; default 2).
+Create 0 to 64 accounts for unrestricted network access (default 2).
 .It Fl -proxy-port-range Ar low-high
-Set the inclusive range of loopback TCP ports a restricted-user policy can
-allow (default 60080-60111).
-Specify at most 65 consecutive ports between 1 and 65535.
+Reserve an inclusive range of loopback TCP ports for restricted-user
+policies (default 60080-60111).
+Choose up to 65 consecutive ports between 1 and 65535.
 .El
 .Sh POLICY
-The policy must be an object, as must its optional
-.Va filesystem
-section.
+A policy is a JSON or YAML object.
 .Nm
-merges nested objects, appends list entries without duplicates, and takes
-other values from the last file that sets them.
-It merges any policy attached to the program last.
-On Linux and macOS, this policy resides in the
+merges nested objects, appends unique list entries, and takes scalar values
+from the last input that sets them.
+The policy attached to the executable comes last.
+Linux and macOS store it in the
 .Li user.landstrip.policy
-extended attribute; on Windows, it resides in the
+extended attribute; Windows uses the
 .Li landstrip.policy
 alternate data stream.
-Entries in
-.Va denyReadAlways
-and
-.Va denyWriteAlways
-accumulate, even when written as newline-separated strings.
-An empty or null value does not remove earlier entries.
 .Pp
-The following policy for Linux and macOS allows writes in the working directory
-except to files named
+For example, the following policy grants writes in the working directory,
+protects files named
 .Pa .env
 or ending in
-.Pa .pem .
-It allows reads of
-.Pa ~/.ssh/config
-but not other files under
-.Pa ~/.ssh .
-It blocks direct TCP and UDP access.
+.Pa .pem
+from writes, and limits reads under
+.Pa ~/.ssh
+to
+.Pa ~/.ssh/config :
 .Bd -literal -offset indent
 {
   "filesystem": {
@@ -406,446 +362,425 @@ It blocks direct TCP and UDP access.
     "denyRead": ["~/.ssh"],
     "allowRead": ["~/.ssh/config"]
   },
-  "network": {
-    "allowNetwork": false,
-    "allowLocalBinding": false
-  }
+  "network": { "allowNetwork": false, "allowLocalBinding": false }
 }
 .Ed
-.Pp
-Relative paths start at
-.Fl -cwd ;
+.Ss Paths
+The
+.Va filesystem
+object accepts path strings and explicit selectors such as
+.Li {"literal":"a*b"}
+and
+.Li {"glob":"**/*.pem"} .
+Relative paths start at the working directory selected by
+.Fl -cwd .
+A leading
 .Sq ~
 expands to the user's home directory.
+Windows compares paths case-insensitively.
 .Pp
-Landstrip also checks relative
-.Va denyWrite
-and
-.Va denyWriteAlways
-patterns within every directory granted by
-.Va allowWrite .
-A relative
-.Va denyWriteAlways
-pattern also checks the name of each granted file or directory itself.
-.Pp
-A path entry is a string, a
-.Dq literal
-selector, or a
-.Dq glob
-selector.
-In a glob,
+Within a path component,
 .Sq *
-and
+matches a sequence of characters and
 .Sq \&?
-do not match a path separator.
+matches one character.
 .Sq **/
-also matches zero directories, so
-.Dq **/.env
-matches the file in the starting directory as well as in subdirectories.
-Windows path matching ignores case.
-Landstrip rejects a policy if a resolved glob or any of its canonical aliases
-exceeds 4096 UTF-8 bytes, or if expanding write denials against the allowed
-paths produces more than 65536 selectors.
-.Ss Filesystem
-Writes are denied unless allowed.
-.Va allowWrite
+matches zero or more directories, so
+.Pa **/.env
+matches both
+.Pa .env
+and
+.Pa subdir/.env .
+.Pp
+Landstrip also evaluates relative write denials under each directory in
+.Va allowWrite .
+Relative
+.Va denyWriteAlways
+patterns also match the name of the granted file or directory itself.
+Resolved globs and their canonical aliases have a limit of 4096 UTF-8 bytes
+each.
+Expanding write denials across grants may produce up to 65536 selectors.
+.Ss File access
+.Bl -tag -width denyWriteAlways
+.It Va allowWrite , Va denyWrite
+Writes require a grant.
+The most specific matching rule determines access.
+.It Va allowRead , Va denyRead
+Linux and macOS allow reads by default.
+Use
+.Va denyRead
+to restrict a tree and
+.Va allowRead
+to grant exceptions within it.
+Read and write permissions are independent.
+A read denial leaves write grants in effect.
+.It Va denyReadAlways , Va denyWriteAlways
+On Linux and macOS these rules take precedence over grants and monitor
+decisions.
+They apply at access time and persist across renames and links.
+Landstrip protects denied paths and their descendants from removal.
+Entries accumulate across policies, including entries in newline-separated
+strings.
+Empty and null values preserve earlier entries.
+.El
+.Pp
+On Windows, grant read access explicitly to the program and its
+dependencies.
+Use
+.Va denyRead
 and
 .Va denyWrite
-use the most specific matching rule.
-.Va denyWriteAlways
-cannot be overridden by an allow rule or a permission reply.
-.Pp
-Linux and macOS allow reads by default.
-Windows requires explicit
-.Va allowRead
-grants; see the restricted-user exception under
-.Sx Platform limits .
-.Va allowRead
-can make an exception to
-.Va denyRead ,
-but not to
-.Va denyReadAlways .
-A read denial does not revoke a write grant to the same path or a path below
-it.
-.Pp
-A move, hard link, or symlink does not remove a hard denial, and a denied path
-or its descendants cannot be removed.
-Linux and macOS check both literal and glob denials at access time.
-Windows accepts only literal denials for paths that exist at startup and
-are not filesystem roots.
-It rejects nonempty
-.Va denyReadAlways
-and
-.Va denyWriteAlways .
-.Ss Network
-Direct TCP and UDP access is denied by default.
-On Linux and macOS,
-.Va httpProxyPort
-and
-.Va socksProxyPort
-allow loopback TCP connections to those ports.
-Landstrip does not start a proxy.
-.Va allowLocalBinding
-allows local TCP and UDP binds and connections, not remote UDP.
-.Va allowUnixSockets
-allows the listed Unix socket paths;
-.Va allowAllUnixSockets
-allows all Unix socket paths except those reserved for service managers on
-Linux.
+with literal paths to existing files or directories below a filesystem root.
+See
+.Sx Windows
+for the account rights retained by
+.Cm restricted-user .
+.Ss Network access
+By default, the sandbox blocks direct TCP and UDP traffic.
+In the
+.Va network
+object, set
 .Va allowNetwork
-allows IP networking but does not change the filesystem or Unix socket rules.
+to true for unrestricted IP networking.
+Filesystem and Unix socket rules apply independently.
+.Bl -tag -width restricted-user
+.It Linux and macOS
+Set
+.Va httpProxyPort
+or
+.Va socksProxyPort
+to allow TCP connections to a local proxy listening on that port.
+Start the proxy before the program.
+On macOS, Seatbelt's localhost filter can also match addresses assigned
+to other local interfaces.
 .Pp
-Windows does not support local binding or Unix socket policy.
-AppContainer does not support per-port TCP rules.
+.Va allowLocalBinding
+permits local TCP and UDP binds and connections.
+.Va allowUnixSockets
+grants access to the listed Unix socket paths.
+.Va allowAllUnixSockets
+grants access to all such paths subject to the Linux service manager
+rules below.
+.It Windows: Cm appcontainer
+Set
 .Va windows.allowLoopback
-lets the command reach local loopback services on any port.
-In restricted-user mode, loopback TCP is limited to the proxy ports in the
-run's policy, which must be inside the range set at installation.
-.Pp
-On Linux, commands cannot connect directly to service manager sockets because
-those services can start processes outside the sandbox.
-Landstrip finds the default socket paths using
+to true to allow connections to every loopback port.
+.It Windows: Cm restricted-user
+Choose a proxy port from the range reserved by
+.Nm Cm windows install
+(default 60080\(en60111).
+Set
+.Va httpProxyPort
+or
+.Va socksProxyPort
+to that port.
+For example,
+.Li {"network":{"httpProxyPort":60080}}
+allows loopback TCP connections only to port 60080.
+.El
+.Ss Linux service manager sockets
+Landstrip reserves service manager sockets for the supervisor because
+these services can start processes outside the sandbox.
+It locates the sockets using
 .Ev DBUS_SYSTEM_BUS_ADDRESS ,
 .Ev DBUS_SESSION_BUS_ADDRESS ,
 and
-.Ev XDG_RUNTIME_DIR ,
-with fallback paths under
+.Ev XDG_RUNTIME_DIR .
+Default locations include
 .Pa /run/dbus/system_bus_socket ,
 .Pa /run/systemd ,
 and
 .Pa /run/user/<uid> .
 .Va supervisorSockets
 replaces this set.
-If
+.Pp
+With
 .Xr xdg-dbus-proxy 1
-is installed, a user session bus connection listed in
+installed, granting the user session bus through
 .Va allowUnixSockets
-or approved through the monitor goes through a proxy that exposes only
+or the monitor opens a proxy connection limited to
 .Li org.freedesktop.secrets .
-.Ss Resource limits
-On Linux,
+.Ss Linux resource limits
 .Va linux.resources
-sets the following limits for the sandbox as a whole:
+sets limits for the whole sandbox:
 .Bl -tag -width memory
 .It Va memory
-Memory in bytes, or a string with a
+Bytes, or a string ending in
 .Sq K ,
 .Sq M ,
 .Sq G ,
 or
 .Sq T
-suffix (powers of 1024).
+(powers of 1024).
 .It Va cpu
-CPU time in seconds per second of elapsed time (minimum 0.001).
-For example, 1.5 allows the equivalent of one and a half CPUs.
+CPU seconds per second of elapsed time (minimum 0.001).
+A value of 1.5 allows the equivalent of one and a half CPUs.
 .It Va pids
-Maximum number of processes and threads at any one time.
+Maximum number of processes and threads combined.
 .El
-.Pp
-Other platforms validate and ignore the section.
 .Bd -literal -offset indent
-{ "linux": { "resources": { "memory": "2G", "cpu": 1.5, "pids": 256 } } }
+{"linux":{"resources":{"memory":"2G","cpu":1.5,"pids":256}}}
 .Ed
 .Pp
-Before the program starts, Landstrip selects the first available resource tier:
+All platforms validate these fields.
+Linux enforces them through cgroups.
+At launch, Landstrip tries the following resource tiers in order:
 .Bl -tag -width systemd
 .It Cm systemd
-A transient
+Create a transient
 .Pa landstrip-*.scope
-of the caller's systemd service manager: the system instance on the system
-bus for root, the user instance on the session bus otherwise.
+with the caller's systemd manager.
+Root uses the system manager on the system bus; other users use the user
+manager on the session bus.
 .It Cm cgroup
-A
+Create a
 .Pa landstrip-*
-cgroup under the caller's cgroup or its parent, if that cgroup is delegated:
-marked with the
+cgroup under the caller's delegated cgroup or its delegated parent.
+On systemd hosts, delegation requires the
 .Li user.delegate
 or
 .Li trusted.delegate
-attribute on a systemd host, or owned and writable by the caller elsewhere.
-To enable controllers in a cgroup where Landstrip is the only process,
-Landstrip first moves itself into a
+attribute.
+Elsewhere, the caller must own the cgroup and have write access.
+When Landstrip is the sole process, it can move into a
 .Pa launcher
-child.
+child to enable controllers.
 Landstrip removes the cgroup after the run.
 .It Cm pid
-The PID namespace alone, which provides no accounting or limits.
+Use the PID namespace alone when cgroup allocation fails and the policy
+omits resource limits.
 .El
 .Pp
-Without
-.Va linux.resources ,
-a failed tier falls through to the next one.
-With it, a run that gets no cgroup with the needed controllers fails with
+A policy with resource limits requires a cgroup with the corresponding
+controllers.
+If allocation fails,
+.Cm run
+returns
 .Li ResourceLimitsUnavailable
-before the program starts.
-The PID namespace ends the sandbox in every tier.
-.Ss Platform limits
-.Bl -tag -width Windows
-.It Linux
-Both shields require user, PID, and mount namespaces.
-With a policy, both check file and network system calls, block
-.Li io_uring ,
-and can ask the caller about a denied operation through the endpoint set by
-.Fl -monitor
-without restarting the command.
-.Pp
-The AppImage bundles Debian's OpenSSL libcrypto for sandbox IDs and guest
-.Dv AT_RANDOM
-bytes.
-.Pp
-.Cm container
-runs the command as a host Linux process in new namespaces.
-It uses Landlock and seccomp notifications to enforce policy and requires
-Landlock ABI 6 or newer (upstream Linux 6.12 or later).
-A blocking open of a FIFO for just reading or just writing fails with
-.Er EOPNOTSUPP
-if Landstrip has to handle the open.
-A nonblocking or read-write open does not have this restriction.
-Creating a file without
-.Dv O_EXCL
-can return
-.Er EAGAIN
-if another task creates it during the check.
-Retry the open in that case.
-.Pp
-.Cm machine
-runs the program in a KVM guest without a guest kernel.
-Landstrip handles its Linux system calls on the host.
-This mode runs on x86-64 and AArch64 and needs read and write access to
-.Pa /dev/kvm .
-For
-.Fn clone
-calls that start a new process, only
-.Dv SIGCHLD
-is supported as the exit signal.
-.It macOS
-Seatbelt applies the policy at startup.
-The caller cannot approve an operation after launch.
-.Va macos.allowTrustd
-allows access to the trust service,
-.Va macos.allowMachLookup
-allows lookups by exact Mach service name or by prefix ending in
-.Sq * ,
-.Va macos.allowAppleEvents
-allows Apple events, and
-.Va macos.allowPty
-allows pseudo-terminals.
-.Va macos.logTag
-labels Seatbelt denial logs.
-It must not be empty or contain a double quote, backslash, ASCII control
-character (0x00 to 0x1f), or DEL (0x7f).
-.Dv AF_ROUTE
-sockets are available for route and interface discovery.
-.It Windows
-Installing restricted-user support does not change AppContainer launches.
-.Va windows.appContainerMode
-chooses
-.Cm lpac
-(the default) or
-.Cm standard .
-If AppContainer cannot open
-.Pa NUL ,
-run
-.Cm landstrip windows prepare-appcontainer
-from an interactive session after reboot.
-.Pp
-Restricted-user mode runs the command under a separate Windows account and
-uses Windows Filtering Platform rules for network access.
-The account retains its Windows
-.Sq Users
-group rights.
-.Va allowRead
-and
-.Va allowWrite
-add access but do not limit it to the listed paths.
-Landstrip refuses to run in restricted-user mode unless
-.Va windows.allowAdditiveGrants
-is true.
+before launching the program.
+In every tier, the kernel terminates all processes in the PID namespace
+when its init process exits.
+.Sh PRIVATE APPLICATION TREE
+On Linux,
+.Nm Cm run container
+accepts a pair of directories in place of policy files:
+.Bl -tag -width Ds
+.It Fl -runtime Ar dir
+Mount the runtime read-only at
+.Pa /usr .
+.It Fl -app Ar dir
+Mount the application read-only at
+.Pa /app .
 .El
+.Pp
+Use absolute host paths to disjoint directory trees.
+Landstrip rejects symbolic links in the source paths and bind aliases on
+the same filesystem.
+Each mount exposes the underlying tree up to its nested mount points.
+Keep both trees stable throughout the run: the sandbox sees live read-only
+views of the host files.
+Supported filesystems are Btrfs, EROFS, ext2/3/4, F2FS, NFS, OverlayFS,
+SquashFS, tmpfs, and XFS.
+.Pp
+Use absolute guest paths for the program and
+.Fl -cwd .
+Landstrip accepts native ELF executables and rejects attached policies.
+The working directory defaults to
+.Pa /app .
+The fresh root contains the application and runtime mounts, links from
+.Pa /lib
+and
+.Pa /lib64
+into the runtime, and an empty, writable
+.Pa /tmp .
+The environment consists of
+.Ev PATH Ns = Ns Pa /usr/bin:/app/bin
+and
+.Ev TMPDIR Ns = Ns Pa /tmp .
+.Pp
+Use regular files, character devices, or pipes for the three standard streams.
+The sandbox blocks socket creation.
+.Fl -inherit
+can pass one connected Unix stream socket at its original descriptor
+number (3 or greater).
+The socket supports byte-stream I/O only.
+.Fl -monitor
+reports startup failures over a separate connection.
 .Sh OUTPUT
 .Cm check ,
 .Cm resolve ,
 .Cm doctor ,
-and the Windows management commands write one Varlink reply to standard
-output, even on a terminal.
-The reply is UTF-8 JSON followed by a NUL byte.
-Normal replies contain a
+and Windows management commands write one Varlink reply to standard output.
+Each reply consists of UTF-8 JSON followed by a NUL byte.
+.Bl -tag -width resolve
+.It Cm check
+Success returns an empty
 .Va parameters
 object.
-For
-.Cm check ,
-the object is empty.
-.Cm resolve
-returns the merged policy in
-.Va parameters.policy .
-For
-.Cm doctor ,
-inspect
-.Va ok
-to determine whether the host passed the check.
-Error replies contain an
+.It Cm resolve
+.Va parameters.policy
+contains the merged policy.
+.It Cm doctor
+.Va parameters.ok
+indicates whether the host passed the check.
+A failed check includes a diagnostic in
+.Va parameters.error .
+.El
+.Pp
+A Varlink error reply contains an
 .Va error
-name and
+name and a
 .Va parameters
-from the
+object from the
 .Li io.github.landstrip.Sandbox
 interface.
 System errors include the operating system and error code.
-Help, version information, and command-line parsing errors are plain text.
-.Ss Monitor stream
-The monitor stream uses the
+Help, version information, and command-line errors use plain text.
+.Sh MONITOR PROTOCOL
+By default,
+.Nm Cm run
+writes denial reports and sandbox failures to standard error.
+.Fl -monitor
+sends these messages to the caller over a dedicated connection.
+On macOS the connection closes when the program starts.
+.Pp
+The
 .Li io.github.landstrip.Monitor
-interface.
-Each message is UTF-8 JSON followed by a NUL byte.
+interface uses NUL-terminated UTF-8 JSON messages:
 .Bl -tag -width Report
+.It Cm Fail
+One-way notification with a sandbox error name and parameters.
 .It Cm Report
-A denied file or network operation, including the process that attempted it.
-Do not reply.
+One-way notification of a denied Linux file or network operation and the
+process that attempted it.
 .It Cm Ask
-A request to allow or deny an operation.
-Reply with the same
+A Linux policy run requests a decision on a pending operation.
+Reply with the request's decimal string
 .Va id
-(a nonzero unsigned 64-bit integer written as a decimal string) and a verdict:
+(a nonzero unsigned 64-bit integer) and a verdict of
+.Dq allow
+or
+.Dq deny .
+Append a NUL byte to the JSON object:
 .Bd -literal -offset indent
 {"parameters":{"id":"42","verdict":"deny"}}
 .Ed
-Use
-.Dq allow
-or
-.Dq deny
-and append a NUL byte.
-.It Cm Fail
-A sandbox error, with the Sandbox error name and parameters.
-Do not reply.
 .El
 .Pp
-With
-.Fl -monitor ,
-monitor messages go only to the connected endpoint.
-Otherwise, reports and errors go to standard error and
-.Nm
-does not ask for permission.
-A mismatched ID, malformed or incomplete reply, or disconnect does not
-grant access.
+A reply may contain up to 4096 bytes including the NUL byte.
+The Node.js monitor decoder accepts up to 1 MiB per call before the NUL.
+A mismatched ID, malformed or incomplete reply, or disconnect leaves the
+operation denied.
 A Varlink error reply ends further questions for this run.
-A reply may be at most 4096 bytes including the NUL byte.
-The Node.js monitor decoder accepts calls of up to 1 MiB before the NUL byte.
-Rules that forbid approval cannot be overridden by a reply.
 .Pp
-On Linux, Landstrip remembers each answer for the same operation and target
-until the run ends.
-It reports write and network denials and reads blocked by explicit deny rules
-as they occur, even if the command later exits with status 0.
-It reports denied reads of unlisted paths only if the command exits nonzero.
+Landstrip remembers the decision for the same operation and target until
+the run ends.
+It reports write and network denials and reads blocked by explicit deny
+rules immediately.
+It reports denied reads of unlisted paths when the program exits with a
+nonzero status.
 .Sh VARLINK SERVICE
 .Nm Cm serve
-handles one client at a time.
-Each request and reply is UTF-8 JSON followed by a NUL byte.
-The service disconnects a client after 5 seconds of inactivity or if a
-request exceeds 64 KiB, including the terminating NUL byte.
-See
-.Fl -listen
-for endpoint syntax and shutdown behavior.
-.Ss Diagnostics and introspection
-On all platforms,
-.Li io.github.landstrip.Diagnostics.Doctor
-takes no arguments and returns the same report as
-.Nm Cm doctor .
-An unhealthy host yields a normal reply with
-.Va ok
-set to false and an error message.
-If the check cannot produce a report, the service returns
-.Li io.github.landstrip.Diagnostics.DoctorFailed .
+handles one local client at a time.
+Each request and reply consists of UTF-8 JSON followed by a NUL byte.
+The service closes the connection after 5 seconds of inactivity or when
+a request exceeds 64 KiB including the NUL byte.
 .Pp
-Use
+Press Ctrl+C to stop the service.
+On Unix,
+.Dv SIGINT ,
+.Dv SIGTERM ,
+and
+.Dv SIGHUP
+cause Landstrip to remove its socket and exit with status 0.
+.Ss Diagnostics and introspection
+Call
 .Li org.varlink.service.GetInfo
-to list the available interfaces and
+to list interfaces and
 .Li org.varlink.service.GetInterfaceDescription
 to retrieve an interface definition.
+.Pp
+.Li io.github.landstrip.Diagnostics.Doctor
+accepts an empty parameter object and returns the report for the shield
+selected at service startup.
+A failed host check returns
+.Li ok=false
+and an error message.
+An error generating the report returns
+.Li io.github.landstrip.Diagnostics.DoctorFailed .
 .Ss Linux instances
-Only Linux supports file descriptor passing in service requests and the
 .Li io.github.landstrip.Instances
-interface.
-The shield selected at startup applies to the host check, not to the
-list of instances.
-A request may carry up to four descriptors via
-.Dv SCM_RIGHTS ;
-the service disconnects clients that exceed this limit.
-.Pp
-Each Linux launcher holds a sealed memfd for the lifetime of the run.
-It records the instance ID, shield order, layout, program, launcher and namespace
-init PIDs, start time, resource tier, and cgroup path, if any.
-Sandboxed processes cannot access or alter this record.
-The service accepts records only from launchers running as the same user
-and in the same PID namespace as the service.
-.Pp
-The following methods belong to
-.Li io.github.landstrip.Instances :
+covers all shields for launchers that share the service's user and PID
+namespace.
+Each launcher keeps a sealed record of the instance ID, shield order,
+layout, program, launcher and namespace init PIDs, start time, resource
+tier, and cgroup path for the duration of the run.
 .Bl -tag -width "Identify pidfd"
 .It Cm List
 List running instances, oldest first.
 .It Cm Info Ar id
-Return the instance and, if it has a cgroup, the available memory, CPU,
-and process counters.
+Return the instance record and available cgroup memory, CPU, and process
+counters.
 .It Cm Identify Ar pidfd
-Return the instance containing the process identified by the supplied
-process file descriptor.
-The
+Find the sandbox containing a process.
+Pass its process file descriptor via
+.Dv SCM_RIGHTS
+and set
 .Ar pidfd
-argument is the zero-based index of the descriptor in the request.
-The instance's namespace init must be the process itself or one of its
-ancestors.
-If the instance has a cgroup, the process must also belong to that cgroup.
+to its zero-based index in the request.
+The service accepts up to four descriptors per request and disconnects
+clients that exceed the limit.
+The process must be the namespace init or one of its descendants and,
+for instances with a cgroup, belong to that cgroup.
 .It Cm Kill Ar id
 Send
 .Dv SIGKILL
-to the instance's namespace init, terminating every process in the sandbox.
+to the namespace init to terminate every process in the sandbox.
 .El
 .Sh EXIT STATUS
-If the program starts,
 .Cm run
-returns its exit status.
-On Linux, Landstrip first terminates and reaps any remaining sandbox
-processes.
+returns the program's exit status.
+On Linux, Landstrip terminates and reaps remaining sandbox processes
+before returning.
 .Pp
 For other commands and for errors before launch, the exit status is:
 .Bl -tag -width Ds -compact
 .It 0
-The command succeeded.
+Success.
 .It 1
-A Landstrip error occurred or a host check failed.
+Landstrip error or failed host check.
 .It 2
 Invalid command-line usage.
 .El
 .Sh NOTES
 Landstrip is experimental.
-Do not rely on it as the sole security boundary for untrusted code.
+Use an additional isolation boundary for untrusted code.
 The policy format and interfaces may change between 0.x releases.
 .Sh EXAMPLES
-Check the host and the policy, then run the test suite:
+On macOS, check the host, validate a policy, and run a command:
 .Bd -literal -offset indent
-landstrip doctor container
-landstrip check container -p policy.json
-landstrip run container -p policy.json -- cargo test
+landstrip doctor seatbelt
+landstrip check seatbelt -p policy.json
+landstrip run seatbelt -p policy.json -- cksum policy.json
 .Ed
 .Pp
-Read a YAML policy from standard input:
+On Linux, read a YAML policy from standard input:
 .Bd -literal -offset indent
 landstrip check container -p - --policy-format yaml < policy.yaml
 .Ed
 .Pp
-Run a headless application with a private runtime on Linux:
+Run a headless application in a private tree on Linux:
 .Bd -literal -offset indent
-landstrip run container --runtime /path/to/runtime --app /path/to/app \e
+landstrip run container --runtime /opt/runtime --app /opt/demo \e
     -- /app/bin/demo
 .Ed
 .Pp
-Start the Varlink service on Linux:
+Start the service on Linux:
 .Bd -literal -offset indent
 landstrip serve container --listen "unix:$XDG_RUNTIME_DIR/landstrip.sock"
 .Ed
 .Pp
-From another terminal, check the host and list running sandboxes:
+In another terminal, check the host and list running sandboxes:
 .Bd -literal -offset indent
 varlinkctl call "$XDG_RUNTIME_DIR/landstrip.sock" \e
     io.github.landstrip.Diagnostics.Doctor '{}'
@@ -855,7 +790,7 @@ varlinkctl call "$XDG_RUNTIME_DIR/landstrip.sock" \e
 .Pp
 Start the service on macOS:
 .Bd -literal -offset indent
-landstrip serve container --listen "unix:${TMPDIR%/}/landstrip.sock"
+landstrip serve seatbelt --listen "unix:${TMPDIR%/}/landstrip.sock"
 .Ed
 .Pp
 Start the service on Windows:
