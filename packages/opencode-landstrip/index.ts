@@ -521,6 +521,7 @@ const plugin: Plugin.Plugin = {
     >();
     const activeBash = new Map<string, BashSandboxState>();
     const preparingBash = new Map<string, Promise<void>>();
+    const cleaningBash = new Map<string, Promise<void>>();
     const callByShellID = new Map<string, string>();
     const exitedShells = new Map<string, number>();
     const shellEventsAbort = new AbortController();
@@ -625,15 +626,21 @@ const plugin: Plugin.Plugin = {
       if (errors.length > 0) throw new AggregateError(errors, 'Shell sandbox cleanup failed');
     }
 
-    async function cleanupBash(callID: string, drainMonitor = false): Promise<void> {
+    function cleanupBash(callID: string, drainMonitor = false): Promise<void> {
       const state = activeBash.get(callID);
-      if (!state) return;
+      if (!state) return cleaningBash.get(callID) ?? Promise.resolve();
 
       activeBash.delete(callID);
       clearTimeout(state.pendingShellTimer);
       forgetPendingCommand(state.wrappedCommand, callID);
       if (state.shellID !== undefined) callByShellID.delete(state.shellID);
-      await releaseBashResources(state.policyDir, state.proxy, state.monitor, drainMonitor);
+
+      const { policyDir, proxy, monitor } = state;
+      const cleanup = releaseBashResources(policyDir, proxy, monitor, drainMonitor).finally(() => {
+        cleaningBash.delete(callID);
+      });
+      cleaningBash.set(callID, cleanup);
+      return cleanup;
     }
 
     async function prepareBash(
@@ -649,16 +656,17 @@ const plugin: Plugin.Plugin = {
       const normalizedSessionID = sessionID?.trim() || undefined;
 
       const existing = activeBash.get(callID);
-      if (existing) {
-        if (
-          existing.sessionID === normalizedSessionID &&
-          (args.command === existing.originalCommand || args.command === existing.wrappedCommand)
-        ) {
-          applyBashSandbox(args, existing, env);
-          return;
-        }
-
+      if (
+        existing &&
+        existing.sessionID === normalizedSessionID &&
+        (args.command === existing.originalCommand || args.command === existing.wrappedCommand)
+      ) {
+        applyBashSandbox(args, existing, env);
+        return;
+      }
+      if (existing || cleaningBash.has(callID)) {
         await cleanupBash(callID);
+        shellEventsAbort.signal.throwIfAborted();
       }
 
       let originalCommand = args.command;
@@ -912,7 +920,7 @@ const plugin: Plugin.Plugin = {
 
       const callID = shellKey(event);
       const state = activeBash.get(callID);
-      if (!state) return;
+      if (!state) return cleaningBash.get(callID);
 
       if (event.status === 'error') {
         await finishBash(callID, state, '', false);
@@ -1007,10 +1015,19 @@ const plugin: Plugin.Plugin = {
 
     return async () => {
       shellEventsAbort.abort();
+      // Keep failures from cleanups that settle while the event loop and hooks finish.
+      const cleanups = new Set(cleaningBash.values());
       await shellEvents;
       // The hooks propagate setup errors; wait for their cleanup before returning.
       await Promise.allSettled(preparingBash.values());
-      await Promise.all([...activeBash.keys()].map((callID) => cleanupBash(callID)));
+      for (const cleanup of cleaningBash.values()) cleanups.add(cleanup);
+      for (const callID of activeBash.keys()) cleanups.add(cleanupBash(callID));
+      try {
+        await Promise.all(cleanups);
+      } catch (error) {
+        await Promise.allSettled(cleanups);
+        throw error;
+      }
     };
   },
 };
