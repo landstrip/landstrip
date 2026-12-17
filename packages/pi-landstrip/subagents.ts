@@ -4262,6 +4262,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     }
     const task: SubagentTaskRecord = {
       version: 1,
+      kind: 'subagent',
       id,
       parentSessionId: ctx.sessionManager.getSessionId(),
       parentTaskId: parentTask?.id,
@@ -5237,23 +5238,22 @@ export class SubagentRuntime implements CommandSubagentRuntime {
 
   private restore(ctx: ExtensionContext): void {
     this.tasks.clear();
+    const sessionId = ctx.sessionManager.getSessionId();
     for (const entry of ctx.sessionManager.getBranch()) {
       if (entry.type !== 'custom' || entry.customType !== TASK_ENTRY) continue;
       const task: unknown = entry.data;
-      if (
-        !Check(taskRecordSchema, task) ||
-        task.parentSessionId !== ctx.sessionManager.getSessionId()
-      )
-        continue;
-      if (task.deleted) {
-        this.tasks.delete(task.id);
-        continue;
-      }
-      this.tasks.set(task.id, {
-        ...task,
-        usage: task.usage ? { ...task.usage } : undefined,
-        state: task.state === 'running' || task.state === 'queued' ? 'interrupted' : task.state,
-      });
+      if (!Check(taskRecordSchema, task) || task.parentSessionId !== sessionId) continue;
+      if (task.deleted) this.tasks.delete(task.id);
+      else this.tasks.set(task.id, task);
+    }
+    // Only copy the last checkpoint of each surviving task. Earlier snapshots
+    // belong to the session manager and may include large tool results.
+    for (const [id, task] of this.tasks) {
+      const restored: TaskRecord = { ...task };
+      restored.kind ??= 'subagent';
+      if (task.usage) restored.usage = { ...task.usage };
+      if (task.state === 'running' || task.state === 'queued') restored.state = 'interrupted';
+      this.tasks.set(id, restored);
     }
     for (const task of this.tasks.values()) {
       if (!task.background || task.delivered) continue;
