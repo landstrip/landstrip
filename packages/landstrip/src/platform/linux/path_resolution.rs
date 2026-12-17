@@ -207,7 +207,7 @@ pub(super) fn append_suffix<'a>(
 }
 
 /// State for lookups that cannot finish in a single openat2.
-/// The backend supplies descriptors and interprets its own root and procfs.
+/// Each shield supplies descriptors and interprets its own root and procfs.
 pub(super) struct LinkWalk {
     resolve: ResolveFlags,
     followed: u8,

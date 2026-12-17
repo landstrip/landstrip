@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-//! A refused access, as both Linux backends report it and query a responder
-//! about it, and the answers the responder gave.
+//! Access denials and monitor decisions shared by both Linux shields.
 
 use crate::policy::DenialReason;
 use crate::protocol::monitor::{

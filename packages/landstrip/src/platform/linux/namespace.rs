@@ -98,7 +98,7 @@ impl NamespaceParent {
     }
 
     /// Let init fork the tool. Init that has already exited reports its
-    /// failure through the backend's own channel.
+    /// failure through the shield's own channel.
     pub(super) fn open(mut self) -> Pid {
         if let Err(error) = self.gate.write_all(&Self::OPEN) {
             tracing::debug!(init_pid = self.pid.as_raw(), %error, "open launch gate");
@@ -381,7 +381,7 @@ pub(super) fn probe() -> Result<()> {
     probe_with(|| mount_procfs("/proc", MsFlags::empty()), || {}, || ())
 }
 
-/// Run a backend-specific probe between the namespace tool and the launcher.
+/// Run a shield-specific probe between the namespace tool and the launcher.
 /// Each callback owns its end of any channel used to communicate with the
 /// other; close the unused end before waiting on that channel.
 pub(super) fn probe_with<T>(

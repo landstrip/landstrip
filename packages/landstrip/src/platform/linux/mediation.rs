@@ -3,9 +3,8 @@
 
 //! What the rules refuse for a filesystem or socket request.
 //!
-//! Both Linux backends resolve the paths a syscall names in their own way,
-//! then ask [`Request::decide`] which accesses the rules refuse. Neither
-//! backend applies the rules itself, so they cannot drift apart.
+//! Each Linux shield resolves the paths named by a syscall. Both use
+//! [`Request::decide`] to apply the same access rules.
 
 use super::denial::QueryPermission;
 use crate::policy::{AccessPolicy, DenialReason, WriteTarget};

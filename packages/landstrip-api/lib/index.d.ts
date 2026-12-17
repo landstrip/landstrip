@@ -52,7 +52,7 @@ export interface LandstripWindowsPolicy {
   appContainerMode?: LandstripWindowsAppContainerMode;
   allowLoopback?: boolean;
   /**
-   * Accept the additive grants the restricted-user backend applies on top of
+   * Accept the additive grants the restricted-user shield applies on top of
    * the sandbox account's own rights.
    */
   allowAdditiveGrants?: boolean;
@@ -168,7 +168,7 @@ export interface SandboxWindowsConfig {
   appContainerMode: LandstripWindowsAppContainerMode;
   allowLoopback: boolean;
   /**
-   * Accept the additive grants the restricted-user backend applies on top of
+   * Accept the additive grants the restricted-user shield applies on top of
    * the sandbox account's own rights.
    */
   allowAdditiveGrants?: boolean;

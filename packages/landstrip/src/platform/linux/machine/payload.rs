@@ -537,7 +537,7 @@ pub(crate) struct Payload {
 
 impl Payload {
     /// Maps the payload and its interpreter, describing the resulting address
-    /// space to the rest of the backend.
+    /// space to the virtual machine.
     pub(crate) fn load(&self, memory: &GuestMemory) -> Result<Launch> {
         self.image.load(memory)?;
         if let Some(interpreter) = &self.interpreter {

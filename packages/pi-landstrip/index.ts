@@ -311,7 +311,7 @@ interface ExecutionAllowances {
 
 const SUPPORTED_PLATFORMS = new Set<NodeJS.Platform>(['linux', 'darwin', 'win32']);
 // Grace period after the child exits for its stdio to drain before we stop
-// waiting; matches pi's own bash backend so a backgrounded process cannot hang us.
+// waiting, as Pi does, so a background process cannot keep the tool open.
 const EXIT_STDIO_GRACE_MS = 100;
 
 const packageDir = dirname(fileURLToPath(import.meta.url));

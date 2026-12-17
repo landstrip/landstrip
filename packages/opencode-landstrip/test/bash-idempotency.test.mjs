@@ -800,7 +800,7 @@ test(
           process: { pid: 412 },
         });
         const event = {
-          id: 'container-backend-seccomp',
+          id: 'container-seccomp',
           sessionID: 'test-session',
           tool: 'shell',
           input: { command: 'cat secret.txt' },

@@ -105,7 +105,7 @@ impl Compat {
     /// reach files, the network, kernel subsystems, or host process state
     /// without a brokered path or address, or leave the namespaces and
     /// protections the sandbox runs in. `clone3` (and `rseq` on the `machine`
-    /// backend) are refused so that the C library falls back cleanly.
+    /// shield) are refused so that the C library falls back cleanly.
     const ANSWERS: &[(&str, &str)] = &[
         ("io_uring_setup", "EPERM"),
         ("io_uring_enter", "EPERM"),
