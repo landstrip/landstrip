@@ -350,7 +350,34 @@ const tui: TuiPlugin.Definition = {
       );
     }
 
-    function pump(): void {
+    function queryDecision(entry: QueueEntry, config: SandboxConfig): 'allow' | 'deny' | 'ask' {
+      if (!config.enabled) return 'allow';
+      const allowances = sessionAllowances.get(entry.sourceSessionID);
+      const baseDirectory = entry.directory;
+      if (entry.kind === 'net-query') {
+        if (allowances?.targets[entry.operation].has(entry.target)) return 'allow';
+        const allowed =
+          path.isAbsolute(entry.target) &&
+          (config.network.allowAllUnixSockets ||
+            matchesPathPattern(entry.target, config.network.allowUnixSockets, baseDirectory));
+        return allowed ? 'allow' : 'ask';
+      }
+      const { filesystem } = config;
+      return entry.operation === 'read'
+        ? evaluateReadAccess(entry.path, filesystem, {
+            baseDirectory,
+            requireAllowMatch: true,
+            allowReadOverrides: allowances?.readPaths.size ? [...allowances.readPaths] : undefined,
+          })
+        : evaluateWriteAccess(entry.path, filesystem, {
+            baseDirectory,
+            allowWriteOverrides: allowances?.writePaths.size
+              ? [...allowances.writePaths]
+              : undefined,
+          });
+    }
+
+    function pump(fresh?: QueueEntry): void {
       const active = activeEntry();
       if (!active && queue.length === 0) return;
       const route = context.ui.router.current();
@@ -363,15 +390,28 @@ const tui: TuiPlugin.Definition = {
       }
       if (!routeSessionID) return;
 
-      const index = queue.findIndex((entry) => presentable(entry, routeSessionID));
-      if (index === -1) return;
-      const [next] = queue.splice(index, 1);
-      setActiveEntry(next);
-    }
-
-    function enqueueEntry(entry: QueueEntry): void {
-      queue.push(entry);
-      pump();
+      while (queue.length) {
+        const index = queue.findIndex((entry) => presentable(entry, routeSessionID));
+        if (index === -1) return;
+        const [next] = queue.splice(index, 1);
+        if (!next || next.socket.destroyed) continue;
+        // A previous prompt may have granted access while this query waited.
+        if (next !== fresh) {
+          try {
+            const decision = queryDecision(next, configStore.forDirectory(next.directory).load());
+            if (decision !== 'ask') {
+              respondQuery(next.socket, next.queryId, decision);
+              continue;
+            }
+          } catch (error) {
+            console.error('opencode-landstrip: Cannot recheck queued permission:', error);
+            respondQuery(next.socket, next.queryId, 'deny');
+            continue;
+          }
+        }
+        setActiveEntry(next);
+        return;
+      }
     }
 
     function finishActive(): void {
@@ -584,71 +624,24 @@ const tui: TuiPlugin.Definition = {
               pending.add(trap.question);
 
               config ??= sessionConfig.load();
-              if (!config.enabled) {
-                respondQuery(socket, trap.question, 'allow');
+              const query = {
+                socket,
+                queryId: trap.question,
+                sessionID: routeSessionID,
+                sourceSessionID,
+                directory: sessionDirectory,
+              };
+              const entry: QueueEntry =
+                trap.kind === 'filesystem'
+                  ? { ...query, kind: 'fs-query', operation: trap.operation, path: trap.path }
+                  : { ...query, kind: 'net-query', operation: trap.operation, target: trap.target };
+              const decision = queryDecision(entry, config);
+              if (decision !== 'ask') {
+                respondQuery(socket, trap.question, decision);
                 continue;
               }
-
-              const allowances = sessionAllowances.get(sourceSessionID);
-              if (trap.kind === 'filesystem') {
-                const { filesystem } = config;
-                const sessionAllowed =
-                  trap.operation === 'read'
-                    ? evaluateReadAccess(
-                        trap.path,
-                        {
-                          ...filesystem,
-                          allowRead: withGrants(filesystem.allowRead, allowances?.readPaths),
-                        },
-                        { baseDirectory: sessionDirectory, requireAllowMatch: true },
-                      ) === 'allow'
-                    : evaluateWriteAccess(
-                        trap.path,
-                        {
-                          ...filesystem,
-                          allowWrite: withGrants(filesystem.allowWrite, allowances?.writePaths),
-                        },
-                        { baseDirectory: sessionDirectory },
-                      ) === 'allow';
-                if (sessionAllowed) {
-                  respondQuery(socket, trap.question, 'allow');
-                  continue;
-                }
-                enqueueEntry({
-                  kind: 'fs-query',
-                  socket,
-                  queryId: trap.question,
-                  operation: trap.operation,
-                  path: trap.path,
-                  sessionID: routeSessionID,
-                  sourceSessionID,
-                  directory: sessionDirectory,
-                });
-              } else {
-                const socketAllowed =
-                  allowances?.targets[trap.operation].has(trap.target) ||
-                  (path.isAbsolute(trap.target) &&
-                    (config.network.allowAllUnixSockets ||
-                      matchesPathPattern(
-                        trap.target,
-                        config.network.allowUnixSockets,
-                        sessionDirectory,
-                      )));
-                if (socketAllowed) {
-                  respondQuery(socket, trap.question, 'allow');
-                  continue;
-                }
-                enqueueEntry({
-                  kind: 'net-query',
-                  socket,
-                  queryId: trap.question,
-                  operation: trap.operation,
-                  target: trap.target,
-                  sessionID: routeSessionID,
-                  sourceSessionID,
-                  directory: sessionDirectory,
-                });
-              }
+              queue.push(entry);
+              pump(entry);
             }
           } catch (error) {
             console.error('opencode-landstrip: invalid monitor call', error);
