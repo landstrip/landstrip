@@ -818,7 +818,7 @@ function deepMergeSandboxConfig(base, overrides) {
 
   if (base.linux !== undefined || linux !== undefined) {
     result.linux = {
-      shield: linux?.shield ?? base.linux?.shield,
+      shield: validateShield('linux', linux?.shield ?? base.linux?.shield),
     };
   }
   if (base.macos !== undefined || macos !== undefined) {
@@ -838,7 +838,7 @@ function deepMergeSandboxConfig(base, overrides) {
 
   if (base.windows !== undefined || windows !== undefined) {
     result.windows = {
-      shield: windows?.shield ?? base.windows?.shield,
+      shield: validateShield('windows', windows?.shield ?? base.windows?.shield),
       appContainerMode: windows?.appContainerMode ?? base.windows?.appContainerMode ?? 'standard',
       allowLoopback: windows?.allowLoopback ?? base.windows?.allowLoopback ?? false,
     };
