@@ -55,6 +55,7 @@ import {
   LANDSTRIP_CONTEXT_ENV,
   LANDSTRIP_RUNTIME_VERSION,
   type LandstripPermissionAskDecision,
+  type LandstripPermissionAsk,
   type LandstripPermissionAskRequest,
 } from './api.ts';
 import {
@@ -1165,7 +1166,7 @@ type ControlRequest =
   | {
       readonly type: 'permission';
       readonly permission: string;
-      readonly resource: string;
+      readonly resources: readonly string[];
       readonly toolName: string;
       readonly toolInput: Record<string, unknown>;
     };
@@ -1389,7 +1390,7 @@ class PermissionBroker {
   async askMany(
     ctx: ExtensionContext,
     task: string,
-    requests: readonly { permission: string; resource: string }[],
+    requests: readonly LandstripPermissionAsk[],
     signal?: AbortSignal,
     details?: PermissionAskDetails,
   ): Promise<void> {
@@ -1661,15 +1662,8 @@ function canonicalPermissionPath(path: string, seen = new Set<string>()): string
   }
 }
 
-function permissionResource(tool: string, input: Record<string, unknown>, cwd: string): string {
-  if (tool === 'bash' && typeof input.command === 'string') return input.command;
-  if (tool === 'task' && typeof input.subagent_type === 'string') return input.subagent_type;
-  if ((tool === 'grep' || tool === 'find') && typeof input.pattern === 'string') {
-    return input.pattern;
-  }
-  if (typeof input.path !== 'string') return '*';
-  const projectRoot = canonicalPermissionPath(resolve(cwd));
-  const absolutePath = canonicalPermissionPath(resolve(cwd, input.path));
+function permissionPath(path: string, cwd: string, projectRoot: string): string {
+  const absolutePath = canonicalPermissionPath(resolve(cwd, path));
   const projectPath = relative(projectRoot, absolutePath);
   if (
     projectPath &&
@@ -1683,27 +1677,48 @@ function permissionResource(tool: string, input: Record<string, unknown>, cwd: s
 }
 
 function permissionResources(tool: string, input: Record<string, unknown>, cwd: string): string[] {
-  if (tool !== 'apply_patch' || typeof input.patchText !== 'string') {
-    return [permissionResource(tool, input, cwd)];
+  if (tool === 'bash' && typeof input.command === 'string') return [input.command];
+  if (tool === 'task' && typeof input.subagent_type === 'string') return [input.subagent_type];
+  if ((tool === 'grep' || tool === 'find') && typeof input.pattern === 'string') {
+    return [input.pattern];
   }
-  const paths = [...input.patchText.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)].map(
-    (match) => match[1].trim(),
-  );
-  paths.push(
-    ...[...input.patchText.matchAll(/^\*\*\* Move to: (.+)$/gm)].map((match) => match[1].trim()),
-  );
-  return paths.length > 0
-    ? [...new Set(paths.map((path) => permissionResource('edit', { path }, cwd)))]
-    : ['*'];
+  if (tool !== 'apply_patch' || typeof input.patchText !== 'string') {
+    return typeof input.path === 'string'
+      ? [permissionPath(input.path, cwd, canonicalPermissionPath(resolve(cwd)))]
+      : ['*'];
+  }
+  const projectRoot = canonicalPermissionPath(resolve(cwd));
+  const paths = new Set<string>();
+  for (const header of [
+    /^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm,
+    /^\*\*\* Move to: (.+)$/gm,
+  ]) {
+    for (const match of input.patchText.matchAll(header)) {
+      paths.add(permissionPath(match[1].trim(), cwd, projectRoot));
+    }
+  }
+  return paths.size ? [...paths] : ['*'];
+}
+
+function toolPermissions(
+  rules: PermissionRules,
+  permission: string,
+  resources: readonly string[],
+): { denied: true; resource: string } | { denied: false; requests: LandstripPermissionAsk[] } {
+  const requests: LandstripPermissionAsk[] = [];
+  for (const resource of resources) {
+    const decision = permissionDecision(rules, permission, resource);
+    if (decision === 'deny') return { denied: true, resource };
+    if (decision === 'ask') requests.push({ permission, resource });
+  }
+  return { denied: false, requests };
 }
 
 function filesystemToolAccesses(
   tool: string,
-  input: Record<string, unknown>,
-  cwd: string,
+  paths: readonly string[],
 ): { accesses: Array<{ operation: 'read' | 'write'; path: string }>; valid: boolean } | undefined {
   if (!['read', 'write', 'edit', 'apply_patch'].includes(tool)) return undefined;
-  const paths = permissionResources(tool, input, cwd);
   return {
     accesses: paths
       .filter((path) => path !== '*')
@@ -1759,28 +1774,28 @@ export function registerSubagentWorker(pi: ExtensionAPI, config: WorkerConfig): 
     if (event.toolName === 'task') return;
     const permission = permissionName(event.toolName);
     const input = isRecord(event.input) ? event.input : {};
-    for (const resource of permissionResources(event.toolName, input, ctx.cwd)) {
-      const decision = permissionDecision(config.rules, permission, resource);
-      if (decision === 'deny') {
-        return { block: true, reason: `Permission denied: ${permission} ${resource}` };
-      }
-      if (decision !== 'ask') continue;
-      const value = await ctx.ui.input(
-        CONTROL_TITLE,
-        JSON.stringify({
-          type: 'permission',
-          permission,
-          resource,
-          toolName: event.toolName,
-          toolInput: input,
-        } satisfies ControlRequest),
-        { signal: ctx.signal },
-      );
-      try {
-        parseControlResponse(value);
-      } catch (error) {
-        return { block: true, reason: formatError(error) };
-      }
+    const resources = permissionResources(event.toolName, input, ctx.cwd);
+    const access = toolPermissions(config.rules, permission, resources);
+    if (access.denied) {
+      return { block: true, reason: `Permission denied: ${permission} ${access.resource}` };
+    }
+    if (!access.requests.length) return;
+    // Send the tool input once, even for a patch touching many paths.
+    const value = await ctx.ui.input(
+      CONTROL_TITLE,
+      JSON.stringify({
+        type: 'permission',
+        permission,
+        resources: access.requests.map(({ resource }) => resource),
+        toolName: event.toolName,
+        toolInput: input,
+      } satisfies ControlRequest),
+      { signal: ctx.signal },
+    );
+    try {
+      parseControlResponse(value);
+    } catch (error) {
+      return { block: true, reason: formatError(error) };
     }
   });
 
@@ -1944,21 +1959,19 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       const input = isRecord(event.input) ? event.input : {};
       const permission = permissionName(event.toolName);
       const resources = permissionResources(event.toolName, input, ctx.cwd);
-      const requests: Array<{ permission: string; resource: string }> = [];
+      let requests: LandstripPermissionAsk[] = [];
       if (this.primaryAgent && this.primaryRules) {
-        for (const resource of resources) {
-          const decision = permissionDecision(this.primaryRules, permission, resource);
-          if (decision === 'deny') {
-            return {
-              block: true,
-              reason: `Permission denied by @${this.primaryAgent.name}: ${permission} ${resource}`,
-            };
-          }
-          if (decision === 'ask') requests.push({ permission, resource });
+        const access = toolPermissions(this.primaryRules, permission, resources);
+        if (access.denied) {
+          return {
+            block: true,
+            reason: `Permission denied by @${this.primaryAgent.name}: ${permission} ${access.resource}`,
+          };
         }
+        requests = access.requests;
       }
 
-      const filesystem = filesystemToolAccesses(event.toolName, input, ctx.cwd);
+      const filesystem = filesystemToolAccesses(event.toolName, resources);
       if (filesystem && typeof this.integration.authorizeFilesystemToolAccess === 'function') {
         if (!filesystem.valid) {
           return { block: true, reason: `Filesystem path unavailable for ${event.toolName}` };
@@ -4753,7 +4766,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         if (control.type === 'permission') {
           if (
             typeof control.permission !== 'string' ||
-            typeof control.resource !== 'string' ||
+            !Array.isArray(control.resources) ||
             typeof control.toolName !== 'string' ||
             !isRecord(control.toolInput)
           ) {
@@ -4765,26 +4778,23 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             control.toolInput,
             task.cwd ?? ctx.cwd,
           );
+          const access = toolPermissions(rules, derivedPermission, derivedResources);
+          const claimed: unknown[] = control.resources;
           if (
             control.permission !== derivedPermission ||
-            !derivedResources.includes(control.resource) ||
-            permissionDecision(rules, control.permission, control.resource) !== 'ask'
+            access.denied ||
+            !access.requests.length ||
+            claimed.length !== access.requests.length ||
+            access.requests.some(({ resource }, index) => resource !== claimed[index])
           ) {
             throw new Error('Invalid permission request');
           }
-          await this.broker.ask(
-            ctx,
-            task.description,
-            control.permission,
-            control.resource,
-            signal,
-            {
-              context: this.taskContext(task, ctx),
-              toolName: control.toolName,
-              input: control.toolInput,
-              taskDescription: task.description,
-            },
-          );
+          await this.broker.askMany(ctx, task.description, access.requests, signal, {
+            context: this.taskContext(task, ctx),
+            toolName: control.toolName,
+            input: control.toolInput,
+            taskDescription: task.description,
+          });
           response = { ok: true };
         } else {
           const input = control.input;
