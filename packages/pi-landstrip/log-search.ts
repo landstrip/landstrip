@@ -17,7 +17,7 @@ export class LogSearch {
   private width?: number;
   private text = '';
   private rows: string[] = [];
-  private offsets: number[] = [];
+  private offsets = new Int32Array(0);
   private query = '';
   private hits: number[] = [];
   private selected = 0;
@@ -46,25 +46,25 @@ export class LogSearch {
     if (reload || changed) this.hits = [];
     if (reload || width !== this.width) {
       this.rows = [];
-      this.offsets = [];
+      this.offsets = new Int32Array(0);
     }
     if (reload) {
       this.key = undefined;
       this.text = '';
-      this.text = stripTerminalSequences(load())
-        .split(/\r\n?|\n/)
-        .map(replaceControlCharacters)
-        .join('\n');
+      const lines = stripTerminalSequences(load()).split(/\r\n?|\n/);
+      for (let i = 0; i < lines.length; i++) lines[i] = replaceControlCharacters(lines[i]);
+      this.text = lines.join('\n');
       this.key = key;
     }
     if (reload || width !== this.width) {
       this.rows = wrapTextWithAnsi(this.text, width);
       let offset = 0;
-      this.offsets = this.rows.map((row) => {
+      this.offsets = new Int32Array(this.rows.length);
+      for (const [index, row] of this.rows.entries()) {
         const start = this.text.indexOf(row, offset);
+        this.offsets[index] = start;
         offset = start + row.length;
-        return start;
-      });
+      }
       this.width = width;
     }
     if (changed) this.selected = 0;
@@ -86,7 +86,7 @@ export class LogSearch {
     this.reveal = true;
   }
 
-  private upperBound(offsets: number[], value: number): number {
+  private upperBound(offsets: ArrayLike<number>, value: number): number {
     let low = 0;
     let high = offsets.length;
     while (low < high) {
