@@ -3896,20 +3896,10 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           signal,
           parentTask,
           callerRules,
-          (text, updatedTask) =>
-            onUpdate?.({
-              content: [{ type: 'text', text }],
-              details: updatedTask
-                ? taskDetails(updatedTask)
-                : {
-                    taskId: input.task_id ?? '',
-                    state: 'running',
-                    agent: input.subagent_type,
-                    description: input.description,
-                    mode: input.background ? 'background' : 'foreground',
-                    background: Boolean(input.background),
-                  },
-            }),
+          !input.background && onUpdate
+            ? (text, task) =>
+                onUpdate({ content: [{ type: 'text', text }], details: taskDetails(task) })
+            : undefined,
         );
         return {
           content: [{ type: 'text', text: result.text }],
@@ -3996,7 +3986,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     signal: AbortSignal | undefined,
     parentTask: TaskRecord | undefined,
     callerRules: PermissionRules | undefined,
-    update: (text: string, task?: TaskRecord) => void,
+    update?: (text: string, task: SubagentTaskRecord) => void,
   ): Promise<{ task: TaskRecord; text: string; state: TaskState }> {
     if (!input.prompt.trim()) throw new Error('Task prompt cannot be empty');
     const catalog = this.loadCatalog(ctx.cwd, getAgentDir(), isProjectTrusted(ctx));
@@ -4157,7 +4147,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       catalog,
       ctx,
       controller.signal,
-      (text) => update(text, task),
+      update ? (text) => update(text, task) : undefined,
     ).finally(() => {
       this.runPromises.delete(task.id);
       this.controllers.delete(task.id);
@@ -4278,7 +4268,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     catalog: AgentCatalog,
     ctx: ExtensionContext,
     signal: AbortSignal,
-    update: (text: string) => void,
+    update?: (text: string) => void,
   ): Promise<string> {
     let worker: WorkerHandle | undefined;
     let started = false;
@@ -4313,7 +4303,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         ) {
           streamedText = '';
         }
-        if (event.type === 'message_update' && isRecord(event.assistantMessageEvent)) {
+        if (update && event.type === 'message_update' && isRecord(event.assistantMessageEvent)) {
           const messageEvent = event.assistantMessageEvent;
           if (messageEvent.type === 'text_delta' && typeof messageEvent.delta === 'string') {
             streamedText += messageEvent.delta;
@@ -4338,7 +4328,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             task.usage = addTaskUsage(task.usage, usage);
             this.persist(task);
             this.updateTaskWidget(ctx);
-            update(streamedText || 'Subagent running');
+            update?.(streamedText || 'Subagent running');
           }
         }
         if (event.type === 'tool_execution_start' && typeof event.toolName === 'string') {
@@ -4346,25 +4336,25 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           task.toolCalls = (task.toolCalls ?? 0) + 1;
           this.persist(task);
           this.updateTaskWidget(ctx);
-          update(streamedText || `Running ${event.toolName}`);
+          update?.(streamedText || `Running ${event.toolName}`);
         }
         if (event.type === 'tool_execution_end') {
           task.currentTool = undefined;
           this.persist(task);
           this.updateTaskWidget(ctx);
-          update(streamedText || 'Subagent running');
+          update?.(streamedText || 'Subagent running');
         }
         if (event.type === 'auto_retry_start' && typeof event.attempt === 'number') {
           task.retryAttempt = event.attempt;
           this.persist(task);
           this.updateTaskWidget(ctx);
-          update(streamedText || `Retry ${event.attempt}`);
+          update?.(streamedText || `Retry ${event.attempt}`);
         }
         if (event.type === 'auto_retry_end') {
           task.retryAttempt = undefined;
           this.persist(task);
           this.updateTaskWidget(ctx);
-          update(streamedText || 'Subagent running');
+          update?.(streamedText || 'Subagent running');
         }
         if (event.type === 'turn_end') {
           turns += 1;
@@ -4778,7 +4768,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           const handedOff = input.background !== true && this.releaseLease(task.id);
           let result: { task: TaskRecord; text: string; state: TaskState };
           try {
-            result = await this.execute(input, ctx, signal, task, rules, () => undefined);
+            result = await this.execute(input, ctx, signal, task, rules);
           } finally {
             if (handedOff) await this.restoreLease(task.id, signal);
           }
