@@ -14,6 +14,7 @@ use crate::protocol::outcome::DoctorReport;
 use crate::protocol::socket::Socket;
 use anyhow::Result;
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fmt::{self, Write};
 use std::fs;
@@ -460,13 +461,15 @@ impl ProfileBuilder {
     }
 
     fn parent_dir_rules<'a>(&mut self, roots: impl Iterator<Item = &'a Path>) -> fmt::Result {
-        let mut ancestors: Vec<_> = roots
-            .flat_map(|root| root.ancestors().skip(1))
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .collect();
-        ancestors.sort_unstable();
-        ancestors.dedup();
-        for ancestor in &ancestors {
+        let mut ancestors = BTreeSet::new();
+        for root in roots {
+            for parent in root.ancestors().skip(1) {
+                if parent.as_os_str().is_empty() || !ancestors.insert(parent) {
+                    break;
+                }
+            }
+        }
+        for ancestor in ancestors {
             let escaped = escape_sbpl_literal(ancestor.to_string_lossy());
             writeln!(
                 self.sb,
