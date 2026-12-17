@@ -91,7 +91,10 @@ export function globToRegExp(globPattern: string): RegExp;
 
 export function pathUnderDirectory(filePath: string, dir: string): boolean;
 
-export function sessionAllows(prefixes: Set<string>, filePath: string): boolean;
+export function sessionAllows(
+  prefixes: ReadonlySet<string>,
+  filePath: string,
+): boolean;
 
 export function sessionScopeFor(
   filePath: string,
@@ -102,9 +105,12 @@ export function canonicalizeHost(host: string): string | null;
 
 export function domainMatchesPattern(domain: string, pattern: string): boolean;
 
-export function domainMatchesAny(domain: string, patterns: string[]): boolean;
+export function domainMatchesAny(
+  domain: string,
+  patterns: readonly string[],
+): boolean;
 
-export function allowsAllDomains(allowedDomains: string[]): boolean;
+export function allowsAllDomains(allowedDomains: readonly string[]): boolean;
 
 export interface BuildLandstripPolicyOptions {
   filesystem?: LandstripFilesystemPolicy | undefined;
@@ -142,7 +148,15 @@ export function writeLandstripPolicyFile(
   prefix?: string,
 ): { dir: string; path: string };
 
-export function mergeArray<T = string>(base: T[], override?: T[]): T[];
+export function mergeArray<T = string>(base: T[], override?: readonly T[]): T[];
+export function mergeArray<T = string>(
+  base: readonly T[],
+  override: readonly T[],
+): T[];
+export function mergeArray<T = string>(
+  base: readonly T[],
+  override?: readonly T[],
+): readonly T[];
 
 /**
  * Parses sandbox settings, validating macos.logTag with the same rules as
@@ -189,17 +203,17 @@ export type DomainAccessDecision = 'allow' | 'ask' | 'deny';
 
 export interface EvaluateReadOptions {
   baseDirectory?: string | undefined;
-  allowReadOverrides?: string[] | undefined;
+  allowReadOverrides?: readonly string[] | undefined;
   requireAllowMatch?: boolean | undefined;
 }
 
 export interface EvaluateWriteOptions {
   baseDirectory?: string | undefined;
-  allowWriteOverrides?: string[] | undefined;
+  allowWriteOverrides?: readonly string[] | undefined;
 }
 
 export interface EvaluateDomainOptions {
-  allowedDomainsOverrides?: string[] | undefined;
+  allowedDomainsOverrides?: readonly string[] | undefined;
 }
 
 export function matchesPathPattern(
@@ -278,7 +292,7 @@ export function evaluateWriteAccess(
 export function isDomainAllowed(
   domain: string,
   network: SandboxNetworkConfig | SandboxNetworkConfigFile,
-  allowedDomainsOverrides?: string[],
+  allowedDomainsOverrides?: readonly string[],
 ): boolean;
 
 export function evaluateDomainAccess(
