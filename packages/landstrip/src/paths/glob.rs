@@ -181,7 +181,7 @@ impl GlobPattern {
     pub(crate) fn has_unexcused_under(
         &self,
         root: &Path,
-        mut is_denied: impl FnMut(&Path) -> bool,
+        is_denied: impl FnMut(&Path) -> bool,
     ) -> bool {
         if self.base.is_under(root) {
             return true;
@@ -189,8 +189,7 @@ impl GlobPattern {
         if !root.is_under(&self.base) {
             return false;
         }
-        self.any_match(root, |candidate| is_denied(&candidate))
-            .unwrap_or(true)
+        self.any_match(root, is_denied).unwrap_or(true)
     }
 
     /// Append match spellings directly, reporting whether the glob matched anything.
@@ -211,8 +210,12 @@ impl GlobPattern {
     }
 
     /// Stop at the first matching path accepted by the visitor.
-    fn any_match(&self, path: &Path, mut accept: impl FnMut(PathBuf) -> bool) -> Result<bool> {
+    fn any_match(&self, path: &Path, mut accept: impl FnMut(&Path) -> bool) -> Result<bool> {
         const LIMIT: usize = 40;
+        // WalkDir appends normal file names. A clean starting path stays clean,
+        // so expansion can borrow each entry instead of rebuilding its path.
+        let clean_root = path.as_os_str() == self.base.as_os_str()
+            || path.as_os_str() == path.clean_lexically().as_os_str();
         let mut walker = walkdir::WalkDir::new(path)
             .follow_links(false)
             .follow_root_links(false);
@@ -242,7 +245,7 @@ impl GlobPattern {
                         }
                         if let Some(path) = error.path() {
                             let candidate = path.clean_lexically();
-                            if self.matches_path(&candidate) && accept(candidate) {
+                            if self.matches_path(&candidate) && accept(&candidate) {
                                 return Ok(true);
                             }
                         }
@@ -261,8 +264,14 @@ impl GlobPattern {
             if entry.depth() >= LIMIT {
                 return Err(PolicyViolation::TraversalDepth.into());
             }
-            let candidate = entry.path().clean_lexically();
-            if self.matches_path(&candidate) && accept(candidate) {
+            let cleaned;
+            let candidate = if clean_root {
+                entry.path()
+            } else {
+                cleaned = entry.path().clean_lexically();
+                &cleaned
+            };
+            if self.matches_path(candidate) && accept(candidate) {
                 return Ok(true);
             }
 
