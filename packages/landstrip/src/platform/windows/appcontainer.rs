@@ -754,7 +754,8 @@ fn create_process_in_appcontainer(
 }
 
 struct ProcThreadAttributeList<'a> {
-    storage: Vec<u8>,
+    // The opaque list stores native pointers, so give it word alignment.
+    storage: Box<[usize]>,
     // Win32 retains pointers to attribute values until the list is deleted.
     _values: PhantomData<&'a mut ()>,
 }
@@ -769,7 +770,7 @@ impl<'a> ProcThreadAttributeList<'a> {
             return Err(LandstripError::sandbox_setup(io::Error::last_os_error()).into());
         }
 
-        let mut storage = vec![0_u8; size];
+        let mut storage = vec![0_usize; size.div_ceil(mem::size_of::<usize>())].into_boxed_slice();
         let list = storage.as_mut_ptr().cast();
         let ok = unsafe { InitializeProcThreadAttributeList(list, count, 0, &raw mut size) };
         if ok == 0 {
