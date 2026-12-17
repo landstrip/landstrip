@@ -883,15 +883,13 @@ function messageContentText(message: unknown): string {
   const content = message.content;
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
-  return content
-    .map((part) => {
-      if (!isRecord(part)) return '';
-      if (part.type === 'text' && typeof part.text === 'string') return part.text;
-      if (part.type === 'toolCall' && typeof part.name === 'string') return `→ ${part.name}`;
-      return '';
-    })
-    .filter(Boolean)
-    .join('\n');
+  const lines: string[] = [];
+  for (const part of content) {
+    if (!isRecord(part)) continue;
+    if (part.type === 'text' && typeof part.text === 'string' && part.text) lines.push(part.text);
+    if (part.type === 'toolCall' && typeof part.name === 'string') lines.push(`→ ${part.name}`);
+  }
+  return lines.join('\n');
 }
 
 interface TranscriptPage {
@@ -1084,7 +1082,11 @@ function renderFormattedTaskLog(
   try {
     const session = SessionManager.open(task.sessionFile, task.sessionDir);
     const entries: SubagentLogEntry[] = [];
-    for (const entry of session.buildContextEntries()) {
+    const history = session.buildContextEntries();
+    // Each message contributes at least a header and a separator between messages.
+    // In follow mode, walk backwards only until the viewport is covered.
+    for (let i = 0; i < history.length; i++) {
+      const entry = history[tailRows === undefined ? i : history.length - 1 - i]!;
       if (entry.type !== 'message') continue;
       const message = entry.message as unknown;
       if (!isRecord(message) || typeof message.role !== 'string') continue;
@@ -1095,11 +1097,14 @@ function renderFormattedTaskLog(
         toolName: typeof message.toolName === 'string' ? message.toolName : undefined,
         parts,
       });
+      if (tailRows !== undefined && 2 * entries.length - 1 >= tailRows) break;
     }
     if (entries.length === 0) {
       return [theme.fg('muted', 'Child session has no messages yet.')];
     }
-    return renderSubagentSessionLog(entries, contentWidth, theme, `@${task.agent}`);
+    if (tailRows !== undefined) entries.reverse();
+    const lines = renderSubagentSessionLog(entries, contentWidth, theme, `@${task.agent}`);
+    return tailRows !== undefined && lines.length > tailRows ? lines.slice(-tailRows) : lines;
   } catch (error) {
     return renderPlainLines(
       `Could not read child session: ${formatError(error)}`,
@@ -2894,8 +2899,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               paneHeight === undefined
                 ? INSPECTOR_BODY_LINES
                 : Math.max(1, paneHeight - baseChrome);
-            const tailRows =
-              follow && !search && task.kind === 'command' ? rawBodyLines + 2 : undefined;
+            const tailRows = follow && !search ? rawBodyLines + 2 : undefined;
             const transcriptKey = taskLogCacheKey(task);
             const logKey = `${transcriptKey}:${contentWidth}:${tailRows ?? 'all'}`;
             // Release old history before loading a new transcript or search index.
@@ -3276,12 +3280,12 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               startSteering(task);
             } else if (data.toLowerCase() === 'f') {
               follow = !!logSearch || !follow;
-              if (!follow && task?.kind === 'command') scrollFromEnd = 0;
+              if (!follow) scrollFromEnd = 0;
               logSearch = undefined;
             } else if (matchesKey(data, 'up') || matchesKey(data, 'pageUp')) {
               const step = matchesKey(data, 'up') ? 1 : logPageSize;
-              if (follow && task?.kind === 'command') scrollFromEnd = step;
-              else scroll = Math.max(0, (follow ? lastMaxScroll : scroll) - step);
+              if (follow) scrollFromEnd = step;
+              else scroll = Math.max(0, scroll - step);
               follow = false;
             } else if (matchesKey(data, 'down') || matchesKey(data, 'pageDown')) {
               if (!follow) {
