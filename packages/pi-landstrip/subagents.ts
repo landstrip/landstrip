@@ -4157,8 +4157,6 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     });
     this.runPromises.set(task.id, run);
     if (input.background) {
-      task.background = true;
-      this.persist(task);
       void this.notifyWhenDone(task, run, ctx);
       return {
         task,
@@ -4256,8 +4254,6 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       modelOverride,
     };
     this.tasks.set(task.id, task);
-    this.persist(task);
-    this.updateTaskWidget(ctx);
     return task;
   }
 
@@ -4331,28 +4327,25 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             update?.(streamedText || 'Subagent running');
           }
         }
+        // Tool and retry progress is live UI state. Checkpoint counts with usage and completion.
         if (event.type === 'tool_execution_start' && typeof event.toolName === 'string') {
           task.currentTool = event.toolName;
           task.toolCalls = (task.toolCalls ?? 0) + 1;
-          this.persist(task);
           this.updateTaskWidget(ctx);
           update?.(streamedText || `Running ${event.toolName}`);
         }
         if (event.type === 'tool_execution_end') {
           task.currentTool = undefined;
-          this.persist(task);
           this.updateTaskWidget(ctx);
           update?.(streamedText || 'Subagent running');
         }
         if (event.type === 'auto_retry_start' && typeof event.attempt === 'number') {
           task.retryAttempt = event.attempt;
-          this.persist(task);
           this.updateTaskWidget(ctx);
           update?.(streamedText || `Retry ${event.attempt}`);
         }
         if (event.type === 'auto_retry_end') {
           task.retryAttempt = undefined;
-          this.persist(task);
           this.updateTaskWidget(ctx);
           update?.(streamedText || 'Subagent running');
         }
