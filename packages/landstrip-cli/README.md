@@ -1,7 +1,7 @@
 # @landstrip/landstrip
 
-The `landstrip` command runs a program in a new sandbox for each invocation. It
-neither installs nor requires a daemon.
+The `landstrip` launcher runs the native executable for your platform. It
+requires Node.js 18 or later on Linux, macOS, or Windows (x64 or arm64).
 
 ## Installation
 
@@ -9,52 +9,67 @@ neither installs nor requires a daemon.
 npm install --save-dev @landstrip/landstrip
 ```
 
-The npm wrapper requires Node.js 18 or later. Leave optional dependencies
-enabled so npm can install the native executable for Linux, macOS, or Windows on
-x64 or arm64.
+Keep npm optional dependencies enabled to install the platform package. Linux
+AppImages require glibc 2.36 or later. Choose a FUSE mount (the default) or set
+`APPIMAGE_EXTRACT_AND_RUN=1` to extract the image at launch.
 
-On Linux, the executable is an AppImage that requires glibc 2.36 or later. To
-check the host without FUSE, run:
+## Run a command
 
-```sh
-APPIMAGE_EXTRACT_AND_RUN=1 npx landstrip doctor container
-```
+`doctor` checks the selected shield. `check` validates a policy against that
+shield. `run` starts the program and returns its exit status.
 
-## Commands
-
-After `run`, `check`, `doctor`, or `serve`, specify `container`, `machine`,
-`container,machine` or `machine,container` on Linux. List `container` first to
-confine VM setup or last to confine the broker after loading the guest. Both
-shields activate before the guest runs. On macOS use `container`; on Windows use
-`appcontainer` or `restricted-user` on Windows. There is no default. On Linux or
-macOS, save the [example policy](../../README.md#usage) as `policy.json`. Check
-the host, validate the policy, then run the test suite:
+Use the [example policy] for Linux or macOS:
 
 ```sh
+# Linux
 npx landstrip doctor container
 npx landstrip check container -p policy.json
-npx landstrip run container -p policy.json -- cargo test
+npx landstrip run container -p policy.json -- cksum policy.json
+
+# macOS
+npx landstrip doctor seatbelt
+npx landstrip check seatbelt -p policy.json
+npx landstrip run seatbelt -p policy.json -- cksum policy.json
 ```
 
-`-p` reads JSON by default. For YAML, add `--policy-format yaml`. Repeat `-p` to
-merge policies in order. `resolve` prints the merged policy with paths resolved,
-without checking host support.
+Linux also supports `machine` for KVM. Use `container,machine` to confine VM
+setup or `machine,container` to confine the broker after it loads the guest.
 
-`doctor`, `check`, and `resolve` each write one Varlink reply to standard
-output: UTF-8 JSON followed by a NUL byte. `run` passes the standard streams to
-the program and returns its exit status.
+On Windows, grant read access to the executable and its dependencies in
+`filesystem.allowRead`. For example, with a policy for `tool.exe`:
 
-## Per-run monitor
+```powershell
+npx landstrip doctor appcontainer
+npx landstrip check appcontainer -p policy.json
+npx landstrip run appcontainer -p policy.json -- .\tool.exe
+```
 
-`run SHIELD --monitor ENDPOINT` connects to the caller's monitor. If the
-connection fails, the program does not start. On Linux, the monitor can receive
-denial reports and answer permission requests while the program runs. On macOS
-and Windows, it receives only Landstrip failures.
+For a separate Windows account, run `npx landstrip windows install` with
+elevation, set `windows.allowAdditiveGrants` to `true` in the policy, and select
+`restricted-user`. Grants extend the account's existing permissions.
 
-Use `unix:/absolute/path` on Linux or macOS, or `pipe:NAME` on Windows. The npm
-wrapper forwards standard input, output, and error, but **does not forward extra
-inherited file descriptors**. For `--monitor fd:N` or `--inherit` on Linux or
-macOS, invoke the native executable directly. To locate it, run:
+## Inspect a policy
+
+`-p` reads JSON by default. Repeat `-p` to merge policies in order. Use
+`--policy-format yaml` for YAML files:
+
+```sh
+npx landstrip resolve -p base.yaml -p project.yaml --policy-format yaml
+```
+
+`resolve`, `check`, and `doctor` write a UTF-8 JSON reply followed by a NUL
+byte. The [Node.js API] provides `parseCommandReply()` for this format.
+
+## Monitor one command
+
+Start a listener in the calling application. Pass its address to `run` with
+`--monitor unix:/absolute/path` on Linux and macOS or `--monitor pipe:NAME` on
+Windows. Landstrip connects before launch. The monitor receives sandbox failures
+and, for Linux policy runs, denial reports and permission requests.
+
+The npm launcher forwards standard input, output, and error. To pass extra Unix
+descriptors with `--inherit` or `--monitor fd:N`, invoke the native executable
+directly. Print its path with:
 
 ```sh
 node -p "require('@landstrip/landstrip').binaryPath()"
@@ -62,36 +77,34 @@ node -p "require('@landstrip/landstrip').binaryPath()"
 
 ## Varlink service
 
-`serve SHIELD --listen ENDPOINT` listens for clients in the foreground. It does
-not provide the monitor used by `run`. It serves one client at a time,
-disconnects idle clients after 5 seconds, and limits each request to 64 KiB
-including the terminating NUL byte.
+`serve` listens for local diagnostic requests in the foreground:
 
-- Linux and macOS: `npx landstrip serve container --listen unix:/absolute/path`
-  creates a Unix domain stream socket with mode `0600`. The path must not
-  already exist. `SIGINT`, `SIGTERM`, or `SIGHUP` stops the service and removes
-  the socket.
-- Windows: `npx landstrip serve appcontainer --listen pipe:NAME` creates a local
-  duplex named pipe at `\\.\pipe\NAME` for the current user only. Press Ctrl+C
-  to stop the service. For both `--listen` and `--monitor`, use a bare name of 1
-  to 247 ASCII letters, digits, hyphens, underscores, or periods, excluding `.`
-  and `..`.
+```sh
+# Linux
+npx landstrip serve container --listen "unix:$XDG_RUNTIME_DIR/landstrip.sock"
 
-On all platforms, `io.github.landstrip.Diagnostics.Doctor` returns the same
-report as `landstrip doctor SHIELD`. `org.varlink.service` provides
-introspection. Only Linux supports file descriptor passing in service requests
-and `io.github.landstrip.Instances` to list, inspect, identify, or stop running
-sandboxes.
+# macOS
+npx landstrip serve seatbelt --listen "unix:${TMPDIR%/}/landstrip.sock"
 
-## See also
+# Windows
+npx landstrip serve appcontainer --listen pipe:landstrip
+```
 
-- [landstrip(1)](../landstrip/man/man1/landstrip.1) describes policy rules,
-  monitor messages, and platform limits.
-- For Node.js applications, install
-  [`@landstrip/landstrip-api`](../landstrip-api/README.md). It depends on this
-  package.
+On Unix, choose a new socket path in a private directory. Landstrip creates the
+socket with mode `0600` and removes it on `SIGINT`, `SIGTERM`, or `SIGHUP`. On
+Windows, `pipe:landstrip` creates `\\.\pipe\landstrip` for the current user.
+Press Ctrl+C to stop the service.
+
+Call `org.varlink.service.GetInfo` to list interfaces and
+`io.github.landstrip.Diagnostics.Doctor` to check the selected shield. Linux
+also provides `io.github.landstrip.Instances` for managing running sandboxes.
+See [landstrip(1)] for request limits and method arguments.
 
 ## License
 
-The wrapper is [Apache-2.0](LICENSE). The native executables are
+The launcher uses [Apache-2.0](LICENSE) and the native executable uses
 [LGPL-2.1-or-later](../landstrip/LICENSE).
+
+[example policy]: ../../README.md#linux-and-macos
+[Node.js API]: ../landstrip-api/README.md
+[landstrip(1)]: ../landstrip/man/man1/landstrip.1
