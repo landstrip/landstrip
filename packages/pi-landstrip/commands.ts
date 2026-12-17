@@ -292,59 +292,35 @@ const tasksSubcommand: Subcommand = {
   },
   run: async (argv, { ctx, runtime }) => {
     const [rawAction = '', rawTaskId = ''] = argv.words;
-    let action = rawAction.toLowerCase();
-    let taskId = rawTaskId;
-    if (!['cancel', 'delete', 'inspect', 'list'].includes(action) && action) {
-      const matched = matchingTasksById(runtime.getTasks(), action);
-      if (matched.length > 0) {
-        action = 'inspect';
-        taskId = matched[0]!.id;
-      }
+    const action = rawAction.toLowerCase();
+    if (!action || action === 'list' || (action === 'inspect' && !rawTaskId)) {
+      await runtime.openLandstrip('tasks', ctx, 'subagents');
+      return;
+    }
+    const taskId = ['cancel', 'delete', 'inspect'].includes(action) ? rawTaskId : action;
+    if (!taskId) {
+      ctx.ui.notify(`Task ID required to ${action} a task`, 'error');
+      return;
+    }
+    const matches = matchingTasksById(runtime.getTasks(), taskId);
+    const [task] = matches;
+    if (!task) {
+      ctx.ui.notify(`No task found matching ${taskId}`, 'error');
+      return;
+    }
+    if (matches.length > 1) {
+      ctx.ui.notify(`Task ID prefix ${taskId} matches ${matches.length} tasks`, 'error');
+      return;
     }
     if (action === 'cancel') {
-      if (!taskId) {
-        ctx.ui.notify('Task ID required to cancel a task', 'error');
-        return;
-      }
-      const matched = matchingTasksById(runtime.getTasks(), taskId);
-      if (matched.length === 0) {
-        ctx.ui.notify(`No task found matching ${taskId}`, 'error');
-        return;
-      }
-      if (matched.length > 1) {
-        ctx.ui.notify(`Task ID prefix ${taskId} matches ${matched.length} tasks`, 'error');
-        return;
-      }
-      const cancelled = await runtime.cancelTasks([matched[0]!.id], ctx);
+      const cancelled = await runtime.cancelTasks([task.id], ctx);
       ctx.ui.notify(`Cancelled ${cancelled} task${cancelled === 1 ? '' : 's'}`, 'info');
-      return;
-    }
-    if (action === 'delete') {
-      if (!taskId) {
-        ctx.ui.notify('Task ID required to delete a task', 'error');
-        return;
-      }
-      const matched = matchingTasksById(runtime.getTasks(), taskId);
-      if (matched.length === 0) {
-        ctx.ui.notify(`No task found matching ${taskId}`, 'error');
-        return;
-      }
-      if (matched.length > 1) {
-        ctx.ui.notify(`Task ID prefix ${taskId} matches ${matched.length} tasks`, 'error');
-        return;
-      }
-      const deleted = await runtime.deleteTasks([matched[0]!.id], ctx);
+    } else if (action === 'delete') {
+      const deleted = await runtime.deleteTasks([task.id], ctx);
       ctx.ui.notify(`Deleted ${deleted} task${deleted === 1 ? '' : 's'}`, 'info');
-      return;
+    } else {
+      await runtime.openLandstrip(task.id, ctx, 'subagents');
     }
-    if (action === 'inspect' && taskId) {
-      const matched = matchingTasksById(runtime.getTasks(), taskId);
-      if (matched.length === 1) {
-        await runtime.openLandstrip(matched[0]!.id, ctx, 'subagents');
-        return;
-      }
-    }
-    await runtime.openLandstrip('tasks', ctx, 'subagents');
   },
 };
 
