@@ -1191,15 +1191,6 @@ function isPathLike(value) {
   const trimmed = value.trim();
   return (
     trimmed === '~' ||
-    trimmed.startsWith('/') ||
-    trimmed.startsWith('\\\\') ||
-    /^[a-zA-Z]:[\\/]/.test(trimmed) ||
-    trimmed.startsWith('~/') ||
-    trimmed.startsWith('~\\') ||
-    trimmed.startsWith('./') ||
-    trimmed.startsWith('.\\') ||
-    trimmed.startsWith('../') ||
-    trimmed.startsWith('..\\') ||
     trimmed.startsWith('.') ||
     trimmed.includes('/') ||
     trimmed.includes('\\')
