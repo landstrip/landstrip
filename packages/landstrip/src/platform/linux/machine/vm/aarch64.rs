@@ -451,13 +451,17 @@ impl HugeBlock {
 pub(crate) struct Machine {
     pub(crate) memory: GuestMemory,
     pub(super) vm: super::BrokerHandle<VmFd>,
+    pub(in super::super) device: super::BrokerHandle<super::Kvm>,
     target: kvm_vcpu_init,
     pub(super) pool: VcpuPool,
 }
 
 impl Machine {
-    pub(crate) fn create(memory: GuestMemory) -> Result<(Self, super::BrokerHandle<VcpuFd>)> {
-        let (machine, vcpu) = Self::attach(memory)?;
+    pub(crate) fn create(
+        memory: GuestMemory,
+        device: super::BrokerHandle<super::Kvm>,
+    ) -> Result<(Self, super::BrokerHandle<VcpuFd>)> {
+        let (machine, vcpu) = Self::attach(memory, device)?;
         machine.install_layout()?;
         Ok((machine, vcpu))
     }
@@ -466,12 +470,13 @@ impl Machine {
     /// inherited, continuing in the state the parent trapped in, with the
     /// thread pointer replaced by `tls` when present.
     pub(crate) fn inherit(
+        &self,
         trapped: &VcpuState,
         memory: GuestMemory,
         tls: Option<u64>,
     ) -> Result<(Self, super::BrokerHandle<VcpuFd>)> {
         let _range = super::super::fds::Range::occupy_unused()?;
-        let (machine, mut vcpu) = Self::attach(memory)?;
+        let (machine, mut vcpu) = Self::attach(memory, self.clone_device()?)?;
         machine.restore(vcpu.get_mut(), trapped)?;
         if let Some(pointer) = tls {
             Register::write(vcpu.get_mut(), Register::TPIDR_EL0, pointer)?;
@@ -524,8 +529,11 @@ impl Machine {
         Register::write_word(vcpu, Register::FPCR, 0)
     }
 
-    fn attach(memory: GuestMemory) -> Result<(Self, super::BrokerHandle<VcpuFd>)> {
-        let kvm = Self::open_kvm()?;
+    fn attach(
+        memory: GuestMemory,
+        device: super::BrokerHandle<super::Kvm>,
+    ) -> Result<(Self, super::BrokerHandle<VcpuFd>)> {
+        let kvm = device.get();
         let vm =
             super::BrokerHandle::register(kvm.create_vm().context("create a KVM virtual machine")?);
         let region = kvm_userspace_memory_region {
@@ -546,7 +554,8 @@ impl Machine {
             memory,
             vm,
             target,
-            pool: VcpuPool::new(&kvm, u64::MAX),
+            pool: VcpuPool::new(kvm, u64::MAX),
+            device,
         };
         machine.reset_vcpu(vcpu.get_mut())?;
         Ok((machine, vcpu))

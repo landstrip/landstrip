@@ -51,6 +51,7 @@ pub(in super::super) struct State {
     mqueue_device: std::result::Result<libc::dev_t, Errno>,
     ptrace: RawFd,
     image: RawFd,
+    device: RawFd,
     error: Option<RawFd>,
     channel: [RawFd; 2],
     cancellation: [RawFd; 3],
@@ -107,6 +108,7 @@ impl Process {
             mqueue_device: self.mqueue.save(),
             ptrace: self.ptrace.keep(&mut inherit)?,
             image: image.keep(&mut inherit)?,
+            device: inherit.keep(self.machine.device_fd())?,
             error,
             channel: self.denials.keep_channel(&mut inherit)?,
             cancellation: self.cancellation.exec_descriptors(&mut inherit)?,
@@ -191,7 +193,8 @@ impl State {
         let error_pipe = error.map(BrokerHandle::try_clone).transpose()?;
         let (machine, mut vcpu) = {
             let _range = Range::occupy_unused()?;
-            Machine::create(GuestMemory::new(RAM_SIZE)?)?
+            let device = Machine::restore_device(Inherited::adopt(self.device, floor)?);
+            Machine::create(GuestMemory::new(RAM_SIZE)?, device)?
         };
         Self::restore_stdio(self.closed_stdio)?;
         let launch = loaded.payload.load(&machine.memory)?;

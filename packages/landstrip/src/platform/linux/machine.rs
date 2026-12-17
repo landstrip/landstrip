@@ -347,8 +347,11 @@ impl BrokerLaunch<'_> {
         let (machine, mut vcpu, mqueue) = {
             let _range = fds::Range::reserve(inherited)?;
             let mqueue = service::MqueueNamespace::probe();
+            let device =
+                fds::BrokerHandle::register(vm::Machine::open_kvm().map_err(Sandbox::setup_error)?);
             let memory = GuestMemory::new(RAM_SIZE)?;
-            let (machine, vcpu) = vm::Machine::create(memory).map_err(Sandbox::setup_error)?;
+            let (machine, vcpu) =
+                vm::Machine::create(memory, device).map_err(Sandbox::setup_error)?;
             (machine, vcpu, mqueue)
         };
         let launch = loaded.payload.load(&machine.memory)?;

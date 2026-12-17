@@ -1682,7 +1682,7 @@ impl ForkSnapshot {
         } else {
             None
         };
-        let (machine, child_vcpu) = Machine::inherit(&self.state, shared_memory, tls)?;
+        let (machine, child_vcpu) = process.machine.inherit(&self.state, shared_memory, tls)?;
         for (start, end) in omitted {
             machine.protect_pages(start, end - start, 0)?;
         }

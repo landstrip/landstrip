@@ -393,6 +393,7 @@ impl HugeBlock {
 pub(crate) struct Machine {
     pub(crate) memory: GuestMemory,
     pub(super) vm: super::BrokerHandle<VmFd>,
+    pub(in super::super) device: super::BrokerHandle<super::Kvm>,
     cpuid: CpuId,
     xcr0: Option<u64>,
     nxe: bool,
@@ -402,8 +403,11 @@ pub(crate) struct Machine {
 }
 
 impl Machine {
-    pub(crate) fn create(memory: GuestMemory) -> Result<(Self, super::BrokerHandle<VcpuFd>)> {
-        let (machine, vcpu) = Self::attach(memory)?;
+    pub(crate) fn create(
+        memory: GuestMemory,
+        device: super::BrokerHandle<super::Kvm>,
+    ) -> Result<(Self, super::BrokerHandle<VcpuFd>)> {
+        let (machine, vcpu) = Self::attach(memory, device)?;
         machine.install_layout()?;
         Ok((machine, vcpu))
     }
@@ -412,12 +416,13 @@ impl Machine {
     /// inherited, continuing in the state the parent trapped in, with the
     /// thread pointer replaced by `tls` when present.
     pub(crate) fn inherit(
+        &self,
         trapped: &VcpuState,
         memory: GuestMemory,
         tls: Option<u64>,
     ) -> Result<(Self, super::BrokerHandle<VcpuFd>)> {
         let _range = super::super::fds::Range::occupy_unused()?;
-        let (machine, mut vcpu) = Self::attach(memory)?;
+        let (machine, mut vcpu) = Self::attach(memory, self.clone_device()?)?;
         let mut sregs = machine.raw_sregs(vcpu.get())?;
         sregs.fs = trapped.sregs.fs;
         sregs.gs = trapped.sregs.gs;
@@ -479,8 +484,11 @@ impl Machine {
         }
     }
 
-    fn attach(memory: GuestMemory) -> Result<(Self, super::BrokerHandle<VcpuFd>)> {
-        let kvm = Self::open_kvm()?;
+    fn attach(
+        memory: GuestMemory,
+        device: super::BrokerHandle<super::Kvm>,
+    ) -> Result<(Self, super::BrokerHandle<VcpuFd>)> {
+        let kvm = device.get();
         let vm =
             super::BrokerHandle::register(kvm.create_vm().context("create a KVM virtual machine")?);
         let region = kvm_userspace_memory_region {
@@ -524,7 +532,8 @@ impl Machine {
                 nxe,
                 fsgsbase,
                 sync_regs,
-                pool: VcpuPool::new(&kvm, TSS_SLOTS),
+                pool: VcpuPool::new(kvm, TSS_SLOTS),
+                device,
             },
             vcpu,
         ))

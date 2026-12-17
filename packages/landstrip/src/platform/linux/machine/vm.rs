@@ -26,6 +26,7 @@ use super::ErrnoExt;
 use super::fds::BrokerHandle;
 use anyhow::{Context, Result, bail};
 use kvm_ioctls::{Kvm, VcpuFd, VmFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use syscalls::Errno;
@@ -121,13 +122,27 @@ impl Machine {
         Ok(())
     }
 
-    fn open_kvm() -> Result<Kvm> {
+    pub(super) fn open_kvm() -> Result<Kvm> {
         let kvm = Kvm::new().context("open /dev/kvm")?;
         let version = kvm.get_api_version();
         if version != KVM_API_VERSION {
             bail!("unsupported KVM API version {version}");
         }
         Ok(kvm)
+    }
+
+    pub(super) fn device_fd(&self) -> BorrowedFd<'_> {
+        unsafe { BorrowedFd::borrow_raw(self.device.as_raw_fd()) }
+    }
+
+    pub(super) fn restore_device(fd: super::fds::BrokerFd) -> BrokerHandle<Kvm> {
+        fd.map_same_fd(|fd| unsafe { Kvm::from_raw_fd(fd.into_raw_fd()) })
+    }
+
+    fn clone_device(&self) -> Result<BrokerHandle<Kvm>> {
+        Ok(Self::restore_device(super::fds::GuestFd::duplicate_above(
+            self.device.as_raw_fd(),
+        )?))
     }
 
     pub(super) fn vm(&self) -> &VmFd {
@@ -157,6 +172,7 @@ impl Machine {
     /// multithreaded parent when its `Arc<Process>` cannot be dropped safely.
     pub(super) fn release_forked_fds(&self) {
         self.vm.close_for_forked_parent();
+        self.device.close_for_forked_parent();
         if let Ok(idle) = self.pool.idle.try_lock() {
             for vcpu in idle.iter() {
                 vcpu.close_for_forked_parent();
