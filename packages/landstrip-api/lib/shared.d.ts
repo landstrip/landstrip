@@ -118,7 +118,7 @@ export interface BuildLandstripPolicyOptions {
 }
 
 export function resolveFilesystemPatterns(
-  patterns: LandstripPathSelector[] | undefined,
+  patterns: readonly LandstripPathSelector[] | undefined,
   baseDirectory?: string,
 ): LandstripPathSelector[];
 
@@ -192,7 +192,7 @@ export interface EvaluateDomainOptions {
 
 export function matchesPathPattern(
   filePath: string,
-  patterns: LandstripPathSelector[],
+  patterns: readonly LandstripPathSelector[],
   baseDirectory?: string,
 ): boolean;
 
@@ -202,64 +202,64 @@ export function matchesPathPattern(
  */
 export function matchesWriteDenyPattern(
   filePath: string,
-  patterns: LandstripPathSelector[],
+  patterns: readonly LandstripPathSelector[],
   baseDirectory?: string,
-  writeRoots?: LandstripPathSelector[],
+  writeRoots?: readonly LandstripPathSelector[],
 ): boolean;
 
 export function matchPathSpecificity(
   filePath: string,
-  patterns: LandstripPathSelector[],
+  patterns: readonly LandstripPathSelector[],
   baseDirectory?: string,
 ): number;
 
 export function isPathReadAllowed(
   filePath: string,
-  allowRead: LandstripPathSelector[],
-  denyRead: LandstripPathSelector[],
+  allowRead: readonly LandstripPathSelector[],
+  denyRead: readonly LandstripPathSelector[],
   baseDirectory?: string,
   options?: { requireAllowMatch?: boolean },
 ): boolean;
 
 export function isPathWriteAllowed(
   filePath: string,
-  allowWrite: LandstripPathSelector[],
-  denyWrite: LandstripPathSelector[],
+  allowWrite: readonly LandstripPathSelector[],
+  denyWrite: readonly LandstripPathSelector[],
   baseDirectory?: string,
 ): boolean;
 
 export function shouldPromptForWrite(
   filePath: string,
-  allowWrite: LandstripPathSelector[],
-  denyWrite: LandstripPathSelector[],
+  allowWrite: readonly LandstripPathSelector[],
+  denyWrite: readonly LandstripPathSelector[],
   baseDirectory?: string,
 ): boolean;
 
 export function writeGrantScopesFor(
   filePath: string,
-  allowWrite: LandstripPathSelector[],
-  denyWrite: LandstripPathSelector[],
+  allowWrite: readonly LandstripPathSelector[],
+  denyWrite: readonly LandstripPathSelector[],
   baseDirectory?: string,
   scope?: string,
 ): string[];
 
 export function readGrantScopesFor(
   filePath: string,
-  allowRead: LandstripPathSelector[],
-  denyRead: LandstripPathSelector[],
+  allowRead: readonly LandstripPathSelector[],
+  denyRead: readonly LandstripPathSelector[],
   baseDirectory?: string,
   scope?: string,
 ): string[];
 
 export function evaluateReadAccess(
   filePath: string,
-  filesystem: SandboxFilesystemConfig | SandboxFilesystemConfigFile,
+  filesystem?: LandstripFilesystemPolicy,
   options?: EvaluateReadOptions,
 ): PathAccessDecision;
 
 export function evaluateWriteAccess(
   filePath: string,
-  filesystem: SandboxFilesystemConfig | SandboxFilesystemConfigFile,
+  filesystem?: LandstripFilesystemPolicy,
   options?: EvaluateWriteOptions,
 ): PathAccessDecision;
 
