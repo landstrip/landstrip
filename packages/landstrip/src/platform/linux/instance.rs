@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{BufWriter, Read};
 use std::os::fd::OwnedFd;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -139,7 +139,11 @@ impl InstanceRecord {
 
     /// The link target of a published record in `/proc/PID/fd`.
     fn is_published_link(target: &OsStr) -> bool {
-        target.as_encoded_bytes() == format!("/memfd:{} (deleted)", Self::MEMFD_NAME).as_bytes()
+        target
+            .as_encoded_bytes()
+            .strip_prefix(b"/memfd:")
+            .and_then(|name| name.strip_suffix(b" (deleted)"))
+            == Some(Self::MEMFD_NAME.as_bytes())
     }
 
     fn publish(&self) -> Result<Publication> {
@@ -148,29 +152,26 @@ impl InstanceRecord {
             MFdFlags::MFD_CLOEXEC | MFdFlags::MFD_ALLOW_SEALING,
         )
         .context("create instance record")?;
-        let mut file = File::from(fd);
-        serde_json::to_writer(&mut file, self).context("write instance record")?;
-        file.flush().context("write instance record")?;
+        let mut writer = BufWriter::new(File::from(fd));
+        serde_json::to_writer(&mut writer, self).context("write instance record")?;
+        let file = writer.into_inner().context("flush instance record")?;
         fcntl(&file, FcntlArg::F_ADD_SEALS(Self::SEALS)).context("seal instance record")?;
         Ok(Publication(file.into()))
     }
 
     /// Read a record that a launcher published, refusing one it could still
     /// change.
-    fn read_published(file: File) -> Result<Self> {
+    fn read_published(mut file: File) -> Result<Self> {
         let seals = fcntl(&file, FcntlArg::F_GET_SEALS).context("read record seals")?;
         ensure!(
             SealFlag::from_bits_truncate(seals).contains(Self::SEALS),
             "instance record is not sealed"
         );
-        let mut json = Vec::new();
-        file.take(Self::MAX_BYTES + 1)
-            .read_to_end(&mut json)
-            .context("read instance record")?;
-        ensure!(
-            u64::try_from(json.len()).is_ok_and(|len| len <= Self::MAX_BYTES),
-            "instance record is too large"
-        );
+        // The size cannot change after F_SEAL_GROW and F_SEAL_SHRINK.
+        let len = file.metadata().context("stat instance record")?.len();
+        ensure!(len <= Self::MAX_BYTES, "instance record is too large");
+        let mut json = vec![0; usize::try_from(len)?];
+        file.read_exact(&mut json).context("read instance record")?;
         serde_json::from_slice(&json).context("parse instance record")
     }
 }
