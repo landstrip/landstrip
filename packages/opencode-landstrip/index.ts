@@ -69,16 +69,15 @@ type ShellMonitor =
 type ShellProxy = FilterProxyHandle & Pick<ProxyCredentials, 'token'>;
 
 interface BashSandboxState {
-  originalCommand: string;
-  wrappedCommand: string;
-  sessionID: string | undefined;
-  policyDir: string;
+  readonly originalCommand: string;
+  readonly wrappedCommand: string;
+  readonly sessionID: string | undefined;
+  readonly policyDir: string;
   readonly proxy: ShellProxy | null;
   readonly monitor: ShellMonitor;
-  darwinLogTag?: string | undefined;
+  readonly darwinLogTag?: string | undefined;
   pendingShellTimer?: NodeJS.Timeout;
-  shellID?: string;
-  shellExited: boolean;
+  shell?: { readonly id: string; status: 'running' | 'exited' };
   finishOnShellExit: boolean;
   shellTimeout?: number;
 }
@@ -526,7 +525,7 @@ const plugin: Plugin.Plugin = {
       activeBash.delete(callID);
       clearTimeout(state.pendingShellTimer);
       forgetPendingCommand(state.wrappedCommand, callID);
-      if (state.shellID !== undefined) callByShellID.delete(state.shellID);
+      if (state.shell) callByShellID.delete(state.shell.id);
 
       const { policyDir, proxy, monitor } = state;
       const cleanup = releaseBashResources(policyDir, proxy, monitor, drainMonitor).finally(() => {
@@ -641,7 +640,6 @@ const plugin: Plugin.Plugin = {
           monitor,
           darwinLogTag,
           finishOnShellExit: standalone,
-          shellExited: false,
         };
         applyBashSandbox(args, state, env);
         activeBash.set(callID, state);
@@ -737,19 +735,27 @@ const plugin: Plugin.Plugin = {
       if (!state) return;
       state.shellTimeout = invocation.timeout;
       // Standalone shells have no tool after-hook if creation fails.
-      if (state.finishOnShellExit && !state.shellID) watchUntrackedShell(callID, state);
+      if (state.finishOnShellExit && !state.shell) watchUntrackedShell(callID, state);
     });
 
-    function trackShell(callID: string, state: BashSandboxState, shellID: string): void {
+    function trackShell(
+      callID: string,
+      state: BashSandboxState,
+      id: string,
+      exited: boolean,
+    ): boolean {
       clearTimeout(state.pendingShellTimer);
       delete state.pendingShellTimer;
-      if (state.shellID !== undefined) callByShellID.delete(state.shellID);
-      state.shellID = shellID;
-      const alreadyExited = exitedShells.delete(shellID);
-      state.shellExited ||= alreadyExited;
-      // The tool result can identify a background shell before (or without) shell.created.
+      if (state.shell) callByShellID.delete(state.shell.id);
+      // Creation and the tool result can arrive in either order, even after exit.
+      const finished =
+        exitedShells.delete(id) ||
+        exited ||
+        (state.shell?.id === id && state.shell.status === 'exited');
+      state.shell = { id, status: finished ? 'exited' : 'running' };
       forgetPendingCommand(state.wrappedCommand, callID);
-      if (!state.shellExited && !shellEventsEnded) callByShellID.set(shellID, callID);
+      if (!finished && !shellEventsEnded) callByShellID.set(id, callID);
+      return finished;
     }
 
     const shellEvents = (async () => {
@@ -762,9 +768,8 @@ const plugin: Plugin.Plugin = {
           if (callID === undefined) continue;
           const state = activeBash.get(callID);
           if (!state || state.wrappedCommand !== command) continue;
-          state.shellExited ||= status !== 'running';
-          trackShell(callID, state, id);
-          if (state.shellExited && state.finishOnShellExit) await finishOnShellExit(callID, state);
+          const finished = trackShell(callID, state, id, status !== 'running');
+          if (finished && state.finishOnShellExit) await finishOnShellExit(callID, state);
           continue;
         }
 
@@ -779,8 +784,8 @@ const plugin: Plugin.Plugin = {
         }
         callByShellID.delete(id);
         const state = activeBash.get(callID);
-        if (!state) continue;
-        state.shellExited = true;
+        if (!state?.shell || state.shell.id !== id) continue;
+        state.shell.status = 'exited';
         if (state.finishOnShellExit) await finishOnShellExit(callID, state);
       }
     })()
@@ -813,8 +818,7 @@ const plugin: Plugin.Plugin = {
 
       const { output, content } = event.result;
       if (isRecord(output) && output.status === 'running' && typeof output.shellID === 'string') {
-        trackShell(callID, state, output.shellID);
-        if (!state.shellExited) {
+        if (!trackShell(callID, state, output.shellID, false)) {
           state.finishOnShellExit = true;
           if (shellEventsEnded) watchUntrackedShell(callID, state);
           return;
