@@ -48,11 +48,10 @@ import {
 
 import {
   SandboxConfigStore,
-  MonitorPortDiscovery,
+  SessionMonitor,
   createLandstripCheck,
   landstripBinaryPath,
   normalizeOptions,
-  monitorSessionHello,
 } from './shared.js';
 
 interface ShellArgs {
@@ -61,8 +60,8 @@ interface ShellArgs {
 }
 
 type ShellMonitor =
-  | { kind: 'tui'; port: number }
-  | { kind: 'output'; port: null }
+  | { kind: 'tui'; path: string }
+  | { kind: 'output' }
   | Awaited<ReturnType<typeof startMonitorServer>>;
 
 interface BashSandboxState {
@@ -381,11 +380,13 @@ function buildWrappedCommand(
   policyPath: string,
   shell: string,
   command: string,
-  monitorPort: number | null,
+  monitor: ShellMonitor,
   shield: ReturnType<typeof sandboxShield>,
-  sessionID?: string,
 ): string {
-  const monitorArgs = monitorPort === null ? [] : ['--monitor', 'fd:3'];
+  const monitorArgs =
+    monitor.kind === 'output'
+      ? []
+      : ['--monitor', monitor.kind === 'tui' ? `unix:${monitor.path}` : 'fd:3'];
   const wrapped = quoteShell([
     landstripBinaryPath(),
     'run',
@@ -396,16 +397,13 @@ function buildWrappedCommand(
     '--',
     ...shellArgs(shell, command),
   ]);
-  if (monitorPort === null) return wrapped;
+  if (monitor.kind !== 'server') return wrapped;
 
   // Open fd 3 before landstrip starts the command. The wrapper must never use
   // the command's exit status to select a fallback: by then the command may
   // already have changed the workspace. A failed socket setup therefore stops
   // without invoking landstrip, while every started command runs exactly once.
-  const identifySession = sessionID
-    ? ` && printf '%s\\0' ${quoteShell([monitorSessionHello(sessionID)])} >&3`
-    : '';
-  const openMonitor = `exec 3<>/dev/tcp/127.0.0.1/${monitorPort}${identifySession} && exec "$@"`;
+  const openMonitor = `exec 3<>/dev/tcp/127.0.0.1/${monitor.port} && exec "$@"`;
   return quoteShell(['bash', '-c', openMonitor, 'bash']) + ` ${wrapped}`;
 }
 
@@ -511,7 +509,6 @@ const plugin: Plugin.Plugin = {
   async setup(context: Plugin.Context) {
     const directory = context.location?.directory ?? process.cwd();
     const configStore = new SandboxConfigStore(directory, normalizeOptions(context.options));
-    const discovery = new MonitorPortDiscovery(directory);
     const shellKey = (event: { sessionID?: string | undefined; id: string }) =>
       JSON.stringify([event.sessionID, event.id]);
     let commandSequence = 0;
@@ -700,7 +697,7 @@ const plugin: Plugin.Plugin = {
       const proxyPort = proxy?.port ?? null;
       const stopProxy = proxy?.stop ?? null;
       let policy: { dir: string; path: string } | undefined;
-      let monitor: ShellMonitor = { kind: 'output', port: null };
+      let monitor: ShellMonitor = { kind: 'output' };
 
       try {
         const policyProxyPort = shield === 'appcontainer' ? null : proxyPort;
@@ -708,13 +705,12 @@ const plugin: Plugin.Plugin = {
 
         // The TUI owns interactive query handling. Fall back to an in-process
         // broker when no TUI endpoint or session identity is available.
-        const interactiveSessionID = normalizedSessionID ?? '';
-        const tuiMonitorPort =
-          process.platform === 'linux' && interactiveSessionID
-            ? await discovery.connectablePort()
-            : null;
-        if (tuiMonitorPort !== null) {
-          monitor = { kind: 'tui', port: tuiMonitorPort };
+        const tuiSocket =
+          process.platform === 'linux' && normalizedSessionID
+            ? await new SessionMonitor(directory, normalizedSessionID).find()
+            : undefined;
+        if (tuiSocket) {
+          monitor = { kind: 'tui', path: tuiSocket };
         } else if (process.platform !== 'win32') {
           monitor = await startMonitorServer(config.filesystem, directory);
         }
@@ -724,9 +720,8 @@ const plugin: Plugin.Plugin = {
           policy.path,
           overrideShell ?? process.env.SHELL ?? '/bin/sh',
           originalCommand,
-          monitor.port,
+          monitor,
           shield,
-          monitor.kind === 'tui' ? interactiveSessionID : undefined,
         );
 
         const state: BashSandboxState = {

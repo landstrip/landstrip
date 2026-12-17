@@ -10,8 +10,16 @@ import {
 } from '@landstrip/landstrip-api/shared';
 import type { SandboxConfig, SandboxConfigOverrides } from '@landstrip/landstrip-api/shared';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { connect } from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -198,36 +206,10 @@ export function landstripBinaryPath(): string {
   }
 }
 
-export interface MonitorSessionHello {
-  sessionID: string;
-}
-
 export interface SessionAllowances {
   readPaths: Set<string>;
   writePaths: Set<string>;
   targets: Record<'bind' | 'connect', Set<string>>;
-}
-
-export function monitorSessionHello(sessionID: string): string {
-  if (!sessionID.trim()) throw new TypeError('OpenCode session ID must not be empty');
-  return JSON.stringify({
-    method: 'io.github.landstrip.OpenCode.Attach',
-    oneway: true,
-    parameters: { sessionID },
-  });
-}
-
-export function decodeMonitorSessionHello(call: unknown): MonitorSessionHello | null {
-  if (
-    !isRecord(call) ||
-    call.method !== 'io.github.landstrip.OpenCode.Attach' ||
-    call.oneway !== true ||
-    !isRecord(call.parameters) ||
-    typeof call.parameters.sessionID !== 'string' ||
-    !call.parameters.sessionID.trim()
-  )
-    return null;
-  return { sessionID: call.parameters.sessionID };
 }
 
 export function sessionAllowancesFor(
@@ -245,103 +227,54 @@ export function sessionAllowancesFor(
   return created;
 }
 
-export function rootSessionIDFor(
-  sourceSessionID: string,
-  session: (sessionID: string) => { parentID?: string } | undefined,
-): string | undefined {
-  let current = sourceSessionID;
-  const seen = new Set<string>();
-  while (!seen.has(current)) {
-    seen.add(current);
-    const value = session(current);
-    if (!value) return undefined;
-    if (!value.parentID) return current;
-    current = value.parentID;
-  }
-  return undefined;
-}
+// Each Linux TUI listens on its own socket for each session it presents.
+// A private parent directory protects the socket independently of the umask.
+export class SessionMonitor {
+  private readonly directory: string;
+  private readonly prefix: string;
 
-// The TUI publishes its query-response port for the server plugin to discover.
-// Hashing the directory realpath keeps different projects from colliding.
-export class MonitorPortDiscovery {
-  private published?: { path: string; contents: string };
-
-  constructor(private readonly baseDirectory: string) {}
-
-  get filePath(): string {
-    const base = process.env.XDG_RUNTIME_DIR || tmpdir();
-    let key = this.baseDirectory;
-    try {
-      key = realpathSync.native(this.baseDirectory);
-    } catch {
-      // Directory not resolvable — hash the raw path instead.
+  constructor(project: string, sessionID: string) {
+    const uid = process.getuid?.();
+    if (uid === undefined) throw new Error('Session monitors require a Unix user ID');
+    this.directory = join(process.env.XDG_RUNTIME_DIR || tmpdir(), `opencode-landstrip-${uid}`);
+    mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+    const stat = lstatSync(this.directory);
+    if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o077) !== 0) {
+      throw new Error(`Not a private monitor directory: ${this.directory}`);
     }
-    const hash = createHash('sha256').update(key).digest('hex').slice(0, 16);
-    return join(base, 'opencode-landstrip', `port-${hash}.json`);
+    this.prefix =
+      createHash('sha256')
+        .update(realpathSync.native(project))
+        .update('\0')
+        .update(sessionID)
+        .digest('hex')
+        .slice(0, 24) + '-';
   }
 
-  publish(port: number): void {
-    const path = this.filePath;
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    const contents = JSON.stringify({ port, pid: process.pid, ts: Date.now() }) + '\n';
-    writeFileSync(path, contents);
-    this.published = { path, contents };
-  }
-
-  remove(): void {
-    if (!this.published) return;
-    const { path, contents } = this.published;
-    // Another TUI for this directory may have published a newer endpoint.
-    if (existsSync(path) && readFileSync(path, 'utf-8') === contents) rmSync(path, { force: true });
-    delete this.published;
-  }
-
-  // A recorded writer pid that no longer exists marks the file stale.
-  readPort(): number | null {
-    const path = this.filePath;
-    if (!existsSync(path)) return null;
-
-    try {
-      const data: unknown = JSON.parse(readFileSync(path, 'utf-8'));
-      if (!isRecord(data)) return null;
-
-      const port = typeof data.port === 'number' ? data.port : NaN;
-      if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
-
-      if (typeof data.pid === 'number') {
-        try {
-          process.kill(data.pid, 0);
-        } catch (error) {
-          // ESRCH: the writer is gone. EPERM: alive but owned by another user.
-          if ((error as NodeJS.ErrnoException).code === 'ESRCH') return null;
-        }
-      }
-
-      return port;
-    } catch {
-      return null;
+  socketPath(): string {
+    const path = join(this.directory, this.prefix + randomBytes(6).toString('hex'));
+    if (!isAbsolute(path) || Buffer.byteLength(path) >= 108) {
+      throw new Error(`Invalid Linux monitor socket path: ${path}`);
     }
+    return path;
   }
 
-  async connectablePort(): Promise<number | null> {
-    const port = this.readPort();
-    if (port === null) return null;
-
-    return new Promise((resolve) => {
-      const socket = connect({ host: '127.0.0.1', port });
-      let settled = false;
-      let timer: NodeJS.Timeout;
-      const finish = (ok: boolean): void => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        socket.destroy();
-        resolve(ok ? port : null);
-      };
-      timer = setTimeout(() => finish(false), 250);
-
-      socket.once('connect', () => finish(true));
-      socket.once('error', () => finish(false));
-    });
+  async find(): Promise<string | undefined> {
+    for (const entry of readdirSync(this.directory, { withFileTypes: true })) {
+      if (!entry.isSocket() || !entry.name.startsWith(this.prefix)) continue;
+      const path = join(this.directory, entry.name);
+      // A TUI that terminated unexpectedly may have left its socket behind.
+      const live = await new Promise<boolean>((resolve) => {
+        const socket = connect(path);
+        const finish = (ok: boolean) => {
+          socket.destroy();
+          resolve(ok);
+        };
+        socket.setTimeout(250, () => finish(false));
+        socket.once('connect', () => finish(true));
+        socket.once('error', () => finish(false));
+      });
+      if (live) return path;
+    }
   }
 }

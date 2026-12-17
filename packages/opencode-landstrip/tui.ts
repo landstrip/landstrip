@@ -10,12 +10,13 @@ import type { ResolvedTheme } from '@opencode/theme/tui';
 import { RGBA } from '@opentui/core';
 import { createComponent, Portal, useTerminalDimensions } from '@opentui/solid';
 import { Fragment, jsx, jsxs } from '@opentui/solid/jsx-runtime';
-import { createSignal, onMount } from 'solid-js';
+import { createEffect, createRoot, createSignal, onCleanup, onMount } from 'solid-js';
 
 import {
   type FilesystemDenial,
   type NetworkDenial,
-  VarlinkDecoder,
+  MonitorDecoder,
+  formatMonitorEvent,
 } from '@landstrip/landstrip-api/monitor';
 import {
   decisionReply,
@@ -23,19 +24,16 @@ import {
   evaluateWriteAccess,
   isQuestion,
   matchesPathPattern,
-  decodeMonitorCall,
   readGrantScopesFor,
   writeGrantScopesFor,
 } from '@landstrip/landstrip-api/shared';
 
 import {
   SandboxConfigStore,
-  MonitorPortDiscovery,
+  SessionMonitor,
   createLandstripCheck,
-  decodeMonitorSessionHello,
   normalizeOptions,
   sessionAllowancesFor,
-  rootSessionIDFor,
   type SessionAllowances,
 } from './shared.js';
 
@@ -134,7 +132,6 @@ const tui: TuiPlugin.Definition = {
     const optionOverrides = normalizeOptions(context.options);
     const enabledManagedByOptions = optionOverrides.enabled !== undefined;
     const configStore = new SandboxConfigStore(directory, optionOverrides);
-    const discovery = new MonitorPortDiscovery(directory);
     const checkLandstrip = createLandstripCheck();
 
     function reportBrokenInstallation(): boolean {
@@ -557,44 +554,28 @@ const tui: TuiPlugin.Definition = {
       }
     }
 
-    // Both Linux backends send Varlink calls through fd 3. The server plugin
-    // connects it here via /dev/tcp so the TUI can answer held accesses.
-    const sockets = new Map<NetSocket, MonitorSession | undefined>();
+    const sockets = new Map<NetSocket, MonitorSession>();
 
-    function startMonitor(): () => void {
-      let stopped = false;
+    function startMonitor(sourceSessionID: string): () => void {
+      const endpoint = new SessionMonitor(directory, sourceSessionID).socketPath();
       const server = createServer((socket) => {
-        sockets.set(socket, undefined);
+        const source = context.data.session.get(sourceSessionID);
+        if (!source) {
+          socket.destroy();
+          return;
+        }
+        const routeSessionID = context.data.session.root(sourceSessionID);
+        const sessionDirectory = source.location.directory || directory;
         const pending = new Set<string>();
-        const decoder = new VarlinkDecoder();
-        let sourceSessionID: string | undefined;
-        let routeSessionID: string | undefined;
-        let sessionDirectory: string | undefined;
-
+        sockets.set(socket, { source: sourceSessionID, root: routeSessionID, pending });
+        const decoder = new MonitorDecoder();
         socket.on('data', (chunk: Buffer) => {
           try {
-            for (const call of decoder.push(chunk)) {
-              if (!sourceSessionID || !routeSessionID || !sessionDirectory) {
-                const hello = decodeMonitorSessionHello(call);
-                const sourceSession = hello ? context.data.session.get(hello.sessionID) : undefined;
-                const rootSession = hello
-                  ? rootSessionIDFor(hello.sessionID, (sessionID) =>
-                      context.data.session.get(sessionID),
-                    )
-                  : undefined;
-                if (!hello || !sourceSession || !rootSession) {
-                  socket.destroy();
-                  return;
-                }
-                sourceSessionID = hello.sessionID;
-                routeSessionID = rootSession;
-                sockets.set(socket, { source: sourceSessionID, root: routeSessionID, pending });
-                sessionDirectory = sourceSession.location.directory || directory;
+            for (const trap of decoder.push(chunk)) {
+              if (!isQuestion(trap)) {
+                console.error(`opencode-landstrip: ${formatMonitorEvent(trap)}`);
                 continue;
               }
-
-              const trap = decodeMonitorCall(call);
-              if (!isQuestion(trap)) continue;
               if (pending.has(trap.question)) continue;
               pending.add(trap.question);
 
@@ -694,37 +675,12 @@ const tui: TuiPlugin.Definition = {
         socket.once('close', cleanup);
       });
 
-      const stop = () => {
-        stopped = true;
-        if (server.listening) server.close();
-        try {
-          discovery.remove();
-        } catch (error) {
-          console.error('opencode-landstrip: Monitor cleanup failed:', error);
-        }
-      };
       server.on('error', (error) => {
         console.error('opencode-landstrip: Monitor server failed:', error);
-        stop();
       });
-
-      server.listen(0, '127.0.0.1', () => {
-        // Disposal can race the asynchronous bind.
-        if (stopped) {
-          server.close();
-          return;
-        }
-        const address = server.address();
-        if (address && typeof address === 'object') {
-          try {
-            discovery.publish(address.port);
-          } catch (error) {
-            console.error('opencode-landstrip: Monitor publication failed:', error);
-            stop();
-          }
-        }
-      });
-      return stop;
+      server.listen(endpoint);
+      // Closing the listener unlinks the socket but preserves ongoing runs.
+      return () => server.close();
     }
 
     const refreshPermissionPresentation = (): void => {
@@ -744,7 +700,7 @@ const tui: TuiPlugin.Definition = {
     const unregisterSessionDeleted = context.data.on('session.deleted', ({ data }) => {
       sessionAllowances.delete(data.sessionID);
       for (const [socket, owner] of sockets) {
-        if (owner?.root === data.sessionID || owner?.source === data.sessionID) socket.destroy();
+        if (owner.root === data.sessionID || owner.source === data.sessionID) socket.destroy();
       }
     });
 
@@ -975,7 +931,37 @@ const tui: TuiPlugin.Definition = {
       console.error('opencode-landstrip: Onboarding failed:', error);
     }
 
-    const stopMonitor = process.platform === 'linux' ? startMonitor() : undefined;
+    function watchSessions() {
+      return createRoot((dispose) => {
+        const listeners = new Map<string, () => void>();
+        createEffect(() => {
+          const route = context.ui.router.current();
+          const wanted = new Set<string>();
+          if (route.type === 'session') {
+            wanted.add(route.sessionID);
+            const root = context.data.session.root(route.sessionID);
+            wanted.add(root);
+            for (const id of context.data.session.family(root)) {
+              if (context.data.session.status(id) === 'running') wanted.add(id);
+            }
+          }
+          for (const [id, stop] of listeners) {
+            if (wanted.has(id)) continue;
+            stop();
+            listeners.delete(id);
+          }
+          for (const id of wanted) {
+            if (!listeners.has(id)) listeners.set(id, startMonitor(id));
+          }
+        });
+        onCleanup(() => {
+          for (const stop of listeners.values()) stop();
+        });
+        return dispose;
+      });
+    }
+
+    const stopMonitor = process.platform === 'linux' ? watchSessions() : undefined;
     return () => {
       closeLandstrip();
       unregisterPermissionAsked();
@@ -983,15 +969,15 @@ const tui: TuiPlugin.Definition = {
       unregisterSessionDeleted();
       sessionAllowances.clear();
       // Deny any still-held queries so the sandboxed children don't hang, then
-      // tear down the socket server and drop the discovery file.
+      // close the listeners and any remaining monitor connections.
       const active = activeEntry();
       setActiveEntry(undefined);
       if (active) respondQuery(active.socket, active.queryId, 'deny');
       for (const entry of queue) respondQuery(entry.socket, entry.queryId, 'deny');
       queue.length = 0;
+      stopMonitor?.();
       for (const socket of sockets.keys()) socket.destroy();
       sockets.clear();
-      stopMonitor?.();
     };
   },
 };
