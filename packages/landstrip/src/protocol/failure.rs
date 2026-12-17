@@ -106,7 +106,6 @@ impl Failure {
 
 impl From<&anyhow::Error> for Failure {
     fn from(error: &anyhow::Error) -> Self {
-        let diagnostic = Diagnostic::from(error);
         match Error::find_in(error) {
             Some(Error::Usage { message }) => Self::InvalidArgument {
                 message: message.clone(),
@@ -116,27 +115,35 @@ impl From<&anyhow::Error> for Failure {
             },
             Some(Error::PolicyParseFailed { context, .. }) => Self::PolicyParseFailed {
                 context: context.clone(),
-                diagnostic,
+                diagnostic: error.into(),
             },
             Some(Error::PolicyIoFailed { context, .. }) => Self::PolicyIoFailed {
                 context: context.clone(),
-                diagnostic,
+                diagnostic: error.into(),
             },
             #[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
-            Some(Error::SandboxSetupFailed { .. }) => Self::SandboxSetupFailed { diagnostic },
-            Some(Error::SuperviseFailed { .. }) => Self::SuperviseFailed { diagnostic },
+            Some(Error::SandboxSetupFailed { .. }) => Self::SandboxSetupFailed {
+                diagnostic: error.into(),
+            },
+            Some(Error::SuperviseFailed { .. }) => Self::SuperviseFailed {
+                diagnostic: error.into(),
+            },
             Some(Error::LaunchFailed { tool, .. }) => Self::LaunchFailed {
                 program: tool.to_string_lossy().into_owned(),
-                diagnostic,
+                diagnostic: error.into(),
             },
-            Some(Error::HostJobIncompatible { .. }) => Self::HostJobIncompatible { diagnostic },
+            Some(Error::HostJobIncompatible { .. }) => Self::HostJobIncompatible {
+                diagnostic: error.into(),
+            },
             #[cfg(linux_supported)]
-            Some(Error::ResourceLimitsUnavailable { .. }) => {
-                Self::ResourceLimitsUnavailable { diagnostic }
-            }
+            Some(Error::ResourceLimitsUnavailable { .. }) => Self::ResourceLimitsUnavailable {
+                diagnostic: error.into(),
+            },
             Some(Error::IntegerTooLarge) => Self::IntegerTooLarge {},
             Some(Error::PlatformUnsupported) => Self::PlatformUnsupported {},
-            None => Self::InternalError { diagnostic },
+            None => Self::InternalError {
+                diagnostic: error.into(),
+            },
         }
     }
 }
