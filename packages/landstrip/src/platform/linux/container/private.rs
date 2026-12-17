@@ -4,6 +4,7 @@
 use super::super::instance::{Instance, LaunchMode};
 use super::super::namespace::{ForkResult, Launch, NamespaceChild, kill_and_reap, wait_for_init};
 use super::super::signals::PendingSignals;
+use super::super::supervision::HostSupervisor;
 use super::filter::FilterSet;
 use super::landlock::{Grant, LandlockRuleset};
 use super::mounts;
@@ -89,8 +90,8 @@ impl PrivateLaunch<'_> {
                 drop(startup);
                 // Private launches take no resource limits, so they skip
                 // cgroup placement for startup latency.
-                Instance::admit(LaunchMode::PrivateContainer, self.tool, init, |child| {
-                    supervise(child, parent, &mut signals, monitor)
+                Instance::admit(LaunchMode::PrivateContainer(self.tool), init, |init| {
+                    supervise(init.open(), parent, &mut signals, monitor)
                 })
             }
         }
@@ -304,9 +305,9 @@ fn supervise(
         }
     }
     let record = String::from_utf8(record).map_err(Error::supervise)?;
-    let code = wait_for_init(child).map_err(Error::supervise_errno)?;
+    let status = wait_for_init(child).map_err(Error::supervise_errno)?;
     if record.is_empty() {
-        Ok(code)
+        Ok(HostSupervisor::exit_code(status))
     } else {
         Call::emit_record(&record, monitor);
         Ok(1)

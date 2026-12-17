@@ -9,10 +9,11 @@
 mod registry;
 
 pub(crate) use self::registry::{LookupError, Registry};
-use super::Backend;
+use super::Shield;
 use super::namespace::{ForkResult, Launch, NamespaceChild, NamespaceParent, kill_and_reap};
 pub(crate) use super::placement::cgroup::Usage;
 use super::placement::{Placement, PlacementRecord};
+use super::supervision::HostSupervisor;
 use crate::error::Error;
 use crate::policy::resources::ResourceLimits;
 use anyhow::{Context, Result, ensure};
@@ -63,56 +64,50 @@ pub(crate) enum Layout {
 }
 
 /// How a sandbox was launched, as its launcher knows before forking.
-#[derive(Clone, Copy)]
 pub(super) enum LaunchMode<'a> {
-    Host {
-        backend: Backend,
-        limits: Option<&'a ResourceLimits>,
-    },
-    PrivateContainer,
+    Host(HostRequest<'a>),
+    PrivateContainer(&'a OsStr),
 }
 
-pub(super) trait HostBackend {
-    const BACKEND: Backend;
-
+pub(super) trait HostShield {
     fn exec(self, child: NamespaceChild) -> !;
     fn supervise(self, launch: HostLaunch<'_>) -> Result<i32>;
 }
 
-pub(super) struct HostLaunch<'a> {
-    mode: LaunchMode<'a>,
-    program: &'a OsStr,
-    init: NamespaceParent,
+pub(super) struct HostRequest<'a> {
+    pub(super) shield: Shield,
+    pub(super) program: &'a OsStr,
+    pub(super) limits: Option<&'a ResourceLimits>,
 }
 
-impl<'a> HostLaunch<'a> {
-    pub(super) fn run<B: HostBackend>(
-        program: &'a OsStr,
-        limits: Option<&'a ResourceLimits>,
-        backend: B,
-    ) -> Result<i32> {
-        let mode = LaunchMode::Host {
-            backend: B::BACKEND,
-            limits,
-        };
+impl HostRequest<'_> {
+    pub(super) fn run(self, shield: impl HostShield) -> Result<i32> {
         let setup_error = |error: anyhow::Error| Error::sandbox_setup(error.into_boxed_dyn_error());
         let launch = Launch::new().map_err(setup_error)?;
         match unsafe { launch.fork() }.map_err(setup_error)? {
-            ForkResult::Child(child) => backend.exec(child),
-            ForkResult::Parent(init) => backend.supervise(Self {
-                mode,
-                program,
+            ForkResult::Child(child) => shield.exec(child),
+            ForkResult::Parent(init) => shield.supervise(HostLaunch {
+                request: self,
                 init,
             }),
         }
     }
+}
 
+pub(super) struct HostLaunch<'a> {
+    request: HostRequest<'a>,
+    init: NamespaceParent,
+}
+
+impl HostLaunch<'_> {
     pub(super) fn pid(&self) -> Pid {
         self.init.pid()
     }
 
-    pub(super) fn admit<T>(self, supervise: impl FnOnce(Pid) -> Result<T>) -> Result<T> {
-        Instance::admit(self.mode, self.program, self.init, supervise)
+    pub(super) fn admit<T>(self, supervise: impl FnOnce(HostSupervisor) -> Result<T>) -> Result<T> {
+        Instance::admit(LaunchMode::Host(self.request), self.init, |init| {
+            supervise(HostSupervisor::new(init)?)
+        })
     }
 }
 
@@ -121,7 +116,7 @@ impl<'a> HostLaunch<'a> {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct InstanceRecord {
     pub(crate) id: InstanceName,
-    pub(crate) backend: Backend,
+    pub(crate) backend: Shield,
     pub(crate) layout: Layout,
     pub(crate) program: String,
     pub(crate) launcher_pid: i32,
@@ -193,13 +188,12 @@ pub(super) struct Instance {
 impl Instance {
     pub(super) fn admit<T>(
         mode: LaunchMode<'_>,
-        program: &OsStr,
         init: NamespaceParent,
-        supervise: impl FnOnce(Pid) -> Result<T>,
+        supervise: impl FnOnce(NamespaceParent) -> Result<T>,
     ) -> Result<T> {
         let pid = init.pid();
-        let result = match Self::establish(mode, program, pid) {
-            Ok(_instance) => supervise(init.open()),
+        let result = match Self::establish(mode, pid) {
+            Ok(_instance) => supervise(init),
             Err(error) => Err(error.into()),
         };
         result.inspect_err(|_| {
@@ -209,13 +203,21 @@ impl Instance {
         })
     }
 
-    fn establish(mode: LaunchMode<'_>, program: &OsStr, init: Pid) -> crate::error::Result<Self> {
+    fn establish(mode: LaunchMode<'_>, init: Pid) -> crate::error::Result<Self> {
         let id = InstanceName::generate().map_err(Error::supervise)?;
-        let (backend, layout, placement) = match mode {
-            LaunchMode::Host { backend, limits } => {
-                (backend, Layout::Host, Placement::new(&id, init, limits)?)
-            }
-            LaunchMode::PrivateContainer => (Backend::Container, Layout::Private, Placement::pid()),
+        let (program, shield, layout, placement) = match mode {
+            LaunchMode::Host(request) => (
+                request.program,
+                request.shield,
+                Layout::Host,
+                Placement::new(&id, init, request.limits)?,
+            ),
+            LaunchMode::PrivateContainer(program) => (
+                program,
+                Shield::Container,
+                Layout::Private,
+                Placement::pid(),
+            ),
         };
         let started_usec = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -224,7 +226,7 @@ impl Instance {
             .map_err(Error::supervise)?;
         let record = InstanceRecord {
             id,
-            backend,
+            backend: shield,
             layout,
             program: program.to_string_lossy().into_owned(),
             launcher_pid: getpid().as_raw(),
@@ -235,7 +237,7 @@ impl Instance {
         tracing::debug!(
             instance_id = record.id.as_str(),
             init_pid = record.init_pid,
-            backend = backend.as_str(),
+            shield = %shield,
             "publish sandbox instance"
         );
         let publication = record.publish().map_err(Error::supervise)?;

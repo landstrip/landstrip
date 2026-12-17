@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-//! KVM sandbox backend.
+//! KVM machine shield.
 //!
 //! The payload runs unprivileged in a kernel-less x86-64 or AArch64 guest of
 //! the host architecture. The privileged level is a stub entered by the system
@@ -36,27 +36,21 @@ pub(crate) mod service;
 pub(crate) mod vm;
 
 use super::errno::ErrnoExt;
-use super::instance::{HostBackend, HostLaunch};
+use super::instance::{HostLaunch, HostShield};
 use super::namespace::{self, NamespaceChild};
-use super::placement::PlacementReport;
-use super::process::open_pidfd;
 use super::remote_memory::RemoteMemory;
-use super::signals::ForwardSignals;
+use super::supervision::{HostEvents, HostSupervisor};
 use crate::error::Error;
-use crate::platform::{Sandbox as SandboxBackend, doctor_report};
 use crate::policy::AccessPolicy;
 use crate::protocol::monitor::{Call, Monitor};
-use crate::protocol::outcome::{DoctorReport, SandboxPlatform};
 use crate::protocol::socket::Socket;
 use anyhow::{Context, Result, bail};
 use memory::GuestMemory;
-use nix::errno::Errno as NixErrno;
 use nix::mount::MsFlags;
-use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
-use nix::unistd::Pid;
+use nix::poll::PollFlags;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::path::{Path, PathBuf};
 use syscalls::Errno;
@@ -69,10 +63,8 @@ impl Monitor for UnixStream {
     }
 }
 
-pub(super) struct Sandbox;
-
-impl Sandbox {
-    pub(crate) fn resume_if_requested() -> Option<Result<i32>> {
+impl<'a> MachineLaunch<'a> {
+    pub(super) fn resume_if_requested() -> Option<Result<i32>> {
         let mut args = std::env::args_os().skip(1);
         let mode = args.next()?;
         let resume: fn(RawFd) -> Result<i32> = if mode == handoff::RESUME {
@@ -94,42 +86,20 @@ impl Sandbox {
         })())
     }
 
-    fn probe() -> Result<()> {
+    pub(super) fn probe() -> Result<()> {
         vm::Machine::probe()?;
         RemoteMemory::probe()?;
         namespace::probe()
     }
-}
 
-impl SandboxBackend for Sandbox {
-    fn validate(&self, _policy: &AccessPolicy) -> crate::error::Result<()> {
-        Ok(())
-    }
-
-    fn check(&self, policy: &AccessPolicy) -> crate::error::Result<()> {
-        self.validate(policy)?;
-        Self::probe().map_err(|error| Error::sandbox_setup(error.into_boxed_dyn_error()))
-    }
-
-    fn doctor(&self) -> Result<DoctorReport> {
-        Ok(doctor_report(
-            SandboxPlatform::Linux {
-                backend: MachineLaunch::BACKEND,
-                placement: PlacementReport::probe(),
-            },
-            Self::probe(),
-        ))
-    }
-
-    fn execute(
-        &self,
-        policy: &AccessPolicy,
-        cwd: &Path,
+    pub(super) fn prepare(
+        policy: &'a AccessPolicy,
+        cwd: &'a Path,
         tool: &OsStr,
         args: &[OsString],
-        monitor_socket: Option<&mut Socket>,
-        inherited: &[RawFd],
-    ) -> Result<i32> {
+        monitor_socket: Option<&'a mut Socket>,
+        inherited: &'a [RawFd],
+    ) -> Result<Self> {
         let path = Self::resolve(cwd, tool)?;
         let target_cwd = if cwd.is_absolute() {
             cwd.to_path_buf()
@@ -166,90 +136,46 @@ impl SandboxBackend for Sandbox {
             .ok();
         let (reader, writer) = UnixStream::pair().context("create the payload channel")?;
         let (supervisor, cancellation) = cancel::Client::pair()?;
-        let backend = MachineLaunch {
+        Ok(Self {
             reader,
             writer,
             supervisor,
             payload: PayloadChild {
                 cwd_fd,
-                target_cwd: &target_cwd,
-                cwd,
-                path: &path,
-                loaded: &loaded,
-                policy,
-                monitor_socket,
-                inherited,
                 cancellation,
                 reaper: vm_reaper,
+                program: MachineProgram {
+                    target_cwd,
+                    cwd,
+                    path,
+                    loaded,
+                    policy,
+                    monitor_socket,
+                    inherited,
+                },
             },
-        };
-        HostLaunch::run(tool, policy.resources.as_ref(), backend)
+        })
     }
-}
 
-struct MachineLaunch<'a> {
-    reader: UnixStream,
-    writer: UnixStream,
-    supervisor: UnixDatagram,
-    payload: PayloadChild<'a>,
-}
-
-enum PayloadOutcome {
-    Exited(i32),
-    LaunchFailed(String),
-}
-
-impl HostBackend for MachineLaunch<'_> {
-    const BACKEND: super::Backend = super::Backend::Machine;
-
-    fn exec(self, child: NamespaceChild) -> ! {
+    pub(super) fn with_payload(
+        self,
+        start: impl FnOnce(PreparedPayload<'_>) -> Result<i32>,
+    ) -> i32 {
         drop(self.reader);
         drop(self.supervisor);
-        let code = self.payload.run(child, self.writer);
-        unsafe { libc::_exit(code) }
-    }
-
-    fn supervise(mut self, launch: HostLaunch<'_>) -> Result<i32> {
-        let monitor_socket = self.payload.monitor_socket.take();
-        drop(self.payload);
-        drop(self.writer);
-        let mut supervisor = cancel::Supervisor::new(self.supervisor, launch.pid().as_raw());
-        match launch.admit(|child| Sandbox::wait_payload(child, &mut supervisor, self.reader))? {
-            PayloadOutcome::Exited(code) => Ok(code),
-            PayloadOutcome::LaunchFailed(message) => {
-                Call::emit_record(&message, monitor_socket.as_deref());
-                Ok(1)
-            }
-        }
-    }
-}
-
-/// State the forked payload process takes over from `execute`.
-struct PayloadChild<'a> {
-    cwd_fd: OwnedFd,
-    target_cwd: &'a Path,
-    cwd: &'a Path,
-    path: &'a Path,
-    loaded: &'a payload::LoadedProgram,
-    policy: &'a AccessPolicy,
-    monitor_socket: Option<&'a mut Socket>,
-    inherited: &'a [RawFd],
-    cancellation: cancel::PendingClient,
-    reaper: Option<OwnedFd>,
-}
-
-impl PayloadChild<'_> {
-    fn run(self, child: NamespaceChild, writer: UnixStream) -> i32 {
+        let writer = self.writer;
         // Keep the original channel until we can report failures on the relocated one.
-        let channel = fds::GuestFd::init_limits(self.inherited).and_then(|()| {
+        let channel = fds::GuestFd::init_limits(self.payload.program.inherited).and_then(|()| {
             fds::BrokerHandle::duplicate_above(&writer).context("relocate payload error channel")
         });
         let channel = match channel {
             Ok(channel) => channel,
-            Err(error) => return Self::fail(&writer, &Sandbox::setup_error(error)),
+            Err(error) => return Self::fail(&writer, &Self::setup_error(error)),
         };
         drop(writer);
-        self.launch(child, &channel)
+        self.payload
+            .prepare(&channel)
+            .and_then(start)
             .unwrap_or_else(|error| Self::fail(channel.get(), &error))
     }
 
@@ -261,10 +187,142 @@ impl PayloadChild<'_> {
         }
         1
     }
+}
 
-    fn launch(self, child: NamespaceChild, writer: &fds::BrokerHandle<UnixStream>) -> Result<i32> {
-        let Self {
+pub(super) struct MachineLaunch<'a> {
+    reader: UnixStream,
+    writer: UnixStream,
+    supervisor: UnixDatagram,
+    payload: PayloadChild<'a>,
+}
+
+struct MachineEvents {
+    supervisor: cancel::Supervisor,
+    reader: Option<UnixStream>,
+    message: Vec<u8>,
+}
+
+impl HostEvents for MachineEvents {
+    fn descriptors(&self) -> [Option<BorrowedFd<'_>>; 3] {
+        [
+            Some(self.supervisor.as_fd()),
+            self.reader.as_ref().map(AsFd::as_fd),
+            None,
+        ]
+    }
+
+    fn progress(&mut self) -> Result<Option<i32>> {
+        self.supervisor.progress()?;
+        Ok(self.supervisor.take_exit())
+    }
+
+    fn dispatch(&mut self, [request, report, _]: [PollFlags; 3]) -> Result<()> {
+        // Drain diagnostics while the payload can still be writing. Waiting
+        // for exit first deadlocks if the socket buffer fills.
+        if report.intersects(PollFlags::POLLIN | PollFlags::POLLHUP | PollFlags::POLLERR)
+            && let Some(reader) = &mut self.reader
+        {
+            let mut buf = [0; 4096];
+            match reader.read(&mut buf) {
+                Ok(0) => self.reader = None,
+                Ok(len) => self.message.extend_from_slice(&buf[..len]),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error).context("read the payload result"),
+            }
+        }
+        if request.contains(PollFlags::POLLIN) {
+            self.supervisor.receive()?;
+        }
+        Ok(())
+    }
+}
+
+impl HostShield for MachineLaunch<'_> {
+    fn exec(self, child: NamespaceChild) -> ! {
+        let code = self.with_payload(|payload| {
+            child.spawn_tool(&[payload.writer.as_raw_fd()], || {
+                namespace::mount_procfs("/proc", MsFlags::empty())
+            })?;
+            payload.run()
+        });
+        unsafe { libc::_exit(code) }
+    }
+
+    fn supervise(mut self, launch: HostLaunch<'_>) -> Result<i32> {
+        let monitor_socket = self.payload.program.monitor_socket.take();
+        drop(self.payload);
+        drop(self.writer);
+        let mut events = MachineEvents {
+            supervisor: cancel::Supervisor::new(self.supervisor, launch.pid().as_raw()),
+            reader: Some(self.reader),
+            message: Vec::new(),
+        };
+        let code = HostSupervisor::exit_code(launch.admit(|host| host.wait([&mut events]))?);
+        if let Some(mut reader) = events.reader {
+            reader
+                .read_to_end(&mut events.message)
+                .context("read the payload result")?;
+        }
+        if events.message.is_empty() {
+            return Ok(code);
+        }
+        let message = String::from_utf8(events.message).context("decode the payload result")?;
+        Call::emit_record(&message, monitor_socket.as_deref());
+        Ok(1)
+    }
+}
+
+struct MachineProgram<'a> {
+    target_cwd: PathBuf,
+    cwd: &'a Path,
+    path: PathBuf,
+    loaded: payload::LoadedProgram,
+    policy: &'a AccessPolicy,
+    monitor_socket: Option<&'a mut Socket>,
+    inherited: &'a [RawFd],
+}
+
+struct PayloadChild<'a> {
+    program: MachineProgram<'a>,
+    cwd_fd: OwnedFd,
+    cancellation: cancel::PendingClient,
+    reaper: Option<OwnedFd>,
+}
+
+impl<'a> PayloadChild<'a> {
+    fn prepare(self, writer: &'a fds::BrokerHandle<UnixStream>) -> Result<PreparedPayload<'a>> {
+        let cancellation = self
+            .cancellation
+            .relocate_above()
+            .context("relocate cancellation sockets")?;
+        let reaper = self
+            .reaper
+            .map(reaper::Reaper::adopt)
+            .transpose()
+            .context("relocate VM reaper")?;
+        let cwd_fd =
+            fds::GuestFd::relocate_above(self.cwd_fd).context("relocate working directory")?;
+        Ok(PreparedPayload {
+            program: self.program,
+            writer,
             cwd_fd,
+            cancellation,
+            reaper,
+        })
+    }
+}
+
+pub(super) struct PreparedPayload<'a> {
+    program: MachineProgram<'a>,
+    writer: &'a fds::BrokerHandle<UnixStream>,
+    cwd_fd: fds::BrokerFd,
+    cancellation: cancel::Client,
+    reaper: Option<reaper::Reaper>,
+}
+
+impl PreparedPayload<'_> {
+    pub(super) fn run(self) -> Result<i32> {
+        let MachineProgram {
             target_cwd,
             cwd,
             path,
@@ -272,39 +330,30 @@ impl PayloadChild<'_> {
             policy,
             monitor_socket,
             inherited,
-            cancellation,
-            reaper,
-        } = self;
-        let cancellation = cancellation
-            .relocate_above()
-            .context("relocate cancellation sockets")?;
-        let reaper = reaper
-            .map(reaper::Reaper::adopt)
-            .transpose()
-            .context("relocate VM reaper")?;
-        let cwd_fd = fds::GuestFd::relocate_above(cwd_fd).context("relocate working directory")?;
+        } = self.program;
         let exe_path = if loaded.executable.as_os_str().is_empty() {
-            path
+            &path
         } else {
             &loaded.executable
         };
-        child.spawn_tool(&[writer.as_raw_fd()], || {
-            namespace::mount_procfs("/proc", MsFlags::empty())
-        })?;
         std::env::set_current_dir(target_cwd)
-            .or_else(|_| nix::unistd::fchdir(cwd_fd.as_fd()).map_err(std::io::Error::from))
+            .or_else(|_| nix::unistd::fchdir(self.cwd_fd.as_fd()).map_err(std::io::Error::from))
             .context("enter payload working directory")?;
-        drop(cwd_fd);
+        drop(self.cwd_fd);
         let active_cwd = std::env::current_dir().unwrap_or_else(|_| cwd.to_path_buf());
         BrokerLaunch {
-            loaded,
+            loaded: &loaded,
             execfn: path.as_os_str(),
             policy: policy::Policy::new(policy, &active_cwd, exe_path),
             monitor_socket,
             inherited,
-            error_pipe: Some(writer.try_clone().context("clone payload error channel")?),
-            cancellation,
-            reaper,
+            error_pipe: Some(
+                self.writer
+                    .try_clone()
+                    .context("clone payload error channel")?,
+            ),
+            cancellation: self.cancellation,
+            reaper: self.reaper,
         }
         .run()
     }
@@ -347,11 +396,12 @@ impl BrokerLaunch<'_> {
         let (machine, mut vcpu, mqueue) = {
             let _range = fds::Range::reserve(inherited)?;
             let mqueue = service::MqueueNamespace::probe();
-            let device =
-                fds::BrokerHandle::register(vm::Machine::open_kvm().map_err(Sandbox::setup_error)?);
+            let device = fds::BrokerHandle::register(
+                vm::Machine::open_kvm().map_err(MachineLaunch::setup_error)?,
+            );
             let memory = GuestMemory::new(RAM_SIZE)?;
             let (machine, vcpu) =
-                vm::Machine::create(memory, device).map_err(Sandbox::setup_error)?;
+                vm::Machine::create(memory, device).map_err(MachineLaunch::setup_error)?;
             (machine, vcpu, mqueue)
         };
         let launch = loaded.payload.load(&machine.memory)?;
@@ -387,70 +437,9 @@ impl BrokerLaunch<'_> {
     }
 }
 
-impl Sandbox {
+impl MachineLaunch<'_> {
     fn setup_error(error: anyhow::Error) -> anyhow::Error {
         Error::sandbox_setup(error.into_boxed_dyn_error()).into()
-    }
-
-    fn wait_payload(
-        child: Pid,
-        supervisor: &mut cancel::Supervisor,
-        mut reader: UnixStream,
-    ) -> Result<PayloadOutcome> {
-        let mut signals = ForwardSignals::new(child)?;
-        let pidfd = open_pidfd(child, 0).context("open child pidfd")?;
-        let mut message = Vec::new();
-        let mut eof = false;
-        loop {
-            supervisor.progress()?;
-            let mut fds = [
-                PollFd::new(signals.as_fd(), PollFlags::POLLIN),
-                PollFd::new(pidfd.as_fd(), PollFlags::POLLIN),
-                PollFd::new(supervisor.as_fd(), PollFlags::POLLIN),
-                PollFd::new(reader.as_fd(), PollFlags::POLLIN),
-            ];
-            let active = if eof { &mut fds[..3] } else { &mut fds[..] };
-            match poll(active, PollTimeout::NONE) {
-                Ok(_) => {}
-                Err(NixErrno::EINTR) => continue,
-                Err(error) => return Err(error).context("poll payload status"),
-            }
-            let [_, exit, request, report] =
-                fds.map(|fd| fd.revents().unwrap_or_else(PollFlags::empty));
-            // Drain diagnostics while the payload can still be writing. Waiting
-            // for exit first deadlocks if the socket buffer fills.
-            if report.intersects(PollFlags::POLLIN | PollFlags::POLLHUP | PollFlags::POLLERR) {
-                let mut buf = [0; 4096];
-                match reader.read(&mut buf) {
-                    Ok(0) => eof = true,
-                    Ok(len) => message.extend_from_slice(&buf[..len]),
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                    Err(error) => return Err(error).context("read the payload result"),
-                }
-            }
-            if request.contains(PollFlags::POLLIN) {
-                supervisor.receive()?;
-            }
-            signals.process_pending()?;
-            if exit.intersects(PollFlags::POLLIN | PollFlags::POLLHUP) {
-                break;
-            }
-        }
-        reader
-            .read_to_end(&mut message)
-            .context("read the payload result")?;
-        let message = String::from_utf8(message).context("decode the payload result")?;
-        let code = match supervisor.take_exit() {
-            Some(status) if libc::WIFEXITED(status) => libc::WEXITSTATUS(status),
-            Some(status) if libc::WIFSIGNALED(status) => 128 + libc::WTERMSIG(status),
-            Some(status) => bail!("unexpected traced payload status: {status}"),
-            None => namespace::wait_for_init(child).context("wait for the payload")?,
-        };
-        Ok(if message.is_empty() {
-            PayloadOutcome::Exited(code)
-        } else {
-            PayloadOutcome::LaunchFailed(message)
-        })
     }
 
     fn resolve(cwd: &Path, tool: &OsStr) -> Result<PathBuf> {

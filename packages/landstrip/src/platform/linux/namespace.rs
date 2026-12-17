@@ -205,11 +205,10 @@ impl NamespaceChild {
     }
 }
 
-pub(super) fn wait_for_init(child: Pid) -> nix::Result<i32> {
+pub(super) fn wait_for_init(child: Pid) -> nix::Result<WaitStatus> {
     loop {
         match waitpid(child, None) {
-            Ok(WaitStatus::Exited(_, code)) => return Ok(code),
-            Ok(WaitStatus::Signaled(_, signal, _)) => return Ok(128 + signal as i32),
+            Ok(status @ (WaitStatus::Exited(..) | WaitStatus::Signaled(..))) => return Ok(status),
             Ok(_) | Err(Errno::EINTR) => {}
             Err(error) => return Err(error),
         }

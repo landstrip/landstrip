@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::super::denial::{Approvals, Denial, QueryPermission, QuerySubject};
-use super::super::signals::ForwardSignals;
+use super::super::supervision::{HostEvents, HostSupervisor};
 use super::dbus::DbusProxies;
 use super::error::{BrokerError, SysResult};
 use super::fs::{FsBroker, MUTATION_SYSCALLS};
@@ -15,10 +15,8 @@ use crate::policy::AccessPolicy;
 use crate::protocol::monitor::{Call, Monitor, Reply, ReplyAction};
 use crate::protocol::socket::Socket;
 use anyhow::Result;
-use nix::errno::Errno as NixErrno;
-use nix::poll::{PollFd, PollFlags, poll};
-use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
-use nix::unistd::Pid;
+use nix::poll::PollFlags;
+use nix::sys::wait::WaitStatus;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io;
@@ -26,7 +24,6 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::MetadataExt;
 use syscalls::Errno;
 
-const POLL_MS: u16 = 100;
 const CONTROL_BUFFER_MAX: usize = 64 * 1024;
 
 pub(crate) struct Denials<'a> {
@@ -140,11 +137,7 @@ impl<'a> Denials<'a> {
     }
 
     pub(crate) fn emit(self, status: WaitStatus) -> i32 {
-        let code = match status {
-            WaitStatus::Exited(_, code) => code,
-            WaitStatus::Signaled(_, signal, _) => 128 + signal as i32,
-            _ => 1,
-        };
+        let code = HostSupervisor::exit_code(status);
         let Self {
             monitor_socket,
             pending,
@@ -290,12 +283,10 @@ struct PendingQuery {
 
 pub(super) struct Supervisor<'a> {
     policy: &'a AccessPolicy,
-    child: Pid,
-    notify_fd: BorrowedFd<'a>,
+    notify_fd: Option<BorrowedFd<'a>>,
     notify: NotificationChannel<'a>,
     notify_filesystem: bool,
     mount_namespace: NamespaceId,
-    signals: &'a mut ForwardSignals,
     denials: Denials<'a>,
     pending_queries: HashMap<u64, PendingQuery>,
     read_queue: VecDeque<u8>,
@@ -304,24 +295,56 @@ pub(super) struct Supervisor<'a> {
     abstract_sockets: HashSet<Vec<u8>>,
 }
 
+impl HostEvents for Supervisor<'_> {
+    fn descriptors(&self) -> [Option<BorrowedFd<'_>>; 3] {
+        [
+            self.notify_fd,
+            self.notify_fd.and(self.denials.control_fd()),
+            None,
+        ]
+    }
+
+    fn dispatch(&mut self, [notify, control, _]: [PollFlags; 3]) -> Result<()> {
+        if notify.contains(PollFlags::POLLERR) {
+            return Err(LandstripError::supervise("notify: listener error").into());
+        }
+        if notify.contains(PollFlags::POLLHUP) {
+            self.notify_fd = None;
+            return Ok(());
+        }
+        if let Some(fd) = self.denials.control_fd() {
+            let dead = if control.contains(PollFlags::POLLIN) {
+                self.read_control_responses(fd)
+            } else {
+                control.intersects(PollFlags::POLLERR | PollFlags::POLLHUP)
+            };
+            if dead {
+                self.disconnect_control();
+            }
+        }
+        if notify.contains(PollFlags::POLLIN)
+            && let Some((request, result)) = self.receive_notification()?
+        {
+            self.finish_request(request, result)?;
+        }
+        Ok(())
+    }
+}
+
 impl<'a> Supervisor<'a> {
     pub(super) fn new(
         policy: &'a AccessPolicy,
-        child: Pid,
         notify_fd: BorrowedFd<'a>,
         notify_filesystem: bool,
         monitor_socket: Option<&'a Socket>,
         mount_namespace: NamespaceId,
-        signals: &'a mut ForwardSignals,
     ) -> Self {
         Self {
             policy,
-            child,
-            notify_fd,
+            notify_fd: Some(notify_fd),
             notify: NotificationChannel::new(notify_fd),
             notify_filesystem,
             mount_namespace,
-            signals,
             denials: Denials::new(monitor_socket),
             pending_queries: HashMap::new(),
             read_queue: VecDeque::new(),
@@ -331,51 +354,8 @@ impl<'a> Supervisor<'a> {
         }
     }
 
-    pub(super) fn run(mut self) -> Result<i32> {
-        loop {
-            if let Some(status) = self.wait_child(Some(WaitPidFlag::WNOHANG))? {
-                return Ok(self.denials.emit(status));
-            }
-
-            let control_fd = self.denials.control_fd();
-            let revents = self.poll_fds(control_fd)?;
-            if revents.iter().all(PollFlags::is_empty) {
-                continue;
-            }
-
-            if revents[1].intersects(PollFlags::POLLIN) {
-                self.signals.process_pending()?;
-            }
-
-            if revents[0].intersects(PollFlags::POLLERR | PollFlags::POLLHUP | PollFlags::POLLNVAL)
-            {
-                if let Some(status) = self.wait_child(None)? {
-                    return Ok(self.denials.emit(status));
-                }
-                continue;
-            }
-
-            if let Some(cfd) = control_fd {
-                let dead = if revents[2].intersects(PollFlags::POLLIN) {
-                    self.read_control_responses(cfd)
-                } else {
-                    revents[2]
-                        .intersects(PollFlags::POLLERR | PollFlags::POLLHUP | PollFlags::POLLNVAL)
-                };
-                if dead {
-                    self.disconnect_control();
-                }
-            }
-
-            if !revents[0].intersects(PollFlags::POLLIN) {
-                continue;
-            }
-
-            let Some((request, handle_result)) = self.receive_notification()? else {
-                continue;
-            };
-            self.finish_request(request, handle_result)?;
-        }
+    pub(super) fn finish(self, status: WaitStatus) -> i32 {
+        self.denials.emit(status)
     }
 
     fn finish_request(
@@ -384,14 +364,7 @@ impl<'a> Supervisor<'a> {
         handle_result: HandleResult,
     ) -> Result<()> {
         match handle_result {
-            HandleResult::Respond(response) => {
-                if let Err(source) = self.notify.respond(response) {
-                    if self.wait_child(Some(WaitPidFlag::WNOHANG))?.is_some() {
-                        return Ok(());
-                    }
-                    return Err(source);
-                }
-            }
+            HandleResult::Respond(response) => self.notify.respond(response)?,
             HandleResult::Pending(decision) => {
                 let decision = *decision;
                 if let Err(error) = self.denials.write(&decision.monitor) {
@@ -424,17 +397,6 @@ impl<'a> Supervisor<'a> {
             }
         }
         Ok(())
-    }
-
-    fn wait_child(&self, options: Option<WaitPidFlag>) -> Result<Option<WaitStatus>> {
-        loop {
-            match waitpid(self.child, options) {
-                Ok(WaitStatus::StillAlive) => return Ok(None),
-                Ok(status) => return Ok(Some(status)),
-                Err(NixErrno::EINTR) => {}
-                Err(error) => return Err(LandstripError::supervise_errno(error).into()),
-            }
-        }
     }
 
     fn handle_request(&mut self, request: &libc::seccomp_notif) -> HandleResult {
@@ -527,33 +489,6 @@ impl<'a> Supervisor<'a> {
             return Ok(None);
         }
         Ok(Some((request, handle_result)))
-    }
-
-    fn poll_fds(&self, control: Option<BorrowedFd<'_>>) -> Result<[PollFlags; 3]> {
-        let len = if control.is_some() { 3 } else { 2 };
-        let mut poll_fds = [
-            PollFd::new(self.notify_fd, PollFlags::POLLIN),
-            PollFd::new(self.signals.as_fd(), PollFlags::POLLIN),
-            PollFd::new(control.unwrap_or(self.notify_fd), PollFlags::POLLIN),
-        ];
-        loop {
-            match poll(&mut poll_fds[..len], POLL_MS) {
-                Ok(0) => return Ok([PollFlags::empty(); 3]),
-                Ok(_) => {
-                    return Ok([
-                        poll_fds[0].revents().unwrap_or_else(PollFlags::empty),
-                        poll_fds[1].revents().unwrap_or_else(PollFlags::empty),
-                        if control.is_some() {
-                            poll_fds[2].revents().unwrap_or_else(PollFlags::empty)
-                        } else {
-                            PollFlags::empty()
-                        },
-                    ]);
-                }
-                Err(NixErrno::EINTR) => {}
-                Err(error) => return Err(LandstripError::supervise_errno(error).into()),
-            }
-        }
     }
 
     fn read_control_responses(&mut self, control_fd: BorrowedFd<'_>) -> bool {
