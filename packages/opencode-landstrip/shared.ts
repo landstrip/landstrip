@@ -36,6 +36,7 @@ export function normalizeOptions(options: unknown): SandboxConfigOverrides {
 }
 
 export class SandboxConfigStore {
+  private static template?: string;
   constructor(
     readonly baseDirectory: string,
     private readonly optionOverrides: SandboxConfigOverrides = {},
@@ -73,14 +74,18 @@ export class SandboxConfigStore {
 
   load(): SandboxConfig {
     const { globalPath, projectPath } = this;
-    const templatePath = join(packageDir, 'sandbox.json');
+    // Cache only the bundled source. Each load owns its mutable policy arrays.
+    const template = (SandboxConfigStore.template ??= readFileSync(
+      join(packageDir, 'sandbox.json'),
+      'utf-8',
+    ));
 
     if (!existsSync(globalPath)) {
       mkdirSync(dirname(globalPath), { recursive: true });
-      writeFileSync(globalPath, readFileSync(templatePath, 'utf-8'), 'utf-8');
+      writeFileSync(globalPath, template, 'utf-8');
     }
 
-    const templateConfig: SandboxConfig = JSON.parse(readFileSync(templatePath, 'utf-8'));
+    const templateConfig: SandboxConfig = JSON.parse(template);
     templateConfig.filesystem.denyWrite.push(globalPath);
     const globalOverrides = SandboxConfigStore.read(globalPath);
     const baseConfig = deepMergeSandboxConfig(templateConfig, globalOverrides);
