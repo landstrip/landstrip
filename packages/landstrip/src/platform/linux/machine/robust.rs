@@ -159,7 +159,7 @@ impl RobustMirror {
         })
     }
 
-    pub(crate) fn query(tid: i32) -> Result<u64, Errno> {
+    pub(super) fn native_head(tid: i32) -> Result<u64, Errno> {
         let mut head = 0u64;
         let mut length = 0usize;
         // SAFETY: both outputs are valid local variables.
@@ -171,7 +171,12 @@ impl RobustMirror {
                 (&raw mut length).expose_provenance()
             )
         }?;
-        if head == 0 {
+        Ok(head)
+    }
+
+    pub(super) fn query(tid: i32, expected: u64) -> Result<u64, Errno> {
+        let head = Self::native_head(tid)?;
+        if head == 0 || head != expected {
             return Ok(0);
         }
         let mut fields = [[0_u8; 8]; 2];

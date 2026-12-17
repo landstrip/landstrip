@@ -15,7 +15,7 @@ use super::super::remote_memory::RemoteMemory;
 use super::ErrnoExt;
 use super::fds::{BrokerHandle, GuestFd};
 use super::payload::RANDOM_SIZE;
-use super::robust::NativeHead;
+use super::robust::{NativeHead, RobustMirror};
 use anyhow::{Context, Result, bail};
 #[cfg(target_arch = "aarch64")]
 use linux_raw_sys::elf_uapi::{NT_ARM_SYSTEM_CALL, NT_PRSTATUS};
@@ -116,8 +116,8 @@ struct Trace {
     reply: Option<UnixDatagram>,
     /// Present while exec cancellation traces the syscalls of this thread.
     cancel: Option<Cancel>,
-    /// Whether the exit of this thread releases its guest robust list.
-    watch: bool,
+    /// Namespace TID of a guest robust list owner watched until exit.
+    watch: Option<u64>,
     /// Set once `PTRACE_EVENT_EXIT` has been observed for this thread.
     exiting: bool,
     /// Set when tracing of this thread is being torn down asynchronously.
@@ -240,8 +240,26 @@ impl Client {
         Ok(bytes)
     }
 
+    pub(super) fn robust_head(&self, tid: i32) -> Result<u64, Errno> {
+        let head = RobustMirror::native_head(tid)?;
+        if head == 0 {
+            return Ok(0);
+        }
+        let mut message = [0; 17];
+        message[0] = Request::TAG_QUERY_ROBUST;
+        message[1..9].copy_from_slice(&u64::from(tid.cast_unsigned()).to_ne_bytes());
+        message[9..].copy_from_slice(&head.to_ne_bytes());
+        let mut bytes = [0; 8];
+        self.exchange(&message, &mut bytes).map_err(|error| {
+            error
+                .downcast_ref::<io::Error>()
+                .map_or(Errno::EIO, |e| Errno::from_io(e, Errno::EIO))
+        })?;
+        Ok(u64::from_ne_bytes(bytes))
+    }
+
     // Serialize the entire exchange, including deferred retirement replies.
-    // Only a successful AT_RANDOM returns bytes instead of an errno.
+    // A data reply is always longer than the four-byte errno.
     fn exchange(&self, message: &[u8], reply: &mut [u8]) -> Result<()> {
         let response = self
             .response
@@ -300,6 +318,7 @@ impl Request<'_> {
     const TAG_RETIRE: u8 = 2;
     const TAG_WATCH_ROBUST: u8 = 3;
     const TAG_RANDOM: u8 = 4;
+    const TAG_QUERY_ROBUST: u8 = 5;
 
     fn encode(self) -> Vec<u8> {
         match self {
@@ -476,6 +495,23 @@ impl Supervisor {
                 u64::from_ne_bytes(bytes)
             })
             .collect::<Vec<_>>();
+        if buffer[0] == Request::TAG_QUERY_ROBUST {
+            let &[tid, head] = arguments.as_slice() else {
+                return Self::respond(&reply, libc::EINVAL);
+            };
+            let owner = self
+                .traced
+                .iter()
+                .find(|(_, trace)| trace.watch == Some(tid));
+            let value = match owner {
+                Some((&host, _)) => match RobustMirror::query(host, head) {
+                    Ok(value) => value,
+                    Err(error) => return Self::respond(&reply, error.into_raw()),
+                },
+                None => 0,
+            };
+            return Self::send_reply(&reply, &value.to_ne_bytes());
+        }
         let result =
             Command::decode(buffer[0], &arguments).and_then(|command| self.command(command, pid));
         match result {
@@ -536,7 +572,7 @@ impl Supervisor {
                     process: pid,
                     reply: None,
                     cancel: None,
-                    watch: false,
+                    watch: None,
                     exiting: false,
                     detaching: false,
                 })
@@ -613,7 +649,7 @@ impl Supervisor {
                 match self.trace(pid, host) {
                     Ok(trace) => {
                         if !trace.detaching {
-                            trace.watch = true;
+                            trace.watch = Some(tid);
                         }
                     }
                     Err(error) if Self::is_esrch(&error) => {}
@@ -630,7 +666,7 @@ impl Supervisor {
                 continue;
             }
             trace.cancel = None;
-            trace.watch = false;
+            trace.watch = None;
             trace.detaching = true;
             if !trace.exiting {
                 match Self::ptrace(libc::PTRACE_INTERRUPT, tid, 0) {
@@ -686,7 +722,7 @@ impl Supervisor {
                 trace.exiting = false;
                 trace.detaching = false;
                 trace.cancel = None;
-                trace.watch = false;
+                trace.watch = None;
                 if let Some(reply) = trace.reply.take() {
                     Self::respond(&reply, 0)?;
                 }
@@ -700,7 +736,7 @@ impl Supervisor {
                 if let Some(reply) = trace.reply.take() {
                     Self::respond(&reply, 0)?;
                 }
-                trace.watch
+                trace.watch.is_some()
             } else {
                 false
             };
@@ -772,7 +808,7 @@ impl Supervisor {
             .get_mut(&tid)
             .context("missing retiring worker")?;
         let reply = trace.reply.take().context("missing retirement reply")?;
-        if trace.watch {
+        if trace.watch.is_some() {
             trace.cancel = None;
             return match Self::ptrace(libc::PTRACE_CONT, tid, 0) {
                 Ok(()) => {
@@ -820,19 +856,10 @@ impl Supervisor {
     /// Mirrors the guest robust list of a thread stopped at exit into its
     /// native list. Like the kernel, it silently gives up on any failure.
     fn release_robust_list(tid: i32) {
-        let mut native = 0u64;
-        let mut length = 0usize;
-        // SAFETY: both outputs are valid local variables.
-        let failed = unsafe {
-            syscalls::syscall!(
-                Sysno::get_robust_list,
-                tid.cast_unsigned() as usize,
-                (&raw mut native).expose_provenance(),
-                (&raw mut length).expose_provenance()
-            )
-        }
-        .is_err();
-        if failed || native == 0 {
+        let Ok(native) = RobustMirror::native_head(tid) else {
+            return;
+        };
+        if native == 0 {
             return;
         }
         let Ok(address) = usize::try_from(native) else {

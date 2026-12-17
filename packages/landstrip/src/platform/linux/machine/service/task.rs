@@ -3,7 +3,7 @@
 
 use super::super::abi::CapUserHeader;
 use super::super::cancel::Request as CancelRequest;
-use super::super::robust::{HEAD_BYTES as ROBUST_HEAD_BYTES, RobustMirror};
+use super::super::robust::HEAD_BYTES as ROBUST_HEAD_BYTES;
 #[cfg(target_arch = "x86_64")]
 use super::Arg;
 use super::signal::GuestSignals;
@@ -229,7 +229,9 @@ impl TaskCall<'_> {
             Sysno::set_robust_list => {
                 Self::set_robust_list(self.process, thread, registers, memory)
             }
-            Sysno::get_robust_list => Self::get_robust_list(thread, registers, memory),
+            Sysno::get_robust_list => {
+                Self::get_robust_list(self.process, thread, registers, memory)
+            }
             Sysno::membarrier => Self::membarrier(self.process, registers),
             Sysno::set_tid_address => {
                 thread.clear_child_tid = registers.arguments()[0];
@@ -314,6 +316,7 @@ impl TaskCall<'_> {
 
     /// The kernel checks the target before storing the length, then the head.
     fn get_robust_list(
+        process: &Process,
         thread: &ThreadState,
         registers: &Regs,
         memory: &GuestMemory,
@@ -323,7 +326,7 @@ impl TaskCall<'_> {
         let head = if pid == 0 {
             thread.robust_list
         } else {
-            RobustMirror::query(pid)?
+            process.cancellation.robust_head(pid)?
         };
         // The kernel treats a head in the syscall error range as an errno.
         Errno::from_ret(usize::try_from(head).map_err(|_| Errno::EOVERFLOW)?)?;
