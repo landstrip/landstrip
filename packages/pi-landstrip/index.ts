@@ -827,6 +827,9 @@ async function stopChild(child: ChildProcess | undefined): Promise<void> {
 
   child.kill('SIGKILL');
   await waitForExit(1_000);
+  if (child.exitCode === null && child.signalCode === null) {
+    throw new Error(`Process ${child.pid} did not exit after SIGKILL`);
+  }
 }
 
 // Write the full environment to a temporary shell file.
@@ -2234,8 +2237,13 @@ function createLandstripIntegrationWithPrompts(
             const maybeFinishAfterExit = (): void => {
               if (childExited && stdoutEnded && stderrEnded) finish(childExitCode);
             };
+            const onChildError = (error: unknown): void => {
+              if (settled) return;
+              settled = true;
+              void rethrowAfterCleanup(error, cleanup).catch(reject);
+            };
             const killChild = (): void => {
-              void stopChild(child);
+              void stopChild(child).catch(onChildError);
             };
             function onAbort(): void {
               killChild();
@@ -2251,11 +2259,7 @@ function createLandstripIntegrationWithPrompts(
               stderrEnded = true;
               maybeFinishAfterExit();
             });
-            child.once('error', (error) => {
-              if (settled) return;
-              settled = true;
-              void rethrowAfterCleanup(error, cleanup).catch(reject);
-            });
+            child.once('error', onChildError);
             child.once('exit', (code) => {
               clearTimeout(timeoutHandle);
               childExited = true;
@@ -2411,7 +2415,7 @@ function createLandstripIntegrationWithPrompts(
             pendingSocketPair = undefined;
 
             function killChild(): void {
-              void stopChild(child);
+              void stopChild(child).catch(onChildError);
             }
 
             function onAbort(): void {
@@ -2658,13 +2662,14 @@ function createLandstripIntegrationWithPrompts(
               else attachMonitor(socket);
             });
 
-            child.on('error', (error) => {
+            function onChildError(error: unknown): void {
               if (execSettled) return;
               execSettled = true;
               execAbort.abort();
               if (postExitTimer) clearTimeout(postExitTimer);
               void rethrowAfterCleanup(error, finishQueries).catch(reject);
-            });
+            }
+            child.on('error', onChildError);
 
             child.once('exit', (code) => {
               clearTimeout(timeoutHandle);
