@@ -187,13 +187,13 @@ impl GlobPattern {
             .unwrap_or(true)
     }
 
-    pub(crate) fn expand(&self) -> Result<Vec<PathBuf>> {
-        let mut matches = Vec::new();
-
+    /// Append match spellings directly, reporting whether the glob matched anything.
+    pub(crate) fn expand_into(&self, roots: &mut Vec<PathBuf>) -> Result<bool> {
+        let before = roots.len();
         match fs::symlink_metadata(&self.base) {
             Ok(_) => {
                 self.any_match(&self.base, |candidate| {
-                    matches.push(candidate);
+                    roots.extend(candidate.spellings());
                     false
                 })?;
             }
@@ -201,7 +201,7 @@ impl GlobPattern {
             Err(source) => return Err(Error::policy_io(source)),
         }
 
-        Ok(matches)
+        Ok(roots.len() != before)
     }
 
     /// Stop at the first matching path accepted by the visitor.

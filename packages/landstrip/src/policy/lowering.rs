@@ -677,19 +677,9 @@ impl PolicyResolver {
             let covered_recursive = cfg!(not(target_os = "windows"))
                 && glob.is_recursive()
                 && glob.base().is_under_any(&roots);
-            if !covered_recursive {
-                let matches = glob.expand()?;
-                if matches.is_empty()
-                    && let Some(path) = bare_fallback
-                    && fs::symlink_metadata(&path).is_ok()
-                {
-                    roots.extend(path.spellings());
-                    continue;
-                }
-                for candidate in &matches {
-                    roots.extend(candidate.spellings());
-                }
-            } else if let Some(path) = bare_fallback
+            let matched = !covered_recursive && glob.expand_into(&mut roots)?;
+            if !matched
+                && let Some(path) = bare_fallback
                 && fs::symlink_metadata(&path).is_ok()
             {
                 roots.extend(path.spellings());
@@ -777,9 +767,7 @@ impl PolicyResolver {
                         }
                     };
                     if let Some(roots) = roots {
-                        for candidate in glob.expand()? {
-                            roots.extend(candidate.spellings());
-                        }
+                        glob.expand_into(roots)?;
                     }
                     patterns.extend(glob.into_spellings()?);
                 }
