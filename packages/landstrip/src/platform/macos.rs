@@ -113,10 +113,21 @@ impl SeatbeltProfile {
         let rc =
             unsafe { ffi::sandbox_init(self.0.as_ptr(), SBPL_PROFILE_FLAGS, &raw mut errorbuf) };
         if rc == 0 {
-            Ok(())
-        } else {
-            Err(Error::sandbox_setup(take_sandbox_error(errorbuf)).into())
+            return Ok(());
         }
+
+        let message = if errorbuf.is_null() {
+            "sandbox_init failed without an error message".to_owned()
+        } else {
+            // SAFETY: sandbox_init returned an owned C string on failure.
+            // Copy it before releasing it with the matching sandbox allocator.
+            let message = unsafe { CStr::from_ptr(errorbuf) }
+                .to_string_lossy()
+                .into_owned();
+            unsafe { ffi::sandbox_free_error(errorbuf) };
+            message
+        };
+        Err(Error::sandbox_setup(message).into())
     }
 }
 
@@ -582,18 +593,6 @@ fn escape_sbpl_regex_literal(regex: &str) -> Cow<'_, str> {
         }
     }
     Cow::Owned(escaped)
-}
-
-fn take_sandbox_error(errorbuf: *mut libc::c_char) -> String {
-    if errorbuf.is_null() {
-        return "sandbox_init failed without an error message".to_string();
-    }
-
-    let message = unsafe { CStr::from_ptr(errorbuf) }
-        .to_string_lossy()
-        .into_owned();
-    unsafe { ffi::sandbox_free_error(errorbuf) };
-    message
 }
 
 mod ffi {
