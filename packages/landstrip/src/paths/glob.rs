@@ -24,23 +24,6 @@ fn is_glob_component(component: Component<'_>) -> bool {
     )
 }
 
-fn split_glob(path: &Path) -> Option<(PathBuf, String)> {
-    if !path.components().any(is_glob_component) {
-        return None;
-    }
-    let cleaned = path.clean_lexically();
-    let mut base = PathBuf::new();
-    let mut components = cleaned.components();
-    loop {
-        let suffix = components.as_path();
-        let component = components.next()?;
-        if is_glob_component(component) {
-            return Some((base, suffix.to_string_lossy().into_owned()));
-        }
-        base.push(component);
-    }
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct GlobPattern {
     pattern: String,
@@ -79,17 +62,33 @@ impl Hash for GlobPattern {
 
 impl GlobPattern {
     pub(crate) fn parse(raw: &str) -> Result<Option<Self>> {
-        let Some((base, suffix)) = split_glob(Path::new(raw)) else {
-            return Ok(None);
-        };
-        Self::from_parts(base, &suffix).map(Some)
+        Self::parse_at(None, Path::new(raw))
     }
 
     pub(crate) fn under(root: &Path, relative: &str) -> Result<Option<Self>> {
-        let Some((rel_base, suffix)) = split_glob(Path::new(relative)) else {
+        Self::parse_at(Some(root), Path::new(relative))
+    }
+
+    fn parse_at(root: Option<&Path>, path: &Path) -> Result<Option<Self>> {
+        if !path.components().any(is_glob_component) {
             return Ok(None);
-        };
-        Self::from_parts(root.join_clean(rel_base), &suffix).map(Some)
+        }
+        let cleaned = path.clean_lexically();
+        let mut base = PathBuf::new();
+        let mut components = cleaned.components();
+        loop {
+            let suffix = components.as_path();
+            let Some(component) = components.next() else {
+                return Ok(None);
+            };
+            if is_glob_component(component) {
+                if let Some(root) = root {
+                    base = root.join_clean(base);
+                }
+                return Self::from_parts(base, &suffix.to_string_lossy()).map(Some);
+            }
+            base.push(component);
+        }
     }
 
     // All callers supply a lexically clean base. Keep its allocation.
