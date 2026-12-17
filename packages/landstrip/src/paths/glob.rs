@@ -25,6 +25,9 @@ fn is_glob_component(component: Component<'_>) -> bool {
 }
 
 fn split_glob(path: &Path) -> Option<(PathBuf, String)> {
+    if !path.components().any(is_glob_component) {
+        return None;
+    }
     let cleaned = path.clean_lexically();
     let mut base = PathBuf::new();
     let mut suffix = PathBuf::new();
