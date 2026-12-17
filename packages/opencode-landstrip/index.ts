@@ -78,8 +78,9 @@ interface BashSandboxState {
   darwinLogTag?: string | undefined;
   pendingShellTimer?: NodeJS.Timeout;
   shellID?: string;
-  shellExited?: boolean;
-  finishOnShellExit?: boolean;
+  shellExited: boolean;
+  finishOnShellExit: boolean;
+  shellTimeout?: number;
 }
 
 type SandboxPermissionKind = 'read' | 'write' | 'domain';
@@ -525,6 +526,7 @@ const plugin: Plugin.Plugin = {
     const callByShellID = new Map<string, string>();
     const exitedShells = new Map<string, number>();
     const shellEventsAbort = new AbortController();
+    let shellEventsEnded = false;
     const notified = new Set<string>();
     let enabledNotified = false;
     const checkLandstrip = createLandstripCheck();
@@ -643,6 +645,19 @@ const plugin: Plugin.Plugin = {
       return cleanup;
     }
 
+    function watchUntrackedShell(callID: string, state: BashSandboxState): void {
+      clearTimeout(state.pendingShellTimer);
+      // Without exit events, allow the shell its execution timeout plus creation grace.
+      const timeout = shellEventsEnded ? Math.max(0, state.shellTimeout ?? 0) : 0;
+      state.pendingShellTimer = setTimeout(
+        () => {
+          void cleanupBash(callID).catch((error: unknown) => {
+            console.error('opencode-landstrip: Untracked shell cleanup failed:', error);
+          });
+        },
+        Math.min(2_147_483_647, timeout + SHELL_CREATION_EVENT_TIMEOUT_MS),
+      ).unref();
+    }
     async function prepareBash(
       callID: string,
       sessionID: string | undefined,
@@ -738,16 +753,9 @@ const plugin: Plugin.Plugin = {
           monitor,
           darwinLogTag,
           finishOnShellExit: standalone,
+          shellExited: false,
         };
         applyBashSandbox(args, state, env);
-        if (standalone) {
-          // A failed standalone creation has no tool after-hook and may never publish a shell ID.
-          state.pendingShellTimer = setTimeout(() => {
-            void cleanupBash(callID).catch((error: unknown) => {
-              console.error('opencode-landstrip: Untracked shell cleanup failed:', error);
-            });
-          }, SHELL_CREATION_EVENT_TIMEOUT_MS).unref();
-        }
         activeBash.set(callID, state);
         pendingByCommand.set(wrappedCommand, { callID, sessionID, sequence: ++commandSequence });
       } catch (error) {
@@ -864,6 +872,11 @@ const plugin: Plugin.Plugin = {
         invocation.shell,
         pending === undefined,
       );
+      const state = activeBash.get(callID);
+      if (!state) return;
+      state.shellTimeout = invocation.timeout;
+      // Standalone shells have no tool after-hook if creation fails.
+      if (state.finishOnShellExit && !state.shellID) watchUntrackedShell(callID, state);
     });
 
     function trackShell(callID: string, state: BashSandboxState, shellID: string): void {
@@ -875,7 +888,7 @@ const plugin: Plugin.Plugin = {
       state.shellExited ||= alreadyExited;
       // The tool result can identify a background shell before (or without) shell.created.
       forgetPendingCommand(state.wrappedCommand, callID);
-      if (!state.shellExited) callByShellID.set(shellID, callID);
+      if (!state.shellExited && !shellEventsEnded) callByShellID.set(shellID, callID);
     }
 
     const shellEvents = (async () => {
@@ -909,11 +922,21 @@ const plugin: Plugin.Plugin = {
         state.shellExited = true;
         if (state.finishOnShellExit) await finishOnShellExit(callID, state);
       }
-    })().catch((error: unknown) => {
-      if (!shellEventsAbort.signal.aborted) {
-        console.error('opencode-landstrip: Shell event subscription failed:', error);
-      }
-    });
+    })()
+      .catch((error: unknown) => {
+        if (!shellEventsAbort.signal.aborted) {
+          console.error('opencode-landstrip: Shell event subscription failed:', error);
+        }
+      })
+      .finally(() => {
+        if (shellEventsAbort.signal.aborted) return;
+        shellEventsEnded = true;
+        callByShellID.clear();
+        exitedShells.clear();
+        for (const [callID, state] of activeBash) {
+          if (state.finishOnShellExit) watchUntrackedShell(callID, state);
+        }
+      });
 
     context.tool.hook('execute.after', async (event) => {
       if (event.tool !== 'shell') return;
@@ -932,6 +955,7 @@ const plugin: Plugin.Plugin = {
         trackShell(callID, state, output.shellID);
         if (!state.shellExited) {
           state.finishOnShellExit = true;
+          if (shellEventsEnded) watchUntrackedShell(callID, state);
           return;
         }
       }
