@@ -2,7 +2,6 @@
 // Copyright (C) Jarkko Sakkinen 2026
 
 import type { Duplex } from 'node:stream';
-import { StringDecoder } from 'node:string_decoder';
 
 import type { WorkerAuthSnapshot } from './worker-auth.ts';
 
@@ -11,6 +10,9 @@ export const WORKER_AUTH_FD = 4;
 const MAX_FRAME_BYTES = 256 * 1024;
 const MAX_PENDING = 16;
 const channelError = () => new Error('Subagent authentication channel failed');
+
+// A late EPIPE must not retain the channel or crash the host.
+function ignoreLateError(): void {}
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -37,7 +39,8 @@ function snapshot(value: unknown): value is WorkerAuthSnapshot {
 
 /** Owns framing and its listeners, but does not own the supplied pipe. */
 function frames(pipe: Duplex, receive: (value: Record<string, unknown>) => void, fail: () => void) {
-  const decoder = new StringDecoder('utf8');
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  let frameBytes = 0;
   let buffer = '';
   let closed = false;
   const bad = () => {
@@ -47,25 +50,27 @@ function frames(pipe: Duplex, receive: (value: Record<string, unknown>) => void,
     fail();
   };
   const data = (chunk: Buffer) => {
-    if (closed) return;
-    buffer += decoder.write(chunk);
-    for (;;) {
-      const newline = buffer.indexOf('\n');
-      if (newline < 0) break;
-      const line = buffer.slice(0, newline);
-      buffer = buffer.slice(newline + 1);
-      if (Buffer.byteLength(line) > MAX_FRAME_BYTES) return bad();
+    // Count wire bytes and scan only the new chunk, even for fragmented frames.
+    let start = 0;
+    while (!closed && start < chunk.length) {
+      const newline = chunk.indexOf(0x0a, start);
+      const end = newline < 0 ? chunk.length : newline;
+      frameBytes += end - start;
+      if (frameBytes > MAX_FRAME_BYTES) return bad();
       let value: unknown;
       try {
-        value = JSON.parse(line);
+        buffer += decoder.decode(chunk.subarray(start, end), { stream: newline < 0 });
+        if (newline < 0) return;
+        value = JSON.parse(buffer);
       } catch {
         return bad();
       }
       if (!record(value)) return bad();
+      buffer = '';
+      frameBytes = 0;
+      start = end + 1;
       receive(value);
-      if (closed) return;
     }
-    if (Buffer.byteLength(buffer) > MAX_FRAME_BYTES) bad();
   };
   pipe.on('data', data);
   pipe.on('error', bad);
@@ -86,7 +91,7 @@ function frames(pipe: Duplex, receive: (value: Record<string, unknown>) => void,
       pipe.off('data', data);
       pipe.off('end', bad);
       pipe.off('close', bad);
-      // Keep the harmless error handler until destruction; late EPIPE must not crash the host.
+      pipe.off('error', bad).on('error', ignoreLateError);
     },
   };
 }
