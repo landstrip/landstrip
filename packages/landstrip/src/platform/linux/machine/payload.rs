@@ -437,15 +437,15 @@ impl Launch {
         let mut cursor = STACK_TOP;
         let executable = Self::push_bytes(memory, cursor, execfn.as_bytes())?;
         cursor = executable;
-        let mut argument_pointers = Vec::with_capacity(arguments.len());
-        for argument in arguments {
-            cursor = Self::push_bytes(memory, cursor, argument.as_os_str().as_bytes())?;
-            argument_pointers.push(cursor);
-        }
-        let mut environment_pointers = Vec::with_capacity(environment.len());
-        for variable in environment {
-            cursor = Self::push_bytes(memory, cursor, variable.as_os_str().as_bytes())?;
-            environment_pointers.push(cursor);
+        // argc, argv and envp, including both null terminators.
+        let mut words = Vec::with_capacity(arguments.len() + environment.len() + 3);
+        words.push(u64::try_from(arguments.len())?);
+        for strings in [arguments, environment] {
+            for string in strings {
+                cursor = Self::push_bytes(memory, cursor, string.as_bytes())?;
+                words.push(cursor);
+            }
+            words.push(0);
         }
 
         cursor = cursor
@@ -453,11 +453,6 @@ impl Launch {
             .context("initial stack underflow")?;
         memory.write(cursor, random)?;
 
-        let mut words = vec![u64::try_from(argument_pointers.len())?];
-        words.extend_from_slice(&argument_pointers);
-        words.push(0);
-        words.extend_from_slice(&environment_pointers);
-        words.push(0);
         let (primary_caps, extended_caps) = Machine::hwcaps();
         let auxv = [
             (AT_PHDR, self.header_address),
@@ -480,14 +475,13 @@ impl Launch {
         ];
         let mut auxv_bytes = Vec::with_capacity(auxv.len() * 16);
         for (key, value) in auxv {
-            words.push(key);
-            words.push(value);
             auxv_bytes.extend_from_slice(&key.to_ne_bytes());
             auxv_bytes.extend_from_slice(&value.to_ne_bytes());
         }
 
-        let length = u64::try_from(words.len())?
-            .checked_mul(8)
+        let words_size = u64::try_from(std::mem::size_of_val(words.as_slice()))?;
+        let length = words_size
+            .checked_add(u64::try_from(auxv_bytes.len())?)
             .context("stack size")?;
         cursor = cursor
             .checked_sub(length)
@@ -500,6 +494,7 @@ impl Launch {
         for (index, word) in words.iter().enumerate() {
             memory.write_obj(cursor + u64::try_from(index)? * 8, word)?;
         }
+        memory.write(cursor + words_size, &auxv_bytes)?;
         Ok(InitialStack {
             pointer: cursor,
             auxv: auxv_bytes,
