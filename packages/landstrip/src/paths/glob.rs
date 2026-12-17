@@ -30,19 +30,15 @@ fn split_glob(path: &Path) -> Option<(PathBuf, String)> {
     }
     let cleaned = path.clean_lexically();
     let mut base = PathBuf::new();
-    let mut suffix = PathBuf::new();
-    let mut has_glob = false;
-    for component in cleaned.components() {
-        if !has_glob && is_glob_component(component) {
-            has_glob = true;
+    let mut components = cleaned.components();
+    loop {
+        let suffix = components.as_path();
+        let component = components.next()?;
+        if is_glob_component(component) {
+            return Some((base, suffix.to_string_lossy().into_owned()));
         }
-        if has_glob {
-            suffix.push(component.as_os_str());
-        } else {
-            base.push(component);
-        }
+        base.push(component);
     }
-    has_glob.then(|| (base, suffix.to_string_lossy().into_owned()))
 }
 
 #[derive(Clone, Debug)]
@@ -86,18 +82,18 @@ impl GlobPattern {
         let Some((base, suffix)) = split_glob(Path::new(raw)) else {
             return Ok(None);
         };
-        Self::from_parts(&base, &suffix).map(Some)
+        Self::from_parts(base, &suffix).map(Some)
     }
 
     pub(crate) fn under(root: &Path, relative: &str) -> Result<Option<Self>> {
         let Some((rel_base, suffix)) = split_glob(Path::new(relative)) else {
             return Ok(None);
         };
-        Self::from_parts(&root.join_clean(rel_base), &suffix).map(Some)
+        Self::from_parts(root.join_clean(rel_base), &suffix).map(Some)
     }
 
-    fn from_parts(base: &Path, suffix: &str) -> Result<Self> {
-        let base = base.clean_lexically();
+    // All callers supply a lexically clean base. Keep its allocation.
+    fn from_parts(base: PathBuf, suffix: &str) -> Result<Self> {
         let base_str = base.to_string_lossy();
         let needs_sep = !base_str.is_empty()
             && !base_str
@@ -105,13 +101,14 @@ impl GlobPattern {
                 .next_back()
                 .is_some_and(|ch| is_separator(ch) || (cfg!(windows) && ch == ':'));
         let sep = if needs_sep { MAIN_SEPARATOR_STR } else { "" };
-        let pattern = format!("{base_str}{sep}{suffix}");
-        if pattern.len() > MAX_PATTERN_BYTES {
+        let suffix_offset = base_str.len() + sep.len();
+        if suffix_offset + suffix.len() > MAX_PATTERN_BYTES {
             return Err(PolicyViolation::GlobTooLong.into());
         }
-        let suffix_offset = base_str.len() + sep.len();
-        let escaped_base = globset::escape(&base_str);
-        let compiled = format!("{escaped_base}{sep}{suffix}");
+        let pattern = format!("{base_str}{sep}{suffix}");
+        let mut compiled = globset::escape(&base_str);
+        compiled.push_str(sep);
+        compiled.push_str(suffix);
         let glob = GlobBuilder::new(&compiled)
             .literal_separator(true)
             .case_insensitive(cfg!(windows))
@@ -152,7 +149,7 @@ impl GlobPattern {
 
     #[cfg(linux_supported)]
     pub(crate) fn from_exec_parts(base: &Path, suffix: &str) -> Result<Self> {
-        Self::from_parts(base, suffix)
+        Self::from_parts(base.clean_lexically(), suffix)
     }
 
     fn suffix(&self) -> &str {
@@ -299,7 +296,7 @@ impl GlobPattern {
     pub(crate) fn into_spellings(self) -> Result<impl Iterator<Item = Self>> {
         let canonical = self.base.canonicalize_existing_prefix().clean_lexically();
         let alias = (canonical != self.base)
-            .then(|| Self::from_parts(&canonical, self.suffix()))
+            .then(|| Self::from_parts(canonical, self.suffix()))
             .transpose()?;
         Ok(std::iter::once(self).chain(alias))
     }
