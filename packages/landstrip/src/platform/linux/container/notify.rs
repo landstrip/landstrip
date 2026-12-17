@@ -5,7 +5,6 @@ use super::super::denial::{Denial, QueryPermission, QuerySubject};
 use super::super::remote_memory::RemoteMemory;
 use super::grant::Grant;
 use crate::error::Error as LandstripError;
-use crate::protocol::monitor::Call;
 use anyhow::Result;
 use nix::errno::Errno;
 use std::io;
@@ -79,7 +78,6 @@ pub(crate) struct QueryDecision {
     pub(crate) subject: QuerySubject,
     pub(crate) denial: Denial,
     pub(crate) followup: Option<(Denial, QueryPermission)>,
-    pub(super) monitor: Call,
     pub(super) grant: Option<Grant>,
 }
 

@@ -104,13 +104,11 @@ impl<'a> Denials<'a> {
                         let counter = self.next_query_id;
                         let query_id = u64::from(counter);
                         self.next_query_id = counter.checked_add(1).ok_or(Errno::EOVERFLOW)?;
-                        let monitor = denial.to_call(Some(query_id));
                         return Ok(NotificationResult::Query(Box::new(QueryDecision {
                             query_id,
                             subject,
                             denial,
                             followup: iter.next(),
-                            monitor,
                             grant,
                         })));
                     }
@@ -393,7 +391,8 @@ impl<'a> Supervisor<'a> {
             HandleResult::Respond(response) => self.notify.respond(response)?,
             HandleResult::Pending(decision) => {
                 let decision = *decision;
-                if let Err(error) = self.denials.write(&decision.monitor) {
+                let monitor = decision.denial.to_call(Some(decision.query_id));
+                if let Err(error) = self.denials.write(&monitor) {
                     tracing::debug!(%error, "monitor query write failed");
                     self.denials.record(decision.denial);
                     self.disconnect_control();
