@@ -251,7 +251,9 @@ function formatHostHeader(host, port, protocol) {
 }
 
 function headersContainToken(headers, token) {
-  for (const value of Object.values(headers)) {
+  for (const name in headers) {
+    if (!Object.hasOwn(headers, name)) continue;
+    const value = headers[name];
     if (typeof value === 'string' && value.includes(token)) return true;
     if (
       Array.isArray(value) &&
@@ -579,20 +581,16 @@ function startFilterProxy(options) {
       }
     }
 
-    if (gatewayMatch) {
-      const { route } = gatewayMatch;
-      const authorizedByPlaceholder =
-        route.replaceTokens.size > 0 &&
-        [...route.replaceTokens.keys()].some((token) =>
-          headersContainToken(clientRequest.headers, token),
-        );
-      if (!isAuthorized(clientRequest.headers) && !authorizedByPlaceholder) {
-        denyHttpRequest(clientResponse, 407, 'Proxy Authentication Required', {
-          'Proxy-Authenticate': proxyAuthenticateChallenge,
-        });
-        return;
+    let authorized = isAuthorized(clientRequest.headers);
+    if (!authorized && gatewayMatch) {
+      for (const token of gatewayMatch.route.replaceTokens.keys()) {
+        if (headersContainToken(clientRequest.headers, token)) {
+          authorized = true;
+          break;
+        }
       }
-    } else if (!isAuthorized(clientRequest.headers)) {
+    }
+    if (!authorized) {
       denyHttpRequest(clientResponse, 407, 'Proxy Authentication Required', {
         'Proxy-Authenticate': proxyAuthenticateChallenge,
       });
@@ -610,36 +608,35 @@ function startFilterProxy(options) {
       return;
     }
 
-    const matchingRules = headerRules.filter((rule) => domainMatchesPattern(host, rule.host));
     const method = (clientRequest.method ?? 'GET').toUpperCase();
-    const methodGates = [
-      globalAllowedMethods,
-      gatewayMatch?.route.allowedMethods ?? null,
-      ...matchingRules.map((rule) => rule.allowedMethods),
-    ].filter(Boolean);
-    for (const gate of methodGates) {
-      if (!gate.set.has(method)) {
-        denyHttpRequest(clientResponse, 405, 'Method Not Allowed', {
-          Allow: gate.allowHeader,
-        });
+    if (globalAllowedMethods && !globalAllowedMethods.set.has(method)) {
+      denyHttpRequest(clientResponse, 405, 'Method Not Allowed', {
+        Allow: globalAllowedMethods.allowHeader,
+      });
+      return;
+    }
+    // Apply the route first, then matching host rules in configuration order.
+    const matchingRules = gatewayMatch ? [gatewayMatch.route] : [];
+    for (const rule of headerRules) {
+      if (domainMatchesPattern(host, rule.host)) matchingRules.push(rule);
+    }
+    let allowedTokens;
+    let customCa;
+    for (const rule of matchingRules) {
+      const gate = rule.allowedMethods;
+      if (gate && !gate.set.has(method)) {
+        denyHttpRequest(clientResponse, 405, 'Method Not Allowed', { Allow: gate.allowHeader });
         return;
       }
-    }
-
-    const allowedTokens = new Map();
-    if (gatewayMatch) {
-      for (const [placeholder, secret] of gatewayMatch.route.replaceTokens) {
-        allowedTokens.set(placeholder, secret);
-      }
-    }
-    for (const rule of matchingRules) {
+      if (rule.ca !== undefined) customCa = rule.ca;
       for (const [placeholder, secret] of rule.replaceTokens) {
+        allowedTokens ??= new Map();
         allowedTokens.set(placeholder, secret);
       }
     }
     for (const placeholder of allPlaceholders) {
       if (
-        !allowedTokens.has(placeholder) &&
+        !allowedTokens?.has(placeholder) &&
         headersContainToken(clientRequest.headers, placeholder)
       ) {
         denyHttpRequest(clientResponse, 403, 'Forbidden');
@@ -668,7 +665,7 @@ function startFilterProxy(options) {
     if (stopped || clientSocket.destroyed || clientResponse.destroyed) return;
 
     const forwardedHeaders = stripHopByHopHeaders(clientRequest.headers);
-    if (allowedTokens.size > 0) {
+    if (allowedTokens) {
       for (const [headerName, headerValue] of Object.entries(forwardedHeaders)) {
         if (typeof headerValue === 'string') {
           forwardedHeaders[headerName] = applyTokenReplacements(headerValue, allowedTokens);
@@ -679,28 +676,12 @@ function startFilterProxy(options) {
         }
       }
     }
-    const injectedEntries = [
-      ...(gatewayMatch ? gatewayMatch.route.headers : []),
-      ...matchingRules.flatMap((rule) => rule.headers),
-    ];
-    if (injectedEntries.length > 0) {
-      const existingByLower = new Map();
-      for (const key of Object.keys(forwardedHeaders)) {
-        existingByLower.set(key.toLowerCase(), key);
-      }
-      for (const [lowerName, value] of injectedEntries) {
-        const prevKey = existingByLower.get(lowerName);
-        if (prevKey && prevKey !== lowerName) delete forwardedHeaders[prevKey];
-        forwardedHeaders[lowerName] = value;
-        existingByLower.set(lowerName, lowerName);
-      }
+    // Node's incoming header names and normalized rule names are lowercase.
+    for (const rule of matchingRules) {
+      for (const [name, value] of rule.headers) forwardedHeaders[name] = value;
     }
     forwardedHeaders.host = formatHostHeader(host, port, protocol);
 
-    let customCa = gatewayMatch?.route.ca;
-    for (const rule of matchingRules) {
-      if (rule.ca !== undefined) customCa = rule.ca;
-    }
     const upstreamPath = gatewayMatch
       ? `${joinGatewayPath(gatewayMatch.route.basePath, gatewayMatch.suffix)}${url.search}`
       : `${url.pathname}${url.search}` || '/';
