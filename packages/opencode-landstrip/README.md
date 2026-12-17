@@ -1,92 +1,84 @@
 # opencode-landstrip
 
-`opencode-landstrip` runs each command from OpenCode's `shell` tool or shell API
-in a new Landstrip sandbox. File tools run on the host. The plugin checks paths
-for `read`, `write`, `edit`, and `patch`, and the search directory for `glob`
-and `grep`.
+OpenCode runs each command from `shell` or the shell API in a fresh Landstrip
+sandbox. For host tools, the plugin checks `read`, `write`, `edit`, and `patch`
+paths and the search directories for `glob` and `grep`.
 
-## Installation
+## Install the plugin
 
-OpenCode 2.0.18 or later is required. Install the server and terminal UI plugins
-for the project or for all projects:
+On OpenCode 2.0.18 or later, choose one scope for the server and UI plugins:
 
 ```sh
-opencode plugin install opencode-landstrip          # project
+opencode plugin install opencode-landstrip          # current project
 opencode plugin install opencode-landstrip --global # all projects
 ```
 
-Sandboxing is enabled by default. If the sandbox cannot start, the plugin
-refuses to run the command. Setting `enabled` to `false` lets commands run
-without Landstrip. The plugin does not require `landstrip serve` or install a
-daemon.
+The plugin enables sandboxing by default. A setup error stops the command.
 
-## Status and controls
+## Check or change sandbox status
 
-Open `/landstrip` to inspect the sandbox status. Press Enter to toggle
-sandboxing. Disabling it requires a second Enter to confirm. Esc cancels the
+Open `/landstrip` to review the policy. Press Enter to toggle sandboxing. Press
+Enter again to confirm host execution (`enabled: false`). Esc cancels the
 confirmation or closes the pane.
 
-The toggle updates the project file if it already sets `enabled`; otherwise, it
-updates the user file. If plugin options set `enabled`, change it there instead.
+The toggle updates the project file if it sets `enabled`, otherwise the user
+file. If plugin options set `enabled`, edit it there.
 
-## Configuration
+## Configure the policy
 
-The plugin merges the following sources in order. Later sources extend lists and
-replace scalar values such as strings and booleans.
+Later sources extend lists and replace scalar values:
 
 1. Bundled [`sandbox.json`](sandbox.json)
-2. `$XDG_CONFIG_HOME/opencode/sandbox.json`
-3. `.opencode/sandbox.json` in the project
+2. User file: `~/.config/opencode/sandbox.json`
+3. Project file: `.opencode/sandbox.json`
 4. Plugin options
 
-If `XDG_CONFIG_HOME` is unset, empty, or relative, the user file is
-`~/.config/opencode/sandbox.json`. If the user file is missing, the plugin
-creates it from the bundled configuration.
+An absolute `XDG_CONFIG_HOME` replaces `~/.config`. The plugin creates the user
+file from the bundled policy on first use.
 
-The bundled policy allows writes in the project except to paths such as `.env`,
-`.env.*`, `*.pem`, `*.key`, and the sandbox configuration files.
+The bundled policy allows project writes while protecting `.env`, `.env.*`,
+`*.pem`, `*.key`, and both sandbox files. Each command gets a fresh policy.
+Policy rules take precedence over tool approvals.
 
-The bundled `sandbox.json` selects `linux.shield: "container"` and
-`windows.shield: "appcontainer"`. Rename `linux.backend` to `linux.shield` in
-existing overrides. To use `machine`, check `/dev/kvm` access with
-`landstrip doctor machine`. macOS always uses `container`. Use
-`linux.shield: "container,machine"` to confine VM setup, or
-`"machine,container"` to activate container restrictions after loading the
-guest. Both apply before the guest starts.
+### Choose a shield
 
-On Windows, `restricted-user` requires installation and explicit acceptance of
-additive grants with `windows.allowAdditiveGrants: true`. Installing it does not
-switch the selected shield.
+- **macOS:** The plugin selects `seatbelt` automatically.
+- **Linux:** `linux.shield` defaults to `container`. For `machine` or either
+  ordered pair, check `/dev/kvm` access with `landstrip doctor machine`.
+  `container,machine` confines VM setup. `machine,container` confines the broker
+  after it loads the guest. Both shields apply before the guest starts.
+- **Windows:** `windows.shield` defaults to `appcontainer` (`lpac` mode). For a
+  separate account, run `landstrip windows install` with elevation as the
+  requesting user. Set `windows.shield` to `restricted-user` and
+  `windows.allowAdditiveGrants` to `true`. File grants add to the account's
+  existing Windows `Users` group rights.
 
-## Permissions
+### Allow network access
 
-The plugin builds a policy for each command. A tool approval cannot override a
-rule that forbids access. The native sandbox does not retain approvals between
-runs.
+By default, commands reach domains only through the HTTP proxy. Add hosts to
+`network.allowedDomains` before launch. The proxy checks `network.deniedDomains`
+first and forwards requests only to approved domains.
 
-On Linux, the terminal UI uses a per-run monitor to ask for permission while the
-command runs. **Allow once** applies to the current run. The plugin can also
-remember a grant for the session or save a rule in the project or user file.
+For Windows AppContainer, set `windows.allowLoopback` to `true` to reach the
+proxy. **This also grants access to other local loopback services.**
 
-Without an interactive session, the Linux monitor applies the configured
-filesystem rules and denies network permission requests. On macOS and Windows,
-the sandbox cannot request access after launch.
+### Approve requests
 
-### Network access
+On Linux, the terminal UI prompts during execution. Choose **Allow once** for
+this run or **Allow for session** for the session. For files and Unix sockets,
+**Allow for project** saves a project rule. **Allow globally** saves a user
+rule.
 
-Direct network access is blocked by default. The HTTP proxy refuses unlisted
-domains without prompting. Add permitted domains to `network.allowedDomains`.
-`network.deniedDomains` takes precedence.
+For headless Linux runs, configure access in advance. The monitor grants only
+filesystem requests that match policy. On macOS and Windows, permissions stay
+fixed from launch.
 
-In Windows AppContainer mode, the proxy requires `windows.allowLoopback: true`.
-This setting also grants access to other local loopback services.
+See [landstrip(1)](../landstrip/man/man1/landstrip.1) for platform limits and
+policy rules.
 
-See [landstrip(1)](../landstrip/man/man1/landstrip.1) for policy rules and
-platform limits.
+## Check the package
 
-## Development
-
-Run in the package directory:
+Run in `packages/opencode-landstrip`:
 
 ```sh
 npm ci && npm run all
