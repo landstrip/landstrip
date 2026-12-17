@@ -1989,6 +1989,13 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     }
     this.maxSubagents = maxSubagents;
     this.semaphore.setLimit(maxSubagents);
+    if (maxSubagents === 0) {
+      // Background starts can wait for re-enabling, but a foreground caller
+      // would be blocked indefinitely, including a parent without a slot.
+      for (const id of this.foregroundClaims.keys()) {
+        if (this.tasks.get(id)?.state === 'queued') this.controllers.get(id)?.abort();
+      }
+    }
     const activeTools = this.pi.getActiveTools();
     const withoutTask = activeTools.filter((tool) => tool !== 'task');
     const nextTools = maxSubagents > 0 ? [...withoutTask, 'task'] : withoutTask;
@@ -4036,6 +4043,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     }
 
     if (this.shuttingDown || signal?.aborted) throw new Error('Task cancelled');
+    if (this.maxSubagents === 0) throw new Error('Subagents are disabled by maxSubagents: 0');
     const depth = (parentTask?.depth ?? -1) + 1;
     if (depth > MAX_DEPTH) throw new Error(`Maximum subagent depth (${MAX_DEPTH}) exceeded`);
     let task: SubagentTaskRecord;
