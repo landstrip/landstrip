@@ -273,8 +273,7 @@ impl ProfileBuilder {
             write!(self.sb, " (require-not (subpath \"{escaped}\"))")?;
         }
         for pattern in patterns {
-            let regex = pattern.sbpl_regex();
-            let escaped = escape_sbpl_regex_literal(&regex);
+            let escaped = escape_sbpl_regex_literal(pattern.sbpl_regex());
             write!(self.sb, " (require-not (regex #\"{escaped}\"))")?;
         }
         writeln!(self.sb, "){message})")
@@ -291,8 +290,7 @@ impl ProfileBuilder {
             )?;
         }
         for pattern in &scope.patterns {
-            let regex = pattern.sbpl_regex();
-            let escaped = escape_sbpl_regex_literal(&regex);
+            let escaped = escape_sbpl_regex_literal(pattern.sbpl_regex());
             self.soft_denial_rule(
                 action,
                 pattern,
@@ -310,8 +308,7 @@ impl ProfileBuilder {
             writeln!(self.sb, "(deny {action} (subpath \"{escaped}\"){message})")?;
         }
         for pattern in &scope.always_patterns {
-            let regex = pattern.sbpl_regex();
-            let escaped = escape_sbpl_regex_literal(&regex);
+            let escaped = escape_sbpl_regex_literal(pattern.sbpl_regex());
             writeln!(self.sb, "(deny {action} (regex #\"{escaped}\"){message})")?;
         }
         Ok(())
@@ -328,8 +325,7 @@ impl ProfileBuilder {
             writeln!(self.sb, "(allow file-write* (subpath \"{escaped}\"))")?;
         }
         for pattern in &policy.write_denials.carveouts.patterns {
-            let regex = pattern.sbpl_regex();
-            let escaped = escape_sbpl_regex_literal(&regex);
+            let escaped = escape_sbpl_regex_literal(pattern.sbpl_regex());
             writeln!(self.sb, "(allow file-write* (regex #\"{escaped}\"))")?;
         }
         if policy.macos.seatbelt.allow_pty {
@@ -427,8 +423,7 @@ impl ProfileBuilder {
                     writeln!(self.sb, "(allow file-read* (subpath \"{escaped}\"))")?;
                 }
                 for pattern in &policy.read_denials.carveouts.patterns {
-                    let regex = pattern.sbpl_regex();
-                    let escaped = escape_sbpl_regex_literal(&regex);
+                    let escaped = escape_sbpl_regex_literal(pattern.sbpl_regex());
                     writeln!(self.sb, "(allow file-read* (regex #\"{escaped}\"))")?;
                 }
                 if policy.macos.seatbelt.allow_pty {

@@ -52,7 +52,7 @@ pub(crate) struct GlobPattern {
     suffix_offset: usize,
     matcher: GlobSet,
     #[cfg(target_os = "macos")]
-    regex: String,
+    sbpl_regex: String,
 }
 
 impl Serialize for GlobPattern {
@@ -120,7 +120,16 @@ impl GlobPattern {
             .build()
             .map_err(Error::parse_failed)?;
         #[cfg(target_os = "macos")]
-        let regex = glob.regex().to_owned();
+        let sbpl_regex = {
+            // Seatbelt uses capturing groups and has no Rust regex Unicode flag.
+            let regex = glob.regex().strip_prefix("(?-u)").unwrap_or(glob.regex());
+            let mut regex = regex.strip_suffix('$').unwrap_or(regex).replace("(?:", "(");
+            if !pattern.ends_with('/') {
+                regex.push_str("(/.*)?");
+            }
+            regex.push('$');
+            regex
+        };
         // Unlike compile_matcher(), the set builder returns resource limit errors.
         let matcher = GlobSetBuilder::new()
             .add(glob)
@@ -132,7 +141,7 @@ impl GlobPattern {
             suffix_offset,
             matcher,
             #[cfg(target_os = "macos")]
-            regex,
+            sbpl_regex,
         })
     }
 
@@ -283,15 +292,8 @@ impl GlobPattern {
     }
 
     #[cfg(target_os = "macos")]
-    pub(crate) fn sbpl_regex(&self) -> String {
-        // Seatbelt uses capturing groups and has no Rust regex Unicode flag.
-        let regex = self.regex.strip_prefix("(?-u)").unwrap_or(&self.regex);
-        let regex = regex.strip_suffix('$').unwrap_or(regex).replace("(?:", "(");
-        if self.pattern.ends_with('/') {
-            format!("{regex}$")
-        } else {
-            format!("{regex}(/.*)?$")
-        }
+    pub(crate) fn sbpl_regex(&self) -> &str {
+        &self.sbpl_regex
     }
 
     pub(crate) fn into_spellings(self) -> Result<impl Iterator<Item = Self>> {
