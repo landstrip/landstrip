@@ -110,11 +110,8 @@ impl QuerySubject {
 }
 
 /// The answers a responder gave, so that it is asked once per subject.
-#[derive(Clone, Default, Deserialize, Serialize)]
-#[serde(
-    from = "Vec<(QuerySubject, ReplyAction)>",
-    into = "Vec<(QuerySubject, ReplyAction)>"
-)]
+#[derive(Clone, Default, Deserialize)]
+#[serde(from = "Vec<(QuerySubject, ReplyAction)>")]
 pub(crate) struct Approvals(HashMap<QuerySubject, ReplyAction>);
 
 impl Approvals {
@@ -133,8 +130,8 @@ impl From<Vec<(QuerySubject, ReplyAction)>> for Approvals {
     }
 }
 
-impl From<Approvals> for Vec<(QuerySubject, ReplyAction)> {
-    fn from(approvals: Approvals) -> Self {
-        approvals.0.into_iter().collect()
+impl Serialize for Approvals {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(&self.0)
     }
 }
