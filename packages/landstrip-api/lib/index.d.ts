@@ -212,17 +212,7 @@ export type {
   ExtractDeniedPathOptions,
 } from './shared.js';
 
-/**
- * Canonical path to the native landstrip binary in an official Landstrip
- * package.
- *
- * @throws if the target is unsupported, the binary is missing, or ownership
- * cannot be verified.
- */
-export function binaryPath(platform?: string, arch?: string): string;
-
-/** Name of the binary package for the given platform. */
-export function packageName(platform?: string, arch?: string): string;
+export { binaryPath, packageName } from '@landstrip/landstrip';
 
 export type {
   ProxyPortRange,
