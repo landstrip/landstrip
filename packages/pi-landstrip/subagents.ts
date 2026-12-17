@@ -767,7 +767,9 @@ function extractCwdFromSessionFile(filePath: string): string | undefined {
     const prefix = readRange(fd, 0, Math.min(size, 64 * 1024));
     const newline = prefix.indexOf('\n');
     if (newline < 0 && size > 64 * 1024) return undefined;
-    const header: unknown = JSON.parse(newline < 0 ? prefix : prefix.slice(0, newline));
+    const header: unknown = JSON.parse(
+      prefix.toString('utf8', 0, newline < 0 ? prefix.length : newline),
+    );
     return isRecord(header) && header.type === 'session' && typeof header.cwd === 'string'
       ? header.cwd
       : undefined;
@@ -897,20 +899,25 @@ interface TranscriptPage {
   offset?: number;
 }
 
-function commandTranscriptPage(path: string, page: TranscriptPage): string[] {
+function commandTranscriptPage(path: string, page: TranscriptPage): string {
   const fd = openSync(path, 'r');
   try {
     const { size } = fstatSync(fd);
-    if (!size) return ['Command running... (no output yet)'];
+    if (!size) return 'Command running... (no output yet)';
     const limit = MAX_TASK_OUTPUT_BYTES;
     if (page.offset === undefined) {
       const start = Math.max(0, size - limit);
-      const lines = readRange(fd, start, size - start).split('\n');
-      if (start && lines.length <= page.lines) {
-        const marker = `[Earlier output omitted: ${path}] `;
-        lines[0] = marker + lines[0]!.replace(/^\uFFFD+/, '');
+      const buffer = readRange(fd, start, size - start);
+      // Locate the viewport in bytes. Decode only the rows we will display.
+      let offset = buffer.length;
+      for (let line = 0; line < page.lines; line++) {
+        offset = offset > 0 ? buffer.lastIndexOf(0x0a, offset - 1) : -1;
+        if (offset < 0) break;
       }
-      return lines.slice(-page.lines);
+      const text = buffer.toString('utf8', offset + 1);
+      return start && offset < 0
+        ? `[Earlier output omitted: ${path}] ${text.replace(/^\uFFFD+/, '')}`
+        : text;
     }
     // Scan for the requested line in bytes, without decoding the skipped prefix.
     let start = 0;
@@ -929,15 +936,20 @@ function commandTranscriptPage(path: string, page: TranscriptPage): string[] {
         }
         start += skip ? count : index;
       }
-      if (skip) return [];
+      if (skip) return '';
     }
     const length = Math.min(size - start, limit);
-    const lines = readRange(fd, start, length).split('\n', page.lines + 1);
-    if (start + length < size && lines.length <= page.lines) {
-      lines[lines.length - 1] =
-        `${lines.at(-1)!.replace(/\uFFFD$/, '')} [Further output omitted: ${path}]`;
+    const buffer = readRange(fd, start, length);
+    let end = -1;
+    for (let line = 0; line < page.lines; line++) {
+      end = buffer.indexOf(0x0a, end + 1);
+      if (end < 0) break;
     }
-    return lines.slice(0, page.lines);
+    if (end >= 0) return buffer.toString('utf8', 0, end);
+    const text = buffer.toString('utf8');
+    return start + length < size
+      ? `${text.replace(/\uFFFD$/, '')} [Further output omitted: ${path}]`
+      : text;
   } finally {
     closeSync(fd);
   }
@@ -956,7 +968,7 @@ function taskTranscript(task: TaskRecord, page?: TranscriptPage): string {
   if (task.kind === 'command') {
     if (task.outputFile) {
       try {
-        if (page) return commandTranscriptPage(task.outputFile, page).join('\n');
+        if (page) return commandTranscriptPage(task.outputFile, page);
         const content = readFileSync(task.outputFile, 'utf8');
         return content.trim() ? content : 'Command running... (no output yet)';
       } catch {}
@@ -1050,7 +1062,7 @@ function renderFormattedTaskLog(
         const content =
           tailRows === undefined
             ? readFileSync(task.outputFile, 'utf8')
-            : commandTranscriptPage(task.outputFile, { lines: tailRows }).join('\n');
+            : commandTranscriptPage(task.outputFile, { lines: tailRows });
         if (content.trim() !== '') {
           return renderPlainLines(content, contentWidth, theme, 'toolOutput');
         }
@@ -1497,7 +1509,7 @@ function taskOutputPreview(
   return `${utf8Slice(head, headBytes, false)}${marker}${utf8Slice(tail, tailBytes, true)}`;
 }
 
-function readRange(fd: number, position: number, size: number): string {
+function readRange(fd: number, position: number, size: number): Buffer {
   const buffer = Buffer.allocUnsafe(size);
   let offset = 0;
   while (offset < size) {
@@ -1505,16 +1517,16 @@ function readRange(fd: number, position: number, size: number): string {
     if (!count) throw new Error('Unexpected end of task file');
     offset += count;
   }
-  return buffer.toString('utf8');
+  return buffer;
 }
 
 // The command already wrote its artifact. Read only the ends for delivery.
 function commandOutputPreview(fd: number, path: string): string {
   const { size } = fstatSync(fd);
   const limit = MAX_TASK_OUTPUT_BYTES;
-  const head = readRange(fd, 0, Math.min(size, limit));
+  const head = readRange(fd, 0, Math.min(size, limit)).toString('utf8');
   if (size <= limit && Buffer.byteLength(head) <= limit) return head.trim();
-  const tail = size <= limit ? head : readRange(fd, size - limit, limit);
+  const tail = size <= limit ? head : readRange(fd, size - limit, limit).toString('utf8');
   return taskOutputPreview(head.trimStart(), tail.trimEnd(), path, limit);
 }
 
