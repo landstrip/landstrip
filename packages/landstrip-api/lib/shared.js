@@ -562,10 +562,14 @@ function validateStringArrayFields(value, fields, prefix = '') {
 function mergeArray(base, override) {
   if (!override) return base;
   const result = [];
-  const seen = new Set();
+  const strings = new Set();
+  let otherKeys;
   for (const items of [base ?? [], override]) {
     for (const item of items) {
-      const key = typeof item === 'string' ? `s:${item}` : `o:${JSON.stringify(item)}`;
+      // Most policies contain only strings. Keep those keys without copying them.
+      const isString = typeof item === 'string';
+      const seen = isString ? strings : (otherKeys ??= new Set());
+      const key = isString ? item : JSON.stringify(item);
       if (seen.has(key)) continue;
       seen.add(key);
       result.push(item);
