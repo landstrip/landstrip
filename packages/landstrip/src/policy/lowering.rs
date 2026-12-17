@@ -239,7 +239,9 @@ impl ResolvedDenyPaths {
             .filter(|path| !always.matches(path) && self.matches(path))
             .cloned()
             .collect();
-        self.concrete.retain(|deny| !roots.contains(deny));
+        // Filtering the normalized allow roots preserves their sort order.
+        self.concrete
+            .retain(|deny| roots.binary_search(deny).is_err());
         let patterns = &self.patterns;
         let matches_pattern =
             |path: &Path| patterns.iter().any(|pattern| pattern.matches_tree(path));
@@ -250,7 +252,8 @@ impl ResolvedDenyPaths {
         });
         if !self.expanded.is_empty() {
             self.concrete.append(&mut self.expanded);
-            self.concrete.normalize_roots();
+            self.concrete.sort_unstable();
+            self.concrete.dedup();
         }
         let patterns = self.carveout_patterns(allow_patterns);
         Carveouts { roots, patterns }
@@ -260,7 +263,8 @@ impl ResolvedDenyPaths {
         allow.retain(|path| !always.matches(path));
         if !always.concrete.is_empty() {
             self.concrete.extend(always.concrete.iter().cloned());
-            self.concrete.normalize_roots();
+            self.concrete.sort_unstable();
+            self.concrete.dedup();
         }
         if !always.patterns.is_empty() {
             self.patterns.extend(always.patterns.iter().cloned());
@@ -392,14 +396,15 @@ struct PolicyResolver {
 impl PolicyResolver {
     fn new(policy_base: &Path) -> Result<Self> {
         let base = if policy_base.is_absolute() {
-            policy_base.to_path_buf()
+            policy_base.clean_lexically()
         } else {
             env::current_dir()
                 .map_err(Error::policy_io)?
                 .join(policy_base)
+                .clean_lexically()
         };
         Ok(Self {
-            base: base.clean_lexically(),
+            base,
             home: dirs::home_dir(),
         })
     }
@@ -472,22 +477,19 @@ impl PolicyResolver {
         };
         #[cfg(target_os = "windows")]
         let mut denied_roots = resolved_deny.uncarved_roots(&allow);
+        // Carveouts are a sorted subset of the normalized allow roots.
+        resolved_deny.concrete.retain(|deny| {
+            deny.as_path() == fs_root || carveouts.roots.binary_search(deny).is_err()
+        });
         #[cfg(not(target_os = "windows"))]
         let mut denied_roots: Vec<_> = resolved_deny
             .concrete
             .iter()
             .filter(|deny| {
-                if deny.as_path() == fs_root {
-                    !allow.iter().any(|grant| grant.is_under(deny))
-                } else {
-                    !carveouts.roots.contains(deny)
-                }
+                deny.as_path() != fs_root || !allow.iter().any(|grant| grant.is_under(deny))
             })
             .cloned()
             .collect();
-        resolved_deny
-            .concrete
-            .retain(|deny| deny.as_path() == fs_root || !carveouts.roots.contains(deny));
         resolved_deny.merge_always(&resolved_always, &mut allow);
 
         #[cfg(not(target_os = "windows"))]
@@ -504,8 +506,11 @@ impl PolicyResolver {
         let access = ReadAccess::lower(allow, &resolved_deny.concrete, &denied_roots, &fs_root)?;
         #[cfg(target_os = "windows")]
         denied_roots.retain_windows_deny_roots();
-        denied_roots.extend(resolved_always.concrete.iter().cloned());
-        denied_roots.normalize_roots();
+        if !resolved_always.concrete.is_empty() {
+            denied_roots.extend(resolved_always.concrete.iter().cloned());
+            denied_roots.sort_unstable();
+            denied_roots.dedup();
+        }
 
         Ok(ResolvedReadPolicy {
             access,
