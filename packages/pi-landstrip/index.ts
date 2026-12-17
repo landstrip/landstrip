@@ -2307,14 +2307,19 @@ function createLandstripIntegrationWithPrompts(
         let teardownPromise: Promise<void> | undefined;
         const teardownResources = (): Promise<void> => {
           execAbort.abort();
-          teardownPromise ??= Promise.all([
+          teardownPromise ??= Promise.allSettled([
             Promise.resolve().then(() => invocation?.dispose?.()),
             Promise.resolve().then(() => {
               if (policy) rmSync(policy.dir, { recursive: true, force: true });
             }),
             Promise.resolve().then(() => proxy?.stop()),
             Promise.resolve().then(() => monitorPipe?.close()),
-          ]).then(() => undefined);
+          ]).then((results) => {
+            const errors = results.flatMap((result) =>
+              result.status === 'rejected' ? [result.reason] : [],
+            );
+            if (errors.length) throw new AggregateError(errors, 'Shell cleanup failed');
+          });
           return teardownPromise;
         };
 
