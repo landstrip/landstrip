@@ -970,7 +970,6 @@ impl FsBroker {
             process,
             ..
         } = open_request;
-        let resolved = target.label.clone();
         let refusals = Request::Open {
             target: target.target(),
             read: flags & libc::O_WRONLY == 0,
@@ -983,45 +982,35 @@ impl FsBroker {
         }
         .decide(policy)
         .into_refusals();
-        let open_grant = OpenGrant::new(target, flags, mode, resolve);
-        if refusals.iter().all(|refusal| refusal.query.can_query())
-            && let Err(err) = &open_grant
-        {
-            return Err(*err);
-        }
-        let open_grant = open_grant.ok();
-
-        let items: Vec<_> = refusals
-            .into_iter()
-            .map(|refusal| {
-                let denial = refused(
-                    refusal,
-                    resolved.clone(),
-                    path.clone(),
-                    syscall,
-                    Self::open_flag_names(flags),
-                    process.context(),
-                );
-                (denial, refusal.query)
-            })
-            .collect();
-        if !items.is_empty() {
-            let grant = if flags & libc::O_PATH != 0 {
-                None
+        if refusals.is_empty() {
+            let grant = OpenGrant::new(target, flags, mode, resolve)?;
+            return Ok(if flags & libc::O_PATH != 0 {
+                NotificationResult::Continue
             } else {
-                open_grant.map(Grant::Open)
-            };
-            return denials.deny_chain(items, grant);
+                NotificationResult::grant(grant)
+            });
         }
 
-        if flags & libc::O_PATH != 0 {
-            return Ok(NotificationResult::Continue);
-        }
-        Ok(NotificationResult::grant(open_grant.ok_or(
-            BrokerError::SystemCall {
-                errno: Errno::ENOENT,
-            },
-        )?))
+        let resolved = target.label.clone();
+        let grant = match OpenGrant::new(target, flags, mode, resolve) {
+            Ok(grant) if flags & libc::O_PATH == 0 => Some(Grant::Open(grant)),
+            Err(err) if refusals.iter().all(|refusal| refusal.query.can_query()) => {
+                return Err(err);
+            }
+            _ => None,
+        };
+        let items = refusals.into_iter().map(|refusal| {
+            let denial = refused(
+                refusal,
+                resolved.clone(),
+                path.clone(),
+                syscall,
+                Self::open_flag_names(flags),
+                process.context(),
+            );
+            (denial, refusal.query)
+        });
+        denials.deny_chain(items, grant)
     }
 
     pub(super) fn handle_mutation(

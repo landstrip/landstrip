@@ -82,18 +82,18 @@ impl<'a> Denials<'a> {
         query: QueryPermission,
         grant: Option<Grant>,
     ) -> SysResult<NotificationResult> {
-        self.deny_chain(vec![(denial, query)], grant)
+        self.deny_chain([(denial, query)], grant)
     }
 
     pub(super) fn deny_chain(
         &mut self,
-        items: Vec<(Denial, QueryPermission)>,
+        items: impl IntoIterator<Item = (Denial, QueryPermission)>,
         grant: Option<Grant>,
     ) -> SysResult<NotificationResult> {
         let mut iter = items.into_iter();
         while let Some((denial, query)) = iter.next() {
-            let subject = denial.subject();
             if query.can_query() {
+                let subject = denial.subject();
                 match self.approvals.get(&subject) {
                     Some(ReplyAction::Allow) => continue,
                     Some(ReplyAction::Deny) => {
@@ -599,9 +599,7 @@ impl<'a> Supervisor<'a> {
             match reply.action {
                 ReplyAction::Allow => {
                     if let Some((next_denial, next_query)) = pending.followup {
-                        let next_result = self
-                            .denials
-                            .deny_chain(vec![(next_denial, next_query)], pending.grant);
+                        let next_result = self.denials.deny(next_denial, next_query, pending.grant);
                         let handle = Self::result_to_handle(id, next_result);
                         let _ = self.finish_request(pending.request, handle);
                     } else if let Some(grant) = pending.grant {
