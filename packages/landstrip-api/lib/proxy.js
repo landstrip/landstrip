@@ -318,6 +318,21 @@ function pipeSockets(client, upstream, initialData) {
   upstream.pipe(client);
 }
 
+// A retained handle must not keep the stopped server, rules and callbacks alive.
+function proxyHandle(port, shutdown) {
+  let closing;
+  return {
+    port,
+    stop() {
+      if (!closing) {
+        closing = shutdown();
+        shutdown = undefined;
+      }
+      return closing;
+    },
+  };
+}
+
 function startFilterProxy(options) {
   const { isDomainAllowed, authorization, portRange } = options;
   if (
@@ -342,6 +357,7 @@ function startFilterProxy(options) {
   }
   let boundPort = null;
   const sockets = new Set();
+  let onDrained;
   const hopByHopHeaders = [
     'connection',
     'keep-alive',
@@ -356,7 +372,10 @@ function startFilterProxy(options) {
 
   function trackSocket(socket) {
     sockets.add(socket);
-    socket.once('close', () => sockets.delete(socket));
+    socket.once('close', () => {
+      sockets.delete(socket);
+      if (sockets.size === 0) onDrained?.();
+    });
   }
 
   async function connectProxyEndpoints(endpoints, port, client) {
@@ -774,6 +793,19 @@ function startFilterProxy(options) {
 
   let stopped = false;
 
+  function shutdown() {
+    stopped = true;
+    return new Promise((resolve, reject) => {
+      server.close((error) => {
+        if (error) reject(error);
+        // The server does not wait for upstream sockets or upgraded tunnels.
+        else if (sockets.size === 0) resolve();
+        else onDrained = resolve;
+      });
+      for (const socket of sockets) socket.destroy();
+    });
+  }
+
   return new Promise((resolve, reject) => {
     let port = portRange?.low ?? 0;
     function onError(error) {
@@ -788,19 +820,7 @@ function startFilterProxy(options) {
     function onListening() {
       server.off('error', onError);
       boundPort = server.address().port;
-      let closing;
-      resolve({
-        port: boundPort,
-        stop() {
-          if (closing) return closing;
-          stopped = true;
-          closing = new Promise((done) => {
-            for (const socket of sockets) socket.destroy();
-            server.close(() => done());
-          });
-          return closing;
-        },
-      });
+      resolve(proxyHandle(boundPort, shutdown));
     }
     server.on('error', onError);
     server.once('listening', onListening);

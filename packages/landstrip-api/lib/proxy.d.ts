@@ -82,6 +82,7 @@ export interface FilterProxyOptions {
 
 export interface FilterProxyHandle {
   port: number;
+  /** Close the listener and all proxy sockets. Repeated calls share one promise. */
   stop(): Promise<void>;
 }
 
