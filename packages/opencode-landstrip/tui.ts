@@ -26,6 +26,7 @@ import {
   matchesPathPattern,
   readGrantScopesFor,
   writeGrantScopesFor,
+  sandboxShield,
 } from '@landstrip/landstrip-api/shared';
 
 import {
@@ -776,6 +777,7 @@ const tui: TuiPlugin.Definition = {
           if (!landstripOpen()) return null;
           sandboxRevision();
           const config = configStore.load();
+          const shield = sandboxShield(config);
           const target = configStore.target();
           const check = config.enabled ? checkLandstrip() : undefined;
           const broken = check?.ok === false;
@@ -817,7 +819,15 @@ const tui: TuiPlugin.Definition = {
                 ],
               }),
               broken ? row('Installation error', check.reason) : null,
-              row('Network', config.network.allowNetwork ? 'Unrestricted' : 'Proxied'),
+              row('Shields', shield.split(',').join(', ')),
+              row(
+                'Network',
+                config.network.allowNetwork
+                  ? 'Unrestricted'
+                  : shield === 'appcontainer' && !config.windows?.allowLoopback
+                    ? 'Blocked'
+                    : 'Proxied',
+              ),
               row('Allowed Domains', values(config.network.allowedDomains)),
               row('Denied Domains', values(config.network.deniedDomains)),
               row('Allowed Reads', values(config.filesystem.allowRead)),
