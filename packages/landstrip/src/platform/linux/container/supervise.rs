@@ -17,6 +17,7 @@ use crate::policy::AccessPolicy;
 use crate::protocol::monitor::{Call, Monitor, Reply, ReplyAction};
 use crate::protocol::socket::Socket;
 use anyhow::Result;
+use indexmap::IndexSet;
 use nix::poll::PollFlags;
 use nix::sys::wait::WaitStatus;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -34,8 +35,7 @@ pub(crate) struct Denials<'a> {
     query_enabled: bool,
     next_query_id: u32,
     approvals: Approvals,
-    seen: HashSet<Denial>,
-    pending: Vec<Denial>,
+    pending: IndexSet<Denial>,
 }
 
 impl<'a> Denials<'a> {
@@ -45,8 +45,7 @@ impl<'a> Denials<'a> {
             query_enabled: monitor_socket.is_some_and(Socket::is_stream_socket),
             next_query_id: 1,
             approvals: Approvals::default(),
-            seen: HashSet::new(),
-            pending: Vec::new(),
+            pending: IndexSet::new(),
         }
     }
 
@@ -74,9 +73,7 @@ impl<'a> Denials<'a> {
     }
 
     pub(crate) fn record(&mut self, denial: Denial) {
-        if self.seen.insert(denial.clone()) {
-            self.pending.push(denial);
-        }
+        self.pending.insert(denial);
     }
 
     pub(super) fn deny(

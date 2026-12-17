@@ -15,6 +15,7 @@ use crate::protocol::monitor::{
 };
 use crate::protocol::socket::Socket;
 use anyhow::{Context, Result};
+use indexmap::IndexSet;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::io;
@@ -56,11 +57,7 @@ impl From<ReplyAction> for QueryOutcome {
     }
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
-pub(super) struct PendingDenials {
-    seen: HashSet<String>,
-    records: Vec<String>,
-}
+pub(super) type PendingDenials = IndexSet<String>;
 
 /// The denial records of one payload run.
 ///
@@ -408,13 +405,10 @@ impl Denials {
         if already_emitted {
             return;
         }
-        let mut pending = self
-            .pending
+        self.pending
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if pending.seen.insert(record.clone()) {
-            pending.records.push(record);
-        }
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(record);
     }
 
     /// Reports the denials the payload's failure leaves unexplained, and drops
@@ -424,29 +418,20 @@ impl Denials {
             return;
         }
         let passed = self.receive();
-        let drained = {
-            let mut pending = self
+        let drained = std::mem::take(
+            &mut *self
                 .pending
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            pending.seen.clear();
-            if !self.root.load(Ordering::Acquire) {
-                if failed {
-                    self.channel.send(&pending.records);
-                }
-                pending.records.clear();
-                return;
-            }
-            if !failed {
-                pending.records.clear();
-                return;
-            }
-            std::mem::take(&mut pending.records)
-        };
-        for record in drained {
-            self.emit_unique(&record);
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        if !failed {
+            return;
         }
-        for record in passed {
+        if !self.root.load(Ordering::Acquire) {
+            self.channel.send(&drained);
+            return;
+        }
+        for record in drained.into_iter().chain(passed) {
             self.emit_unique(&record);
         }
     }
@@ -571,7 +556,7 @@ impl Channel {
                 .context("duplicate denial channel writer")?,
         })
     }
-    fn send(&self, records: &[String]) {
+    fn send(&self, records: &PendingDenials) {
         for record in records {
             // SAFETY: the descriptor is open, and the record outlives the call.
             let sent = unsafe {
