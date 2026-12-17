@@ -99,59 +99,31 @@ struct ResolvedAllowPaths {
 
 enum ResolvedSelector {
     Concrete(PathBuf),
-    Glob {
-        glob: GlobPattern,
-        bare_fallback: Option<PathBuf>,
-    },
-}
-
-impl ResolvedSelector {
-    fn rooted(mode: SelectorMode, raw: &str) -> Result<Self> {
-        let cleaned = Path::new(raw).clean_lexically();
-        match mode {
-            SelectorMode::Literal => Ok(Self::Concrete(cleaned)),
-            SelectorMode::Glob | SelectorMode::Bare => match GlobPattern::parse(raw)? {
-                Some(glob) => Ok(Self::Glob {
-                    glob,
-                    bare_fallback: (mode == SelectorMode::Bare).then_some(cleaned),
-                }),
-                None => Ok(Self::Concrete(cleaned)),
-            },
-        }
-    }
-
-    fn under(mode: SelectorMode, root: &Path, relative: &str) -> Result<Self> {
-        match mode {
-            SelectorMode::Literal => Ok(Self::Concrete(root.join_clean(relative))),
-            SelectorMode::Glob | SelectorMode::Bare => match GlobPattern::under(root, relative)? {
-                Some(glob) => Ok(Self::Glob {
-                    glob,
-                    bare_fallback: (mode == SelectorMode::Bare).then(|| root.join_clean(relative)),
-                }),
-                None => Ok(Self::Concrete(root.join_clean(relative))),
-            },
-        }
-    }
-}
-
-enum RootNameMatcher {
-    Literal(PathBuf),
     Glob(GlobPattern),
 }
 
-impl RootNameMatcher {
-    fn new(mode: SelectorMode, relative: &str) -> Result<Self> {
+impl ResolvedSelector {
+    fn parse(mode: SelectorMode, raw: &str) -> Result<Self> {
         if mode != SelectorMode::Literal
-            && let Some(glob) = GlobPattern::parse(relative)?
+            && let Some(glob) = GlobPattern::parse(raw)?
         {
             return Ok(Self::Glob(glob));
         }
-        Ok(Self::Literal(Path::new(relative).clean_lexically()))
+        Ok(Self::Concrete(Path::new(raw).clean_lexically()))
+    }
+
+    fn under(mode: SelectorMode, root: &Path, relative: &str) -> Result<Self> {
+        if mode != SelectorMode::Literal
+            && let Some(glob) = GlobPattern::under(root, relative)?
+        {
+            return Ok(Self::Glob(glob));
+        }
+        Ok(Self::Concrete(root.join_clean(relative)))
     }
 
     fn matches(&self, name: &Path) -> bool {
         match self {
-            Self::Literal(expected) => expected == name,
+            Self::Concrete(expected) => expected == name,
             Self::Glob(pattern) => pattern.matches_path(name),
         }
     }
@@ -561,7 +533,7 @@ impl PolicyResolver {
         path: SelectorPath<'_>,
     ) -> Result<ResolvedSelector> {
         match path {
-            SelectorPath::Rooted(raw) => ResolvedSelector::rooted(mode, raw),
+            SelectorPath::Rooted(raw) => ResolvedSelector::parse(mode, raw),
             SelectorPath::Home(None) => {
                 let home = self
                     .home
@@ -609,15 +581,14 @@ impl PolicyResolver {
         let mut roots = Vec::new();
         let mut glob_selectors = Vec::new();
         for selector in paths {
-            match self.resolve_selector(selector)? {
+            let (mode, path) = selector.parse()?;
+            match self.resolve_parsed_selector(mode, path)? {
                 ResolvedSelector::Concrete(path) => roots.extend(path.spellings()),
-                ResolvedSelector::Glob {
-                    glob,
-                    bare_fallback,
-                } => glob_selectors.push((glob, bare_fallback)),
+                ResolvedSelector::Glob(glob) => {
+                    glob_selectors.push((glob, (mode == SelectorMode::Bare).then_some(path)));
+                }
             }
         }
-        roots.normalize_roots();
 
         let mut patterns = Vec::new();
         for (glob, bare_fallback) in glob_selectors {
@@ -629,7 +600,9 @@ impl PolicyResolver {
                 && glob.base().is_under_any(&roots);
             let matched = !covered_recursive && glob.expand_into(&mut roots)?;
             if !matched
-                && let Some(path) = bare_fallback
+                && let Some(raw) = bare_fallback
+                && let ResolvedSelector::Concrete(path) =
+                    self.resolve_parsed_selector(SelectorMode::Literal, raw)?
                 && fs::symlink_metadata(&path).is_ok()
             {
                 roots.extend(path.spellings());
@@ -666,7 +639,7 @@ impl PolicyResolver {
             push(self.resolve_parsed_selector(mode, path)?)?;
             if let SelectorPath::Relative(rel) = path {
                 let root_name_matcher = (tier == DenialTier::Always)
-                    .then(|| RootNameMatcher::new(mode, rel))
+                    .then(|| ResolvedSelector::parse(mode, rel))
                     .transpose()?;
                 for root in write_allow {
                     if let Some(matcher) = &root_name_matcher
@@ -704,7 +677,7 @@ impl PolicyResolver {
                         check_paths.push(resolved);
                     }
                 }
-                ResolvedSelector::Glob { glob, .. } => {
+                ResolvedSelector::Glob(glob) => {
                     if let DenyKind::Write(_) = kind {
                         check_paths.push(glob.base().to_path_buf());
                     }
