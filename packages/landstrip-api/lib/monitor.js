@@ -213,6 +213,7 @@ class VarlinkDecoder {
       return events;
     } catch (error) {
       this.#closed = true;
+      this.#highSurrogate = '';
       this.#pending = undefined;
       this.#length = 0;
       throw error;
@@ -242,9 +243,8 @@ function parseMonitorFrame(frame) {
   if (!frame.length || (end >= 0 && end !== frame.length - 1)) {
     throw new TypeError('Expected one monitor frame');
   }
-  const bytes = frameBytes(frame, 0, end < 0 ? frame.length : end);
   if (end < 0) throw new TypeError('Truncated monitor frame');
-  return new MonitorDecoder().decodeFrame(bytes);
+  return decodeMonitorCall(JSON.parse(utf8.decode(frameBytes(frame, 0, end))));
 }
 
 function* monitorEvents(output) {
@@ -253,8 +253,11 @@ function* monitorEvents(output) {
   for (;;) {
     const end = output.indexOf('\0', start);
     if (end < 0) break; // Ignore an unterminated final frame.
-    const frame = output.slice(start, end);
+    const offset = start;
     start = end + 1;
+    if (end - offset > MAX_FRAME_BYTES) continue;
+    const frame = output.slice(offset, end);
+    if (Buffer.byteLength(frame) > MAX_FRAME_BYTES) continue;
     let event;
     try {
       event = decodeMonitorCall(JSON.parse(frame));
