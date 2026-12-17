@@ -4048,6 +4048,10 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     if (this.maxSubagents === 0) throw new Error('Subagents are disabled by maxSubagents: 0');
     const depth = (parentTask?.depth ?? -1) + 1;
     if (depth > MAX_DEPTH) throw new Error(`Maximum subagent depth (${MAX_DEPTH}) exceeded`);
+    const effectivePrompt =
+      input.include_context && !(input.task_id && this.runPromises.has(input.task_id))
+        ? this.withParentContext(input.prompt, ctx)
+        : input.prompt;
     let task: SubagentTaskRecord;
     if (input.task_id) {
       const continued = this.tasks.get(input.task_id);
@@ -4161,9 +4165,6 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     if (!input.background && signal?.aborted) controller.abort();
     if (!input.background) signal?.addEventListener('abort', abort, { once: true });
     if (!input.background) this.claimForeground(task.id);
-    const effectivePrompt = input.include_context
-      ? this.withParentContext(input.prompt, ctx)
-      : input.prompt;
     const run = this.runTask(
       task,
       agent,
