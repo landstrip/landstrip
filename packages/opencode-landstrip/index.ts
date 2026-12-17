@@ -512,6 +512,8 @@ const plugin: Plugin.Plugin = {
     const directory = context.location?.directory ?? process.cwd();
     const configStore = new SandboxConfigStore(directory, normalizeOptions(context.options));
     const discovery = new MonitorPortDiscovery(directory);
+    const shellKey = (event: { sessionID?: string | undefined; id: string }) =>
+      JSON.stringify([event.sessionID, event.id]);
     let commandSequence = 0;
     const pendingByCommand = new Map<
       string,
@@ -824,7 +826,7 @@ const plugin: Plugin.Plugin = {
 
       if (event.tool === 'shell') {
         if (typeof args.command === 'string') {
-          await prepareBashOnce(event.id, event.sessionID, args, config);
+          await prepareBashOnce(shellKey(event), event.sessionID, args, config);
         }
         return;
       }
@@ -918,24 +920,25 @@ const plugin: Plugin.Plugin = {
     context.tool.hook('execute.after', async (event) => {
       if (event.tool !== 'shell') return;
 
-      const state = activeBash.get(event.id);
+      const callID = shellKey(event);
+      const state = activeBash.get(callID);
       if (!state) return;
 
       if (event.status === 'error') {
-        await finishBash(event.id, state, '', false);
+        await finishBash(callID, state, '', false);
         return;
       }
 
       const { output, content } = event.result;
       if (isRecord(output) && output.status === 'running' && typeof output.shellID === 'string') {
-        trackShell(event.id, state, output.shellID);
+        trackShell(callID, state, output.shellID);
         if (!state.shellExited) {
           state.finishOnShellExit = true;
           return;
         }
       }
       if (state.monitor.kind === 'tui') {
-        await finishBash(event.id, state, '');
+        await finishBash(callID, state, '');
         return;
       }
 
@@ -955,7 +958,7 @@ const plugin: Plugin.Plugin = {
           )
           .join('\n');
       }
-      await finishBash(event.id, state, outputText);
+      await finishBash(callID, state, outputText);
     });
 
     async function finishOnShellExit(callID: string, state: BashSandboxState): Promise<void> {
