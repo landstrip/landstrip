@@ -4,8 +4,8 @@
 const {
   lstatSync,
   mkdtempSync,
+  opendirSync,
   readlinkSync,
-  readdirSync,
   realpathSync,
   rmSync,
   statSync,
@@ -326,10 +326,9 @@ function resolveWriteRoots(writeRoots, baseDirectory) {
     }
     const maxDepth = tail.split('/').length;
     const matcher = globToRegExp(normalizePathForComparison(lexical));
-    const pending = [[start, 0]];
     let matched = false;
-    while (pending.length > 0) {
-      const [current, depth] = pending.pop();
+    // Stream one directory per level instead of retaining every sibling path.
+    function visit(current, depth) {
       if (depth >= 40) throw new Error('Write-root glob traversal exceeds maximum depth (40)');
       try {
         const metadata = lstatSync(current);
@@ -338,14 +337,20 @@ function resolveWriteRoots(writeRoots, baseDirectory) {
           matched = true;
         }
         if (depth < maxDepth && metadata.isDirectory() && !metadata.isSymbolicLink()) {
-          for (const entry of readdirSync(current)) {
-            pending.push([join(current, entry), depth + 1]);
+          const directory = opendirSync(current);
+          try {
+            for (let entry; (entry = directory.readSync()) !== null; ) {
+              visit(join(current, entry.name), depth + 1);
+            }
+          } finally {
+            directory.closeSync();
           }
         }
       } catch (error) {
         if (!opaqueErrors.has(error.code)) throw error;
       }
     }
+    visit(start, 0);
     if (!matched && typeof selector === 'string') {
       try {
         lstatSync(lexical);
