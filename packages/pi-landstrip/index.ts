@@ -2166,6 +2166,14 @@ function createLandstripIntegrationWithPrompts(
     });
   }
 
+  async function rethrowAfterCleanup(error: unknown, cleanup: () => unknown): Promise<never> {
+    try {
+      await cleanup();
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], 'Shell execution and cleanup failed');
+    }
+    throw error;
+  }
   function createProviderBashOps(): BashOperations {
     return {
       async exec(command, cwd, { onData, signal, timeout, env }) {
@@ -2246,7 +2254,7 @@ function createLandstripIntegrationWithPrompts(
             child.once('error', (error) => {
               if (settled) return;
               settled = true;
-              void cleanup().then(() => reject(error), reject);
+              void rethrowAfterCleanup(error, cleanup).catch(reject);
             });
             child.once('exit', (code) => {
               clearTimeout(timeoutHandle);
@@ -2267,8 +2275,7 @@ function createLandstripIntegrationWithPrompts(
             if (signal?.aborted) onAbort();
           });
         } catch (error) {
-          await invocation?.dispose?.();
-          throw error;
+          return rethrowAfterCleanup(error, () => invocation?.dispose?.());
         }
       },
     };
@@ -2363,8 +2370,7 @@ function createLandstripIntegrationWithPrompts(
             },
           );
         } catch (error) {
-          await teardownResources();
-          throw error;
+          return rethrowAfterCleanup(error, teardownResources);
         }
 
         return new Promise((resolvePromise, reject) => {
@@ -2439,6 +2445,8 @@ function createLandstripIntegrationWithPrompts(
             const monitorDecoder = new MonitorDecoder();
             let monitorFlushed = false;
             let queryChain: Promise<void> = Promise.resolve();
+            const finishQueries = () =>
+              queryChain.then(cleanup, (error: unknown) => rethrowAfterCleanup(error, cleanup));
 
             const respondQuery = (queryId: string, action: Verdict): void => {
               if (!monitorSocket || monitorSocket.destroyed) return;
@@ -2530,8 +2538,7 @@ function createLandstripIntegrationWithPrompts(
               child.stdout?.destroy();
               child.stderr?.destroy();
               void (async () => {
-                await queryChain;
-                await cleanup();
+                await finishQueries();
                 if (messages.size) callbacks.onMonitorMessages?.([...messages.keys()].join('\n'));
                 if (signal?.aborted) {
                   reject(new Error('aborted'));
@@ -2656,15 +2663,7 @@ function createLandstripIntegrationWithPrompts(
               execSettled = true;
               execAbort.abort();
               if (postExitTimer) clearTimeout(postExitTimer);
-              void (async () => {
-                try {
-                  await queryChain;
-                  await cleanup();
-                  reject(error);
-                } catch (cleanupError) {
-                  reject(cleanupError);
-                }
-              })();
+              void rethrowAfterCleanup(error, finishQueries).catch(reject);
             });
 
             child.once('exit', (code) => {
@@ -2695,11 +2694,7 @@ function createLandstripIntegrationWithPrompts(
             // A failure before the child is wired (for example, creating the trap
             // channel) never reaches cleanup(), so free temporary resources here.
             pendingSocketPair?.forEach((socket) => socket.destroy());
-            void teardownResources().then(
-              () => reject(error),
-              (cleanupError) =>
-                reject(new AggregateError([error, cleanupError], 'Shell setup and cleanup failed')),
-            );
+            void rethrowAfterCleanup(error, teardownResources).catch(reject);
           });
         });
       },
