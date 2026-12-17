@@ -310,6 +310,7 @@ async function createMonitorPair() {
   const directory = await mkdtemp(join(tmpdir(), 'ls-monitor-'));
   const path = join(directory, 'socket');
   const server = createServer();
+  server.maxConnections = 1;
   let client;
   let peer;
   try {
