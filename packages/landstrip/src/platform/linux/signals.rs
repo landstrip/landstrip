@@ -75,8 +75,9 @@ impl PendingSignals {
     }
 
     fn restore_mask(&mut self) -> nix::Result<()> {
-        if let Some(old_mask) = self.old_mask.take() {
-            signal::sigprocmask(SigmaskHow::SIG_SETMASK, Some(&old_mask), None)?;
+        if let Some(old_mask) = &self.old_mask {
+            signal::sigprocmask(SigmaskHow::SIG_SETMASK, Some(old_mask), None)?;
+            self.old_mask = None;
         }
         Ok(())
     }
