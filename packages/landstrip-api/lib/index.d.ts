@@ -30,6 +30,8 @@ export interface LandstripNetworkPolicy {
   allowLocalBinding?: boolean;
   allowAllUnixSockets?: boolean;
   allowUnixSockets?: LandstripPathSelector[];
+  /** Linux: replace the automatically discovered supervisor socket paths. */
+  supervisorSockets?: LandstripPathSelector[];
   httpProxyPort?: number;
   socksProxyPort?: number;
 }

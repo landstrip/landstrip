@@ -459,6 +459,13 @@ function buildLandstripPolicy(options) {
         ? [...options.network.allowUnixSockets]
         : [],
     };
+    const { supervisorSockets } = options.network;
+    if (supervisorSockets !== undefined) {
+      if (!Array.isArray(supervisorSockets)) {
+        throw new TypeError('network.supervisorSockets must be an array');
+      }
+      net.supervisorSockets = [...supervisorSockets];
+    }
     const httpProxyPort =
       options.httpProxyPort !== undefined ? options.httpProxyPort : options.network.httpProxyPort;
     if (httpProxyPort !== null && httpProxyPort !== undefined) {
