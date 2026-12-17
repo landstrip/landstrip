@@ -223,4 +223,4 @@ export type {
   ProxyEnvironmentVariable,
   ProxyCredentials,
   CreateProxyEnvironmentOptions,
-} from './proxy';
+} from './proxy.js';
