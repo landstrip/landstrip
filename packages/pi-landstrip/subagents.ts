@@ -5222,15 +5222,12 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       const sessionFile = ctx.sessionManager.getSessionFile();
       const sessionDir = sessionFile ? dirname(sessionFile) : undefined;
       // An incomplete inventory cannot establish that a session is orphaned.
-      const cwdSessions = await SessionManager.list(ctx.cwd, sessionDir);
-      const allSessions = await SessionManager.listAll();
-
       const existingParentSessionIds = new Set<string>();
-      for (const s of cwdSessions) {
-        if (s.id) existingParentSessionIds.add(s.id);
+      for (const { id } of await SessionManager.list(ctx.cwd, sessionDir)) {
+        if (id) existingParentSessionIds.add(id);
       }
-      for (const s of allSessions) {
-        if (s.id) existingParentSessionIds.add(s.id);
+      for (const { id } of await SessionManager.listAll()) {
+        if (id) existingParentSessionIds.add(id);
       }
       const activeId = ctx.sessionManager.getSessionId();
       if (activeId) existingParentSessionIds.add(activeId);
