@@ -14,6 +14,10 @@ const channelError = () => new Error('Subagent authentication channel failed');
 // A late EPIPE must not retain the channel or crash the host.
 function ignoreLateError(): void {}
 
+function isRequestId(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -115,23 +119,15 @@ export function serveWorkerAuth(
     pipe,
     (request) => {
       const { id, type } = request;
-      if (
-        !Number.isSafeInteger(id) ||
-        (id as number) < 1 ||
-        (type !== 'auth' && type !== 'cancel')
-      ) {
-        dispose();
-        return;
-      }
-      const key = id as number;
+      if (!isRequestId(id) || (type !== 'auth' && type !== 'cancel')) return dispose();
       if (type === 'cancel') {
-        pending.get(key)?.abort();
-        pending.delete(key);
+        pending.get(id)?.abort();
+        pending.delete(id);
         return;
       }
-      if (pending.has(key) || pending.size >= MAX_PENDING) return dispose();
+      if (pending.has(id) || pending.size >= MAX_PENDING) return dispose();
       const controller = new AbortController();
-      pending.set(key, controller);
+      pending.set(id, controller);
       void (async () => {
         try {
           const result = await resolve(controller.signal);
@@ -146,7 +142,7 @@ export function serveWorkerAuth(
             }
           }
         } finally {
-          if (pending.get(key) === controller) pending.delete(key);
+          if (pending.get(id) === controller) pending.delete(id);
         }
       })();
     },
@@ -174,8 +170,8 @@ export class WorkerAuthClient {
     this.protocol = frames(
       pipe,
       (response) => {
-        if (!Number.isSafeInteger(response.id)) return this.dispose();
-        const id = response.id as number;
+        const { id } = response;
+        if (!isRequestId(id)) return this.dispose();
         const pending = this.pending.get(id);
         if (!pending) return; // Late reply to a cancelled request.
         this.pending.delete(id);
