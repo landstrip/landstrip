@@ -96,11 +96,15 @@ function taskItems(tasks: readonly TaskCommandRecord[], prefix: string): Complet
 }
 
 export function matchingTasksById<T extends { id: string }>(
-  tasks: readonly T[],
+  tasks: Iterable<T>,
   taskId: string,
 ): T[] {
-  const exact = tasks.find((task) => task.id === taskId);
-  return exact ? [exact] : tasks.filter((task) => task.id.startsWith(taskId));
+  const matches: T[] = [];
+  for (const task of tasks) {
+    if (task.id === taskId) return [task];
+    if (task.id.startsWith(taskId)) matches.push(task);
+  }
+  return matches;
 }
 
 async function runSandboxToggle(action: string, { ctx, integration }: CommandDeps): Promise<void> {

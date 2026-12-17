@@ -3551,12 +3551,14 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         const action = input.action;
         const resolveSingleTask = (actionName: string): TaskRecord => {
           if (!input.task_id) throw new Error(`task_id is required for ${actionName} action`);
-          const matched = matchingTasksById([...this.tasks.values()], input.task_id);
-          if (matched.length === 0)
-            throw new Error(`No task found matching prefix "${input.task_id}"`);
+          const exact = this.tasks.get(input.task_id);
+          if (exact) return exact;
+          const matched = matchingTasksById(this.tasks.values(), input.task_id);
+          const [task] = matched;
+          if (!task) throw new Error(`No task found matching prefix "${input.task_id}"`);
           if (matched.length > 1)
             throw new Error(`Task ID prefix "${input.task_id}" matches ${matched.length} tasks`);
-          return matched[0]!;
+          return task;
         };
         const formatInspectResult = (task: TaskRecord) => {
           const details = taskDetails(task);
