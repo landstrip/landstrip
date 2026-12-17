@@ -853,25 +853,25 @@ function resolveSelectorForMatch(pattern, baseDirectory) {
 function matchesPathPattern(filePath, patterns, baseDirectory = process.cwd()) {
   if (!Array.isArray(patterns) || patterns.length === 0) return false;
   const abs = normalizePathForComparison(canonicalizePath(filePath, baseDirectory));
+  return patterns.some((pattern) =>
+    matchesResolvedPath(abs, resolveSelectorForMatch(pattern, baseDirectory)),
+  );
+}
 
-  return patterns.some((pattern) => {
-    const { canonical, isGlob } = resolveSelectorForMatch(pattern, baseDirectory);
-    const absPattern = normalizePathForComparison(canonical);
-
-    if (isGlob) {
-      const matcher = globToRegExp(absPattern);
-      for (let candidate = abs; ;) {
-        if (matcher.test(candidate)) return true;
-        const parent = normalizePathSeparators(dirname(candidate));
-        if (parent === candidate) break;
-        candidate = process.platform === 'win32' ? parent.toLowerCase() : parent;
-      }
-      return false;
-    }
-
+function matchesResolvedPath(abs, { canonical, isGlob }) {
+  const absPattern = normalizePathForComparison(canonical);
+  if (!isGlob) {
     const sepChar = absPattern.endsWith('/') ? '' : '/';
     return abs === absPattern || abs.startsWith(absPattern + sepChar);
-  });
+  }
+
+  const matcher = globToRegExp(absPattern);
+  for (let candidate = abs; ;) {
+    if (matcher.test(candidate)) return true;
+    const parent = normalizePathSeparators(dirname(candidate));
+    if (parent === candidate) return false;
+    candidate = process.platform === 'win32' ? parent.toLowerCase() : parent;
+  }
 }
 
 // Relative write denies apply at the policy base and every effective write root.
@@ -890,12 +890,12 @@ function matchesWriteDenyPattern(
 
 function matchPathSpecificity(filePath, patterns, baseDirectory = process.cwd()) {
   if (!Array.isArray(patterns) || patterns.length === 0) return -1;
+  const abs = normalizePathForComparison(canonicalizePath(filePath, baseDirectory));
   let best = -1;
   for (const pattern of patterns) {
-    if (!matchesPathPattern(filePath, [pattern], baseDirectory)) continue;
-    const { canonical } = resolveSelectorForMatch(pattern, baseDirectory);
-    if (canonical.length > best) {
-      best = canonical.length;
+    const selector = resolveSelectorForMatch(pattern, baseDirectory);
+    if (matchesResolvedPath(abs, selector)) {
+      best = Math.max(best, selector.canonical.length);
     }
   }
   return best;
