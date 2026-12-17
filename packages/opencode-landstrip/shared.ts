@@ -261,22 +261,6 @@ export function rootSessionIDFor(
   return undefined;
 }
 
-export function nextSandboxPermissionIndex<T extends { sessionID: string }>(
-  queue: readonly T[],
-  routeSessionID: string,
-  blocked: (entry: T) => boolean,
-): number {
-  return queue.findIndex((entry) => entry.sessionID === routeSessionID && !blocked(entry));
-}
-
-export function shouldRenderSandboxPermission(
-  requestSessionID: string,
-  routeSessionID: string,
-  hostPromptActive: boolean,
-): boolean {
-  return requestSessionID === routeSessionID && !hostPromptActive;
-}
-
 // The TUI publishes its query-response port for the server plugin to discover.
 // Hashing the directory realpath keeps different projects from colliding.
 export class MonitorPortDiscovery {

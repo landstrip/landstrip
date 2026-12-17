@@ -34,10 +34,8 @@ import {
   createLandstripCheck,
   decodeMonitorSessionHello,
   normalizeOptions,
-  nextSandboxPermissionIndex,
   sessionAllowancesFor,
   rootSessionIDFor,
-  shouldRenderSandboxPermission,
   type SessionAllowances,
 } from './shared.js';
 
@@ -338,6 +336,13 @@ const tui: TuiPlugin.Definition = {
     const [permissionRevision, setPermissionRevision] = createSignal(0);
     const sessionAllowances = new Map<string, SessionAllowances>();
 
+    function presentable(entry: QueueEntry, sessionID: string): boolean {
+      return (
+        (entry.sessionID === sessionID || entry.sourceSessionID === sessionID) &&
+        !nativePermissionPending(entry)
+      );
+    }
+
     function nativePermissionPending(entry: QueueEntry): boolean {
       if ((context.data.session.permission.list(entry.sessionID)?.length ?? 0) > 0) return true;
       return (
@@ -353,13 +358,13 @@ const tui: TuiPlugin.Definition = {
       const routeSessionID = route.type === 'session' ? route.sessionID : undefined;
 
       if (active) {
-        if (active.sessionID === routeSessionID && !nativePermissionPending(active)) return;
+        if (routeSessionID && presentable(active, routeSessionID)) return;
         queue.unshift(active);
         setActiveEntry(undefined);
       }
       if (!routeSessionID) return;
 
-      const index = nextSandboxPermissionIndex(queue, routeSessionID, nativePermissionPending);
+      const index = queue.findIndex((entry) => presentable(entry, routeSessionID));
       if (index === -1) return;
       const [next] = queue.splice(index, 1);
       setActiveEntry(next);
@@ -394,11 +399,7 @@ const tui: TuiPlugin.Definition = {
           permissionRevision();
           queueMicrotask(pump);
           const entry = activeEntry();
-          const hostPromptActive = Boolean(entry && nativePermissionPending(entry));
-          const showEntry = Boolean(
-            entry &&
-            shouldRenderSandboxPermission(entry.sessionID, props.sessionID, hostPromptActive),
-          );
+          const showEntry = entry && presentable(entry, props.sessionID);
           if (showEntry && entry?.kind === 'fs-query') {
             const verb = entry.operation === 'read' ? 'Read' : 'Write';
             return createComponent(LandstripPermissionPrompt, {
@@ -456,8 +457,7 @@ const tui: TuiPlugin.Definition = {
         activeEntry() === entry &&
         !entry.socket.destroyed &&
         route.type === 'session' &&
-        route.sessionID === entry.sessionID &&
-        !nativePermissionPending(entry)
+        presentable(entry, route.sessionID)
       );
     }
 
