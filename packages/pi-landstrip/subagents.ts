@@ -1115,9 +1115,9 @@ type ActiveWorker =
   | { phase: 'starting'; prompts: string[]; steers: string[] }
   | { phase: 'running'; rpc: RpcProcess };
 
-interface TaskLease {
-  release?: () => void;
-}
+type TaskLease =
+  | { phase: 'held'; release: () => void }
+  | { phase: 'suspended' | 'resuming'; children: number };
 
 const workerConfigSchema = Type.Object({
   rules: Type.Array(
@@ -4286,7 +4286,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     this.workers.set(task.id, starting);
     try {
       const release = await this.semaphore.acquire(signal);
-      this.leases.set(task.id, { release });
+      this.leases.set(task.id, { phase: 'held', release });
       if (signal.aborted) throw new Error('Task cancelled');
       task.state = 'running';
       task.startedAt = Date.now();
@@ -4423,7 +4423,6 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         if (worker) await this.disposeWorker(task, ctx, worker.rpc, worker.dispose.bind(worker));
       } finally {
         this.releaseLease(task.id);
-        this.leases.delete(task.id);
         if (
           started &&
           (task.state === 'completed' || task.state === 'cancelled' || task.state === 'error')
@@ -4772,12 +4771,12 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         } else {
           const input = control.input;
           if (!Check(taskParameters, input)) throw new Error('Invalid nested task request');
-          const handedOff = input.background !== true && this.releaseLease(task.id);
+          if (!input.background) this.suspendLease(task.id);
           let result: { task: TaskRecord; text: string; state: TaskState };
           try {
             result = await this.execute(input, ctx, signal, task, rules);
           } finally {
-            if (handedOff) await this.restoreLease(task.id, signal);
+            if (!input.background) await this.restoreLease(task.id, signal);
           }
           response = {
             ok: true,
@@ -5379,7 +5378,6 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     this.controllers.clear();
     this.foregroundClaims.clear();
     for (const taskId of this.leases.keys()) this.releaseLease(taskId);
-    this.leases.clear();
   }
 
   private claimForeground(taskId: string): void {
@@ -5392,23 +5390,38 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     else this.foregroundClaims.set(taskId, claims - 1);
   }
 
-  private releaseLease(taskId: string): boolean {
+  private releaseLease(taskId: string): void {
     const lease = this.leases.get(taskId);
-    if (!lease?.release) return false;
-    lease.release();
-    lease.release = undefined;
-    return true;
+    this.leases.delete(taskId);
+    if (lease?.phase === 'held') lease.release();
+  }
+
+  private suspendLease(taskId: string): void {
+    const lease = this.leases.get(taskId);
+    if (!lease) return;
+    if (lease.phase === 'held') {
+      this.leases.set(taskId, { phase: 'suspended', children: 1 });
+      lease.release();
+    } else {
+      lease.children += 1;
+    }
   }
 
   private async restoreLease(taskId: string, signal: AbortSignal): Promise<void> {
     const lease = this.leases.get(taskId);
-    if (!lease || lease.release) return;
+    if (!lease || lease.phase === 'held' || signal.aborted) return;
+    // A priority resumption must not overtake a queued sibling.
+    lease.children -= 1;
+    if (lease.children > 0 || lease.phase === 'resuming') return;
+    lease.phase = 'resuming';
     const release = await this.semaphore.acquire(signal, 'resume');
-    if (signal.aborted || this.leases.get(taskId) !== lease || lease.release) {
+    // Another foreground request may have arrived while waiting for the slot.
+    if (signal.aborted || this.leases.get(taskId) !== lease || lease.children > 0) {
+      lease.phase = 'suspended';
       release();
       return;
     }
-    lease.release = release;
+    this.leases.set(taskId, { phase: 'held', release });
   }
 }
 
