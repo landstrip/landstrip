@@ -4,6 +4,7 @@
 use anyhow::{Context, Result};
 use std::ffi::{OsStr, c_void};
 use std::io;
+use std::marker::PhantomData;
 use std::mem;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -289,6 +290,8 @@ impl ProcessToken {
 
 pub(super) struct NamedMutex {
     handle: OwnedHandle,
+    // Only the thread that acquired the mutex can release it.
+    _thread_bound: PhantomData<*mut ()>,
 }
 
 impl NamedMutex {
@@ -333,7 +336,10 @@ impl NamedMutex {
 
         let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
         match unsafe { WaitForSingleObject(handle.as_raw_handle(), timeout_ms) } {
-            WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Some(Self { handle })),
+            WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Some(Self {
+                handle,
+                _thread_bound: PhantomData,
+            })),
             WAIT_TIMEOUT => Ok(None),
             WAIT_FAILED => Err(io::Error::last_os_error()),
             status => Err(io::Error::other(format!(
@@ -345,8 +351,9 @@ impl NamedMutex {
 
 impl Drop for NamedMutex {
     fn drop(&mut self) {
-        unsafe {
-            ReleaseMutex(self.handle.as_raw_handle());
+        if unsafe { ReleaseMutex(self.handle.as_raw_handle()) } == 0 {
+            let error = io::Error::last_os_error();
+            tracing::warn!(%error, "release named mutex");
         }
     }
 }
