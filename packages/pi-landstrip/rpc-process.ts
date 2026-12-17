@@ -509,7 +509,7 @@ export class RpcProcess {
         frameBytes += part.length;
         if (frameBytes > limit) {
           buffer = '';
-          this.failProtocol(new Error(`RPC stdout frame exceeds ${limit} bytes`));
+          this.fail(this.withStderr(`RPC stdout frame exceeds ${limit} bytes`));
           return;
         }
         if (newline < 0) {
@@ -555,8 +555,13 @@ export class RpcProcess {
     }
 
     const event: RpcRecord = value;
+    try {
+      for (const listener of this.eventListeners) listener(event);
+    } catch (error) {
+      this.fail(this.asError(error, 'RPC event listener failed'));
+      return;
+    }
     if (event.type === 'agent_settled') this.resolveSettledWaiters();
-    for (const listener of this.eventListeners) listener(event);
     if (event.type === 'extension_ui_request') {
       void this.handleExtensionUiRequest(session, event);
     }
@@ -564,7 +569,7 @@ export class RpcProcess {
 
   private handleResponse(value: Record<string, unknown>): void {
     if (!isRpcResponse(value)) {
-      this.failProtocol(new Error('Invalid RPC response'));
+      this.fail(this.withStderr('Invalid RPC response'));
       return;
     }
     const pending = this.pending.get(value.id);
@@ -584,7 +589,7 @@ export class RpcProcess {
 
   private async handleExtensionUiRequest(session: ChildSession, event: RpcRecord): Promise<void> {
     if (!isExtensionUiRequest(event)) {
-      this.failProtocol(new Error('Invalid extension_ui_request'));
+      this.fail(this.withStderr('Invalid extension_ui_request'));
       return;
     }
     if (this.session !== session || !this.canWrite(session) || session.stopped) return;
@@ -672,16 +677,13 @@ export class RpcProcess {
 
   private handleChildError(session: ChildSession, error: Error, prefix: string): void {
     if (this.session !== session || session.phase !== 'running') return;
-    const processError = this.asError(error, prefix);
-    this.fatalError = processError;
-    this.failAll(processError);
-    this.reportError(processError);
+    this.fail(this.asError(error, prefix));
   }
 
-  private failProtocol(error: Error): void {
-    this.fatalError = this.withStderr(error.message);
-    this.failAll(this.fatalError);
-    this.reportError(this.fatalError);
+  private fail(error: Error): void {
+    this.fatalError = error;
+    this.failAll(error);
+    this.reportError(error);
   }
 
   private failAll(error: Error): void {
@@ -698,7 +700,13 @@ export class RpcProcess {
   }
 
   private reportError(error: Error): void {
-    for (const listener of this.errorListeners) listener(error);
+    for (const listener of this.errorListeners) {
+      try {
+        listener(error);
+      } catch (cause) {
+        console.error(`pi-landstrip: RPC error listener failed: ${formatError(cause)}`);
+      }
+    }
   }
 
   private notRunningError(): Error {
