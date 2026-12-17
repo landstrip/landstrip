@@ -103,18 +103,23 @@ fn close_inherited_except(excluded: &[RawFd], inherited: &[RawFd]) {
     const FALLBACK_FD_LIMIT: RawFd = 1_048_576;
     let retained = |fd| excluded.contains(&fd) || inherited.contains(&fd);
 
-    if let Ok(entries) = std::fs::read_dir("/dev/fd") {
-        let mut fds: Vec<RawFd> = entries
-            .flatten()
-            .filter_map(|entry| entry.file_name().to_str()?.parse::<RawFd>().ok())
-            .filter(|&fd| fd >= FIRST_INHERITED_FD)
-            .collect();
-
-        fds.sort_unstable();
-        for fd in fds {
-            if !retained(fd) {
-                unsafe { libc::close(fd) };
+    // Finish enumerating before closing anything, including the directory fd.
+    let fds = std::fs::read_dir("/dev/fd").and_then(|entries| {
+        let mut fds = Vec::new();
+        for entry in entries {
+            let name = entry?.file_name();
+            if let Some(fd) = name.to_str().and_then(|name| name.parse::<RawFd>().ok())
+                && fd >= FIRST_INHERITED_FD
+                && !retained(fd)
+            {
+                fds.push(fd);
             }
+        }
+        Ok(fds)
+    });
+    if let Ok(fds) = fds {
+        for fd in fds {
+            unsafe { libc::close(fd) };
         }
         return;
     }
