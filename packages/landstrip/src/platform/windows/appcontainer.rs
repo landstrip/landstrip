@@ -103,7 +103,8 @@ pub(crate) fn execute(
         tracing::warn!("AppContainer loopback exemption permits all local loopback services");
         profile.enable_loopback()?;
     }
-    let grants = GrantedAccess::new(policy, profile.sid())?;
+    let entries = PathAccessEntry::policy_entries(policy)?;
+    let _grants = GrantedAccess::new(&entries, &profile.sid)?;
 
     let exit_code = create_process_in_appcontainer(
         profile.sid(),
@@ -112,15 +113,8 @@ pub(crate) fn execute(
         args,
         policy.network_access.is_unrestricted(),
         policy.windows.app_container_mode,
-    );
-
-    // The tool has exited, so release the container's access to policy roots
-    // before returning its status. Grants go first because revoking an ACE needs
-    // the SID owned by the profile.
-    drop(grants);
-    drop(profile);
-
-    Ok(exit_code?.cast_signed())
+    )?;
+    Ok(exit_code.cast_signed())
 }
 
 pub(super) fn validate_policy(policy: &AccessPolicy) -> crate::error::Result<()> {
@@ -424,16 +418,13 @@ impl Drop for LoopbackConfig {
     }
 }
 
-impl GrantedAccess {
-    fn new(policy: &AccessPolicy, sid: PSID) -> Result<Self> {
-        let entries = PathAccessEntry::policy_entries(policy)?;
-        let mut granted = Self {
-            sid,
-            entries: Vec::with_capacity(entries.len()),
-        };
-        for entry in entries {
-            apply_appcontainer_entry(&entry, sid)?;
-            granted.entries.push(entry);
+impl<'a> GrantedAccess<'a> {
+    fn new(entries: &'a [PathAccessEntry], sid: &'a OwnedSid) -> Result<Self> {
+        let mut granted = Self { sid, entries: &[] };
+        for (index, entry) in entries.iter().enumerate() {
+            apply_appcontainer_entry(entry, sid.0)?;
+            // On partial failure, revoke only the successfully applied prefix.
+            granted.entries = &entries[..=index];
         }
         Ok(granted)
     }
@@ -558,15 +549,15 @@ impl LookupRoots {
     }
 }
 
-struct GrantedAccess {
-    sid: PSID,
-    entries: Vec<PathAccessEntry>,
+struct GrantedAccess<'a> {
+    sid: &'a OwnedSid,
+    entries: &'a [PathAccessEntry],
 }
 
-impl Drop for GrantedAccess {
+impl Drop for GrantedAccess<'_> {
     fn drop(&mut self) {
         for entry in self.entries.iter().rev() {
-            if let Err((api, error)) = entry.revoke(self.sid) {
+            if let Err((api, error)) = entry.revoke(self.sid.0) {
                 tracing::warn!(path = %entry.path.display(), api, %error, "revoke AppContainer access");
             }
         }
