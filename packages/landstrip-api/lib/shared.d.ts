@@ -152,6 +152,18 @@ export function parseSandboxConfig(value: unknown): SandboxConfigFile;
 
 export function sandboxShield(
   config: Pick<SandboxConfigFile, SandboxPlatform>,
+  platform: 'linux',
+): SandboxLinuxConfig['shield'];
+export function sandboxShield(
+  config: Pick<SandboxConfigFile, SandboxPlatform>,
+  platform: 'darwin' | 'macos',
+): 'seatbelt';
+export function sandboxShield(
+  config: Pick<SandboxConfigFile, SandboxPlatform>,
+  platform: 'win32' | 'windows',
+): SandboxWindowsConfig['shield'];
+export function sandboxShield(
+  config: Pick<SandboxConfigFile, SandboxPlatform>,
   platform?: string,
 ): SandboxLinuxConfig['shield'] | 'seatbelt' | SandboxWindowsConfig['shield'];
 
