@@ -5,6 +5,7 @@ use super::{Call, Method};
 use crate::policy::DenialReason;
 use serde::{Deserialize, Serialize};
 use std::io;
+pub(crate) use std::num::NonZeroU64 as QueryId;
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -79,11 +80,11 @@ pub(crate) struct Denial {
 }
 
 impl FilesystemDenial {
-    pub(crate) fn to_call(&self, query_id: Option<u64>) -> Call {
+    pub(crate) fn to_call(&self, query_id: Option<QueryId>) -> Call {
         self.clone().into_call(query_id)
     }
 
-    pub(crate) fn into_call(self, query_id: Option<u64>) -> Call {
+    pub(crate) fn into_call(self, query_id: Option<QueryId>) -> Call {
         // Reuse the owned path buffers for UTF-8 paths, including cloned queries.
         let display = |path: PathBuf| {
             path.into_os_string()
@@ -111,7 +112,7 @@ impl FilesystemDenial {
 }
 
 impl Call {
-    fn access(denial: Denial, id: Option<u64>) -> Self {
+    fn access(denial: Denial, id: Option<QueryId>) -> Self {
         Self(Method::Access { id, denial })
     }
 
@@ -119,7 +120,7 @@ impl Call {
         operation: NetworkOperation,
         target: String,
         process: ProcessContext,
-        query_id: Option<u64>,
+        query_id: Option<QueryId>,
     ) -> Self {
         Self::access(
             Denial {
@@ -142,9 +143,21 @@ pub(crate) enum ReplyAction {
     Deny,
 }
 
+pub(crate) fn parse_query_id(id: &str) -> io::Result<QueryId> {
+    // Integer parsing alone accepts a leading plus sign and leading zeroes.
+    if !matches!(id.as_bytes().first(), Some(b'1'..=b'9')) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "monitor query ID is not canonical decimal",
+        ));
+    }
+    id.parse()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct Reply {
-    pub(crate) query_id: u64,
+    pub(crate) query_id: QueryId,
     pub(crate) action: ReplyAction,
 }
 
@@ -167,19 +180,8 @@ impl FromStr for Reply {
         // can be interpreted as permission. A generic JSON value would lose
         // duplicate fields in the parameters object.
         let answer: Answer = serde_json::from_str(message)?;
-        let query_id = answer
-            .parameters
-            .id
-            .parse::<std::num::NonZeroU64>()
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        if answer.parameters.id != query_id.to_string() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "monitor reply ID is not canonical decimal",
-            ));
-        }
         Ok(Self {
-            query_id: query_id.get(),
+            query_id: parse_query_id(&answer.parameters.id)?,
             action: answer.parameters.verdict,
         })
     }

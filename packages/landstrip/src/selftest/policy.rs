@@ -25,7 +25,8 @@ use crate::policy::{SessionBusMode, SupervisorSocketSet};
 use crate::protocol::monitor::Call;
 #[cfg(linux_supported)]
 use crate::protocol::monitor::{
-    FilesystemDenial, FilesystemOperation, NetworkOperation, ProcessContext, Reply, ReplyAction,
+    FilesystemDenial, FilesystemOperation, NetworkOperation, ProcessContext, QueryId, Reply,
+    ReplyAction,
 };
 use hegel::{TestCase, generators as gs};
 use serde_json::json;
@@ -377,7 +378,7 @@ fn check_linux_monitor(tc: &TestCase, program: &str, message: &str) {
     };
     let query_id = tc
         .draw(gs::booleans())
-        .then(|| tc.draw(gs::integers::<u64>().min_value(1)));
+        .then(|| QueryId::new(tc.draw(gs::integers::<u64>().min_value(1))).require("nonzero ID"));
     let pid = tc.draw(gs::integers::<u32>().min_value(1));
     let denial = FilesystemDenial {
         operation: if tc.draw(gs::booleans()) {
@@ -457,7 +458,7 @@ fn check_monitor_reply(tc: &TestCase) {
     assert_eq!(
         Reply::from_str(&reply.to_string()).require("parse decision"),
         Reply {
-            query_id: reply_qid,
+            query_id: QueryId::new(reply_qid).require("nonzero ID"),
             action: if allow {
                 ReplyAction::Allow
             } else {

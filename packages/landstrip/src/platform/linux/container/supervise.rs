@@ -14,7 +14,7 @@ use super::process::TargetProcess;
 use super::relay::MonitorRelay;
 use crate::error::Error as LandstripError;
 use crate::policy::AccessPolicy;
-use crate::protocol::monitor::{Call, Monitor, Reply, ReplyAction};
+use crate::protocol::monitor::{Call, Monitor, QueryId, Reply, ReplyAction};
 use crate::protocol::socket::Socket;
 use anyhow::Result;
 use indexmap::IndexSet;
@@ -23,6 +23,7 @@ use nix::sys::wait::WaitStatus;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io;
+use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
@@ -33,7 +34,7 @@ pub(super) const CONTROL_BUFFER_MAX: usize = 64 * 1024;
 pub(crate) struct Denials<'a> {
     monitor_socket: Option<&'a Socket>,
     query_enabled: bool,
-    next_query_id: u32,
+    next_query_id: NonZeroU32,
     approvals: Approvals,
     pending: IndexSet<Denial>,
 }
@@ -43,7 +44,7 @@ impl<'a> Denials<'a> {
         Self {
             monitor_socket,
             query_enabled: monitor_socket.is_some_and(Socket::is_stream_socket),
-            next_query_id: 1,
+            next_query_id: NonZeroU32::MIN,
             approvals: Approvals::default(),
             pending: IndexSet::new(),
         }
@@ -102,7 +103,7 @@ impl<'a> Denials<'a> {
                     }
                     None if self.query_enabled => {
                         let counter = self.next_query_id;
-                        let query_id = u64::from(counter);
+                        let query_id = QueryId::from(counter);
                         self.next_query_id = counter.checked_add(1).ok_or(Errno::EOVERFLOW)?;
                         return Ok(NotificationResult::Query(Box::new(QueryDecision {
                             query_id,
@@ -289,7 +290,7 @@ pub(super) struct Supervisor<'a> {
     notify_filesystem: bool,
     mount_namespace: NamespaceId,
     denials: Denials<'a>,
-    pending_queries: HashMap<u64, PendingQuery>,
+    pending_queries: HashMap<QueryId, PendingQuery>,
     relay: Option<MonitorRelay>,
     read_queue: VecDeque<u8>,
     frame_buffer: Vec<u8>,

@@ -18,7 +18,7 @@ use varlink::{Request, sansio::protocol::serialize_request};
 enum Method {
     #[cfg(linux_supported)]
     Access {
-        id: Option<u64>,
+        id: Option<QueryId>,
         denial: Denial,
     },
     Fail(Failure),

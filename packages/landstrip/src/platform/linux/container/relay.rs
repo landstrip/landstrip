@@ -3,7 +3,7 @@
 
 use super::super::denial::QuerySubject;
 use super::supervise::CONTROL_BUFFER_MAX;
-use crate::protocol::monitor::{FilesystemOperation, NetworkOperation};
+use crate::protocol::monitor::{FilesystemOperation, NetworkOperation, QueryId, parse_query_id};
 use crate::protocol::socket::Socket;
 use nix::sys::socket::{MsgFlags, recv};
 use serde::Deserialize;
@@ -16,7 +16,7 @@ use std::path::Path;
 pub(super) struct MonitorRelay {
     pub(super) socket: Socket,
     buffer: Vec<u8>,
-    pub(super) pending: HashMap<u64, QuerySubject>,
+    pub(super) pending: HashMap<QueryId, QuerySubject>,
 }
 
 #[derive(Deserialize)]
@@ -85,7 +85,7 @@ impl MonitorRelay {
         }
     }
 
-    fn query(frame: &[u8]) -> io::Result<Option<(u64, QuerySubject)>> {
+    fn query(frame: &[u8]) -> io::Result<Option<(QueryId, QuerySubject)>> {
         let request: varlink::Request = serde_json::from_slice(frame)?;
         if request.method != "io.github.landstrip.Monitor.Ask" {
             return Ok(None);
@@ -94,8 +94,8 @@ impl MonitorRelay {
             .parameters
             .ok_or_else(|| io::Error::other("missing broker query parameters"))?;
         let ask: Ask = serde_json::from_value(params)?;
-        let id = ask.id.parse::<u64>().map_err(io::Error::other)?;
-        if u32::try_from(id).is_ok() || id.to_string() != ask.id {
+        let id = parse_query_id(&ask.id)?;
+        if u32::try_from(id.get()).is_ok() {
             return Err(io::Error::other("invalid broker query id"));
         }
         let subject = match ask.denial.subject {

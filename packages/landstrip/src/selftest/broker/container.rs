@@ -204,7 +204,7 @@ impl<'a> DenialsModel<'a> {
                         let decision = actual
                             .require("query notification")
                             .require("expected query outcome");
-                        assert_eq!(decision.query_id, expected_id);
+                        assert_eq!(decision.query_id.get(), expected_id);
                         assert_eq!(decision.subject, subject);
                         assert_eq!(decision.denial, denial);
                         assert_eq!(

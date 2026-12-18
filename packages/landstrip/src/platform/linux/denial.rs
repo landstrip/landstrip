@@ -5,7 +5,8 @@
 
 use crate::policy::DenialReason;
 use crate::protocol::monitor::{
-    Call, FilesystemDenial, FilesystemOperation, NetworkOperation, ProcessContext, ReplyAction,
+    Call, FilesystemDenial, FilesystemOperation, NetworkOperation, ProcessContext, QueryId,
+    ReplyAction,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -57,7 +58,7 @@ impl Denial {
         )
     }
 
-    pub(crate) fn to_call(&self, query_id: Option<u64>) -> Call {
+    pub(crate) fn to_call(&self, query_id: Option<QueryId>) -> Call {
         match self {
             Self::Filesystem(denial) => denial.to_call(query_id),
             Self::Network(operation, target, process) => {
@@ -66,7 +67,7 @@ impl Denial {
         }
     }
 
-    pub(crate) fn into_call(self, query_id: Option<u64>) -> Call {
+    pub(crate) fn into_call(self, query_id: Option<QueryId>) -> Call {
         match self {
             Self::Filesystem(denial) => denial.into_call(query_id),
             Self::Network(operation, target, process) => {

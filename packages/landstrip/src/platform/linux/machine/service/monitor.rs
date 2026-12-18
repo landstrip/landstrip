@@ -11,7 +11,7 @@ use super::super::policy::{self, Access, DirBase, Missing, Policy, ResolveFlags}
 use super::super::vm::Regs;
 use super::{AT_EMPTY_PATH, SyscallArgs, WORD_SIZE};
 use crate::protocol::monitor::{
-    Call, FilesystemDenial, Monitor, NetworkOperation, Reply, ReplyAction,
+    Call, FilesystemDenial, Monitor, NetworkOperation, QueryId, Reply, ReplyAction,
 };
 use crate::protocol::socket::Socket;
 use anyhow::{Context, Result};
@@ -19,6 +19,7 @@ use indexmap::IndexSet;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::io;
+use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixDatagram;
 use std::sync::Mutex;
@@ -28,16 +29,16 @@ use syscalls::{Errno, Sysno};
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct QueryState {
     queryable: bool,
-    next_query_seq: u32,
+    next_query_seq: NonZeroU32,
     reply_buffer: Vec<u8>,
     approvals: Approvals,
 }
 
 impl QueryState {
-    fn allocate_query_id(&mut self) -> Option<u64> {
-        let seq = self.next_query_seq.max(1);
+    fn allocate_query_id(&mut self) -> Option<QueryId> {
+        let seq = self.next_query_seq;
         self.next_query_seq = seq.checked_add(1)?;
-        Some((u64::from(std::process::id()) << 32) | u64::from(seq))
+        Some(QueryId::from(seq) | (u64::from(std::process::id()) << 32))
     }
 }
 
@@ -198,7 +199,7 @@ impl Denials {
             pending: Mutex::new(PendingDenials::default()),
             query: Mutex::new(QueryState {
                 queryable,
-                next_query_seq: 1,
+                next_query_seq: NonZeroU32::MIN,
                 reply_buffer: Vec::new(),
                 approvals: Approvals::default(),
             }),
@@ -318,7 +319,7 @@ impl Denials {
         monitor_socket: &Socket,
         state: &mut QueryState,
         subject: QuerySubject,
-        query_id: u64,
+        query_id: QueryId,
         monitor: &Call,
     ) -> QueryOutcome {
         // Forked payload processes share the monitor descriptor, so the write and
