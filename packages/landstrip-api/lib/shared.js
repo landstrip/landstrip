@@ -962,15 +962,23 @@ function selectorCarvesOutDeny(allow, deny) {
 function* uncoveredDenials(filePath, allowPatterns, denyPatterns, baseDirectory) {
   if (!denyPatterns.length) return;
   const abs = normalizePathForComparison(canonicalizePath(filePath, baseDirectory));
-  // Resolve only the allows we visit, and never cache across filesystem checks.
-  const resolvedAllows = [];
+  // Resolve each allow at most once per check. Only matches can carve out a denial.
+  const matchingAllows = [];
+  let nextAllow = 0;
   for (const pattern of denyPatterns) {
     const deny = resolveSelectorForMatch(pattern, baseDirectory);
     if (!matchesResolvedPath(abs, deny)) continue;
-    const covered = allowPatterns.some((entry, index) => {
-      const allow = (resolvedAllows[index] ??= resolveSelectorForMatch(entry, baseDirectory));
-      return matchesResolvedPath(abs, allow) && selectorCarvesOutDeny(allow, deny);
-    });
+    if (matchingAllows.some((allow) => selectorCarvesOutDeny(allow, deny))) continue;
+    let covered = false;
+    while (nextAllow < allowPatterns.length) {
+      const allow = resolveSelectorForMatch(allowPatterns[nextAllow++], baseDirectory);
+      if (!matchesResolvedPath(abs, allow)) continue;
+      matchingAllows.push(allow);
+      if (selectorCarvesOutDeny(allow, deny)) {
+        covered = true;
+        break;
+      }
+    }
     if (!covered) yield deny;
   }
 }
