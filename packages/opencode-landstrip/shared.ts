@@ -15,11 +15,11 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   realpathSync,
   writeFileSync,
 } from 'node:fs';
+import { opendir } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { connect } from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -270,7 +270,7 @@ export class SessionMonitor {
   }
 
   async find(): Promise<string | undefined> {
-    for (const entry of readdirSync(this.directory, { withFileTypes: true })) {
+    for await (const entry of await opendir(this.directory)) {
       if (!entry.isSocket() || !entry.name.startsWith(this.prefix)) continue;
       const path = join(this.directory, entry.name);
       // A TUI that terminated unexpectedly may have left its socket behind.
