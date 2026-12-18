@@ -943,15 +943,16 @@ function commandTranscriptPage(path: string, page: TranscriptPage): string {
     // Scan for the requested line in bytes, without decoding the skipped prefix.
     let start = 0;
     let skip = page.offset;
+    const scratch = Buffer.allocUnsafe(Math.min(size, limit));
     if (skip) {
-      const buffer = Buffer.allocUnsafe(Math.min(size, limit));
       while (skip && start < size) {
-        const count = readSync(fd, buffer, 0, Math.min(buffer.length, size - start), start);
+        const count = readSync(fd, scratch, 0, Math.min(scratch.length, size - start), start);
         if (!count) break;
+        const buffer = scratch.subarray(0, count);
         let index = 0;
         while (skip) {
           const newline = buffer.indexOf(0x0a, index);
-          if (newline < 0 || newline >= count) break;
+          if (newline < 0) break;
           index = newline + 1;
           skip--;
         }
@@ -960,7 +961,7 @@ function commandTranscriptPage(path: string, page: TranscriptPage): string {
       if (skip) return '';
     }
     const length = Math.min(size - start, limit);
-    const buffer = readRange(fd, start, length);
+    const buffer = readRange(fd, start, length, scratch);
     let end = -1;
     for (let line = 0; line < page.lines; line++) {
       end = buffer.indexOf(0x0a, end + 1);
@@ -1537,8 +1538,8 @@ function taskOutputPreview(
   return `${utf8Slice(head, headBytes, false)}${marker}${utf8Slice(tail, tailBytes, true)}`;
 }
 
-function readRange(fd: number, position: number, size: number): Buffer {
-  const buffer = Buffer.allocUnsafe(size);
+function readRange(fd: number, position: number, size: number, scratch?: Buffer): Buffer {
+  const buffer = scratch ? scratch.subarray(0, size) : Buffer.allocUnsafe(size);
   let offset = 0;
   while (offset < size) {
     const count = readSync(fd, buffer, offset, size - offset, position + offset);
@@ -1552,9 +1553,10 @@ function readRange(fd: number, position: number, size: number): Buffer {
 function commandOutputPreview(fd: number, path: string): string {
   const { size } = fstatSync(fd);
   const limit = MAX_TASK_OUTPUT_BYTES;
-  const head = readRange(fd, 0, Math.min(size, limit)).toString('utf8');
+  const buffer = readRange(fd, 0, Math.min(size, limit));
+  const head = buffer.toString('utf8');
   if (size <= limit && Buffer.byteLength(head) <= limit) return head.trim();
-  const tail = size <= limit ? head : readRange(fd, size - limit, limit).toString('utf8');
+  const tail = size <= limit ? head : readRange(fd, size - limit, limit, buffer).toString('utf8');
   return taskOutputPreview(head.trimStart(), tail.trimEnd(), path, limit);
 }
 
