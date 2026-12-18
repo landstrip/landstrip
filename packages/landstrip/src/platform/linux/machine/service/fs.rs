@@ -244,10 +244,10 @@ impl Call<'_> {
             active,
         )?;
         let dir = pinned_dfd.as_base();
-        let specs: Vec<Arg<'_>> = if is_legacy {
-            vec![Arg::copied_path(0, &path)]
+        let specs: &[Arg<'_>] = if is_legacy {
+            &[Arg::copied_path(0, &path)]
         } else {
-            vec![pinned_dfd.as_arg(0), Arg::copied_path(1, &path)]
+            &[pinned_dfd.as_arg(0), Arg::copied_path(1, &path)]
         };
         let flags = if syscall == Sysno::faccessat2 {
             GuestReg(arguments[3]).as_i32()
@@ -274,7 +274,7 @@ impl Call<'_> {
         let reads = mode & libc::R_OK != 0;
         let writes = mode & libc::W_OK != 0;
         if flags & !KNOWN_FLAGS != 0 || mode & !KNOWN_MODE != 0 || (!reads && !writes) {
-            return SyscallArgs::forward_translated(self.registers, self.memory, syscall, &specs);
+            return SyscallArgs::forward_translated(self.registers, self.memory, syscall, specs);
         }
         let open_flags = match (reads, writes) {
             (true, true) => libc::O_RDWR,
@@ -288,7 +288,7 @@ impl Call<'_> {
         if syscall == Sysno::faccessat2 {
             request = request.empty(Empty::Flagged { index: 3 });
         }
-        self.check(request, &specs)
+        self.check(request, specs)
     }
 
     fn verify_opened_fd(self, result: Result<u64, Errno>, flags: i32) -> Result<u64, Errno> {
@@ -660,16 +660,14 @@ impl Call<'_> {
             }
         }
         let len = u64::try_from(bufsiz.max(0)).unwrap_or(0);
-        let specs = if has_dirfd {
-            vec![
-                pinned_dfd.as_arg(0),
-                Arg::copied_path(index, &path),
-                Arg::bytes(index + 1, len),
-            ]
+        let path_arg = Arg::copied_path(index, &path);
+        let output = Arg::bytes(index + 1, len);
+        let specs: &[Arg<'_>] = if has_dirfd {
+            &[pinned_dfd.as_arg(0), path_arg, output]
         } else {
-            vec![Arg::copied_path(index, &path), Arg::bytes(index + 1, len)]
+            &[path_arg, output]
         };
-        SyscallArgs::forward_translated(self.registers, self.memory, self.syscall, &specs)
+        SyscallArgs::forward_translated(self.registers, self.memory, self.syscall, specs)
     }
 }
 
