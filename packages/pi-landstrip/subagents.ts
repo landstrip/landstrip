@@ -13,14 +13,13 @@ import {
   openSync,
   readFileSync,
   readdirSync,
-  readlinkSync,
   readSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gte, parse, valid } from 'semver';
 
@@ -1635,35 +1634,9 @@ function enforcePermittedTools(pi: ExtensionAPI, rules: PermissionRules): void {
   if (permitted.join('\0') !== active.join('\0')) pi.setActiveTools(permitted);
 }
 
-function canonicalPermissionPath(path: string, seen = new Set<string>()): string {
-  const missing: string[] = [];
-  let existing = path;
-  while (true) {
-    try {
-      const stat = lstatSync(existing);
-      if (stat.isSymbolicLink()) {
-        if (seen.has(existing)) return path;
-        seen.add(existing);
-        const target = resolve(dirname(existing), readlinkSync(existing), ...missing);
-        return canonicalPermissionPath(target, seen);
-      }
-      break;
-    } catch {
-      const parent = dirname(existing);
-      if (parent === existing) return path;
-      missing.unshift(basename(existing));
-      existing = parent;
-    }
-  }
-  try {
-    return resolve(realpathSync(existing), ...missing);
-  } catch {
-    return path;
-  }
-}
-
 function permissionPath(path: string, cwd: string, projectRoot: string): string {
-  const absolutePath = canonicalPermissionPath(resolve(cwd, path));
+  // Tool paths are literal: resolve first so '~' and '$HOME' are not expanded.
+  const absolutePath = canonicalizePath(resolve(cwd, path), cwd);
   const projectPath = relative(projectRoot, absolutePath);
   if (
     projectPath &&
@@ -1671,9 +1644,9 @@ function permissionPath(path: string, cwd: string, projectRoot: string): string 
     !projectPath.startsWith(`..${sep}`) &&
     projectPath !== '..'
   ) {
-    return projectPath.split(sep).join('/');
+    return projectPath.replaceAll(sep, '/');
   }
-  return absolutePath.split(sep).join('/');
+  return absolutePath.replaceAll(sep, '/');
 }
 
 function permissionResources(tool: string, input: Record<string, unknown>, cwd: string): string[] {
@@ -1684,10 +1657,10 @@ function permissionResources(tool: string, input: Record<string, unknown>, cwd: 
   }
   if (tool !== 'apply_patch' || typeof input.patchText !== 'string') {
     return typeof input.path === 'string'
-      ? [permissionPath(input.path, cwd, canonicalPermissionPath(resolve(cwd)))]
+      ? [permissionPath(input.path, cwd, canonicalizePath('.', cwd))]
       : ['*'];
   }
-  const projectRoot = canonicalPermissionPath(resolve(cwd));
+  const projectRoot = canonicalizePath('.', cwd);
   const paths = new Set<string>();
   for (const header of [
     /^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm,
