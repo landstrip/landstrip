@@ -624,10 +624,15 @@ export class RpcProcess {
   }
 
   private disposeAuthPipe(session: ChildSession): void {
-    if (session.disposeAuthPipe) {
-      session.disposeAuthPipe();
+    const dispose = session.disposeAuthPipe;
+    if (dispose) {
       session.disposeAuthPipe = undefined;
-      return;
+      try {
+        dispose();
+        return;
+      } catch (error) {
+        this.reportError(this.asError(error, 'Failed to dispose worker authentication pipe'));
+      }
     }
     if (!this.options.onAuthPipe) return;
     const pipe = this.authPipe(session.child);
