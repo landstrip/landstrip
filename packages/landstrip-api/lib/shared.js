@@ -172,34 +172,36 @@ function expandPath(filePath, baseDirectory) {
   return resolve(baseDirectory, expandHomePath(filePath));
 }
 
-function canonicalizePath(filePath, baseDirectory, seen) {
-  const abs = expandPath(filePath, baseDirectory);
-  const missing = [];
+function canonicalizePath(filePath, baseDirectory) {
+  let abs = expandPath(filePath, baseDirectory);
   let existing = abs;
-
+  let seen;
   for (;;) {
+    let target;
     try {
-      const stat = lstatSync(existing);
-      if (stat.isSymbolicLink()) {
-        seen ??= new Set();
-        if (seen.has(existing)) return abs;
-        seen.add(existing);
-        const target = resolve(dirname(existing), readlinkSync(existing), ...missing);
-        return canonicalizePath(target, baseDirectory, seen);
-      }
-      break;
+      if (lstatSync(existing).isSymbolicLink()) target = readlinkSync(existing);
     } catch {
       const parent = dirname(existing);
       if (parent === existing) return abs;
-      missing.unshift(basename(existing));
       existing = parent;
+      continue;
     }
-  }
 
-  try {
-    return resolve(realpathSync.native(existing), ...missing);
-  } catch {
-    return abs;
+    // The missing components are already a normalized suffix of the absolute path.
+    const suffix = abs.slice(existing.length);
+    if (target === undefined) {
+      try {
+        const canonical = realpathSync.native(existing);
+        return suffix ? join(canonical, suffix) : canonical;
+      } catch {
+        return abs;
+      }
+    }
+    seen ??= new Set();
+    if (seen.has(existing)) return abs;
+    seen.add(existing);
+    abs = join(resolve(dirname(existing), target), suffix);
+    existing = abs;
   }
 }
 
