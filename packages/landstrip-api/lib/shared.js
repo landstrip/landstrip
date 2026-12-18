@@ -937,22 +937,12 @@ function pathUnderNormalized(filePath, dir) {
   return cleanFile.startsWith(prefix);
 }
 
-function selectorCarvesOutDeny(allowPattern, denyPattern, baseDirectory) {
-  const { canonical: allowCanonical, isGlob: allowIsGlob } = resolveSelectorForMatch(
-    allowPattern,
-    baseDirectory,
-  );
-  const { canonical: denyCanonical, isGlob: denyIsGlob } = resolveSelectorForMatch(
-    denyPattern,
-    baseDirectory,
-  );
-  if (!allowIsGlob) {
-    return matchesPathPattern(allowCanonical, [denyPattern], baseDirectory);
-  }
-  const allowAbs = normalizePathForComparison(allowCanonical);
-  const denyAbs = normalizePathForComparison(denyCanonical);
+function selectorCarvesOutDeny(allow, deny) {
+  const allowAbs = normalizePathForComparison(allow.canonical);
+  if (!allow.isGlob) return matchesResolvedPath(allowAbs, deny);
+  const denyAbs = normalizePathForComparison(deny.canonical);
   const allowBase = globBase(allowAbs);
-  if (!denyIsGlob) {
+  if (!deny.isGlob) {
     return pathUnderNormalized(allowBase, denyAbs);
   }
   const denyBase = globBase(denyAbs);
@@ -968,48 +958,43 @@ function selectorCarvesOutDeny(allowPattern, denyPattern, baseDirectory) {
   );
 }
 
-function allowCarvesOutDeny(filePath, allowPatterns, denyPatterns, baseDirectory) {
-  for (const denyPattern of denyPatterns) {
-    if (!matchesPathPattern(filePath, [denyPattern], baseDirectory)) continue;
-    const carvedOut = allowPatterns.some(
-      (allowPattern) =>
-        matchesPathPattern(filePath, [allowPattern], baseDirectory) &&
-        selectorCarvesOutDeny(allowPattern, denyPattern, baseDirectory),
-    );
-    if (!carvedOut) return false;
+// Access checks stop at the first uncovered denial. Grant suggestions need all
+// of them, but must use the same matching and precedence rules.
+function* uncoveredDenials(filePath, allowPatterns, denyPatterns, baseDirectory) {
+  if (!denyPatterns.length) return;
+  const abs = normalizePathForComparison(canonicalizePath(filePath, baseDirectory));
+  // Resolve only the allows we visit, and never cache across filesystem checks.
+  const resolvedAllows = [];
+  for (const pattern of denyPatterns) {
+    const deny = resolveSelectorForMatch(pattern, baseDirectory);
+    if (!matchesResolvedPath(abs, deny)) continue;
+    const covered = allowPatterns.some((entry, index) => {
+      const allow = (resolvedAllows[index] ??= resolveSelectorForMatch(entry, baseDirectory));
+      return matchesResolvedPath(abs, allow) && selectorCarvesOutDeny(allow, deny);
+    });
+    if (!covered) yield deny;
   }
-  return true;
 }
 
-function scopedGlobCarveout(filePath, scope, denyPattern, baseDirectory) {
-  if (process.platform === 'win32') return null;
-  const { canonical: denyCanonical, isGlob: denyIsGlob } = resolveSelectorForMatch(
-    denyPattern,
-    baseDirectory,
-  );
-  if (!denyIsGlob) return null;
+function scopedGlobCarveout(filePath, scope, deny, baseDirectory) {
+  if (process.platform === 'win32' || !deny.isGlob) return null;
 
   const scopeCanonical = canonicalizePath(scope, baseDirectory);
-  const scopeNorm = normalizePathSeparators(scopeCanonical).replace(/\/+$/, '');
-  const denyNorm = normalizePathSeparators(denyCanonical);
-  const scopeCmp = normalizePathForComparison(scopeCanonical);
-  const denyBaseCmp = globBase(normalizePathForComparison(denyCanonical));
-
+  const denyBase = globBase(deny.canonical);
   let candidate = null;
-  if (pathUnderNormalized(denyBaseCmp, scopeCmp)) {
-    candidate = denyNorm;
-  } else if (pathUnderNormalized(scopeCmp, denyBaseCmp)) {
-    const denyBaseNorm = globBase(denyNorm);
-    const suffix =
-      denyBaseNorm === '/' ? denyNorm.slice(1) : denyNorm.slice(denyBaseNorm.length + 1);
+  if (pathUnderNormalized(denyBase, scopeCanonical)) {
+    candidate = deny.canonical;
+  } else if (pathUnderNormalized(scopeCanonical, denyBase)) {
+    const scopeNorm = scopeCanonical.replace(/\/+$/, '');
+    const suffix = deny.canonical.slice(denyBase === '/' ? 1 : denyBase.length + 1);
     if (suffix.startsWith('**/')) {
       candidate = `${scopeNorm}/${suffix}`;
     }
   }
   if (!candidate) return null;
-  if (!matchesPathPattern(filePath, [candidate], baseDirectory)) return null;
-  if (!selectorCarvesOutDeny(candidate, denyPattern, baseDirectory)) return null;
-  return candidate;
+  const allow = resolveSelectorForMatch(candidate, baseDirectory);
+  const abs = normalizePathForComparison(canonicalizePath(filePath, baseDirectory));
+  return matchesResolvedPath(abs, allow) && selectorCarvesOutDeny(allow, deny) ? candidate : null;
 }
 
 function isPathReadAllowed(filePath, allowRead, denyRead, baseDirectory = process.cwd(), options) {
@@ -1022,7 +1007,7 @@ function isPathReadAllowed(filePath, allowRead, denyRead, baseDirectory = proces
   ) {
     return false;
   }
-  return allowCarvesOutDeny(filePath, allowPatterns, denyPatterns, baseDirectory);
+  return uncoveredDenials(filePath, allowPatterns, denyPatterns, baseDirectory).next().done;
 }
 
 function isPathWriteAllowed(filePath, allowWrite, denyWrite, baseDirectory = process.cwd()) {
@@ -1033,7 +1018,7 @@ function isPathWriteAllowed(filePath, allowWrite, denyWrite, baseDirectory = pro
   const resolvedDeny = resolveWriteDenyPatterns(denyWrite, baseDirectory, allowPatterns, {
     anchorRootName: false,
   });
-  return allowCarvesOutDeny(filePath, allowPatterns, resolvedDeny, baseDirectory);
+  return uncoveredDenials(filePath, allowPatterns, resolvedDeny, baseDirectory).next().done;
 }
 
 function shouldPromptForWrite(filePath, allowWrite, denyWrite, baseDirectory = process.cwd()) {
@@ -1047,37 +1032,7 @@ function writeGrantScopesFor(
   baseDirectory = process.cwd(),
   scope = sessionScopeFor(filePath, baseDirectory),
 ) {
-  if (scope === filePath) return [filePath];
-  const existingAllow = Array.isArray(allowWrite) ? allowWrite : [];
-  const denyPatterns = Array.isArray(denyWrite) ? denyWrite : [];
-  const withScope = [...existingAllow, scope];
-  if (isPathWriteAllowed(filePath, withScope, denyPatterns, baseDirectory)) {
-    return [scope];
-  }
-
-  const resolvedDeny = resolveWriteDenyPatterns(denyPatterns, baseDirectory, withScope, {
-    anchorRootName: false,
-  });
-  const carveouts = [];
-  for (const denyPattern of resolvedDeny) {
-    if (!matchesPathPattern(filePath, [denyPattern], baseDirectory)) continue;
-    const alreadyCarved = withScope.some(
-      (allowPattern) =>
-        matchesPathPattern(filePath, [allowPattern], baseDirectory) &&
-        selectorCarvesOutDeny(allowPattern, denyPattern, baseDirectory),
-    );
-    if (alreadyCarved) continue;
-    const carveout = scopedGlobCarveout(filePath, scope, denyPattern, baseDirectory);
-    if (!carveout) return [filePath];
-    if (!carveouts.includes(carveout)) carveouts.push(carveout);
-  }
-  if (
-    carveouts.length > 0 &&
-    isPathWriteAllowed(filePath, [...existingAllow, ...carveouts], denyPatterns, baseDirectory)
-  ) {
-    return carveouts;
-  }
-  return [filePath];
+  return grantScopesFor('write', filePath, allowWrite, denyWrite, baseDirectory, scope);
 }
 
 function readGrantScopesFor(
@@ -1087,38 +1042,33 @@ function readGrantScopesFor(
   baseDirectory = process.cwd(),
   scope = sessionScopeFor(filePath, baseDirectory),
 ) {
-  if (scope === filePath) return [filePath];
-  const existingAllow = Array.isArray(allowRead) ? allowRead : [];
-  const denyPatterns = Array.isArray(denyRead) ? denyRead : [];
-  const withScope = [...existingAllow, scope];
-  if (
-    isPathReadAllowed(filePath, withScope, denyPatterns, baseDirectory, { requireAllowMatch: true })
-  ) {
-    return [scope];
-  }
+  return grantScopesFor('read', filePath, allowRead, denyRead, baseDirectory, scope);
+}
 
-  const carveouts = [];
-  for (const denyPattern of denyPatterns) {
-    if (!matchesPathPattern(filePath, [denyPattern], baseDirectory)) continue;
-    const alreadyCarved = withScope.some(
-      (allowPattern) =>
-        matchesPathPattern(filePath, [allowPattern], baseDirectory) &&
-        selectorCarvesOutDeny(allowPattern, denyPattern, baseDirectory),
-    );
-    if (alreadyCarved) continue;
-    const carveout = scopedGlobCarveout(filePath, scope, denyPattern, baseDirectory);
+function grantScopesFor(operation, filePath, allow, deny, baseDirectory, scope) {
+  if (scope === filePath) return [filePath];
+  const existing = Array.isArray(allow) ? allow : [];
+  const patterns = Array.isArray(deny) ? deny : [];
+  const withScope = [...existing, scope];
+  const resolved = operation === 'write'
+    ? resolveWriteDenyPatterns(patterns, baseDirectory, withScope, { anchorRootName: false })
+    : patterns;
+  const carveouts = new Set();
+  for (const denial of uncoveredDenials(filePath, withScope, resolved, baseDirectory)) {
+    const carveout = scopedGlobCarveout(filePath, scope, denial, baseDirectory);
     if (!carveout) return [filePath];
-    if (!carveouts.includes(carveout)) carveouts.push(carveout);
+    carveouts.add(carveout);
   }
-  if (
-    carveouts.length > 0 &&
-    isPathReadAllowed(filePath, [...existingAllow, ...carveouts], denyPatterns, baseDirectory, {
-      requireAllowMatch: true,
-    })
-  ) {
-    return carveouts;
+  if (!carveouts.size) {
+    return matchesPathPattern(filePath, withScope, baseDirectory) ? [scope] : [filePath];
   }
-  return [filePath];
+  // Recheck the proposed grants without the broader scope. Write roots may
+  // change which relative deny selectors apply.
+  const proposed = [...existing, ...carveouts];
+  const allowed = operation === 'write'
+    ? isPathWriteAllowed(filePath, proposed, patterns, baseDirectory)
+    : isPathReadAllowed(filePath, proposed, patterns, baseDirectory, { requireAllowMatch: true });
+  return allowed ? [...carveouts] : [filePath];
 }
 
 function evaluateReadAccess(filePath, filesystem = {}, options) {
