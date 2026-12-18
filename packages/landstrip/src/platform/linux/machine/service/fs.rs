@@ -6,12 +6,12 @@ use super::super::ErrnoExt;
 use super::super::fds::{BrokerFd, GuestFd};
 use super::super::memory::{GuestMemory, HostCString};
 use super::super::policy::{
-    self, Access, DirBase, Missing, Mutation, Policy, Resolution, ResolveFlags, Resolved,
+    self, Access, DirBase, Mutation, Policy, Resolution, ResolveFlags, Resolved,
 };
 use super::super::vm::{PAGE_BYTES, Regs};
 #[cfg(target_arch = "x86_64")]
 use super::TIMEVAL_BYTES;
-use super::{Arg, Denials, Empty, GuestReg, Process, Request, SyscallArgs, TIMESPEC_BYTES};
+use super::{Arg, Denials, GuestReg, Process, Request, SyscallArgs, TIMESPEC_BYTES, Target};
 use linux_raw_sys::general::{
     FUTEX_CMD_MASK, FUTEX_LOCK_PI, FUTEX_LOCK_PI2, FUTEX_WAIT, FUTEX_WAIT_BITSET,
     FUTEX_WAIT_REQUEUE_PI, open_how,
@@ -212,10 +212,7 @@ impl Call<'_> {
         specs.push(fd_arg);
         specs.extend_from_slice(extra);
         if let Some(fd) = &pinned {
-            let request = match access {
-                Access::Write => Request::write_descriptor(fd.as_fd()),
-                Access::Read => Request::xattr_fd(self.syscall, fd.as_fd()),
-            };
+            let request = Request::Access(Target::Descriptor(DirBase::Pinned(fd.as_fd())), access);
             if let Some(errno) = self
                 .sink
                 .refuse_target(self.policy, self.registers, request)
@@ -281,14 +278,12 @@ impl Call<'_> {
             (false, true) => libc::O_WRONLY,
             _ => libc::O_RDONLY,
         };
-        let access = if writes { Access::Write } else { Access::Read };
-        let mut request = Request::path(dir, &path, access, follow)
-            .opens(open_flags)
-            .missing(Missing::Kernel);
-        if syscall == Sysno::faccessat2 {
-            request = request.empty(Empty::Flagged { index: 3 });
-        }
-        self.check(request, specs)
+        let target = if flags & libc::AT_EMPTY_PATH != 0 && path.is_empty_non_null() {
+            Target::Descriptor(dir)
+        } else {
+            Target::Path(dir, &path, follow)
+        };
+        self.check(Request::Probe(target, open_flags), specs)
     }
 
     fn verify_opened_fd(self, result: Result<u64, Errno>, flags: i32) -> Result<u64, Errno> {
@@ -335,12 +330,13 @@ impl Call<'_> {
             return Err(Errno::ENOENT);
         }
         let follow = Request::open_symlink_mode(flags, &path, ResolveFlags::empty());
-        let mut request =
-            Request::path(dir, &path, Access::from_open_flags(flags), follow).opens(flags);
-        request.flags = Request::open_flag_names(flags);
-        if flags & libc::O_CREAT == 0 {
-            request = request.missing(Missing::Kernel);
-        }
+        let request = Request::Open {
+            dir,
+            path: &path,
+            follow,
+            flags,
+            resolve: ResolveFlags::empty(),
+        };
         if let Some(errno) = self
             .sink
             .refuse_target(self.policy, self.registers, request)
@@ -439,13 +435,13 @@ impl Call<'_> {
                 return Err(Errno::ENOENT);
             }
             let follow = Request::open_symlink_mode(flags, &path, resolve);
-            let mut request = Request::path(dir, &path, Access::from_open_flags(flags), follow)
-                .opens(flags)
-                .resolves(resolve);
-            request.flags = Request::open_flag_names(flags);
-            if flags & libc::O_CREAT == 0 {
-                request = request.missing(Missing::Kernel);
-            }
+            let request = Request::Open {
+                dir,
+                path: &path,
+                follow,
+                flags,
+                resolve,
+            };
             if let Some(errno) = self
                 .sink
                 .refuse_target(self.policy, self.registers, request)

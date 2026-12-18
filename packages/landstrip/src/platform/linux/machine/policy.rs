@@ -606,14 +606,6 @@ impl Policy {
         }
     }
 
-    pub(crate) fn borrowed_descriptor_denial(
-        &self,
-        fd: BorrowedFd<'_>,
-        access: Access,
-    ) -> Option<Denial> {
-        self.descriptor_denial_at(DirBase::Pinned(fd), access)
-    }
-
     pub(crate) fn descriptor_open_denials(&self, fd: i64, flags: i32) -> Vec<Denial> {
         self.descriptor_open_denials_at(DirBase::from_opt(Some(fd)), flags)
     }

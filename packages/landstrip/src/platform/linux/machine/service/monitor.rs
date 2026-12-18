@@ -9,7 +9,7 @@ use super::super::fds::{BrokerFd, GuestFd};
 use super::super::memory::HostCString;
 use super::super::policy::{self, Access, DirBase, Missing, Policy, ResolveFlags};
 use super::super::vm::Regs;
-use super::{AT_EMPTY_PATH, SyscallArgs, WORD_SIZE};
+use super::WORD_SIZE;
 use crate::protocol::monitor::{
     Call, FilesystemDenial, Monitor, NetworkOperation, QueryId, ReplyAction,
 };
@@ -611,90 +611,34 @@ impl Channel {
     }
 }
 
-/// What a path argument that names no path refers to.
-#[derive(Clone, Copy)]
-pub(super) enum Empty {
-    /// Nothing the rules can classify: the kernel answers the syscall.
-    Nothing,
-    /// The directory descriptor once `AT_EMPTY_PATH` is in the flags argument
-    /// at `index`.
-    Flagged { index: usize },
-}
-
-impl Empty {
-    fn names_descriptor(self, argument: &[u64; 6], path: &HostCString) -> bool {
-        let Self::Flagged { index: flags } = self else {
-            return false;
-        };
-        path.is_empty_non_null() && argument[flags] & AT_EMPTY_PATH != 0
-    }
-}
-
-/// The object a mediated syscall reaches.
+/// Resolve `AT_EMPTY_PATH` at the call site, while the flags are in scope.
 #[derive(Clone, Copy)]
 pub(super) enum Target<'a> {
-    Path {
+    Path(DirBase<'a>, &'a HostCString, SymlinkMode),
+    Descriptor(DirBase<'a>),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Request<'a> {
+    Access(Target<'a>, Access),
+    /// access(2) checks open modes but has no open flags to report.
+    Probe(Target<'a>, i32),
+    Open {
         dir: DirBase<'a>,
         path: &'a HostCString,
         follow: SymlinkMode,
+        flags: i32,
         resolve: ResolveFlags,
-        empty: Empty,
-        missing: Missing,
     },
-    Descriptor(BorrowedFd<'a>),
-}
-
-/// One access a syscall needs granted.
-pub(super) struct Request<'a> {
-    target: Target<'a>,
-    access: Access,
-    pub(super) flags: Vec<&'static str>,
-    /// The flags of an `open`, whose read and write modes are classified
-    /// separately.
-    open: Option<i32>,
 }
 
 impl<'a> Request<'a> {
     pub(super) const fn read(dir: DirBase<'a>, path: &'a HostCString, follow: SymlinkMode) -> Self {
-        Self::path(dir, path, Access::Read, follow).missing(Missing::Kernel)
+        Self::Access(Target::Path(dir, path, follow), Access::Read)
     }
 
     pub(super) const fn write_descriptor(fd: BorrowedFd<'a>) -> Self {
-        Self::with(Target::Descriptor(fd), Access::Write)
-    }
-
-    pub(super) const fn path(
-        dir: DirBase<'a>,
-        path: &'a HostCString,
-        access: Access,
-        follow: SymlinkMode,
-    ) -> Self {
-        Self::with(
-            Target::Path {
-                dir,
-                path,
-                follow,
-                resolve: ResolveFlags::empty(),
-                empty: Empty::Nothing,
-                missing: Missing::Rules,
-            },
-            access,
-        )
-    }
-
-    /// Whether the rules classify the entry when it does not exist.
-    pub(super) const fn missing(mut self, missing: Missing) -> Self {
-        if let Target::Path { missing: slot, .. } = &mut self.target {
-            *slot = missing;
-        }
-        self
-    }
-
-    pub(super) const fn resolves(mut self, resolve: ResolveFlags) -> Self {
-        if let Target::Path { resolve: slot, .. } = &mut self.target {
-            *slot = resolve;
-        }
-        self
+        Self::Access(Target::Descriptor(DirBase::Pinned(fd)), Access::Write)
     }
 
     pub(super) fn open_symlink_mode(
@@ -714,30 +658,7 @@ impl<'a> Request<'a> {
         )
     }
 
-    /// Describes what a path argument that names no path refers to.
-    pub(super) const fn empty(mut self, empty: Empty) -> Self {
-        if let Target::Path { empty: slot, .. } = &mut self.target {
-            *slot = empty;
-        }
-        self
-    }
-
-    /// Classifies the request as the `open` of `flags` it is.
-    pub(super) const fn opens(mut self, flags: i32) -> Self {
-        self.open = Some(flags);
-        self
-    }
-
-    pub(super) const fn with(target: Target<'a>, access: Access) -> Self {
-        Self {
-            target,
-            access,
-            flags: Vec::new(),
-            open: None,
-        }
-    }
-
-    pub(super) fn open_flag_names(flags: i32) -> Vec<&'static str> {
+    fn open_flag_names(flags: i32) -> Vec<&'static str> {
         let mut names = vec![match flags & libc::O_ACCMODE {
             libc::O_WRONLY => "O_WRONLY",
             libc::O_RDWR => "O_RDWR",
@@ -785,15 +706,7 @@ impl<'a> Request<'a> {
                     Sysno::lsetxattr | Sysno::lgetxattr | Sysno::llistxattr | Sysno::lremovexattr
                 ),
         );
-        let request = Self::path(DirBase::Cwd, path, access, follow);
-        match access {
-            Access::Read => request.missing(Missing::Kernel),
-            Access::Write => request,
-        }
-    }
-
-    pub(super) fn xattr_fd(syscall: Sysno, fd: BorrowedFd<'a>) -> Self {
-        Self::with(Target::Descriptor(fd), Self::xattr_access(syscall))
+        Self::Access(Target::Path(DirBase::Cwd, path, follow), access)
     }
 }
 
@@ -881,71 +794,68 @@ impl Denials {
         registers: &Regs,
         request: Request<'_>,
     ) -> Option<Errno> {
-        let argument = SyscallArgs::raw(registers);
-        let descriptor = match &request.target {
-            Target::Descriptor(fd) => Some(*fd),
-            Target::Path {
-                dir: DirBase::Pinned(fd),
-                path,
-                empty,
-                ..
-            } if empty.names_descriptor(&argument, path) => Some(*fd),
-            Target::Path { .. } => None,
+        let syscall = registers.syscall()?;
+        let check_descriptor = |dir: DirBase<'_>, denial: policy::Denial| {
+            if let DirBase::Pinned(fd) = dir
+                && self.inherits_tmpfile_allow(policy, &denial, fd)
+            {
+                return None;
+            }
+            self.refuse(policy, syscall, denial, Vec::new())
         };
-        let denials = match request.target {
-            Target::Path {
+        match request {
+            Request::Access(Target::Path(_, path, _), _)
+            | Request::Probe(Target::Path(_, path, _), _)
+            | Request::Open { path, .. }
+                if path.as_path().as_os_str().is_empty() =>
+            {
+                None
+            }
+            Request::Access(Target::Descriptor(dir), access) => {
+                check_descriptor(dir, policy.descriptor_denial_at(dir, access)?)
+            }
+            Request::Probe(Target::Descriptor(dir), flags) => policy
+                .descriptor_open_denials_at(dir, flags)
+                .into_iter()
+                .find_map(|denial| check_descriptor(dir, denial)),
+            Request::Access(Target::Path(dir, path, follow), access) => {
+                let missing = match access {
+                    Access::Read => Missing::Kernel,
+                    Access::Write => Missing::Rules,
+                };
+                let denial = policy.denial_at(dir, path.as_path(), access, follow, missing)?;
+                self.refuse(policy, syscall, denial, Vec::new())
+            }
+            Request::Probe(Target::Path(dir, path, follow), flags) => policy
+                .open_denials_at(
+                    dir,
+                    path.as_path(),
+                    flags,
+                    follow,
+                    ResolveFlags::empty(),
+                    Missing::Kernel,
+                )
+                .into_iter()
+                .find_map(|denial| self.refuse(policy, syscall, denial, Vec::new())),
+            Request::Open {
                 dir,
                 path,
                 follow,
+                flags,
                 resolve,
-                empty,
-                missing,
             } => {
-                if empty.names_descriptor(&argument, path) {
-                    match request.open {
-                        Some(flags) => policy.descriptor_open_denials_at(dir, flags),
-                        None => policy
-                            .descriptor_denial_at(dir, request.access)
-                            .into_iter()
-                            .collect(),
-                    }
+                let missing = if flags & libc::O_CREAT == 0 {
+                    Missing::Kernel
                 } else {
-                    let path_ref = path.as_path();
-                    if path_ref.as_os_str().is_empty() {
-                        return None;
-                    }
-                    match request.open {
-                        Some(flags) => {
-                            policy.open_denials_at(dir, path_ref, flags, follow, resolve, missing)
-                        }
-                        None => policy
-                            .denial_at(dir, path_ref, request.access, follow, missing)
-                            .into_iter()
-                            .collect(),
-                    }
-                }
-            }
-            Target::Descriptor(fd) => policy
-                .borrowed_descriptor_denial(fd, request.access)
-                .into_iter()
-                .collect(),
-        };
-        let syscall = registers.syscall()?;
-        let mut flags = request.flags;
-        let len = denials.len();
-        for (idx, denial) in denials.into_iter().enumerate() {
-            if descriptor.is_some_and(|fd| self.inherits_tmpfile_allow(policy, &denial, fd)) {
-                continue;
-            }
-            let item_flags = if idx + 1 == len {
-                std::mem::take(&mut flags)
-            } else {
-                flags.clone()
-            };
-            if let Some(errno) = self.refuse(policy, syscall, denial, item_flags) {
-                return Some(errno);
+                    Missing::Rules
+                };
+                policy
+                    .open_denials_at(dir, path.as_path(), flags, follow, resolve, missing)
+                    .into_iter()
+                    .find_map(|denial| {
+                        self.refuse(policy, syscall, denial, Request::open_flag_names(flags))
+                    })
             }
         }
-        None
     }
 }

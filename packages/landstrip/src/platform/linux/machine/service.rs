@@ -28,7 +28,7 @@ pub(super) use restart::State as RestartState;
 use self::args::{Arg, SyscallArgs};
 use self::fs::SysnoExt;
 use self::mm::{AddressSpace, MAPPING_CEILING};
-use self::monitor::{Denials, Empty, PendingDenials, QueryState, Request};
+use self::monitor::{Denials, PendingDenials, QueryState, Request, Target};
 use self::signal::{AltStack, GuestSignals, PendingSignal, SIGNAL_QUEUE, SavedFrame};
 use self::timer::Timers;
 use super::super::path_resolution::SymlinkMode;
@@ -70,7 +70,6 @@ use zerocopy::IntoBytes;
 const TIMEVAL_BYTES: u64 = std::mem::size_of::<libc::timeval>() as u64;
 const ITIMERSPEC_BYTES: u64 = std::mem::size_of::<libc::itimerspec>() as u64;
 const WORD_SIZE: u64 = 8;
-const AT_EMPTY_PATH: u64 = libc::AT_EMPTY_PATH as u64;
 const TIMESPEC_BYTES: u64 = std::mem::size_of::<libc::timespec>() as u64;
 const ARG_LIMIT: usize = 32_768;
 const ARG_STRING_LIMIT: usize = 131_072;
@@ -1437,10 +1436,11 @@ impl Process {
             .is_some_and(|bytes| bytes.ends_with(b"/"));
         let follow =
             SymlinkMode::from_follow(trailing_slash || flags & libc::AT_SYMLINK_NOFOLLOW == 0);
-        let mut request = Request::read(dir, &copied_path, follow);
-        if is_at {
-            request = request.empty(Empty::Flagged { index: 4 });
-        }
+        let request = if empty_fd {
+            Request::Access(Target::Descriptor(dir), Access::Read)
+        } else {
+            Request::read(dir, &copied_path, follow)
+        };
         if let Some(errno) = self.denials.refuse_target(&self.policy, registers, request) {
             return Err(errno);
         }
