@@ -91,7 +91,6 @@ interface PendingRequest {
 interface SettledWaiter {
   readonly resolve: () => void;
   readonly reject: (error: Error) => void;
-  readonly timer: NodeJS.Timeout;
 }
 
 interface ChildSession {
@@ -102,6 +101,7 @@ interface ChildSession {
   readonly abort: (error: Error) => void;
   phase: 'starting' | 'running' | 'draining' | 'settled';
   promptQueue: Promise<void>;
+  settledWaiter?: SettledWaiter;
   stopped: boolean;
   disposeAuthPipe?: () => void;
 }
@@ -131,7 +131,6 @@ export class RpcProcess {
   private readonly pending = new Map<string, PendingRequest>();
   private readonly eventListeners = new Set<(event: RpcRecord) => void>();
   private readonly errorListeners = new Set<(error: Error) => void>();
-  private readonly settledWaiters = new Set<SettledWaiter>();
   private stderr: DiagnosticTail;
   private fatalError: Error | null = null;
   private stopping: Promise<void> | null = null;
@@ -261,7 +260,7 @@ export class RpcProcess {
     if (!session) return Promise.reject(this.notRunningError());
     const prompt = session.promptQueue.then(() => {
       if (this.session !== session || session.stopped) throw this.notRunningError();
-      return this.runPrompt(message);
+      return this.runPrompt(session, message);
     });
     session.promptQueue = prompt.catch(() => undefined);
     return prompt;
@@ -271,20 +270,24 @@ export class RpcProcess {
     await this.request('steer', { message });
   }
 
-  private async runPrompt(message: string): Promise<void> {
-    const settled = this.waitForAgentSettled();
-    void settled.promise.catch(() => undefined);
+  private async runPrompt(session: ChildSession, message: string): Promise<void> {
+    // promptQueue serializes prompts. Arm the session's one waiter before the
+    // write, since agent_settled can arrive before the prompt response.
+    const settled = new Promise<void>((resolve, reject) => {
+      session.settledWaiter = { resolve, reject };
+    });
+    void settled.catch(() => undefined);
+    const timer = setTimeout(() => {
+      session.settledWaiter?.reject(this.withStderr('Timed out waiting for agent_settled'));
+    }, this.options.settleTimeoutMs ?? DEFAULT_SETTLE_TIMEOUT_MS);
     try {
       await this.request('prompt', { message });
+      if (this.session !== session || session.stopped) throw this.notRunningError();
       const state = await this.getState();
-      if (!state.isStreaming) {
-        settled.cancel();
-        return;
-      }
-      await settled.promise;
-    } catch (error) {
-      settled.cancel();
-      throw error;
+      if (state.isStreaming) await settled;
+    } finally {
+      clearTimeout(timer);
+      session.settledWaiter = undefined;
     }
   }
 
@@ -401,8 +404,8 @@ export class RpcProcess {
       child.stderr.off('end', onStderrEnd);
       child.stderr.off('close', onStderrEnd);
       if (this.session === session) {
-        this.session = null;
         this.failAll(error);
+        this.session = null;
       }
       resolveSettled(error);
     };
@@ -559,7 +562,7 @@ export class RpcProcess {
       this.fail(this.asError(error, 'RPC event listener failed'));
       return;
     }
-    if (event.type === 'agent_settled') this.resolveSettledWaiters();
+    if (event.type === 'agent_settled') session.settledWaiter?.resolve();
     if (event.type === 'extension_ui_request') {
       void this.handleExtensionUiRequest(session, event);
     }
@@ -613,33 +616,6 @@ export class RpcProcess {
     this.write({ ...result, type: 'extension_ui_response', id: event.id }, (error) => {
       if (error) this.reportError(this.asError(error, 'Failed to write extension UI response'));
     });
-  }
-
-  private waitForAgentSettled(): { promise: Promise<void>; cancel: () => void } {
-    let waiter: SettledWaiter;
-    const promise = new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.settledWaiters.delete(waiter);
-        reject(this.withStderr('Timed out waiting for agent_settled'));
-      }, this.options.settleTimeoutMs ?? DEFAULT_SETTLE_TIMEOUT_MS);
-      waiter = { resolve, reject, timer };
-      this.settledWaiters.add(waiter);
-    });
-    return {
-      promise,
-      cancel: () => {
-        if (!this.settledWaiters.delete(waiter)) return;
-        clearTimeout(waiter.timer);
-      },
-    };
-  }
-
-  private resolveSettledWaiters(): void {
-    for (const waiter of this.settledWaiters) {
-      clearTimeout(waiter.timer);
-      waiter.resolve();
-    }
-    this.settledWaiters.clear();
   }
 
   private authPipe(child: RpcChildProcess): unknown {
@@ -697,11 +673,7 @@ export class RpcProcess {
       pending.reject(error);
     }
     this.pending.clear();
-    for (const waiter of this.settledWaiters) {
-      clearTimeout(waiter.timer);
-      waiter.reject(error);
-    }
-    this.settledWaiters.clear();
+    this.session?.settledWaiter?.reject(error);
   }
 
   private reportError(error: Error): void {
