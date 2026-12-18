@@ -112,7 +112,7 @@ chacha20 = { version = "0.10", features = ["rng", "zeroize"] }
 getrandom = "0.4"
 rand = "0.10"
 zeroize = "1.8"
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_NetManagement",
