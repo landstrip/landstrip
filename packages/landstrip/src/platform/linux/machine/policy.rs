@@ -15,6 +15,7 @@ use super::super::mediation::{Refusal, Request, Target};
 pub(crate) use super::super::path_resolution::ResolveFlags;
 use super::super::path_resolution::{LinkWalk, Lookup, SymlinkMode};
 use super::ErrnoExt;
+use super::fds::GuestFd;
 use crate::paths::PathExt;
 use crate::policy::exec_state::Rules;
 use crate::policy::{AccessPolicy, DenialReason, WriteTarget};
@@ -87,10 +88,9 @@ impl ProbeOpen {
         resolve: ResolveFlags,
     ) -> Result<super::fds::BrokerFd, Errno> {
         let lookup = Lookup::new(path, resolve)?;
-        let _fd_lock = super::fds::GuestFd::read_fd_table();
+        let _fd_lock = GuestFd::read_fd_table();
         let owned = lookup.pin(dirfd, follow, directory)?;
-        super::fds::GuestFd::relocate_above(owned)
-            .map_err(|error| Errno::from_io(&error, Errno::EMFILE))
+        GuestFd::relocate_above(owned).map_err(|error| Errno::from_io(&error, Errno::EMFILE))
     }
 
     fn label_from_fd(fd: BorrowedFd<'_>, fallback: &Path) -> Result<PathBuf, PathBuf> {
@@ -176,7 +176,7 @@ impl ProbeOpen {
 #[derive(Clone, Copy)]
 pub(crate) enum DirBase<'a> {
     Cwd,
-    Guest(i64),
+    Guest(GuestFd),
     Pinned(BorrowedFd<'a>),
     Invalid,
 }
@@ -186,7 +186,18 @@ impl DirBase<'_> {
         match dirfd {
             None => Self::Cwd,
             Some(fd) if fd == i64::from(libc::AT_FDCWD) => Self::Cwd,
-            Some(fd) => Self::Guest(fd),
+            Some(fd) => RawFd::try_from(fd)
+                .map(GuestFd::from_raw)
+                .map_or(Self::Invalid, Self::Guest),
+        }
+    }
+
+    fn raw_fd(self) -> Option<RawFd> {
+        match self {
+            Self::Cwd => Some(libc::AT_FDCWD),
+            Self::Guest(fd) => fd.valid(),
+            Self::Pinned(fd) => Some(fd.as_raw_fd()),
+            Self::Invalid => None,
         }
     }
 }
@@ -424,7 +435,12 @@ impl Policy {
         path: &Path,
         follow: SymlinkMode,
     ) -> Option<Resolved> {
-        match self.resolve_at(DirBase::Guest(dirfd), path, follow, ResolveFlags::empty()) {
+        match self.resolve_at(
+            DirBase::from_opt(Some(dirfd)),
+            path,
+            follow,
+            ResolveFlags::empty(),
+        ) {
             Resolution::Resolved(resolved) => Some(resolved),
             Resolution::Kernel | Resolution::Unclassified | Resolution::Unresolvable(_) => None,
         }
@@ -440,36 +456,10 @@ impl Policy {
         if !resolve.is_empty() {
             return self.resolve_scoped_at(dir, path, follow, resolve, false);
         }
-        let base = if path.is_absolute() {
-            None
-        } else {
-            match dir {
-                DirBase::Cwd => Some(self.cwd()),
-                DirBase::Guest(fd) if fd == i64::from(libc::AT_FDCWD) => Some(self.cwd()),
-                DirBase::Guest(fd) => match DescriptorTarget::resolve(fd) {
-                    DescriptorTarget::Path(base) => Some(base),
-                    DescriptorTarget::Unresolvable(unres) => {
-                        return Resolution::Unresolvable(unres);
-                    }
-                    DescriptorTarget::Unclassified => return Resolution::Unclassified,
-                    DescriptorTarget::Invalid => return Resolution::Kernel,
-                },
-                DirBase::Pinned(fd) => match DescriptorTarget::resolve_borrowed(fd) {
-                    DescriptorTarget::Path(base) => Some(base),
-                    DescriptorTarget::Unresolvable(unres) => {
-                        return Resolution::Unresolvable(unres);
-                    }
-                    DescriptorTarget::Unclassified => return Resolution::Unclassified,
-                    DescriptorTarget::Invalid => return Resolution::Kernel,
-                },
-                DirBase::Invalid => return Resolution::Kernel,
-            }
+        let lexical = match self.join_base(dir, path) {
+            Ok(path) => path,
+            Err(resolution) => return resolution,
         };
-        let joined = match base {
-            Some(base) => base.join(path),
-            None => path.to_path_buf(),
-        };
-        let lexical = joined.clean_lexically();
         match self.classify_special(&lexical, follow) {
             SpecialPath::BrokerFd => return Resolution::Unresolvable(lexical),
             SpecialPath::SelfExe => {
@@ -480,22 +470,16 @@ impl Policy {
                 });
             }
             SpecialPath::GuestFd { fd, remainder } => {
-                return Self::resolve_guest_fd_target(&lexical, fd, &remainder);
+                return Self::resolve_guest_fd_target(lexical, fd, &remainder);
             }
             SpecialPath::Ordinary => {}
         }
-        if follow.follows() {
-            let label = fs::canonicalize(&lexical)
-                .unwrap_or_else(|_| lexical.canonicalize_existing_prefix());
-            let present = Resolved::exists_at(dir, path, SymlinkMode::Follow);
-            return Resolution::Resolved(Resolved {
-                label,
-                lexical,
-                present,
-            });
-        }
-        let label = Resolved::without_follow(&lexical);
-        let present = Resolved::exists_at(dir, path, SymlinkMode::NoFollow);
+        let label = if follow.follows() {
+            lexical.canonicalize_existing_prefix()
+        } else {
+            Resolved::without_follow(&lexical)
+        };
+        let present = Resolved::exists_at(dir, path, follow);
         Resolution::Resolved(Resolved {
             label,
             lexical,
@@ -517,33 +501,9 @@ impl Policy {
         let (raw_dirfd, root_base) = if !resolve.is_scoped() && path.is_absolute() {
             (libc::AT_FDCWD, PathBuf::from("/"))
         } else {
-            match dir {
-                DirBase::Cwd => (libc::AT_FDCWD, self.cwd()),
-                DirBase::Guest(fd) if fd == i64::from(libc::AT_FDCWD) => {
-                    (libc::AT_FDCWD, self.cwd())
-                }
-                DirBase::Guest(fd) => match DescriptorTarget::resolve(fd) {
-                    DescriptorTarget::Path(base) => {
-                        let Ok(raw) = RawFd::try_from(fd) else {
-                            return Resolution::Kernel;
-                        };
-                        (raw, base)
-                    }
-                    DescriptorTarget::Unresolvable(unres) => {
-                        return Resolution::Unresolvable(unres);
-                    }
-                    DescriptorTarget::Unclassified => return Resolution::Unclassified,
-                    DescriptorTarget::Invalid => return Resolution::Kernel,
-                },
-                DirBase::Pinned(fd) => match DescriptorTarget::resolve_borrowed(fd) {
-                    DescriptorTarget::Path(base) => (fd.as_raw_fd(), base),
-                    DescriptorTarget::Unresolvable(unres) => {
-                        return Resolution::Unresolvable(unres);
-                    }
-                    DescriptorTarget::Unclassified => return Resolution::Unclassified,
-                    DescriptorTarget::Invalid => return Resolution::Kernel,
-                },
-                DirBase::Invalid => return Resolution::Kernel,
+            match self.resolve_base(dir) {
+                Ok(base) => base,
+                Err(resolution) => return resolution,
             }
         };
         let Some(lexical) = resolve.lexical_path(&root_base, path) else {
@@ -598,14 +558,6 @@ impl Policy {
                     ResolveFlags::empty(),
                 );
             }
-            DirBase::Guest(fd) if fd == i64::from(libc::AT_FDCWD) => {
-                return self.resolve_at(
-                    DirBase::Cwd,
-                    Path::new("."),
-                    SymlinkMode::Follow,
-                    ResolveFlags::empty(),
-                );
-            }
             DirBase::Guest(fd) => DescriptorTarget::resolve(fd),
             DirBase::Pinned(fd) => DescriptorTarget::resolve_borrowed(fd),
             DirBase::Invalid => return Resolution::Kernel,
@@ -627,15 +579,6 @@ impl Policy {
     pub(crate) fn descriptor_denial_at(&self, dir: DirBase<'_>, access: Access) -> Option<Denial> {
         let target = match dir {
             DirBase::Cwd => {
-                return self.denial_at(
-                    DirBase::Cwd,
-                    Path::new("."),
-                    access,
-                    SymlinkMode::Follow,
-                    Missing::Rules,
-                );
-            }
-            DirBase::Guest(fd) if fd == i64::from(libc::AT_FDCWD) => {
                 return self.denial_at(
                     DirBase::Cwd,
                     Path::new("."),
@@ -672,23 +615,13 @@ impl Policy {
     }
 
     pub(crate) fn descriptor_open_denials(&self, fd: i64, flags: i32) -> Vec<Denial> {
-        self.descriptor_open_denials_at(DirBase::Guest(fd), flags)
+        self.descriptor_open_denials_at(DirBase::from_opt(Some(fd)), flags)
     }
 
     pub(crate) fn descriptor_open_denials_at(&self, dir: DirBase<'_>, flags: i32) -> Vec<Denial> {
         let access = Access::from_open_flags(flags);
         let target = match dir {
             DirBase::Cwd => {
-                return self.open_denials_at(
-                    DirBase::Cwd,
-                    Path::new("."),
-                    flags,
-                    SymlinkMode::Follow,
-                    ResolveFlags::empty(),
-                    Missing::Rules,
-                );
-            }
-            DirBase::Guest(fd) if fd == i64::from(libc::AT_FDCWD) => {
                 return self.open_denials_at(
                     DirBase::Cwd,
                     Path::new("."),
@@ -753,25 +686,28 @@ impl Policy {
         std::env::current_dir().unwrap_or_else(|_| self.cwd.clone())
     }
 
-    fn join_base(&self, dir: DirBase<'_>, candidate: &Path) -> Option<PathBuf> {
+    fn resolve_base(&self, dir: DirBase<'_>) -> Result<(RawFd, PathBuf), Resolution> {
+        let target = match dir {
+            DirBase::Cwd => return Ok((libc::AT_FDCWD, self.cwd())),
+            DirBase::Guest(fd) => DescriptorTarget::resolve(fd),
+            DirBase::Pinned(fd) => DescriptorTarget::resolve_borrowed(fd),
+            DirBase::Invalid => return Err(Resolution::Kernel),
+        };
+        match target {
+            DescriptorTarget::Path(base) => Ok((dir.raw_fd().ok_or(Resolution::Kernel)?, base)),
+            DescriptorTarget::Unresolvable(path) => Err(Resolution::Unresolvable(path)),
+            DescriptorTarget::Unclassified => Err(Resolution::Unclassified),
+            DescriptorTarget::Invalid => Err(Resolution::Kernel),
+        }
+    }
+
+    fn join_base(&self, dir: DirBase<'_>, candidate: &Path) -> Result<PathBuf, Resolution> {
         if candidate.is_absolute() {
-            return Some(candidate.clean_lexically());
+            return Ok(candidate.clean_lexically());
         }
-        match dir {
-            DirBase::Cwd => Some(self.cwd().join(candidate).clean_lexically()),
-            DirBase::Guest(fd) if fd == i64::from(libc::AT_FDCWD) => {
-                Some(self.cwd().join(candidate).clean_lexically())
-            }
-            DirBase::Guest(fd) => match DescriptorTarget::resolve(fd) {
-                DescriptorTarget::Path(base) => Some(base.join(candidate).clean_lexically()),
-                _ => None,
-            },
-            DirBase::Pinned(fd) => match DescriptorTarget::resolve_borrowed(fd) {
-                DescriptorTarget::Path(base) => Some(base.join(candidate).clean_lexically()),
-                _ => None,
-            },
-            DirBase::Invalid => None,
-        }
+        let (_, mut base) = self.resolve_base(dir)?;
+        base.push(candidate);
+        Ok(base.clean_lexically())
     }
 
     fn proc_dev() -> Option<libc::dev_t> {
@@ -826,7 +762,7 @@ impl Policy {
         {
             return false;
         }
-        let Some(mut current) = self.join_base(dir, candidate) else {
+        let Ok(mut current) = self.join_base(dir, candidate) else {
             return false;
         };
         let limit = if follow.follows() { MAX_SYMLINKS } else { 0 };
@@ -871,16 +807,8 @@ impl Policy {
         let raw_dirfd = if candidate.is_absolute() {
             libc::AT_FDCWD
         } else {
-            match dir {
-                DirBase::Cwd => libc::AT_FDCWD,
-                DirBase::Guest(fd) if fd == i64::from(libc::AT_FDCWD) => libc::AT_FDCWD,
-                DirBase::Guest(fd) => match RawFd::try_from(fd) {
-                    Ok(raw) if super::fds::GuestFd::from_raw(raw).valid().is_some() => raw,
-                    _ => return false,
-                },
-                DirBase::Pinned(fd) => fd.as_raw_fd(),
-                DirBase::Invalid => return false,
-            }
+            let Some(fd) = dir.raw_fd() else { return false };
+            fd
         };
         let stat_flags = if follow.follows() {
             0
@@ -1028,7 +956,7 @@ impl Policy {
 
     pub(crate) fn is_broker_proc_fd_at(&self, dir: DirBase<'_>, raw_path: &[u8]) -> bool {
         let candidate = Path::new(OsStr::from_bytes(raw_path));
-        let Some(full) = self.join_base(dir, candidate) else {
+        let Ok(full) = self.join_base(dir, candidate) else {
             return false;
         };
         self.is_broker_proc_self_fd(&full)
@@ -1041,24 +969,22 @@ impl Policy {
         )
     }
 
-    fn resolve_guest_fd_target(lexical: &Path, fd: i64, remainder: &Path) -> Resolution {
-        match DescriptorTarget::resolve(fd) {
-            DescriptorTarget::Path(label) => {
-                let target = if remainder.as_os_str().is_empty() {
-                    label
-                } else {
-                    let joined = label.join(remainder);
-                    fs::canonicalize(&joined)
-                        .unwrap_or_else(|_| joined.canonicalize_existing_prefix())
-                };
+    fn resolve_guest_fd_target(lexical: PathBuf, fd: i64, remainder: &Path) -> Resolution {
+        let Ok(raw) = RawFd::try_from(fd) else {
+            return Resolution::Kernel;
+        };
+        match DescriptorTarget::resolve(GuestFd::from_raw(raw)) {
+            DescriptorTarget::Path(mut label) => {
                 let present = if remainder.as_os_str().is_empty() {
                     true
                 } else {
-                    Resolved::exists_at(DirBase::Cwd, &target, SymlinkMode::Follow)
+                    label.push(remainder);
+                    label = label.canonicalize_existing_prefix();
+                    Resolved::exists_at(DirBase::Cwd, &label, SymlinkMode::Follow)
                 };
                 Resolution::Resolved(Resolved {
-                    label: target,
-                    lexical: lexical.to_path_buf(),
+                    label,
+                    lexical,
                     present,
                 })
             }
@@ -1074,7 +1000,7 @@ impl Policy {
             if let Some((fd, remainder, is_fdinfo)) = self.match_proc_self_fd(&current, true) {
                 if RawFd::try_from(fd)
                     .ok()
-                    .is_some_and(|raw| super::fds::GuestFd::from_raw(raw).is_broker())
+                    .is_some_and(|raw| GuestFd::from_raw(raw).is_broker())
                 {
                     return SpecialPath::BrokerFd;
                 }
@@ -1092,7 +1018,7 @@ impl Policy {
             {
                 if RawFd::try_from(fd)
                     .ok()
-                    .is_some_and(|raw| super::fds::GuestFd::from_raw(raw).is_broker())
+                    .is_some_and(|raw| GuestFd::from_raw(raw).is_broker())
                 {
                     return SpecialPath::BrokerFd;
                 }
@@ -1216,15 +1142,7 @@ impl Resolved {
         } else {
             libc::AT_SYMLINK_NOFOLLOW
         };
-        let dirfd = match dir {
-            DirBase::Cwd => libc::AT_FDCWD,
-            DirBase::Pinned(fd) => fd.as_raw_fd(),
-            DirBase::Guest(fd) => i32::try_from(fd)
-                .ok()
-                .filter(|&fd| !super::fds::GuestFd::from_raw(fd).is_broker())
-                .unwrap_or(-1),
-            DirBase::Invalid => -1,
-        };
+        let dirfd = dir.raw_fd().unwrap_or(-1);
         let mut stat = MaybeUninit::<libc::stat>::uninit();
         unsafe { libc::fstatat(dirfd, path.as_ptr(), stat.as_mut_ptr(), flags) == 0 }
     }
@@ -1245,14 +1163,11 @@ enum DescriptorTarget {
 }
 
 impl DescriptorTarget {
-    fn resolve(fd: i64) -> Self {
-        let Ok(raw) = RawFd::try_from(fd) else {
+    fn resolve(fd: GuestFd) -> Self {
+        let Some(raw) = fd.valid() else {
             return Self::Invalid;
         };
-        if raw < 0
-            || super::fds::GuestFd::from_raw(raw).is_broker()
-            || unsafe { libc::fcntl(raw, libc::F_GETFD) } < 0
-        {
+        if unsafe { libc::fcntl(raw, libc::F_GETFD) } < 0 {
             return Self::Invalid;
         }
         Self::resolve_borrowed(unsafe { BorrowedFd::borrow_raw(raw) })
@@ -1361,7 +1276,7 @@ impl FdLabel {
     fn surviving_link(path: &Path, dev: libc::dev_t, ino: libc::ino_t) -> Option<PathBuf> {
         let cpath = CString::new(path.parent()?.as_os_str().as_bytes()).ok()?;
         let dir = {
-            let _fd_lock = super::fds::GuestFd::read_fd_table();
+            let _fd_lock = GuestFd::read_fd_table();
             let raw = unsafe {
                 libc::open(
                     cpath.as_ptr(),
@@ -1372,7 +1287,7 @@ impl FdLabel {
                 return None;
             }
             let dir = unsafe { OwnedFd::from_raw_fd(raw) };
-            super::fds::GuestFd::relocate_above(dir).ok()?
+            GuestFd::relocate_above(dir).ok()?
         };
         let Ok(Self::Linked(dir_path)) = Self::resolve(dir.as_fd()) else {
             return None;
