@@ -8,6 +8,7 @@
 use super::super::dbus::{self, InodeKey, Invocation, LaunchFds, Proxy as SharedProxy, StartError};
 use super::ErrnoExt;
 use super::fds::{BrokerFd, GuestFd};
+use crate::sync::MutexExt;
 use nix::fcntl::OFlag;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::signal::{self, SigSet, SigmaskHow};
@@ -88,10 +89,7 @@ impl DbusProxies {
         &self,
         inherited: &mut super::handoff::Inherited,
     ) -> anyhow::Result<ExecProxies> {
-        let instances = self
-            .instances
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let instances = self.instances.lock_ignore_poison();
         let instances = instances
             .iter()
             .map(|(key, proxy)| {
@@ -120,10 +118,7 @@ impl DbusProxies {
 
         for attempt in 0..2 {
             let (proc_path, expected_pid) = {
-                let mut instances = self
-                    .instances
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut instances = self.instances.lock_ignore_poison();
                 let proxy = dbus::get_or_start(
                     &mut instances,
                     key,
@@ -168,10 +163,7 @@ impl DbusProxies {
             }
             drop(scope);
             if retry_dead_proxy {
-                let mut instances = self
-                    .instances
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut instances = self.instances.lock_ignore_poison();
                 if instances.remove(&key).is_some() {
                     continue;
                 }

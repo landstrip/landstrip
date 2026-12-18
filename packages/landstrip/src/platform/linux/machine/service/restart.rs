@@ -18,6 +18,7 @@ use super::{
     ThreadState,
 };
 use crate::protocol::monitor::{Call, Monitor};
+use crate::sync::MutexExt;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::convert::Infallible;
@@ -94,9 +95,7 @@ impl Process {
             .error_pipe
             .as_ref()
             .map(|pipe| {
-                let pipe = pipe
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let pipe = pipe.lock_ignore_poison();
                 inherit.keep(pipe.as_fd())
             })
             .transpose()?;

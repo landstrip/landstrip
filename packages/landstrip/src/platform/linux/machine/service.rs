@@ -47,6 +47,7 @@ use super::robust::RobustMirror;
 use super::vm::{ExitReason, Machine, PAGE_BYTES, RESERVED_END, Regs, VcpuState};
 use crate::protocol::monitor::{Call as MonitorCall, Monitor};
 use crate::protocol::socket::Socket;
+use crate::sync::{CondvarExt, MutexExt};
 use anyhow::{Context, Result, bail};
 use kvm_ioctls::VcpuFd;
 use linux_raw_sys::general::{
@@ -547,17 +548,13 @@ impl Broker {
                     );
                     thread.release_child_tid(&process.machine.memory);
                     let (lock, condvar) = &process.threads;
-                    let mut guard = lock
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut guard = lock.lock_ignore_poison();
                     guard.live -= 1;
                     guard.leader_active = false;
                     guard.workers.remove(&ThreadState::current_tid());
                     guard.last_status = status;
                     while guard.live > 0 && !process.denials.is_cancelled() {
-                        guard = condvar
-                            .wait(guard)
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        guard = condvar.wait_ignore_poison(guard);
                     }
                     if process.denials.is_cancelled() {
                         drop(guard);
@@ -572,12 +569,7 @@ impl Broker {
                 Ok(ExitKind::Group(status)) => {
                     process.complete_vfork();
                     process.denials.flush(status != 0);
-                    let live = process
-                        .threads
-                        .0
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .live;
+                    let live = process.threads.0.lock_ignore_poison().live;
                     if live == 1 {
                         return Ok(status);
                     }
@@ -591,12 +583,7 @@ impl Broker {
                 Ok(ExitKind::Retired) => bail!("process leader retired during exec"),
                 Err(error) => {
                     process.complete_vfork();
-                    let live = process
-                        .threads
-                        .0
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .live;
+                    let live = process.threads.0.lock_ignore_poison().live;
                     if live == 1 && !process.denials.is_cancelled() {
                         return Err(error);
                     }
@@ -624,11 +611,7 @@ impl Broker {
                 };
                 let tid = ThreadState::current_tid();
                 let (caller, leader) = {
-                    let threads = process
-                        .threads
-                        .0
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let threads = process.threads.0.lock_ignore_poison();
                     let caller = threads
                         .pending
                         .as_ref()
@@ -663,9 +646,7 @@ impl Broker {
                     process.terminate_with_error(&error);
                 }
                 let (lock, condvar) = &process.threads;
-                let mut guard = lock
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut guard = lock.lock_ignore_poison();
                 guard.live -= 1;
                 guard.workers.remove(&tid);
                 if !retired {
@@ -708,12 +689,7 @@ impl Broker {
                     }
                     return Ok(ExitKind::Retired);
                 }
-                let leader = process
-                    .threads
-                    .0
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .leader;
+                let leader = process.threads.0.lock_ignore_poison().leader;
                 if ThreadState::current_tid() != leader {
                     return Ok(ExitKind::Retired);
                 }
@@ -785,11 +761,9 @@ impl Broker {
         let changes_lifecycle =
             changes_lifecycle || matches!(syscall, Some(Sysno::fork | Sysno::vfork));
         let lifecycle = changes_lifecycle.then(|| Arc::clone(&process.lifecycle));
-        let _lifecycle_guard = lifecycle.as_ref().map(|lifecycle| {
-            lifecycle
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        });
+        let _lifecycle_guard = lifecycle
+            .as_ref()
+            .map(|lifecycle| lifecycle.lock_ignore_poison());
         if process.denials.is_cancelled() {
             return Ok(None);
         }
@@ -947,11 +921,7 @@ impl Broker {
             .machine
             .configure_vcpu(child_vcpu.get_mut(), &state, tls, &child_regs)?;
 
-        let mut threads = process
-            .threads
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut threads = process.threads.0.lock_ignore_poison();
         threads.live += 1;
 
         let (vcpu_tx, vcpu_rx) = std::sync::mpsc::sync_channel(1);
@@ -1105,19 +1075,13 @@ impl Process {
         };
         self.threads
             .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock_ignore_poison()
             .workers
             .contains(&tid_u64)
     }
 
     fn complete_vfork(&self) {
-        if let Some(sync) = self
-            .vfork_sync
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
+        if let Some(sync) = self.vfork_sync.lock_ignore_poison().take() {
             sync.finish_in_child(self);
         }
     }
@@ -1147,9 +1111,7 @@ impl Process {
     fn finish_native_exec(&self, thread: &mut ThreadState) -> Result<Option<PreparedExec>> {
         let tid = ThreadState::current_tid();
         let (lock, condvar) = &self.threads;
-        let guard = lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = lock.lock_ignore_poison();
         let caller = guard
             .pending
             .as_ref()
@@ -1162,9 +1124,7 @@ impl Process {
         }
         GuestSignals::set_thread_mask(u64::MAX);
         self.cancellation.request(CancelRequest::Retire(tid))?;
-        let mut guard = lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = lock.lock_ignore_poison();
         if caller != tid {
             SIGNAL_QUEUE.release_orphans(tid);
             thread.release_child_tid(&self.machine.memory);
@@ -1173,17 +1133,13 @@ impl Process {
             // The kernel terminates the original leader and performs robust
             // cleanup before it transfers the process identity to the caller.
             loop {
-                guard = condvar
-                    .wait(guard)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard = condvar.wait_ignore_poison(guard);
             }
         }
         while guard.live > 1 + usize::from(leader != tid && guard.leader_active)
             || (leader != tid && !guard.leader_parked)
         {
-            guard = condvar
-                .wait(guard)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard = condvar.wait_ignore_poison(guard);
         }
         Ok(Some(
             guard
@@ -1197,8 +1153,7 @@ impl Process {
         let caller = self
             .threads
             .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock_ignore_poison()
             .pending
             .as_ref()
             .context("missing prepared exec")?
@@ -1212,13 +1167,9 @@ impl Process {
         }
         self.cancellation.request(CancelRequest::Retire(tid))?;
         let (lock, condvar) = &self.threads;
-        let mut guard = lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = lock.lock_ignore_poison();
         while guard.live > usize::from(guard.leader_active) {
-            guard = condvar
-                .wait(guard)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard = condvar.wait_ignore_poison(guard);
         }
         let pending = guard.pending.take().context("missing prepared exec")?;
         let handles = std::mem::take(&mut guard.handles);
@@ -1256,17 +1207,11 @@ impl Process {
     }
 
     pub(super) fn auxv_snapshot(&self) -> Vec<u8> {
-        self.auxv
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.auxv.lock_ignore_poison().clone()
     }
 
     pub(super) fn space_snapshot(&self) -> AddressSpace {
-        self.space
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.space.lock_ignore_poison().clone()
     }
 
     fn fork_snapshot(&self, vcpu: &VcpuFd) -> Result<ForkSnapshot> {
@@ -1289,9 +1234,7 @@ impl Process {
     fn terminate_with_error(&self, error: &anyhow::Error) -> ! {
         self.complete_vfork();
         let reported = self.error_pipe.as_ref().is_some_and(|pipe| {
-            let stream = pipe
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let stream = pipe.lock_ignore_poison();
             stream.get().send(&MonitorCall::from(error)).is_ok()
         });
         if !reported {
@@ -1346,11 +1289,7 @@ impl Process {
             Err(errno) => return Ok(Replacement::Failed(errno)),
         };
         self.complete_vfork();
-        let mut threads = self
-            .threads
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut threads = self.threads.0.lock_ignore_poison();
         if threads.live == 1 && threads.leader == ThreadState::current_tid() {
             drop(threads);
             if let Some(image) = &self.restart_image {
@@ -1595,14 +1534,8 @@ impl Process {
         self.machine.reset_page_tables()?;
         let new_space = AddressSpace::new(launch.end, &launch.segments, launch.interpreter.clone());
         new_space.sync_page_tables(&self.machine)?;
-        *self
-            .space
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = new_space;
-        *self
-            .auxv
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = stack.auxv;
+        *self.space.lock_ignore_poison() = new_space;
+        *self.auxv.lock_ignore_poison() = stack.auxv;
         thread.clear_child_tid = 0;
         thread.tlb_epoch = 0;
         thread.altstack = AltStack::disabled();

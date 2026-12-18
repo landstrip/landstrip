@@ -7,6 +7,7 @@ use super::{
     GuestFd, GuestMemory, GuestReg, ITIMERSPEC_BYTES, Regs, SyscallArgs, TIMESPEC_BYTES,
     TIMEVAL_BYTES,
 };
+use crate::sync::MutexExt;
 use anyhow::{Context, Result};
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -299,10 +300,7 @@ impl Timers {
         }
         let call = TimerCall::decode(syscall, registers)?;
         let id = call.id();
-        let mut timers = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut timers = self.0.lock_ignore_poison();
         if !timers.contains(&id) {
             return Some(Err(Errno::EINVAL));
         }
@@ -344,10 +342,7 @@ impl Timers {
             0,
             0,
         ];
-        let mut timers = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut timers = self.0.lock_ignore_poison();
         let result = SyscallArgs::invoke(Sysno::timer_create, &args)?;
         if result != 0 {
             return Ok(result);
@@ -369,10 +364,7 @@ impl Timers {
     }
 
     pub(super) fn delete_on_exec(&self) -> Result<()> {
-        let mut timers = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut timers = self.0.lock_ignore_poison();
         while let Some(&id) = timers.iter().next() {
             // SAFETY: id names a timer created by this process; no pointers are passed.
             unsafe { syscalls::syscall!(Sysno::timer_delete, id.cast_unsigned() as usize) }

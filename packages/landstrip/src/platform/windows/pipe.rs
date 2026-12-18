@@ -3,11 +3,12 @@
 
 //! Per-user Varlink listener with cancellable, overlapped pipe I/O.
 use super::win32::{OsStatus, OwnedSecurityDescriptor, ProcessToken, ToWideNul};
+use crate::sync::MutexExt;
 use anyhow::{Context, Result};
 use std::io::{self, Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_NOT_FOUND, ERROR_PIPE_CONNECTED,
@@ -48,7 +49,7 @@ unsafe extern "system" fn on_ctrl(event: u32) -> i32 {
     if event != CTRL_C_EVENT {
         return 0;
     }
-    let stop = STOP.lock().unwrap_or_else(PoisonError::into_inner);
+    let stop = STOP.lock_ignore_poison();
     match stop.as_ref() {
         Some(handle) => unsafe { SetEvent(handle.as_raw_handle()) },
         None => 0,
@@ -59,7 +60,7 @@ struct Shutdown(OwnedHandle);
 
 impl Shutdown {
     fn register() -> io::Result<Self> {
-        let mut stop = STOP.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut stop = STOP.lock_ignore_poison();
         if stop.is_some() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
@@ -97,7 +98,7 @@ impl Drop for Shutdown {
         if unsafe { SetConsoleCtrlHandler(Some(on_ctrl), 0) } == 0 {
             tracing::warn!(error = %io::Error::last_os_error(), "remove console handler");
         }
-        *STOP.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *STOP.lock_ignore_poison() = None;
     }
 }
 

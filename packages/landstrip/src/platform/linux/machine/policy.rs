@@ -20,6 +20,7 @@ use crate::paths::PathExt;
 use crate::policy::exec_state::Rules;
 use crate::policy::{AccessPolicy, DenialReason, WriteTarget};
 use crate::protocol::monitor::ProcessContext;
+use crate::sync::RwLockExt;
 use anyhow::Result;
 use nix::fcntl::AtFlags;
 use nix::sys::stat::{fstat, fstatat};
@@ -291,11 +292,7 @@ impl Policy {
             pid: self.pid,
             self_root: self.self_root.clone(),
             exe: RwLock::new(self.exe()),
-            abstract_sockets: RwLock::new(
-                self.abstract_sockets
-                    .read()
-                    .map_or_else(|poisoned| poisoned.into_inner().clone(), |set| set.clone()),
-            ),
+            abstract_sockets: RwLock::new(self.abstract_sockets.read_ignore_poison().clone()),
         }
     }
 
@@ -307,15 +304,11 @@ impl Policy {
     }
 
     pub(crate) fn read_cwd(&self) -> RwLockReadGuard<'_, ()> {
-        self.cwd_lock
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.cwd_lock.read_ignore_poison()
     }
 
     pub(crate) fn write_cwd(&self) -> RwLockWriteGuard<'_, ()> {
-        self.cwd_lock
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.cwd_lock.write_ignore_poison()
     }
 
     pub(super) fn exec_state(&self) -> ExecPolicy {
@@ -323,11 +316,7 @@ impl Policy {
             rules: Rules::save(&self.rules),
             cwd: self.cwd.as_os_str().to_owned(),
             exe: self.exe().into_os_string(),
-            abstract_sockets: self
-                .abstract_sockets
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone(),
+            abstract_sockets: self.abstract_sockets.read_ignore_poison().clone(),
         }
     }
 
@@ -646,29 +635,22 @@ impl Policy {
 
     /// Names the program an `execve` replaced the payload with.
     pub(crate) fn set_exe(&self, exe: &Path) {
-        if let Ok(mut current) = self.exe.write() {
-            *current = exe.to_path_buf();
-        }
+        exe.clone_into(&mut self.exe.write_ignore_poison());
     }
 
     /// The program the guest runs, as monitor calls report it.
     pub(crate) fn exe(&self) -> PathBuf {
-        self.exe
-            .read()
-            .map_or_else(|poisoned| poisoned.into_inner().clone(), |exe| exe.clone())
+        self.exe.read_ignore_poison().clone()
     }
 
     pub(crate) fn record_abstract_socket(&self, name: &[u8]) {
-        if let Ok(mut set) = self.abstract_sockets.write() {
-            set.insert(name.to_vec());
-        }
+        self.abstract_sockets
+            .write_ignore_poison()
+            .insert(name.to_vec());
     }
 
     pub(crate) fn owns_abstract_socket(&self, name: &[u8]) -> bool {
-        self.abstract_sockets.read().map_or_else(
-            |poisoned| poisoned.into_inner().contains(name),
-            |set| set.contains(name),
-        )
+        self.abstract_sockets.read_ignore_poison().contains(name)
     }
 
     /// The working directory guest paths are resolved against.

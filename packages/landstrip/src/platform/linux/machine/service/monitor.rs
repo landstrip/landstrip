@@ -14,6 +14,7 @@ use crate::protocol::monitor::{
     Call, FilesystemDenial, Monitor, NetworkOperation, QueryId, ReplyAction,
 };
 use crate::protocol::socket::Socket;
+use crate::sync::MutexExt;
 use anyhow::{Context, Result};
 use indexmap::IndexSet;
 use serde::{Deserialize, Serialize};
@@ -151,17 +152,11 @@ impl Denials {
     }
 
     pub(super) fn seen_snapshot(&self) -> HashSet<String> {
-        self.seen
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.seen.lock_ignore_poison().clone()
     }
 
     pub(super) fn pending_snapshot(&self) -> PendingDenials {
-        self.pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.pending.lock_ignore_poison().clone()
     }
 
     pub(super) fn is_root(&self) -> bool {
@@ -175,18 +170,9 @@ impl Denials {
         query: QueryState,
         root: bool,
     ) {
-        *self
-            .seen
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = seen;
-        *self
-            .pending
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = pending;
-        *self
-            .query
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = query;
+        self.seen = Mutex::new(seen);
+        self.pending = Mutex::new(pending);
+        self.query = Mutex::new(query);
         *self.root.get_mut() = root;
     }
 
@@ -210,9 +196,7 @@ impl Denials {
     }
 
     fn lock_query(&self) -> std::sync::MutexGuard<'_, QueryState> {
-        self.query
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.query.lock_ignore_poison()
     }
 
     pub(super) fn query_snapshot(&self) -> QueryState {
@@ -253,10 +237,7 @@ impl Denials {
 
     fn emit_unique(&self, record: &str) {
         let inserted = {
-            let mut seen = self
-                .seen
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut seen = self.seen.lock_ignore_poison();
             if seen.contains(record) {
                 false
             } else {
@@ -392,18 +373,11 @@ impl Denials {
                 return;
             }
         };
-        let already_emitted = self
-            .seen
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(&record);
+        let already_emitted = self.seen.lock_ignore_poison().contains(&record);
         if already_emitted {
             return;
         }
-        self.pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(record);
+        self.pending.lock_ignore_poison().insert(record);
     }
 
     /// Reports the denials the payload's failure leaves unexplained, and drops
@@ -413,12 +387,7 @@ impl Denials {
             return;
         }
         let passed = self.receive();
-        let drained = std::mem::take(
-            &mut *self
-                .pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        let drained = std::mem::take(&mut *self.pending.lock_ignore_poison());
         if !failed {
             return;
         }

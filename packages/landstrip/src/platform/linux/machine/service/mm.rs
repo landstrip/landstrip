@@ -8,6 +8,7 @@ use super::super::payload::MappedSegment;
 pub(super) use super::super::vm::MAPPING_CEILING;
 use super::super::vm::{Machine, PAGE_BYTES, RESERVED_END, Regs, STACK_TOP, USER_ADDRESS_BYTES};
 use super::{GuestReg, Process, SyscallArgs, WORD_SIZE};
+use crate::sync::MutexExt;
 use anyhow::Result;
 #[cfg(target_arch = "x86_64")]
 use linux_raw_sys::general::MAP_32BIT;
@@ -647,10 +648,7 @@ impl Process {
         if !anonymous && !offset.is_multiple_of(PAGE_BYTES) {
             return Err(Errno::EINVAL);
         }
-        let mut space = self
-            .space
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut space = self.space.lock_ignore_poison();
         let address = Self::select_mmap_address(&space, memory, hint, length, flags)?;
         if !space.allows_as_growth(address, address + length, length) {
             return Err(Errno::ENOMEM);
@@ -807,10 +805,7 @@ impl Process {
         }
         let start = address.max(RESERVED_END);
         let unmap_len = end - start;
-        let mut space = self
-            .space
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut space = self.space.lock_ignore_poison();
         let removed = space.take_overlapping(start, end);
         for (seg_start, seg_end, meta) in removed {
             Self::release_host(memory, seg_start, seg_end - seg_start, meta);
@@ -846,10 +841,7 @@ impl Process {
         let old_len = AddressSpace::page_align_len(old_size).ok_or(Errno::EINVAL)?;
         let new_len = AddressSpace::page_align_len(new_size).ok_or(Errno::ENOMEM)?;
         let old_end = old_addr.checked_add(old_len).ok_or(Errno::EINVAL)?;
-        let mut space = self
-            .space
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut space = self.space.lock_ignore_poison();
         let meta = space
             .covering_meta(old_addr, old_end)
             .ok_or(Errno::EFAULT)?;
@@ -1079,10 +1071,7 @@ impl Process {
         if address < RESERVED_END || end > memory.size() {
             return Err(Errno::ENOMEM);
         }
-        let mut space = self
-            .space
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut space = self.space.lock_ignore_poison();
         if !space.is_fully_mapped(address, end) {
             return Err(Errno::ENOMEM);
         }
@@ -1126,10 +1115,7 @@ impl Process {
                 | libc::MADV_HUGEPAGE
                 | libc::MADV_NOHUGEPAGE
         );
-        let mut space = self
-            .space
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut space = self.space.lock_ignore_poison();
         let regions: Vec<_> = space
             .regions
             .range(..end)
@@ -1188,8 +1174,7 @@ impl Process {
         }
         let mapped = self
             .space
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock_ignore_poison()
             .is_fully_mapped(address, end);
         if !mapped {
             return Err(Errno::ENOMEM);
@@ -1209,10 +1194,7 @@ impl Process {
         let length = AddressSpace::page_align_len(size).ok_or(Errno::ENOMEM)?;
         let end = address.checked_add(length).ok_or(Errno::ENOMEM)?;
         let host = memory.address(address, length).map_err(|_| Errno::ENOMEM)?;
-        let space = self
-            .space
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let space = self.space.lock_ignore_poison();
         if !space.is_fully_mapped(address, end) {
             return Err(Errno::ENOMEM);
         }
@@ -1223,10 +1205,7 @@ impl Process {
     }
 
     pub(super) fn brk(&self, requested: u64, memory: &GuestMemory) -> u64 {
-        let mut space = self
-            .space
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut space = self.space.lock_ignore_poison();
         if requested < space.heap_floor || requested >= MAPPING_CEILING {
             return space.break_point;
         }
@@ -1291,10 +1270,7 @@ impl Process {
             return Err(Errno::EINVAL);
         }
         let length = AddressSpace::page_align_len(seg_size).ok_or(Errno::ENOMEM)?;
-        let mut space = self
-            .space
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut space = self.space.lock_ignore_poison();
         let address = if shmaddr == 0 {
             space
                 .find_free_top_down(length, RESERVED_END, MAPPING_CEILING)
@@ -1355,10 +1331,7 @@ impl Process {
         if !shmaddr.is_multiple_of(PAGE_BYTES) {
             return Err(Errno::EINVAL);
         }
-        let mut space = self
-            .space
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut space = self.space.lock_ignore_poison();
         let shm_id = space.shm_id_at_base(shmaddr).ok_or(Errno::EINVAL)?;
         memory.detach_shm(shmaddr)?;
         for (start, end) in space.take_shm_segments(shm_id) {
@@ -1391,11 +1364,7 @@ impl Process {
         if start < RESERVED_END || end > memory.size() {
             return Err(Errno::ENOMEM);
         }
-        let mapped = self
-            .space
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_fully_mapped(start, end);
+        let mapped = self.space.lock_ignore_poison().is_fully_mapped(start, end);
         if !mapped {
             return Err(Errno::ENOMEM);
         }
@@ -1410,10 +1379,7 @@ impl Process {
             return Err(Errno::EINVAL);
         }
         // Lock only active guest mappings, never the 64 GiB backing reservation.
-        let space = self
-            .space
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let space = self.space.lock_ignore_poison();
         let lock_flags = u64::from(flags & 4 != 0);
         for (&start, &(end, _)) in &space.regions {
             if start < end
@@ -1443,11 +1409,7 @@ impl Process {
         }
         let aligned = AddressSpace::page_align_len(len).ok_or(Errno::EINVAL)?;
         let end = start.checked_add(aligned).ok_or(Errno::EINVAL)?;
-        let mapped = self
-            .space
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_fully_mapped(start, end);
+        let mapped = self.space.lock_ignore_poison().is_fully_mapped(start, end);
         if !mapped {
             return Err(Errno::EFAULT);
         }
@@ -1483,11 +1445,7 @@ impl Process {
         }
         let aligned = AddressSpace::page_align_len(len).ok_or(Errno::EINVAL)?;
         let end = start.checked_add(aligned).ok_or(Errno::EINVAL)?;
-        let mapped = self
-            .space
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_fully_mapped(start, end);
+        let mapped = self.space.lock_ignore_poison().is_fully_mapped(start, end);
         if !mapped {
             return Err(Errno::ENOMEM);
         }

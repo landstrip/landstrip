@@ -3,13 +3,14 @@
 
 //! Linux descriptor passing for io.github.landstrip.Instances.Identify.
 
+use crate::sync::MutexExt;
 use rustix::net::{
     RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, recv, recvmsg,
 };
 use std::io::{self, IoSliceMut};
 use std::mem::MaybeUninit;
 use std::os::fd::{BorrowedFd, OwnedFd};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 const MAX_REQUEST_FDS: usize = 4;
 pub(super) type RequestFds = [Option<OwnedFd>; MAX_REQUEST_FDS];
@@ -20,7 +21,7 @@ pub(super) struct Attachments(Arc<Mutex<RequestFds>>);
 
 impl Attachments {
     pub(super) fn replace(&self, fds: RequestFds) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = fds;
+        *self.0.lock_ignore_poison() = fds;
     }
 
     pub(super) fn clear(&self) {
@@ -29,11 +30,7 @@ impl Attachments {
 
     pub(super) fn take(&self, index: i64) -> Option<OwnedFd> {
         let index = usize::try_from(index).ok()?;
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_mut(index)?
-            .take()
+        self.0.lock_ignore_poison().get_mut(index)?.take()
     }
 }
 

@@ -16,6 +16,7 @@ use super::ErrnoExt;
 use super::fds::{BrokerHandle, GuestFd};
 use super::payload::RANDOM_SIZE;
 use super::robust::{NativeHead, RobustMirror};
+use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
 #[cfg(target_arch = "aarch64")]
 use linux_raw_sys::elf_uapi::{NT_ARM_SYSTEM_CALL, NT_PRSTATUS};
@@ -196,10 +197,7 @@ impl Client {
         &self,
         inherited: &mut super::handoff::Inherited,
     ) -> Result<[libc::c_int; 3]> {
-        let response = self
-            .response
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let response = self.response.lock_ignore_poison();
         Ok([
             inherited.keep(self.request.as_fd())?,
             inherited.keep(response.as_fd())?,
@@ -261,10 +259,7 @@ impl Client {
     // Serialize the entire exchange, including deferred retirement replies.
     // A data reply is always longer than the four-byte errno.
     fn exchange(&self, message: &[u8], reply: &mut [u8]) -> Result<()> {
-        let response = self
-            .response
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let response = self.response.lock_ignore_poison();
         let descriptors = [self.reply.as_raw_fd()];
         let length = sendmsg::<()>(
             self.request.as_raw_fd(),

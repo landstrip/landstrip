@@ -10,6 +10,7 @@ use super::super::vm::{
 use super::{
     Arg, ExitKind, GuestReg, Process, SIGINFO_BYTES, SyscallArgs, SysnoExt, ThreadState, WORD_SIZE,
 };
+use crate::sync::MutexExt;
 use anyhow::{Context, Result};
 use kvm_ioctls::VcpuFd;
 use linux_raw_sys::general::{
@@ -297,11 +298,7 @@ pub(super) struct GuestSignals(Mutex<Box<[SigAction; 64]>>);
 
 impl Clone for GuestSignals {
     fn clone(&self) -> Self {
-        let actions = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let actions = self.0.lock_ignore_poison().clone();
         Self(Mutex::new(actions))
     }
 }
@@ -376,8 +373,7 @@ impl Process {
             let mapped = fault.address >= RESERVED_END
                 && self
                     .space
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .lock_ignore_poison()
                     .overlaps(fault.address, fault.address.saturating_add(1));
             if mapped { SEGV_ACCERR } else { SEGV_MAPERR }
         } else {
@@ -393,11 +389,7 @@ impl Process {
             return Ok(Some(ExitKind::Signaled(sig)));
         }
         let action = {
-            let mut actions = self
-                .signals
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut actions = self.signals.0.lock_ignore_poison();
             let current = actions[bit_index as usize];
             if current.flags & u64::from(SA_RESETHAND) != 0 && current.handler > 1 {
                 actions[bit_index as usize] = SigAction::default();
@@ -469,8 +461,7 @@ impl GuestSignals {
 
     pub(super) fn ignored_mask(&self) -> u64 {
         self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lock_ignore_poison()
             .iter()
             .enumerate()
             .filter(|(_, action)| action.handler == 1)
@@ -481,10 +472,7 @@ impl GuestSignals {
         if ignored & (1_u64 << (libc::SIGPIPE - 1)) == 0 {
             Self::install_host_disposition(libc::SIGPIPE, 0);
         }
-        let mut actions = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut actions = self.0.lock_ignore_poison();
         for (index, action) in actions.iter_mut().enumerate() {
             if ignored & (1_u64 << index) != 0 {
                 action.handler = 1;
@@ -496,10 +484,7 @@ impl GuestSignals {
     }
 
     pub(super) fn reset_on_exec(&self) {
-        let mut actions = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut actions = self.0.lock_ignore_poison();
         for (index, entry) in actions.iter_mut().enumerate() {
             if entry.handler > 1 {
                 *entry = SigAction::default();
@@ -601,10 +586,7 @@ impl GuestSignals {
             None
         };
 
-        let mut actions = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut actions = self.0.lock_ignore_poison();
         let previous = actions[index];
         if registers.arguments()[2] != 0
             && memory
@@ -850,10 +832,7 @@ impl GuestSignals {
             let bit_index = signo - 1;
             let sig = i32::try_from(signo).unwrap_or(0);
             let action = {
-                let mut actions = self
-                    .0
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut actions = self.0.lock_ignore_poison();
                 let current = actions[bit_index as usize];
                 if current.flags & u64::from(SA_RESETHAND) != 0 && current.handler > 1 {
                     actions[bit_index as usize] = SigAction::default();

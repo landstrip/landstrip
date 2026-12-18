@@ -24,6 +24,7 @@ pub(super) use x86_64::{Machine, Regs, VcpuState};
 
 use super::ErrnoExt;
 use super::fds::BrokerHandle;
+use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
 use kvm_ioctls::{Kvm, VcpuFd, VmFd};
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd};
@@ -151,21 +152,13 @@ impl Machine {
 
     /// Returns a recycled vCPU when an earlier guest thread has already exited.
     pub(super) fn pop_idle_vcpu(&self) -> Option<BrokerHandle<VcpuFd>> {
-        self.pool
-            .idle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .pop()
+        self.pool.idle.lock_ignore_poison().pop()
     }
 
     /// Returns an exited thread's vCPU to the pool so later threads reuse its
     /// kernel slot.
     pub(super) fn recycle_vcpu(&self, vcpu: BrokerHandle<VcpuFd>) {
-        self.pool
-            .idle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(vcpu);
+        self.pool.idle.lock_ignore_poison().push(vcpu);
     }
 
     /// Closes broker VM and pooled vCPU descriptors inherited from a

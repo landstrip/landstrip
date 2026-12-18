@@ -5,6 +5,7 @@
 
 use super::ErrnoExt;
 use super::vm::{RESERVED_END, USER_ADDRESS_BYTES};
+use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -74,10 +75,7 @@ impl BrokerBitmap {
     }
 
     pub(crate) fn set_high_base(&self, base: RawFd) {
-        let mut guard = self
-            .overflow
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.overflow.lock_ignore_poison();
         let old_base = self.high_base.load(Ordering::Acquire);
         if old_base == base {
             return;
@@ -125,10 +123,7 @@ impl BrokerBitmap {
             self.high[offset / 64].fetch_or(1_u64 << (offset % 64), Ordering::AcqRel);
             return;
         }
-        let mut guard = self
-            .overflow
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.overflow.lock_ignore_poison();
         if guard.insert(fd) {
             self.overflow_len.fetch_add(1, Ordering::Release);
         }
@@ -152,10 +147,7 @@ impl BrokerBitmap {
             self.high[offset / 64].fetch_and(!(1_u64 << (offset % 64)), Ordering::AcqRel);
             return;
         }
-        let mut guard = self
-            .overflow
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.overflow.lock_ignore_poison();
         if guard.remove(&fd) {
             self.overflow_len.fetch_sub(1, Ordering::Release);
         }
@@ -180,10 +172,7 @@ impl BrokerBitmap {
         if self.overflow_len.load(Ordering::Acquire) == 0 {
             return false;
         }
-        self.overflow
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(&fd)
+        self.overflow.lock_ignore_poison().contains(&fd)
     }
 
     pub(crate) fn in_range(&self, first: u32, last: u32) -> Vec<u32> {
@@ -214,10 +203,7 @@ impl BrokerBitmap {
             }
         }
         if self.overflow_len.load(Ordering::Acquire) != 0 {
-            let guard = self
-                .overflow
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let guard = self.overflow.lock_ignore_poison();
             for &fd in guard.iter() {
                 if let Ok(fd_u32) = u32::try_from(fd)
                     && (first..=last).contains(&fd_u32)
@@ -469,9 +455,7 @@ impl GuestFd {
     }
 
     pub(crate) fn limits() -> (u64, u64) {
-        let _guard = GUEST_NOFILE_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = GUEST_NOFILE_LOCK.lock_ignore_poison();
         (
             GUEST_NOFILE_CUR.load(Ordering::Acquire),
             GUEST_NOFILE_MAX.load(Ordering::Acquire),
@@ -493,9 +477,7 @@ impl GuestFd {
         if cur > nr_open || max > nr_open {
             return Err(Errno::EPERM);
         }
-        let _guard = GUEST_NOFILE_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = GUEST_NOFILE_LOCK.lock_ignore_poison();
         let current_max = GUEST_NOFILE_MAX.load(Ordering::Acquire);
         if max > current_max {
             return Err(Errno::EPERM);
@@ -506,9 +488,7 @@ impl GuestFd {
     }
 
     pub(crate) fn as_limits() -> (u64, u64) {
-        let _guard = GUEST_NOFILE_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = GUEST_NOFILE_LOCK.lock_ignore_poison();
         (
             GUEST_AS_CUR.load(Ordering::Acquire),
             GUEST_AS_MAX.load(Ordering::Acquire),
@@ -523,9 +503,7 @@ impl GuestFd {
         if cur > max {
             return Err(Errno::EINVAL);
         }
-        let _guard = GUEST_NOFILE_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = GUEST_NOFILE_LOCK.lock_ignore_poison();
         let current_max = GUEST_AS_MAX.load(Ordering::Acquire);
         if max > current_max {
             return Err(Errno::EPERM);
@@ -536,15 +514,11 @@ impl GuestFd {
     }
 
     pub(crate) fn read_fd_table() -> RwLockReadGuard<'static, ()> {
-        FD_TABLE_LOCK
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        FD_TABLE_LOCK.read_ignore_poison()
     }
 
     pub(crate) fn write_fd_table() -> RwLockWriteGuard<'static, ()> {
-        FD_TABLE_LOCK
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        FD_TABLE_LOCK.write_ignore_poison()
     }
 
     pub(crate) fn select_cap() -> RawFd {

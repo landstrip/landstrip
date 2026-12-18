@@ -20,6 +20,8 @@ pub(crate) mod policy;
 pub(crate) mod protocol;
 #[cfg(feature = "selftest")]
 pub(crate) mod selftest;
+#[cfg(any(linux_supported, windows))]
+pub(crate) mod sync;
 
 /// Handle a private KVM broker or reaper invocation before parsing CLI options.
 #[cfg(linux_supported)]
