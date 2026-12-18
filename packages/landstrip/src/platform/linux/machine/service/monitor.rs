@@ -226,11 +226,7 @@ impl Denials {
             .transpose()
             .context("duplicate monitor descriptor for child")?;
         let channel = self.channel.clone_above()?;
-        let seen = self
-            .seen
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let seen = self.seen_snapshot();
         Ok(Self {
             monitor,
             channel,
