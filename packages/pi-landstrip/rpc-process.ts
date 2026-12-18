@@ -222,19 +222,16 @@ export class RpcProcess {
     if (this.fatalError) throw this.fatalError;
 
     const id = `rpc-${++this.nextRequestId}`;
+    const record = { ...fields, id, type };
     const response = await new Promise<RpcResponse>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(this.withStderr(`Timed out waiting for ${type} response`));
       }, this.options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
       this.pending.set(id, { command: type, resolve, reject, timer });
-      this.write({ ...fields, id, type }, (error) => {
+      this.write(record, (error) => {
         if (!error) return;
-        const pending = this.pending.get(id);
-        if (!pending) return;
-        this.pending.delete(id);
-        clearTimeout(pending.timer);
-        pending.reject(this.asError(error, `Failed to write ${type} request`));
+        this.takePending(id)?.reject(this.asError(error, `Failed to write ${type} request`));
       });
     });
 
@@ -568,15 +565,22 @@ export class RpcProcess {
     }
   }
 
-  private handleResponse(value: Record<string, unknown>): void {
+  private takePending(id: string): PendingRequest | undefined {
+    const pending = this.pending.get(id);
+    if (pending) {
+      this.pending.delete(id);
+      clearTimeout(pending.timer);
+    }
+    return pending;
+  }
+
+  private handleResponse(value: RpcRecord): void {
     if (!isRpcResponse(value)) {
       this.fail(this.withStderr('Invalid RPC response'));
       return;
     }
-    const pending = this.pending.get(value.id);
+    const pending = this.takePending(value.id);
     if (!pending) return;
-    this.pending.delete(value.id);
-    clearTimeout(pending.timer);
     if (value.command !== pending.command) {
       pending.reject(
         new Error(
