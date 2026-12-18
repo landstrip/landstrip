@@ -11,6 +11,10 @@ import { WORKER_AUTH_FD } from './worker-auth-channel.ts';
 
 export type RpcRecord = Readonly<Record<string, unknown>>;
 
+type RpcRequest =
+  | [type: 'abort' | 'get_commands' | 'get_last_assistant_text' | 'get_state']
+  | [type: 'follow_up' | 'prompt' | 'steer', fields: { readonly message: string }];
+
 export type RpcResponse = RpcRecord & {
   readonly type: 'response';
   readonly id: string;
@@ -78,7 +82,7 @@ export interface RpcProcessOptions {
 }
 
 interface PendingRequest {
-  readonly command: string;
+  readonly command: RpcRequest[0];
   readonly resolve: (response: RpcResponse) => void;
   readonly reject: (error: Error) => void;
   readonly timer: NodeJS.Timeout;
@@ -212,10 +216,7 @@ export class RpcProcess {
     return this.stderr.toString();
   }
 
-  public async request(
-    type: string,
-    fields: Readonly<Record<string, unknown>> = {},
-  ): Promise<unknown> {
+  public async request(...[type, fields]: RpcRequest): Promise<unknown> {
     if (!type) throw new Error('RPC request type must not be empty');
     if (!this.canWrite(this.session)) throw this.notRunningError();
     if (this.fatalError) throw this.fatalError;
