@@ -6,7 +6,6 @@ use super::{
 };
 use nix::fcntl::OFlag;
 use nix::sys::stat::fstat;
-use std::collections::VecDeque;
 use std::ffi::{CString, NulError, OsString};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
@@ -35,12 +34,12 @@ pub(in super::super) struct Entry {
 
 pub(in super::super) struct MissingSuffix {
     pub(in super::super) dir: OwnedFd,
-    suffix: VecDeque<Vec<u8>>,
+    suffix: Vec<CString>,
 }
 
 impl MissingSuffix {
     pub(in super::super) fn label(self, parent: PathBuf) -> PathBuf {
-        append_suffix(parent, self.suffix.iter().map(Vec::as_slice))
+        append_suffix(parent, self.suffix.iter().rev().map(CString::as_bytes))
     }
 }
 
@@ -99,14 +98,14 @@ impl DirStack {
     }
 }
 
-fn prepend_link(pending: &mut VecDeque<Vec<u8>>, target: &[u8]) {
-    let mut expanded: VecDeque<_> = components(target).map(<[u8]>::to_vec).collect();
-    if target.ends_with(b"/") && pending.is_empty() {
-        expanded.push_back(b".".to_vec());
+// Keep the next name at the top so following a link leaves the suffix in place.
+fn push_components(pending: &mut Vec<CString>, path: &[u8]) -> Result<(), NulError> {
+    for component in components(path).rev() {
+        pending.push(CString::new(component)?);
     }
-    expanded.append(pending);
-    *pending = expanded;
+    Ok(())
 }
+
 pub(in super::super) struct WalkBase<'a> {
     pub(in super::super) root: &'a OwnedFd,
     /// A pinned dirfd, or None for a lookup starting at the filesystem root.
@@ -133,19 +132,16 @@ impl Lookup<'_> {
             rooted,
             scoped: self.flags.is_scoped(),
         };
-        let mut pending = components(self.path.as_os_str().as_bytes())
-            .map(<[u8]>::to_vec)
-            .collect::<VecDeque<_>>();
+        let mut pending = Vec::new();
+        push_components(&mut pending, self.path.as_os_str().as_bytes())?;
         let require_directory = self.trailing_slash() && missing != MissingTarget::Directory;
         let mut links = LinkWalk::new(self.flags);
         loop {
-            let component = pending.pop_front().unwrap_or_else(|| b".".to_vec());
-            let name = if component == b".." {
+            let mut name = pending.pop().unwrap_or_else(|| c".".to_owned());
+            if name.as_bytes() == b".." {
                 dirs.parent(self.flags, &ancestry)?;
-                c".".to_owned()
-            } else {
-                CString::new(component.as_slice())?
-            };
+                c".".clone_into(&mut name);
+            }
             let needs_directory = !pending.is_empty() || require_directory;
             if name.as_bytes() == b"." && !pending.is_empty() {
                 continue;
@@ -160,7 +156,7 @@ impl Lookup<'_> {
                 Ok(fd) => Some(fd),
                 Err(Errno::ENOENT) if missing != MissingTarget::Disallow => {
                     if needs_directory {
-                        pending.push_front(component);
+                        pending.push(name);
                         return Ok(WalkResult::Missing(MissingSuffix {
                             dir: dirs.current,
                             suffix: pending,
@@ -174,12 +170,15 @@ impl Lookup<'_> {
                 let kind = fstat(fd).map_err(Errno::from_nix)?.st_mode & libc::S_IFMT;
                 if kind == libc::S_IFLNK && (needs_directory || follow.follows()) {
                     links.step()?;
-                    match read_link(parent, &component, fd.as_fd())? {
+                    match read_link(parent, name.as_bytes(), fd.as_fd())? {
                         LinkTarget::Path(target) => {
                             if links.target_is_absolute(Path::new(&target))? {
                                 dirs.reset(base.root)?;
                             }
-                            prepend_link(&mut pending, target.as_bytes());
+                            if target.as_bytes().ends_with(b"/") && pending.is_empty() {
+                                pending.push(c".".to_owned());
+                            }
+                            push_components(&mut pending, target.as_bytes())?;
                         }
                         LinkTarget::Descriptor(target) => {
                             if needs_directory
