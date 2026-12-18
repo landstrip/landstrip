@@ -1081,7 +1081,8 @@ impl Process {
     }
 
     fn complete_vfork(&self) {
-        if let Some(sync) = self.vfork_sync.lock_ignore_poison().take() {
+        let sync = self.vfork_sync.lock_ignore_poison().take();
+        if let Some(sync) = sync {
             sync.finish_in_child(self);
         }
     }
