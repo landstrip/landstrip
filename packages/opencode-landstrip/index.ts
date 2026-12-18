@@ -833,13 +833,13 @@ const plugin: Plugin.Plugin = {
       } else if (typeof content === 'string') {
         outputText = content;
       } else if (Array.isArray(content)) {
-        outputText = content
-          .flatMap((part) =>
-            isRecord(part) && part.type === 'text' && typeof part.text === 'string'
-              ? [part.text]
-              : [],
-          )
-          .join('\n');
+        const text: string[] = [];
+        for (const part of content) {
+          if (isRecord(part) && part.type === 'text' && typeof part.text === 'string') {
+            text.push(part.text);
+          }
+        }
+        outputText = text.join('\n');
       }
       await finishBash(callID, state, outputText);
     });
