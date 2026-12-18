@@ -3757,6 +3757,19 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         });
         const fd = openSync(outputFile, 'wx+', 0o600);
         try {
+          const writeOutput = (chunk: Buffer | string) => {
+            if (writeError) return;
+            try {
+              writeFileSync(fd, chunk);
+            } catch (error) {
+              writeError = new Error(`Cannot write task output: ${formatError(error)}`, {
+                cause: error,
+              });
+              controller.abort();
+              return;
+            }
+            this.notifyTaskUpdate();
+          };
           const result = await runSandboxedCommand.call(
             this.integration,
             params.command,
@@ -3766,21 +3779,8 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               signal: controller.signal,
               promptOnBlock: ctx.hasUI,
               permissionPromptLabel: workerDialogTitle(task),
-              onMonitorMessages: (messages) => {
-                writeFileSync(fd, `${messages}\n`);
-                this.notifyTaskUpdate();
-              },
-              onData: (chunk: Buffer) => {
-                if (writeError) return;
-                try {
-                  writeFileSync(fd, chunk);
-                } catch (error) {
-                  writeError = new Error(`Cannot write task output: ${formatError(error)}`);
-                  controller.abort();
-                  return;
-                }
-                this.notifyTaskUpdate();
-              },
+              onMonitorMessages: (messages) => writeOutput(`${messages}\n`),
+              onData: writeOutput,
             },
             ctx,
           );
