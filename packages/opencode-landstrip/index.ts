@@ -420,7 +420,7 @@ const plugin: Plugin.Plugin = {
     const notified = new Set<string>();
     let enabledNotified = false;
     const checkLandstrip = createLandstripCheck();
-    async function notifyOnce(key: string, message: string, variant: ToastVariant): Promise<void> {
+    function notifyOnce(key: string, message: string, variant: ToastVariant): void {
       if (notified.has(key)) return;
       notified.add(key);
       // Long-lived hosts may see a different blocked path on every command.
@@ -433,28 +433,24 @@ const plugin: Plugin.Plugin = {
       output(`opencode-landstrip: ${message}`);
     }
 
-    async function activeConfig(): Promise<SandboxConfig | null> {
+    function activeConfig(): SandboxConfig | null {
       const config = configStore.load();
       if (!config.enabled) {
-        await notifyOnce(
-          `not-configured:${directory}`,
-          'Sandbox is disabled by configuration',
-          'info',
-        );
+        notifyOnce(`not-configured:${directory}`, 'Sandbox is disabled by configuration', 'info');
         return null;
       }
 
       const check = checkLandstrip();
       if (!check.ok) {
         const { reason } = check;
-        await notifyOnce(`broken-installation:${reason}`, reason, 'error');
+        notifyOnce(`broken-installation:${reason}`, reason, 'error');
         throw new Error(`Broken @landstrip/landstrip-api installation: ${reason}`);
       }
 
       if (!enabledNotified) {
         enabledNotified = true;
         if (config.network.allowNetwork) {
-          await notifyOnce(
+          notifyOnce(
             'network-allow',
             'Network sandbox is disabled because network.allowNetwork is true.',
             'warning',
@@ -463,13 +459,13 @@ const plugin: Plugin.Plugin = {
           const networkLabel = allowsAllDomains(config.network.allowedDomains)
             ? 'all domains'
             : `${config.network.allowedDomains.length} domains`;
-          await notifyOnce(
+          notifyOnce(
             'enabled',
             `Sandbox enabled: ${networkLabel}, ${config.filesystem.allowWrite.length} write paths`,
             'info',
           );
           if (allowsAllDomains(config.network.allowedDomains)) {
-            await notifyOnce(
+            notifyOnce(
               'network-all',
               'Network sandbox allows all domains because network.allowedDomains contains "*".',
               'warning',
@@ -672,7 +668,7 @@ const plugin: Plugin.Plugin = {
 
     context.permission.hook('evaluate', async (evaluation) => {
       if (evaluation.effect === 'deny') return;
-      const config = await activeConfig();
+      const config = activeConfig();
       if (!config) return;
 
       const action = evaluation.action;
@@ -694,7 +690,7 @@ const plugin: Plugin.Plugin = {
     });
 
     context.tool.hook('execute.before', async (event) => {
-      const config = await activeConfig();
+      const config = activeConfig();
       if (!config) return;
 
       const args = isRecord(event.input) ? event.input : {};
@@ -715,7 +711,7 @@ const plugin: Plugin.Plugin = {
     });
 
     context.shell.hook('create.before', async (invocation) => {
-      const config = await activeConfig();
+      const config = activeConfig();
       if (!config) return;
 
       const pending = pendingByCommand.get(invocation.command);
@@ -894,7 +890,7 @@ const plugin: Plugin.Plugin = {
       }
       if (blockedPath) {
         const blockedOperation = blockedMonitor?.operation ?? seatbeltFs?.operation ?? 'read';
-        await notifyOnce(
+        notifyOnce(
           `blocked:${blockedPath}`,
           `Sandbox blocked ${blockedOperation} to "${blockedPath}". No live TUI presenter was available, so access remains denied.`,
           'warning',
