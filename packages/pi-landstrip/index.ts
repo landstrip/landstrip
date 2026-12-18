@@ -350,41 +350,14 @@ class SandboxConfigStore {
     writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf-8');
   }
 
-  private static appendGrant(
-    config: SandboxConfigFile,
-    field: SandboxGrantField,
-    value: string,
-  ): boolean {
-    switch (field) {
-      case 'allowedDomains': {
-        const existing = config.network?.allowedDomains ?? [];
-        if (existing.includes(value)) return false;
-        config.network = {
-          ...config.network,
-          allowedDomains: [...existing, value],
-          deniedDomains: config.network?.deniedDomains ?? [],
-        };
-        return true;
-      }
-      case 'allowUnixSockets': {
-        const existing = config.network?.allowUnixSockets ?? [];
-        if (existing.includes(value)) return false;
-        config.network = { ...config.network, allowUnixSockets: [...existing, value] };
-        return true;
-      }
-      case 'allowRead': {
-        const existing = config.filesystem?.allowRead ?? [];
-        if (existing.includes(value)) return false;
-        config.filesystem = { ...config.filesystem, allowRead: [...existing, value] };
-        return true;
-      }
-      case 'allowWrite': {
-        const existing = config.filesystem?.allowWrite ?? [];
-        if (existing.includes(value)) return false;
-        config.filesystem = { ...config.filesystem, allowWrite: [...existing, value] };
-        return true;
-      }
+  private static grantList(config: SandboxConfigFile, field: SandboxGrantField): string[] {
+    if (field === 'allowedDomains' || field === 'allowUnixSockets') {
+      config.network ??= {};
+      if (field === 'allowedDomains') config.network.deniedDomains ??= [];
+      return (config.network[field] ??= []);
     }
+    config.filesystem ??= {};
+    return (config.filesystem[field] ??= []);
   }
 
   changeScope(includeProject: boolean): SandboxConfigScope {
@@ -451,15 +424,17 @@ class SandboxConfigStore {
         : choice === 'project' && includeProject
           ? this.projectPath
           : undefined;
-    if (!configPath) return;
+    if (!configPath || !values.length) return;
     try {
-      for (const value of values) {
-        await withFileMutationQueue(configPath, async () => {
-          const config = SandboxConfigStore.readOrEmpty(configPath);
-          if (!SandboxConfigStore.appendGrant(config, field, value)) return;
-          SandboxConfigStore.write(configPath, config);
-        });
-      }
+      await withFileMutationQueue(configPath, async () => {
+        const config = SandboxConfigStore.readOrEmpty(configPath);
+        const grants = SandboxConfigStore.grantList(config, field);
+        const previousLength = grants.length;
+        for (const value of values) {
+          if (!grants.includes(value)) grants.push(value);
+        }
+        if (grants.length !== previousLength) SandboxConfigStore.write(configPath, config);
+      });
     } catch (error) {
       throw new Error(
         `Failed to save sandbox permission to "${configPath}": ${formatError(error)}`,
