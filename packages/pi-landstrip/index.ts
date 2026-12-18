@@ -305,8 +305,7 @@ interface ExecutionAllowances {
   readonly domains: string[];
   readonly readPaths: string[];
   readonly writePaths: string[];
-  readonly targets: string[];
-  rejectedTargets?: Set<string>;
+  readonly targetVerdicts: Map<string, Verdict>;
 }
 
 const SUPPORTED_PLATFORMS = new Set<NodeJS.Platform>(['linux', 'darwin', 'win32']);
@@ -450,8 +449,8 @@ class SessionGrants {
   private readonly domains: string[] = [];
   private readonly readPaths: string[] = [];
   private readonly writePaths: string[] = [];
-  private readonly unixSockets: string[] = [];
-  private readonly targets: string[] = [];
+  private readonly unixSockets = new Set<string>();
+  private readonly targets = new Set<string>();
 
   private static addUnique(target: string[] | undefined, value: string): void {
     if (target && !target.includes(value)) target.push(value);
@@ -461,29 +460,29 @@ class SessionGrants {
     this.domains.length = 0;
     this.readPaths.length = 0;
     this.writePaths.length = 0;
-    this.unixSockets.length = 0;
-    this.targets.length = 0;
+    this.unixSockets.clear();
+    this.targets.clear();
   }
 
   overview() {
-    const sockets = new Set(this.unixSockets);
     const sessionEndpoints: string[] = [];
     for (const key of this.targets) {
       const separator = key.indexOf('\u0000');
       const target = key.slice(separator + 1);
-      if (!sockets.has(target)) sessionEndpoints.push(`${key.slice(0, separator)} ${target}`);
+      if (!this.unixSockets.has(target))
+        sessionEndpoints.push(`${key.slice(0, separator)} ${target}`);
     }
     return {
       sessionDomains: [...this.domains],
       sessionReadPaths: [...this.readPaths],
       sessionWritePaths: [...this.writePaths],
-      sessionUnixSockets: [...sockets],
+      sessionUnixSockets: [...this.unixSockets],
       sessionEndpoints,
       sessionGrantCount:
         this.domains.length +
         this.readPaths.length +
         this.writePaths.length +
-        sockets.size +
+        this.unixSockets.size +
         sessionEndpoints.length,
     };
   }
@@ -530,8 +529,8 @@ class SessionGrants {
     return mergeArray(base, [...this.readPaths, ...approvedPaths]);
   }
 
-  hasTarget(key: string, allowances: ExecutionAllowances): boolean {
-    return this.targets.includes(key) || allowances.targets.includes(key);
+  hasTarget(key: string): boolean {
+    return this.targets.has(key);
   }
 
   grantDomain(choice: GrantChoice, domain: string, allowances?: ExecutionAllowances): void {
@@ -539,21 +538,18 @@ class SessionGrants {
   }
 
   grantTarget(choice: GrantChoice, key: string, allowances: ExecutionAllowances): void {
-    SessionGrants.addUnique(choice === 'once' ? allowances.targets : this.targets, key);
+    if (choice === 'once') allowances.targetVerdicts.set(key, 'allow');
+    else this.targets.add(key);
   }
 
   grantUnixSocket(
     choice: GrantChoice,
     socketPath: string,
     key: string,
-    allowances?: ExecutionAllowances,
+    allowances: ExecutionAllowances,
   ): void {
-    if (choice === 'once') {
-      SessionGrants.addUnique(allowances?.targets, key);
-      return;
-    }
-    SessionGrants.addUnique(this.unixSockets, socketPath);
-    SessionGrants.addUnique(this.targets, key);
+    this.grantTarget(choice, key, allowances);
+    if (choice !== 'once') this.unixSockets.add(socketPath);
   }
 
   grantRead(
@@ -1545,10 +1541,9 @@ function createLandstripIntegrationWithPrompts(
       const socketPath = isUnixSocket ? normalizeBlockedPath(trap.target, cwd) : trap.target;
       const key = `${trap.operation}\u0000${socketPath}`;
       const current = (): MonitorQueryResult | undefined => {
-        if (allowances.rejectedTargets?.has(key)) {
-          return { action: 'deny', reason: 'rejected' };
-        }
-        if (sessionGrants.hasTarget(key, allowances)) {
+        const verdict = allowances.targetVerdicts.get(key);
+        if (verdict === 'deny') return { action: 'deny', reason: 'rejected' };
+        if (verdict === 'allow' || sessionGrants.hasTarget(key)) {
           return { action: 'allow' };
         }
         if (isUnixSocket) {
@@ -1582,7 +1577,7 @@ function createLandstripIntegrationWithPrompts(
             limit: store ?? 'session',
           }).ask(ctx, promptSignal);
           if (choice === 'abort' || promptSignal.aborted) {
-            if (!promptSignal.aborted) (allowances.rejectedTargets ??= new Set()).add(key);
+            if (!promptSignal.aborted) allowances.targetVerdicts.set(key, 'deny');
             return { action: 'deny', reason: 'rejected' };
           }
           if (store) {
@@ -1592,7 +1587,7 @@ function createLandstripIntegrationWithPrompts(
               ]);
               sessionGrants.grantUnixSocket(choice, socketPath, key, allowances);
             } catch (error) {
-              (allowances.rejectedTargets ??= new Set()).add(key);
+              allowances.targetVerdicts.set(key, 'deny');
               throw error;
             }
           } else {
@@ -1905,7 +1900,7 @@ function createLandstripIntegrationWithPrompts(
       domains: [...(options.domains ?? [])],
       readPaths: [...options.readPaths],
       writePaths: [...options.writePaths],
-      targets: [],
+      targetVerdicts: new Map(),
       protectedPaths: [
         ...new Set(
           (options.protectedPaths ?? []).flatMap((path) => {
@@ -2713,8 +2708,7 @@ function createLandstripIntegrationWithPrompts(
           domains: [],
           readPaths: [],
           writePaths: [],
-          targets: [],
-          rejectedTargets: new Set(),
+          targetVerdicts: new Map(),
         };
         const shell = createShellAttempt(ctx, callbacks, allowances);
         const { signal } = options;
