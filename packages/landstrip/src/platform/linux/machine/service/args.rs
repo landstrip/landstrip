@@ -1773,7 +1773,7 @@ impl KernelMsghdr {
         Some(padded & !7)
     }
 
-    fn validate_control(buf: &mut ControlBuffer) -> std::result::Result<(), Errno> {
+    fn validate_control(buf: &ControlBuffer) -> std::result::Result<(), Errno> {
         let bytes = buf.as_slice();
         let len = bytes.len();
         let mut offset = 0usize;
@@ -1979,7 +1979,7 @@ impl KernelMsghdr {
                 memory
                     .read_into(control, control_buf.as_mut_slice())
                     .map_err(|_| Errno::EFAULT)?;
-                Self::validate_control(&mut control_buf)?;
+                Self::validate_control(&control_buf)?;
                 len
             } else {
                 let capped = len.min(ARG_BYTES_LIMIT);
