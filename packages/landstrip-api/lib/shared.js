@@ -1173,16 +1173,10 @@ function normalizePathMatch(value, cwd) {
 
 function extractDomainsFromCommand(command) {
   if (typeof command !== 'string') return [];
-  const domains = [];
-  const urlRegex = /https?:\/\/([^\s/:?#'"]+)(?::\d+)?(?:[/?#]|\s|$)/g;
-  let match;
-  while ((match = urlRegex.exec(command)) !== null) {
-    const domain = match[1].toLowerCase();
-    if (!domains.includes(domain)) {
-      domains.push(domain);
-    }
-  }
-  return domains;
+  const domains = new Set();
+  const urlRegex = /https?:\/\/([^\s/:?#'"]+)(?::\d+)?(?=[/?#'"\s]|$)/gi;
+  for (const match of command.matchAll(urlRegex)) domains.add(match[1].toLowerCase());
+  return [...domains];
 }
 
 function* candidatePaths(command) {
