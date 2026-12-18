@@ -346,10 +346,16 @@ impl Policy {
         if missing == Missing::Kernel && !resolved.present {
             return None;
         }
-        Request::Access(access, resolved.target())
+        let refusal = Request::Access(access, resolved.target())
             .decide(&self.rules)
-            .first()
-            .map(|refusal| Denial::refused(refusal, resolved.target()))
+            .first()?;
+        Some(Denial {
+            access: refusal.access,
+            path: resolved.label,
+            requested_path: resolved.lexical,
+            reason: refusal.reason,
+            query: refusal.query,
+        })
     }
 
     pub(crate) fn open_denials_at(
@@ -653,13 +659,7 @@ impl Policy {
             DescriptorTarget::Invalid
             | DescriptorTarget::Unclassified
             | DescriptorTarget::Path(_) => None,
-            DescriptorTarget::Unresolvable(path) => Some(Denial {
-                access,
-                path: path.clone(),
-                requested_path: path,
-                reason: DenialReason::AllowMiss,
-                query: QueryPermission::Ask,
-            }),
+            DescriptorTarget::Unresolvable(path) => Some(Denial::unresolvable(access, path)),
         }
     }
 
@@ -714,13 +714,7 @@ impl Policy {
             DescriptorTarget::Invalid
             | DescriptorTarget::Unclassified
             | DescriptorTarget::Path(_) => Vec::new(),
-            DescriptorTarget::Unresolvable(path) => vec![Denial {
-                access,
-                path: path.clone(),
-                requested_path: path,
-                reason: DenialReason::AllowMiss,
-                query: QueryPermission::Ask,
-            }],
+            DescriptorTarget::Unresolvable(path) => vec![Denial::unresolvable(access, path)],
         }
     }
 
