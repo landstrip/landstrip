@@ -98,6 +98,14 @@ export type Shields<P extends SandboxPlatform = SandboxPlatform> = {
   windows: readonly ['appcontainer'] | readonly ['restricted-user'];
 }[P];
 
+type ShieldArgument<S extends Shields> = S extends readonly [string, string]
+  ? `${S[0]},${S[1]}`
+  : S[0];
+
+/** CLI spelling of an ordered shield list. */
+export type ShieldSelection<P extends SandboxPlatform = SandboxPlatform> =
+  ShieldArgument<Shields<P>>;
+
 export interface FeatureCapabilities {
   filesystemTiers: (keyof LandstripFilesystemPolicy)[];
   networkMediation: boolean;
@@ -149,11 +157,11 @@ export interface SandboxNetworkConfig {
 }
 
 export interface SandboxLinuxConfig {
-  shield: 'container' | 'machine' | 'container,machine' | 'machine,container';
+  shield: ShieldSelection<'linux'>;
 }
 
 export interface SandboxDarwinConfig {
-  shield?: 'seatbelt';
+  shield?: ShieldSelection<'macos'>;
   /**
    * Optional Seatbelt log correlation tag; same restrictions as
    * LandstripDarwinPolicy.logTag.
@@ -166,7 +174,7 @@ export interface SandboxDarwinConfig {
 }
 
 export interface SandboxWindowsConfig {
-  shield: Shields<'windows'>[0];
+  shield: ShieldSelection<'windows'>;
   appContainerMode: LandstripWindowsAppContainerMode;
   allowLoopback: boolean;
   /**

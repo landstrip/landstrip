@@ -11,6 +11,7 @@ import type {
   LandstripPolicy,
   LandstripWindowsPolicy,
   Shields,
+  ShieldSelection,
   SandboxConfig,
   SandboxConfigFile,
   SandboxConfigOverrides,
@@ -48,6 +49,7 @@ export type {
   LandstripDarwinPolicy,
   LandstripPathSelector,
   Shields,
+  ShieldSelection,
   SandboxConfig,
   SandboxConfigFile,
   SandboxConfigOverrides,
@@ -164,22 +166,22 @@ export function mergeArray<T = string>(
  */
 export function parseSandboxConfig(value: unknown): SandboxConfigFile;
 
-export function sandboxShield(
+export function sandboxShield<P extends SandboxPlatform>(
   config: Pick<SandboxConfigFile, SandboxPlatform>,
-  platform: 'linux',
-): SandboxLinuxConfig['shield'];
+  platform: P,
+): ShieldSelection<P>;
 export function sandboxShield(
   config: Pick<SandboxConfigFile, SandboxPlatform>,
   platform: 'darwin' | 'macos',
-): 'seatbelt';
+): ShieldSelection<'macos'>;
 export function sandboxShield(
   config: Pick<SandboxConfigFile, SandboxPlatform>,
   platform: 'win32' | 'windows',
-): SandboxWindowsConfig['shield'];
+): ShieldSelection<'windows'>;
 export function sandboxShield(
   config: Pick<SandboxConfigFile, SandboxPlatform>,
   platform?: string,
-): SandboxLinuxConfig['shield'] | 'seatbelt' | SandboxWindowsConfig['shield'];
+): ShieldSelection;
 
 // A merge preserves required sections, not literal values or extra fields.
 type MergedSandboxConfig<T extends SandboxConfig> = SandboxConfig & {
