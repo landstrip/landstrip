@@ -14,13 +14,13 @@ use super::process::TargetProcess;
 use super::relay::MonitorRelay;
 use crate::error::Error as LandstripError;
 use crate::policy::AccessPolicy;
-use crate::protocol::monitor::{Call, Monitor, QueryId, Reply, ReplyAction};
+use crate::protocol::monitor::{Call, Monitor, QueryId, ReplyAction};
 use crate::protocol::socket::Socket;
 use anyhow::Result;
 use indexmap::IndexSet;
 use nix::poll::PollFlags;
 use nix::sys::wait::WaitStatus;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::num::NonZeroU32;
@@ -292,7 +292,6 @@ pub(super) struct Supervisor<'a> {
     denials: Denials<'a>,
     pending_queries: HashMap<QueryId, PendingQuery>,
     relay: Option<MonitorRelay>,
-    read_queue: VecDeque<u8>,
     frame_buffer: Vec<u8>,
     dbus_proxies: DbusProxies,
     abstract_sockets: HashSet<Vec<u8>>,
@@ -355,7 +354,6 @@ impl<'a> Supervisor<'a> {
             denials: Denials::new(monitor_socket),
             pending_queries: HashMap::new(),
             relay: relay.map(MonitorRelay::new),
-            read_queue: VecDeque::new(),
             frame_buffer: Vec::new(),
             dbus_proxies: DbusProxies::new(),
             abstract_sockets: HashSet::new(),
@@ -556,38 +554,29 @@ impl<'a> Supervisor<'a> {
         let Ok(n) = usize::try_from(n) else {
             return true;
         };
-        if self.read_queue.len() + self.frame_buffer.len() + n > CONTROL_BUFFER_MAX {
-            self.read_queue.clear();
-            self.frame_buffer.clear();
-            return true;
-        }
-        self.read_queue.extend(&chunk[..n]);
-
+        // Drain this read in place. Only a partial reply survives between reads.
+        let mut bytes = chunk[..n].iter().copied();
         loop {
-            let frame = Socket::read_frame(&mut self.frame_buffer, || {
-                self.read_queue
-                    .pop_front()
+            let (reply, record) = match Socket::read_reply(&mut self.frame_buffer, || {
+                bytes
+                    .next()
                     .ok_or_else(|| io::Error::from(io::ErrorKind::WouldBlock))
-            });
-            let frame = match frame {
-                Ok(frame) => frame,
+            }) {
+                Ok(reply) => reply,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return false,
                 Err(_) => return true,
-            };
-            let Ok(reply) = frame.parse::<Reply>() else {
-                return true;
             };
             if let Some(relay) = &mut self.relay
                 && let Some(subject) = relay.pending.remove(&reply.query_id)
             {
                 self.denials.cache_decision(subject, reply.action);
-                let mut record = frame;
-                record.push('\0');
-                if relay.socket.write_record(&record).is_err() {
+                if relay.socket.write_record(record).is_err() {
                     return true;
                 }
+                self.frame_buffer.clear();
                 continue;
             }
+            self.frame_buffer.clear();
             let Some(pending) = self.pending_queries.remove(&reply.query_id) else {
                 continue;
             };

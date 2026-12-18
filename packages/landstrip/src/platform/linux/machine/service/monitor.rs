@@ -11,7 +11,7 @@ use super::super::policy::{self, Access, DirBase, Missing, Policy, ResolveFlags}
 use super::super::vm::Regs;
 use super::{AT_EMPTY_PATH, SyscallArgs, WORD_SIZE};
 use crate::protocol::monitor::{
-    Call, FilesystemDenial, Monitor, NetworkOperation, QueryId, Reply, ReplyAction,
+    Call, FilesystemDenial, Monitor, NetworkOperation, QueryId, ReplyAction,
 };
 use crate::protocol::socket::Socket;
 use anyhow::{Context, Result};
@@ -346,27 +346,21 @@ impl Denials {
         // A process the payload forked shares the monitor descriptor, so answers
         // for its queries arrive here too.
         for _ in 0..MAX_ANSWERS {
-            let frame = match Socket::read_frame(&mut state.reply_buffer, || {
+            match Socket::read_reply(&mut state.reply_buffer, || {
                 self.read_reply_byte(monitor_socket.as_raw_fd())
             }) {
-                Ok(frame) => frame,
+                Ok((reply, _)) => {
+                    state.reply_buffer.clear();
+                    if reply.query_id == query_id {
+                        state.approvals.insert(subject, reply.action);
+                        return reply.action.into();
+                    }
+                }
                 Err(error) => {
                     if error.raw_os_error() == Some(libc::ECANCELED) {
                         return QueryOutcome::Cancelled;
                     }
                     tracing::debug!(query_id, %error, "cannot read the responder answer");
-                    state.queryable = false;
-                    return QueryOutcome::Denied;
-                }
-            };
-            match frame.parse::<Reply>() {
-                Ok(reply) if reply.query_id == query_id => {
-                    state.approvals.insert(subject, reply.action);
-                    return reply.action.into();
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    tracing::debug!(query_id, ?frame, %error, "unusable responder answer");
                     state.queryable = false;
                     return QueryOutcome::Denied;
                 }

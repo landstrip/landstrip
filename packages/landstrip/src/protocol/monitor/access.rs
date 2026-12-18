@@ -4,6 +4,7 @@
 use super::{Call, Method};
 use crate::policy::DenialReason;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::io;
 pub(crate) use std::num::NonZeroU64 as QueryId;
 use std::path::PathBuf;
@@ -167,13 +168,15 @@ impl FromStr for Reply {
     fn from_str(message: &str) -> io::Result<Self> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct Answer {
-            parameters: Decision,
+        struct Answer<'a> {
+            #[serde(borrow)]
+            parameters: Decision<'a>,
         }
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct Decision {
-            id: String,
+        struct Decision<'a> {
+            #[serde(borrow)]
+            id: Cow<'a, str>,
             verdict: ReplyAction,
         }
         // Reject non-final replies and duplicate decision fields before they

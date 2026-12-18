@@ -3,6 +3,8 @@
 
 //! Owned monitor stream with bounded writes and broker descriptor isolation.
 
+#[cfg(linux_supported)]
+use super::monitor::Reply;
 use super::monitor::{Call, Monitor};
 #[cfg(linux_supported)]
 use crate::platform::linux::machine::fds::BrokerFd;
@@ -144,18 +146,20 @@ impl Socket {
 
     /// Consume exactly one bounded NUL-terminated frame, preserving any
     /// coalesced next reply in the socket and partial reads in `buffer`.
+    /// The caller clears `buffer` after using the borrowed record for relay.
     #[cfg(linux_supported)]
-    pub(crate) fn read_frame(
+    pub(crate) fn read_reply(
         buffer: &mut Vec<u8>,
         mut read_byte: impl FnMut() -> io::Result<u8>,
-    ) -> io::Result<String> {
-        for _ in buffer.len()..MAX_REPLY_BYTES {
+    ) -> io::Result<(Reply, &str)> {
+        for end in buffer.len()..MAX_REPLY_BYTES {
             let byte = read_byte()?;
-            if byte == 0 {
-                return String::from_utf8(std::mem::take(buffer))
-                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error));
-            }
             buffer.push(byte);
+            if byte == 0 {
+                let record = std::str::from_utf8(buffer)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                return Ok((record[..end].parse()?, record));
+            }
         }
         Err(io::Error::new(
             io::ErrorKind::InvalidData,
