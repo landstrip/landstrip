@@ -1137,7 +1137,12 @@ function renderFormattedTaskLog(
   }
 }
 
-// Only starting and running workers accept input. Teardown keeps just the run promise.
+interface TaskRun {
+  readonly controller: AbortController;
+  readonly result: Promise<string>;
+}
+
+// Only starting and running workers accept input. Teardown keeps just the run.
 type ActiveWorker =
   | { phase: 'starting'; prompts: string[]; steers: string[] }
   | { phase: 'running'; rpc: RpcProcess };
@@ -1826,8 +1831,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
   private readonly workers = new Map<string, ActiveWorker>();
   private readonly deleting = new Set<string>();
   private readonly cleanupFailures = new WeakMap<TaskRecord, Error>();
-  private readonly runPromises = new Map<string, Promise<string>>();
-  private readonly controllers = new Map<string, AbortController>();
+  private readonly runs = new Map<string, TaskRun>();
   private readonly leases = new Map<string, TaskLease>();
   private readonly foregroundClaims = new Map<string, number>();
   private readonly workerUiQueue = new AsyncQueue();
@@ -2007,7 +2011,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       // Background starts can wait for re-enabling, but a foreground caller
       // would be blocked indefinitely, including a parent without a slot.
       for (const id of this.foregroundClaims.keys()) {
-        if (this.tasks.get(id)?.state === 'queued') this.controllers.get(id)?.abort();
+        if (this.tasks.get(id)?.state === 'queued') this.runs.get(id)?.controller.abort();
       }
     }
     const activeTools = this.pi.getActiveTools();
@@ -3698,7 +3702,8 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     inactiveMessage = 'Task is no longer active',
   ): Promise<void> {
     const worker = this.workers.get(task.id);
-    if (!worker || this.controllers.get(task.id)?.signal.aborted) throw new Error(inactiveMessage);
+    const run = this.runs.get(task.id);
+    if (!worker || !run || run.controller.signal.aborted) throw new Error(inactiveMessage);
     if (worker.phase === 'running') await worker.rpc.steer(message);
     else worker.steers.push(message);
   }
@@ -3745,11 +3750,11 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     this.updateTaskWidget(ctx);
 
     const controller = new AbortController();
-    this.controllers.set(taskId, controller);
-
-    const runPromise = (async () => {
+    // Register the run before the command integration can call back into the runtime.
+    const runPromise = Promise.resolve().then(async () => {
       let writeError: Error | undefined;
       try {
+        controller.signal.throwIfAborted();
         // Commands have no Pi session header to identify their project during orphan cleanup.
         writeFileSync(join(sessionDir, 'task.json'), JSON.stringify({ cwd: task.cwd }), {
           flag: 'wx',
@@ -3803,8 +3808,6 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           task.state = 'error';
           task.error = formatError(writeError ?? err);
         }
-      } finally {
-        this.controllers.delete(taskId);
       }
       task.finishedAt = Date.now();
       if (this.deleting.has(taskId)) return '';
@@ -3834,11 +3837,11 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       }
 
       return '';
-    })();
-    this.runPromises.set(taskId, runPromise);
+    });
+    this.runs.set(taskId, { controller, result: runPromise });
     void runPromise
       .finally(() => {
-        this.runPromises.delete(taskId);
+        this.runs.delete(taskId);
         this.notifyTaskUpdate();
         this.updateTaskWidget(ctx);
       })
@@ -4035,7 +4038,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     const depth = (parentTask?.depth ?? -1) + 1;
     if (depth > MAX_DEPTH) throw new Error(`Maximum subagent depth (${MAX_DEPTH}) exceeded`);
     const effectivePrompt =
-      input.include_context && !(input.task_id && this.runPromises.has(input.task_id))
+      input.include_context && !(input.task_id && this.runs.has(input.task_id))
         ? this.withParentContext(input.prompt, ctx)
         : input.prompt;
     let task: SubagentTaskRecord;
@@ -4076,12 +4079,11 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       ? { ...baseAgent, model: override.model, variant: override.variant }
       : baseAgent;
 
-    const existingRun = this.runPromises.get(task.id);
-
-    if (existingRun) {
-      const controller = this.controllers.get(task.id);
+    const existing = this.runs.get(task.id);
+    if (existing) {
+      const { controller, result: existingRun } = existing;
       const worker = this.workers.get(task.id);
-      if (!worker || !controller || controller.signal.aborted) {
+      if (!worker || controller.signal.aborted) {
         throw new Error(`Task ${task.id} is stopping; retry after it finishes`);
       }
       task.delivered = false;
@@ -4152,7 +4154,6 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     this.updateTaskWidget(ctx);
 
     const controller = new AbortController();
-    this.controllers.set(task.id, controller);
     const abort = () => controller.abort();
     if (!input.background && signal?.aborted) controller.abort();
     if (!input.background) signal?.addEventListener('abort', abort, { once: true });
@@ -4166,13 +4167,12 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       controller.signal,
       update ? (text) => update(text, task) : undefined,
     ).finally(() => {
-      this.runPromises.delete(task.id);
-      this.controllers.delete(task.id);
+      this.runs.delete(task.id);
       signal?.removeEventListener('abort', abort);
       // Dismiss outstanding worker UI requests even on normal exit.
       controller.abort();
     });
-    this.runPromises.set(task.id, run);
+    this.runs.set(task.id, { controller, result: run });
     if (input.background) {
       void this.notifyWhenDone(task, run, ctx);
       return {
@@ -4800,7 +4800,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         if (
           signal.aborted ||
           this.shuttingDown ||
-          this.controllers.get(task.id)?.signal !== signal
+          this.runs.get(task.id)?.controller.signal !== signal
         ) {
           return { cancelled: true };
         }
@@ -5105,7 +5105,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
   private abortTaskProcess(taskId: string): void {
     const worker = this.workers.get(taskId);
     if (worker?.phase === 'running') void worker.rpc.abort().catch(() => undefined);
-    this.controllers.get(taskId)?.abort();
+    this.runs.get(taskId)?.controller.abort();
   }
 
   private cancellationTargets(taskIds: readonly string[]): TaskRecord[] {
@@ -5163,8 +5163,8 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           task.finishedAt = Date.now();
           this.abortTaskProcess(taskId);
         }
-        const run = this.runPromises.get(taskId);
-        if (run) await Promise.allSettled([run]);
+        const run = this.runs.get(taskId);
+        if (run) await Promise.allSettled([run.result]);
         if (this.tasks.get(taskId) !== task) continue;
         const failure = this.cleanupFailures.get(task);
         if (failure) throw failure;
@@ -5369,11 +5369,14 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     this.shuttingDown = true;
     this.broker.reset();
     this.workerUiQueue.reset();
-    for (const controller of this.controllers.values()) controller.abort();
-    await Promise.allSettled(this.runPromises.values());
+    const pending: Promise<string>[] = [];
+    for (const { controller, result } of this.runs.values()) {
+      controller.abort();
+      pending.push(result);
+    }
+    await Promise.allSettled(pending);
     this.workers.clear();
-    this.runPromises.clear();
-    this.controllers.clear();
+    this.runs.clear();
     this.foregroundClaims.clear();
     for (const taskId of this.leases.keys()) this.releaseLease(taskId);
     this.tasks.clear();
