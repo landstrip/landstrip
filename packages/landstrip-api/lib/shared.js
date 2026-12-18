@@ -951,12 +951,9 @@ function selectorCarvesOutDeny(allow, deny) {
   if (allowBase !== denyBase) {
     return pathUnderNormalized(allowBase, denyBase);
   }
-  const allowTail = allowAbs.slice(allowBase.length);
-  const denyTail = denyAbs.slice(denyBase.length);
   return (
-    allowAbs === denyAbs ||
-    (!allowTail.includes('**') && denyTail.includes('**')) ||
-    allowAbs.length >= denyAbs.length
+    (!allowAbs.includes('**', allowBase.length) && denyAbs.includes('**', denyBase.length)) ||
+    Buffer.byteLength(allowAbs) >= Buffer.byteLength(denyAbs)
   );
 }
 
