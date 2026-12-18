@@ -67,20 +67,25 @@ impl MonitorRelay {
                 if self.buffer.len() + part.len() > CONTROL_BUFFER_MAX {
                     return Err(io::Error::other("oversized broker monitor call"));
                 }
-                self.buffer.extend_from_slice(part);
-                if part.last() == Some(&0) {
-                    let frame = std::str::from_utf8(&self.buffer).map_err(io::Error::other)?;
-                    if query_enabled
-                        && let Some((id, subject)) =
-                            Self::query(&self.buffer[..self.buffer.len() - 1])?
-                        && (self.pending.len() >= 1024
-                            || self.pending.insert(id, subject).is_some())
-                    {
-                        return Err(io::Error::other("invalid pending broker query"));
+                let complete = part.last() == Some(&0);
+                let record = if complete && self.buffer.is_empty() {
+                    part
+                } else {
+                    self.buffer.extend_from_slice(part);
+                    if !complete {
+                        continue;
                     }
-                    monitor.write_record(frame)?;
-                    self.buffer.clear();
+                    self.buffer.as_slice()
+                };
+                let frame = std::str::from_utf8(record).map_err(io::Error::other)?;
+                if query_enabled
+                    && let Some((id, subject)) = Self::query(&record[..record.len() - 1])?
+                    && (self.pending.len() >= 1024 || self.pending.insert(id, subject).is_some())
+                {
+                    return Err(io::Error::other("invalid pending broker query"));
                 }
+                monitor.write_record(frame)?;
+                self.buffer.clear();
             }
         }
     }
