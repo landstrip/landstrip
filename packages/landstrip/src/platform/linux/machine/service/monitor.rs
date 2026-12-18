@@ -34,10 +34,10 @@ pub(super) struct QueryState {
 }
 
 impl QueryState {
-    fn allocate_query_id(&mut self) -> u64 {
+    fn allocate_query_id(&mut self) -> Option<u64> {
         let seq = self.next_query_seq.max(1);
-        self.next_query_seq = seq.saturating_add(1);
-        (u64::from(std::process::id()) << 32) | u64::from(seq)
+        self.next_query_seq = seq.checked_add(1)?;
+        Some((u64::from(std::process::id()) << 32) | u64::from(seq))
     }
 }
 
@@ -288,7 +288,11 @@ impl Denials {
         if !state.queryable {
             return QueryOutcome::Denied;
         }
-        let query_id = state.allocate_query_id();
+        let Some(query_id) = state.allocate_query_id() else {
+            tracing::warn!("monitor query sequence exhausted");
+            state.queryable = false;
+            return QueryOutcome::Denied;
+        };
         let monitor = denial.to_call(Some(query_id));
         self.ask(monitor_socket, &mut state, subject, query_id, &monitor)
     }
