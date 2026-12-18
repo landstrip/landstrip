@@ -33,7 +33,7 @@ use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::sync::{OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use syscalls::Errno;
 
 /// Error the guest sees when the policy refuses an access.
@@ -203,7 +203,8 @@ impl DirBase<'_> {
 }
 
 pub(crate) struct Policy {
-    rules: AccessPolicy,
+    /// Immutable after launch, so forked children share it instead of copying.
+    rules: Arc<AccessPolicy>,
     cwd: PathBuf,
     cwd_lock: RwLock<()>,
     pid: u32,
@@ -224,7 +225,7 @@ impl ExecPolicy {
     pub(super) fn restore(self) -> Result<Policy> {
         let pid = std::process::id();
         Ok(Policy {
-            rules: self.rules.restore()?,
+            rules: Arc::new(self.rules.restore()?),
             cwd: self.cwd.into(),
             cwd_lock: RwLock::new(()),
             pid,
@@ -272,7 +273,7 @@ impl Policy {
     pub(crate) fn new(policy: &AccessPolicy, cwd: &Path, exe: &Path) -> Self {
         let pid = std::process::id();
         Self {
-            rules: policy.clone(),
+            rules: Arc::new(policy.clone()),
             cwd: cwd.to_path_buf(),
             cwd_lock: RwLock::new(()),
             pid,
@@ -284,7 +285,7 @@ impl Policy {
 
     pub(crate) fn snapshot(&self) -> Self {
         Self {
-            rules: self.rules.clone(),
+            rules: Arc::clone(&self.rules),
             cwd: self.cwd.clone(),
             cwd_lock: RwLock::new(()),
             pid: self.pid,
