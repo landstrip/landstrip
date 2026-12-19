@@ -517,17 +517,15 @@ impl AddressSpace {
         if length == 0 || ceiling <= low || ceiling - low < length {
             return None;
         }
-        let occupied: Vec<(u64, u64)> = self
-            .regions
-            .range(..ceiling)
-            .filter_map(|(&s, &(e, _))| (e > low).then_some((s.max(low), e.min(ceiling))))
-            .collect();
         let mut cursor = ceiling;
-        for &(s, e) in occupied.iter().rev() {
-            if e < cursor && cursor - e >= length {
+        for (&start, &(end, _)) in self.regions.range(..ceiling).rev() {
+            if end <= low {
+                break;
+            }
+            if cursor.saturating_sub(end) >= length {
                 return Some(cursor - length);
             }
-            cursor = cursor.min(s);
+            cursor = start;
         }
         (cursor >= low && cursor - low >= length).then(|| cursor - length)
     }
