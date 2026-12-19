@@ -857,6 +857,10 @@ function isSubagentSessionDirForCwd(parentSessionDir: string, targetCwd: string)
   return true;
 }
 
+function isActive({ state }: Pick<TaskRecord, 'state'>): boolean {
+  return state === 'running' || state === 'queued';
+}
+
 function activeTaskRecords(
   tasks: ReadonlyMap<string, TaskRecord>,
   active: readonly TaskRecord[],
@@ -2183,8 +2187,6 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       follow = true;
       scroll = 0;
     };
-    const isActive = (task: TaskRecord): boolean =>
-      task.state === 'running' || task.state === 'queued';
     const reloadAgents = (): void => {
       const selectedName = agentsForTab()[selectedAgent]?.name;
       catalog = this.getAgentCatalog(ctx);
@@ -3028,13 +3030,8 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               );
             } else {
               const keys: Array<[string, string]> = [['/', 'search']];
-              if (
-                (task.state === 'queued' || task.state === 'running') &&
-                task.kind !== 'command'
-              ) {
-                keys.push(['Enter', 'steer']);
-              }
-              if (task.state === 'queued' || task.state === 'running') {
+              if (isActive(task)) {
+                if (task.kind !== 'command') keys.push(['Enter', 'steer']);
                 keys.push(['C', 'cancel']);
               }
               keys.push(['F', 'follow'], ['Esc', 'tasks']);
@@ -3568,7 +3565,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           });
           const modeLabel = details.background ? 'background' : 'foreground';
           const activeGuidance =
-            details.background && (details.state === 'queued' || details.state === 'running')
+            details.background && isActive(details)
               ? '\nNext action: task is still active; do not poll inspect in a loop—end this turn and wait for the automatic completion follow-up turn.'
               : '';
           const worktreeLine =
@@ -3619,7 +3616,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           const message = input.message?.trim();
           if (!message) throw new Error('message is required for steer action');
           if (task.kind === 'command') throw new Error('Cannot steer a shell command task');
-          if (task.state !== 'running' && task.state !== 'queued') {
+          if (!isActive(task)) {
             throw new Error(`Task ${task.id.slice(0, 8)} is no longer active (${task.state})`);
           }
           await this.steerTask(task, message, `Task ${task.id.slice(0, 8)} is no longer active`);
@@ -5053,7 +5050,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     let running = 0;
     let background = 0;
     for (const task of this.tasks.values()) {
-      if (task.state !== 'queued' && task.state !== 'running') continue;
+      if (!isActive(task)) continue;
       active.push(task);
       if (task.state === 'running') running++;
       if (task.background) background++;
@@ -5147,7 +5144,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       seen.add(id);
       const task = this.tasks.get(id);
       if (!task) continue;
-      if (task.state === 'running' || task.state === 'queued') targets.push(task);
+      if (isActive(task)) targets.push(task);
       const descendants = children.get(id);
       if (!descendants) continue;
       for (let i = descendants.length - 1; i >= 0; i--) stack.push(descendants[i]);
@@ -5179,7 +5176,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       this.deleting.add(taskId);
       try {
         task.delivered = true;
-        if (task.state === 'running' || task.state === 'queued') {
+        if (isActive(task)) {
           task.state = 'cancelled';
           task.finishedAt = Date.now();
           this.abortTaskProcess(taskId);
@@ -5261,7 +5258,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       const restored: TaskRecord = { ...task };
       restored.kind ??= 'subagent';
       if (task.usage) restored.usage = { ...task.usage };
-      if (task.state === 'running' || task.state === 'queued') restored.state = 'interrupted';
+      if (isActive(task)) restored.state = 'interrupted';
       this.tasks.set(id, restored);
     }
     for (const task of this.tasks.values()) {
