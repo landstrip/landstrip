@@ -466,22 +466,12 @@ impl AddressSpace {
             })
     }
 
-    fn take_shm_segments(&mut self, id: u64) -> Vec<(u64, u64)> {
-        let starts: Vec<u64> = self
-            .regions
-            .iter()
-            .filter_map(|(&start, &(_, meta))| {
+    fn take_shm_segments(&mut self, id: u64) -> impl Iterator<Item = (u64, u64)> {
+        self.regions
+            .extract_if(.., move |_, (_, meta)| {
                 matches!(meta.kind, MappingKind::SysvShm { id: seg_id, .. } if seg_id == id)
-                    .then_some(start)
             })
-            .collect();
-        let mut segments = Vec::with_capacity(starts.len());
-        for start in starts {
-            if let Some((end, _)) = self.regions.remove(&start) {
-                segments.push((start, end));
-            }
-        }
-        segments
+            .map(|(start, (end, _))| (start, end))
     }
 
     pub(crate) fn insert_range(&mut self, start: u64, end: u64, meta: MappingMeta) -> bool {
