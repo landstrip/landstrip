@@ -538,7 +538,6 @@ struct HostMapping {
     flags: u64,
     fd: u64,
     offset: u64,
-    anonymous: bool,
 }
 
 impl HostMapping {
@@ -555,7 +554,7 @@ impl HostMapping {
         {
             return Err(Errno::EOPNOTSUPP);
         }
-        let (host_fd, file_offset) = if self.anonymous {
+        let (host_fd, file_offset) = if flags & u64::from(MAP_ANONYMOUS) != 0 {
             (-1, 0)
         } else {
             let Some(descriptor) = GuestFd::from_reg(self.fd).valid() else {
@@ -624,10 +623,9 @@ impl Process {
             return Err(Errno::ENOMEM);
         }
         let prot = GuestReg(protection).as_u32() & PROT_MASK;
-        let hprot = Self::host_prot(prot);
         let is_shared = matches!(map_type, MAP_SHARED | MAP_SHARED_VALIDATE);
         if anonymous && !is_shared {
-            return self.install_anon_mmap(&mut space, memory, address, length, prot, hprot);
+            return self.install_anon_mmap(&mut space, memory, address, length, prot);
         }
         HostMapping {
             address,
@@ -636,7 +634,6 @@ impl Process {
             flags,
             fd,
             offset,
-            anonymous,
         }
         .install(memory)?;
         if self.machine.protect_pages(address, length, prot).is_err() {
@@ -664,7 +661,6 @@ impl Process {
         address: u64,
         length: u64,
         prot: u32,
-        hprot: i32,
     ) -> Result<u64, Errno> {
         let removed = space.take_overlapping(address, address + length);
         let had_host = removed
@@ -690,6 +686,7 @@ impl Process {
             let _ = self.machine.protect_pages(address, length, 0);
             return Err(Errno::ENOMEM);
         }
+        let hprot = Self::host_prot(prot);
         if hprot != (libc::PROT_READ | libc::PROT_WRITE)
             && let Err(errno) = memory.protect_host(address, length, hprot)
         {
