@@ -20,14 +20,14 @@ Open `/landstrip-sandbox`. Press Enter in **Overview** to toggle sandboxing.
 Append `on` for sandboxed execution or `off` for host execution. To run on the
 host by default, set `enabled` to `false` in `sandbox.json`.
 
-In `@build 3BG LDSP:0D:2W`, `build` is the primary agent. `3BG` shows three
-queued or running background tasks. `0D:2W` counts configured domains and
-writable paths. Session grants apply separately.
+In `@build:0D:2W`, `build` is the primary agent. The sandbox has no configured
+domains (`0D`) and two writable paths (`2W`). Session grants apply separately.
+`3BG` means three background tasks are queued or running.
 
 - `*D`: The proxy accepts all domains subject to `network.deniedDomains`.
 - `OPEN`: Commands access the network directly.
 - `BLOCK`: Windows AppContainer isolates commands from the network and proxy.
-- `LDSP:OFF`: Commands run directly on the host.
+- `@build:OFF`: Commands run directly on the host.
 
 ## Configure the policy
 

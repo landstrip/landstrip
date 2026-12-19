@@ -1838,6 +1838,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
   private primaryAgent: AgentDefinition | undefined;
   private primaryRules: PermissionRules | undefined;
   private primaryConfigurationError = false;
+  private sandboxStatus: string | undefined;
   private maxSubagents = 0;
   private primaryAgentSwitching = false;
   private shuttingDown = false;
@@ -1866,6 +1867,19 @@ export class SubagentRuntime implements CommandSubagentRuntime {
 
   primaryAgentName(): string | undefined {
     return this.primaryAgent?.name;
+  }
+
+  updateAgentStatus(ctx: ExtensionContext, sandboxStatus = this.sandboxStatus): void {
+    if (!ctx.hasUI) return;
+    this.sandboxStatus = sandboxStatus;
+    const agent = this.primaryAgent;
+    let label = 'LDSP';
+    if (agent) {
+      label = colorizeAgentText(agent.color, `@${agent.name}`);
+    } else if (this.primaryConfigurationError) {
+      label = '@invalid';
+    }
+    ctx.ui.setStatus('landstrip-agent', sandboxStatus ? `${label}:${sandboxStatus}` : label);
   }
 
   onTaskUpdate(listener: () => void): () => void {
@@ -1898,6 +1912,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     });
     this.pi.on('session_start', async (_event, ctx) => {
       this.activeSessionId = undefined;
+      this.sandboxStatus = undefined;
       await this.dispose();
       this.shuttingDown = false;
       this.activeSessionId = ctx.sessionManager.getSessionId();
@@ -5282,7 +5297,12 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     }
     const agents = availableAgents(catalog).filter(isPrimaryAgent);
     const agent = agents.find((candidate) => candidate.name === name) ?? agents[0];
-    if (agent && !(await this.activatePrimaryAgent(agent, catalog, ctx, false))) {
+    if (!agent) {
+      this.updateAgentStatus(ctx);
+      return;
+    }
+    const activated = await this.activatePrimaryAgent(agent, catalog, ctx, false);
+    if (!activated) {
       this.invalidatePrimaryAgent(catalog, ctx);
     }
   }
@@ -5293,7 +5313,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     this.primaryConfigurationError = true;
     this.pi.registerTool(this.createTaskTool(undefined, this.primaryRules, ctx));
     for (const diagnostic of catalog.diagnostics) ctx.ui.notify(diagnostic, 'error');
-    if (ctx.hasUI) ctx.ui.setStatus('landstrip-agent', '@invalid');
+    this.updateAgentStatus(ctx);
   }
 
   private async applyPrimaryAgentRuntime(
@@ -5358,10 +5378,8 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     this.broker.reset();
     this.pi.registerTool(this.createTaskTool(undefined, this.primaryRules, ctx));
     if (persist) this.pi.appendEntry(PRIMARY_AGENT_ENTRY, { name: agent.name });
-    if (ctx.hasUI) {
-      ctx.ui.setStatus('landstrip-agent', colorizeAgentText(agent.color, `@${agent.name}`));
-      if (persist) ctx.ui.notify(`Primary agent: ${agent.name}`, 'info');
-    }
+    this.updateAgentStatus(ctx);
+    if (ctx.hasUI && persist) ctx.ui.notify(`Primary agent: ${agent.name}`, 'info');
     return true;
   }
 

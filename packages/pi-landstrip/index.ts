@@ -2812,6 +2812,11 @@ function createLandstripIntegrationWithPrompts(
     }
   }
 
+  function setSandboxStatus(ctx: ExtensionContext, status: string): void {
+    if (subagentRuntime) subagentRuntime.updateAgentStatus(ctx, status);
+    else ctx.ui.setStatus('sandbox', `LDSP:${status}`);
+  }
+
   function enableStatus(ctx: ExtensionContext, config: SandboxConfig): void {
     if (!hasTuiStatus(ctx)) return;
     const { theme } = ctx.ui;
@@ -2831,7 +2836,7 @@ function createLandstripIntegrationWithPrompts(
       network = theme.fg('accent', `${allowedDomains.length}D`);
     }
     const write = theme.fg('accent', `${config.filesystem.allowWrite.length}W`);
-    ctx.ui.setStatus('sandbox', `${theme.fg('success', 'LDSP')}:${network}:${write}`);
+    setSandboxStatus(ctx, `${network}:${write}`);
   }
 
   const headlessWarnings = new Set<string>();
@@ -2880,7 +2885,7 @@ function createLandstripIntegrationWithPrompts(
     sandboxEnabled = false;
     sandboxReady = false;
     setSandboxState('disabled', ctx);
-    if (hasTuiStatus(ctx)) ctx.ui.setStatus('sandbox', ctx.ui.theme.fg('error', 'LDSP:OFF'));
+    if (hasTuiStatus(ctx)) setSandboxStatus(ctx, ctx.ui.theme.fg('error', 'OFF'));
   }
 
   function ensureSandboxState(ctx: ExtensionContext): boolean {
