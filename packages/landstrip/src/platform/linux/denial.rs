@@ -10,8 +10,8 @@ use crate::protocol::monitor::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::os::unix::ffi::OsStringExt;
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum QueryPermission {
@@ -94,18 +94,19 @@ pub(crate) enum QuerySubject {
 }
 
 impl QuerySubject {
-    pub(crate) fn filesystem(operation: FilesystemOperation, path: &Path) -> Self {
-        let raw = path.as_os_str().as_bytes().to_vec();
+    pub(crate) fn filesystem(operation: FilesystemOperation, path: impl Into<PathBuf>) -> Self {
+        let raw = path.into().into_os_string().into_vec();
         match operation {
             FilesystemOperation::Read => Self::FilesystemRead(raw),
             FilesystemOperation::Write => Self::FilesystemWrite(raw),
         }
     }
 
-    pub(crate) fn network(operation: NetworkOperation, target: &str) -> Self {
+    pub(crate) fn network(operation: NetworkOperation, target: impl Into<String>) -> Self {
+        let target = target.into();
         match operation {
-            NetworkOperation::Connect => Self::NetworkConnect(target.to_owned()),
-            NetworkOperation::Bind => Self::NetworkBind(target.to_owned()),
+            NetworkOperation::Connect => Self::NetworkConnect(target),
+            NetworkOperation::Bind => Self::NetworkBind(target),
         }
     }
 }

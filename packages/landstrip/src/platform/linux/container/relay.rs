@@ -11,7 +11,6 @@ use std::collections::HashMap;
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
 
 pub(super) struct MonitorRelay {
     pub(super) socket: Socket,
@@ -104,10 +103,8 @@ impl MonitorRelay {
             return Err(io::Error::other("invalid broker query id"));
         }
         let subject = match ask.denial.subject {
-            Subject::Filesystem { operation, path } => {
-                QuerySubject::filesystem(operation, Path::new(&path))
-            }
-            Subject::Network { operation, target } => QuerySubject::network(operation, &target),
+            Subject::Filesystem { operation, path } => QuerySubject::filesystem(operation, path),
+            Subject::Network { operation, target } => QuerySubject::network(operation, target),
         };
         Ok(Some((id, subject)))
     }
