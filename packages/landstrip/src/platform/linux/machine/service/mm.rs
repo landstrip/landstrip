@@ -414,36 +414,47 @@ impl AddressSpace {
         Some(meta)
     }
 
-    fn take_overlapping(&mut self, start: u64, end: u64) -> Vec<(u64, u64, MappingMeta)> {
-        if start >= end {
-            return Vec::new();
-        }
-        let mut keys = Vec::new();
-        if let Some((&prev_start, &(prev_end, _))) = self.regions.range(..start).next_back()
-            && prev_end > start
-        {
-            keys.push(prev_start);
-        }
-        keys.extend(self.regions.range(start..end).map(|(&key, _)| key));
-        let mut removed = Vec::with_capacity(keys.len());
-        for key in keys {
-            if let Some((entry_end, meta)) = self.regions.remove(&key) {
-                removed.push((key.max(start), entry_end.min(end), meta));
-                if key < start {
-                    self.regions.insert(key, (start, meta));
-                }
-                if entry_end > end {
-                    self.regions.insert(end, (entry_end, meta));
-                }
+    fn drain_overlapping(
+        &mut self,
+        start: u64,
+        end: u64,
+        mut visit: impl FnMut(u64, u64, MappingMeta),
+    ) {
+        let range = self.overlapping_keys(start, end);
+        // Only the two boundary regions can extend outside the requested range.
+        let mut left = None;
+        let mut right = None;
+        for (base, (stop, meta)) in self.regions.extract_if(range, |_, _| true) {
+            if base < start {
+                left = Some((base, meta));
             }
+            if stop > end {
+                right = Some((stop, meta));
+            }
+            visit(base.max(start), stop.min(end), meta);
         }
+        if let Some((base, meta)) = left {
+            self.regions.insert(base, (start, meta));
+        }
+        if let Some((stop, meta)) = right {
+            self.regions.insert(end, (stop, meta));
+        }
+    }
+
+    fn take_overlapping(&mut self, start: u64, end: u64) -> Vec<(u64, u64, MappingMeta)> {
+        let mut removed = Vec::new();
+        self.drain_overlapping(start, end, |base, stop, meta| {
+            removed.push((base, stop, meta));
+        });
         removed
     }
 
     pub(crate) fn remove_range(&mut self, start: u64, end: u64) -> bool {
-        self.take_overlapping(start, end)
-            .into_iter()
-            .any(|(_, _, meta)| meta.needs_host_restore())
+        let mut had_host = false;
+        self.drain_overlapping(start, end, |_, _, meta| {
+            had_host |= meta.needs_host_restore();
+        });
+        had_host
     }
 
     fn shm_id_at_base(&self, base: u64) -> Option<u64> {
@@ -663,12 +674,11 @@ impl Process {
         length: u64,
         prot: u32,
     ) -> Result<u64, Errno> {
-        let removed = space.take_overlapping(address, address + length);
-        let had_host = removed
-            .iter()
-            .any(|&(_, _, meta)| meta.needs_host_restore());
-        let had_non_rw = removed.iter().any(|&(_, _, meta)| {
-            Self::host_prot(meta.prot) != (libc::PROT_READ | libc::PROT_WRITE)
+        let mut had_host = false;
+        let mut had_non_rw = false;
+        space.drain_overlapping(address, address + length, |_, _, meta| {
+            had_host |= meta.needs_host_restore();
+            had_non_rw |= Self::host_prot(meta.prot) != (libc::PROT_READ | libc::PROT_WRITE);
         });
         let cleared = if had_host {
             memory.restore_anonymous(address, length)
@@ -774,10 +784,9 @@ impl Process {
         let start = address.max(RESERVED_END);
         let unmap_len = end - start;
         let mut space = self.space.lock_ignore_poison();
-        let removed = space.take_overlapping(start, end);
-        for (seg_start, seg_end, meta) in removed {
+        space.drain_overlapping(start, end, |seg_start, seg_end, meta| {
             Self::release_host(memory, seg_start, seg_end - seg_start, meta);
-        }
+        });
         let _ = self.machine.protect_pages(start, unmap_len, 0);
         Ok(0)
     }
