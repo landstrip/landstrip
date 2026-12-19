@@ -537,6 +537,12 @@ export type CommandTaskRecord = Static<typeof commandTaskSchema>;
 const taskRecordSchema = Type.Union([subagentTaskSchema, commandTaskSchema]);
 export type TaskRecord = Static<typeof taskRecordSchema>;
 
+interface SubagentResult {
+  readonly task: SubagentTaskRecord;
+  readonly state: 'queued' | 'running' | 'completed';
+  readonly text: string;
+}
+
 export interface SubagentTaskView {
   readonly id: string;
   readonly parentTaskId?: string;
@@ -4014,7 +4020,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     parentTask: TaskRecord | undefined,
     callerRules: PermissionRules | undefined,
     update?: (text: string, task: SubagentTaskRecord) => void,
-  ): Promise<{ task: TaskRecord; text: string; state: TaskState }> {
+  ): Promise<SubagentResult> {
     if (!input.prompt.trim()) throw new Error('Task prompt cannot be empty');
     const catalog = this.loadCatalog(ctx.cwd, getAgentDir(), isProjectTrusted(ctx));
     for (const diagnostic of catalog.diagnostics) ctx.ui.notify(diagnostic, 'warning');
@@ -4792,7 +4798,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           const input = control.input;
           if (!Check(taskParameters, input)) throw new Error('Invalid nested task request');
           if (!input.background) this.suspendLease(task.id);
-          let result: { task: TaskRecord; text: string; state: TaskState };
+          let result: SubagentResult;
           try {
             result = await this.execute(input, ctx, signal, task, rules);
           } finally {
