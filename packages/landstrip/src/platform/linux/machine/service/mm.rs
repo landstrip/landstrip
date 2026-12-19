@@ -209,38 +209,26 @@ impl AddressSpace {
             };
             let file_end = seg.file_end.min(seg.end);
             if seg.start < file_end {
-                space.insert_image_segment(seg.start, file_end, seg.prot, source, seg.file_offset);
+                let meta = MappingMeta {
+                    kind: MappingKind::Image {
+                        source,
+                        base_addr: seg.start,
+                        file_offset: seg.file_offset,
+                    },
+                    ..MappingMeta::anon(seg.prot)
+                };
+                space.insert_segment(seg.start, file_end, meta);
             }
             if file_end < seg.end {
-                space.insert_segment(file_end, seg.end, seg.prot);
+                space.insert_segment(file_end, seg.end, MappingMeta::anon(seg.prot));
             }
         }
         space.insert_range(MAPPING_CEILING, USER_ADDRESS_BYTES, MappingMeta::anon(rw));
         space
     }
 
-    fn insert_image_segment(
-        &mut self,
-        start: u64,
-        end: u64,
-        prot: u32,
-        source: ImageSource,
-        file_offset: u64,
-    ) {
-        if start >= end {
-            return;
-        }
-        let meta = MappingMeta {
-            kind: MappingKind::Image {
-                source,
-                base_addr: start,
-                file_offset,
-            },
-            prot,
-            shared: false,
-            advised: false,
-            dont_fork: false,
-        };
+    // Adjacent ELF segments can share a page. Keep both sets of permissions.
+    fn insert_segment(&mut self, start: u64, end: u64, meta: MappingMeta) {
         let overlapped = self.take_overlapping(start, end);
         let mut cursor = start;
         for (ov_start, ov_end, ov_meta) in overlapped {
@@ -254,24 +242,6 @@ impl AddressSpace {
         }
         if cursor < end {
             self.insert_range(cursor, end, meta);
-        }
-    }
-
-    fn insert_segment(&mut self, start: u64, end: u64, prot: u32) {
-        if start >= end {
-            return;
-        }
-        let overlapped = self.take_overlapping(start, end);
-        let mut cursor = start;
-        for (ov_start, ov_end, ov_meta) in overlapped {
-            if cursor < ov_start {
-                self.insert_range(cursor, ov_start, MappingMeta::anon(prot));
-            }
-            self.insert_range(ov_start, ov_end, MappingMeta::anon(ov_meta.prot | prot));
-            cursor = ov_end;
-        }
-        if cursor < end {
-            self.insert_range(cursor, end, MappingMeta::anon(prot));
         }
     }
 
