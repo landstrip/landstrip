@@ -218,7 +218,7 @@ impl State {
         drop(self.invoked);
         let mut broker = Broker::new(
             (machine, vcpu),
-            &launch,
+            launch,
             stack.auxv,
             policy,
             BrokerFiles {

@@ -474,7 +474,7 @@ pub(super) struct BrokerFiles {
 impl Broker {
     pub(super) fn new(
         machine: (Machine, BrokerHandle<VcpuFd>),
-        launch: &payload::Launch,
+        launch: payload::Launch,
         auxv: Vec<u8>,
         policy: Policy,
         files: BrokerFiles,
@@ -491,7 +491,7 @@ impl Broker {
             reaper,
             dbus_proxies,
         } = files;
-        let space = AddressSpace::new(launch.end, &launch.segments, launch.interpreter.clone());
+        let space = AddressSpace::new(launch.end, &launch.segments, launch.interpreter);
         if space.break_point() >= MAPPING_CEILING {
             bail!("payload does not fit into the guest address space");
         }
@@ -1533,7 +1533,7 @@ impl Process {
         self.signals.reset_on_exec();
         self.membarrier.store(0, Ordering::Release);
         self.machine.reset_page_tables()?;
-        let new_space = AddressSpace::new(launch.end, &launch.segments, launch.interpreter.clone());
+        let new_space = AddressSpace::new(launch.end, &launch.segments, launch.interpreter);
         new_space.sync_page_tables(&self.machine)?;
         *self.space.lock_ignore_poison() = new_space;
         *self.auxv.lock_ignore_poison() = stack.auxv;

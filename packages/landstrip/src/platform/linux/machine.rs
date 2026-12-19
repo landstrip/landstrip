@@ -482,7 +482,7 @@ impl BrokerLaunch<'_> {
         drop(loaded);
         let broker = service::Broker::new(
             (machine, vcpu),
-            &launch,
+            launch,
             stack.auxv,
             policy,
             service::BrokerFiles {
