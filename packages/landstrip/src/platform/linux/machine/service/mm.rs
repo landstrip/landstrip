@@ -17,6 +17,7 @@ use linux_raw_sys::general::{
     MAP_TYPE, MREMAP_DONTUNMAP, MREMAP_FIXED, MREMAP_MAYMOVE, PROT_EXEC, PROT_READ, PROT_WRITE,
 };
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use syscalls::{Errno, Sysno};
@@ -272,13 +273,22 @@ impl AddressSpace {
         })
     }
 
-    pub(crate) fn overlapping_bytes(&self, start: u64, end: u64) -> u64 {
+    // Regions are disjoint. Only the immediate predecessor can cross start.
+    fn overlapping_keys(&self, start: u64, end: u64) -> Range<u64> {
         if start >= end {
-            return 0;
+            return start..start;
         }
+        if let Some((&base, &(stop, _))) = self.regions.range(..start).next_back()
+            && stop > start
+        {
+            return base..end;
+        }
+        start..end
+    }
+
+    pub(crate) fn overlapping_bytes(&self, start: u64, end: u64) -> u64 {
         self.regions
-            .range(..end)
-            .filter(|&(_, &(e, _))| e > start)
+            .range(self.overlapping_keys(start, end))
             .map(|(&s, &(e, _))| e.min(end).saturating_sub(s.max(start)))
             .fold(0_u64, u64::saturating_add)
     }
@@ -365,7 +375,7 @@ impl AddressSpace {
         out
     }
 
-    fn regions_overlap(&self, start: u64, end: u64) -> bool {
+    pub(crate) fn overlaps(&self, start: u64, end: u64) -> bool {
         start < end
             && self
                 .regions
@@ -374,22 +384,15 @@ impl AddressSpace {
                 .is_some_and(|(_, &(entry_end, _))| entry_end > start)
     }
 
-    pub(crate) fn overlaps(&self, start: u64, end: u64) -> bool {
-        self.regions_overlap(start, end)
-    }
-
     pub(crate) fn is_fully_mapped(&self, start: u64, end: u64) -> bool {
         let mut cursor = start;
-        while cursor < end {
-            if let Some((_, &(entry_end, _))) = self.regions.range(..=cursor).next_back()
-                && entry_end > cursor
-            {
-                cursor = entry_end;
-                continue;
+        for (&base, &(stop, _)) in self.regions.range(self.overlapping_keys(start, end)) {
+            if base > cursor {
+                return false;
             }
-            return false;
+            cursor = stop;
         }
-        true
+        cursor >= end
     }
 
     pub(crate) fn covering_meta(&self, start: u64, end: u64) -> Option<MappingMeta> {
@@ -1085,10 +1088,8 @@ impl Process {
         let mut space = self.space.lock_ignore_poison();
         let regions: Vec<_> = space
             .regions
-            .range(..end)
-            .filter_map(|(&start, &(stop, meta))| {
-                (stop > address).then_some((start.max(address), stop.min(end), meta))
-            })
+            .range(space.overlapping_keys(address, end))
+            .map(|(&start, &(stop, meta))| (start.max(address), stop.min(end), meta))
             .collect();
         let mut cursor = address;
         let mut hole = false;
@@ -1181,8 +1182,7 @@ impl Process {
         };
         let old_end = space.heap_end();
         if new_end > old_end {
-            if space.regions_overlap(old_end, new_end)
-                || !space.allows_as_growth(0, 0, new_end - old_end)
+            if space.overlaps(old_end, new_end) || !space.allows_as_growth(0, 0, new_end - old_end)
             {
                 return space.break_point;
             }
