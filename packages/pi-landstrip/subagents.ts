@@ -1578,7 +1578,8 @@ function commandOutputPreview(fd: number, path: string): string {
 function taskTreeLines<T extends SubagentTaskView>(
   tasks: readonly T[],
 ): { task: T; prefix: string }[] {
-  const taskIds = new Set(tasks.map((task) => task.id));
+  const taskIds = new Set<string>();
+  for (const task of tasks) taskIds.add(task.id);
   const children = new Map<string, T[]>();
   const roots: T[] = [];
 
@@ -1587,15 +1588,16 @@ function taskTreeLines<T extends SubagentTaskView>(
       roots.push(task);
       continue;
     }
-    const siblings = children.get(task.parentTaskId) ?? [];
-    siblings.push(task);
-    children.set(task.parentTaskId, siblings);
+    const siblings = children.get(task.parentTaskId);
+    if (siblings) siblings.push(task);
+    else children.set(task.parentTaskId, [task]);
   }
 
   const lines: { task: T; prefix: string }[] = [];
   const visit = (task: T, prefix: string, connector: string): void => {
     lines.push({ task, prefix: prefix + connector });
-    const descendants = children.get(task.id) ?? [];
+    const descendants = children.get(task.id);
+    if (!descendants) return;
     for (const [index, child] of descendants.entries()) {
       const last = index === descendants.length - 1;
       visit(child, `${prefix}${connector === '├─ ' ? '│  ' : '   '}`, last ? '└─ ' : '├─ ');
@@ -2841,8 +2843,12 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           tasks: (frame) => {
             const { tabs, pane, contentWidth, paneHeight } = frame;
             const filtering = taskFilter.focused || !!taskFilter.getValue();
-            const running = tasks.filter((task) => task.state === 'running').length;
-            const queued = tasks.filter((task) => task.state === 'queued').length;
+            let running = 0;
+            let queued = 0;
+            for (const { state } of tasks) {
+              if (state === 'running') running++;
+              else if (state === 'queued') queued++;
+            }
             const finished = tasks.length - running - queued;
             const summary = filtering
               ? `${tasks.length} of ${this.tasks.size}`
