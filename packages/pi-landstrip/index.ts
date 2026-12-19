@@ -1070,8 +1070,6 @@ function createLandstripIntegrationWithPrompts(
     return new SandboxConfigStore(ctx.cwd).load(isProjectTrusted(ctx));
   }
 
-  let sandboxEnabled = false;
-  let sandboxReady = false;
   let sandboxState: LandstripSandboxState = 'unavailable';
   let unsandboxedWorkerWarningShown = false;
   let activeContext: ExtensionContext | undefined;
@@ -2851,12 +2849,8 @@ function createLandstripIntegrationWithPrompts(
     }
   }
 
-  function enableSandbox(ctx: ExtensionContext): boolean {
-    const config = loadConfig(ctx);
-
+  function enableSandbox(ctx: ExtensionContext, config: SandboxConfig): boolean {
     if (!SUPPORTED_PLATFORMS.has(process.platform)) {
-      sandboxEnabled = false;
-      sandboxReady = false;
       setSandboxState('unavailable', ctx);
       warnUnsandboxed(
         ctx,
@@ -2871,8 +2865,6 @@ function createLandstripIntegrationWithPrompts(
     // unsandboxed execution route.
     binaryPath();
 
-    sandboxEnabled = true;
-    sandboxReady = true;
     setSandboxState('enabled', ctx);
     warnIfAllDomainsAllowed(ctx, config);
     warnIfWindowsSecurityDowngraded(ctx, config);
@@ -2882,8 +2874,6 @@ function createLandstripIntegrationWithPrompts(
 
   let getNoSandboxFlag = (): boolean => false;
   function disableSandbox(ctx: ExtensionContext): void {
-    sandboxEnabled = false;
-    sandboxReady = false;
     setSandboxState('disabled', ctx);
     if (hasTuiStatus(ctx)) setSandboxStatus(ctx, ctx.ui.theme.fg('error', 'OFF'));
   }
@@ -2900,8 +2890,8 @@ function createLandstripIntegrationWithPrompts(
       return false;
     }
 
-    if (!sandboxEnabled || !sandboxReady) return enableSandbox(ctx);
-    return true;
+    if (sandboxState === 'enabled') return true;
+    return enableSandbox(ctx, config);
   }
 
   function createBashTool(cwd: string): LandstripBashTool {
@@ -3054,19 +3044,15 @@ function createLandstripIntegrationWithPrompts(
       if (getNoSandboxFlag()) {
         disableSandbox(ctx);
         notify(ctx, 'Sandbox disabled via --no-sandbox', 'warning');
-        if (!unpublishRuntime) unpublishRuntime = publishLandstripRuntime(pi, integration);
-        return;
+      } else {
+        const config = loadConfig(ctx);
+        if (config.enabled) {
+          enableSandbox(ctx, config);
+        } else {
+          disableSandbox(ctx);
+          notify(ctx, 'Sandbox disabled via config', 'info');
+        }
       }
-
-      const config = loadConfig(ctx);
-      if (!config.enabled) {
-        disableSandbox(ctx);
-        notify(ctx, 'Sandbox disabled via config', 'info');
-        if (!unpublishRuntime) unpublishRuntime = publishLandstripRuntime(pi, integration);
-        return;
-      }
-
-      enableSandbox(ctx);
       if (!unpublishRuntime) unpublishRuntime = publishLandstripRuntime(pi, integration);
     });
     pi.on('session_shutdown', () => {
@@ -3083,11 +3069,11 @@ function createLandstripIntegrationWithPrompts(
     scope: SandboxConfigScope,
   ): Promise<void> {
     await new SandboxConfigStore(ctx.cwd).setEnabled(scope, enabled);
-    const effectiveEnabled = loadConfig(ctx).enabled;
-    if (!effectiveEnabled) {
+    const config = loadConfig(ctx);
+    if (!config.enabled) {
       disableSandbox(ctx);
     } else if (!getNoSandboxFlag()) {
-      enableSandbox(ctx);
+      enableSandbox(ctx, config);
     }
   }
 
@@ -3097,7 +3083,7 @@ function createLandstripIntegrationWithPrompts(
     const shield = sandboxShield(config);
     return {
       enabled: config.enabled,
-      running: sandboxEnabled && sandboxReady,
+      running: sandboxState === 'enabled',
       noSandboxFlag: getNoSandboxFlag(),
       networkMode: config.network.allowNetwork
         ? 'unrestricted'
