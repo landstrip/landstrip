@@ -342,7 +342,7 @@ impl VforkSync {
             relocated.map_same_fd(std::fs::File::from)
         };
         let host_base = process.machine.memory.base();
-        let ranges = process.space_snapshot().writable_private_ranges();
+        let ranges = process.space.lock_ignore_poison().writable_private_ranges();
         let mut entries = vec![0_u64; 4096];
         let mut page_buf = [0_u8; 4096];
         for (start, end) in ranges {
