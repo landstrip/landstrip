@@ -74,13 +74,7 @@ fn init_logging(debug: bool) -> Result<()> {
 
 fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
     match &mut invocation.command {
-        Command::Run(sandbox, command) => {
-            #[cfg(linux_supported)]
-            if command.runtime.is_some() || command.app.is_some() {
-                return run_private(command, sandbox.shield);
-            }
-            run(command, *sandbox)
-        }
+        Command::Run(sandbox, command) => run(command, *sandbox),
         Command::Check(sandbox, request) => check_policy(request, *sandbox),
         Command::Resolve(request) => resolve_policy(request),
         Command::Doctor(sandbox) => {
@@ -107,6 +101,10 @@ fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
 }
 
 fn run(command: &mut RunCommand, sandbox: host::NativeSandbox) -> Result<CommandOutcome> {
+    #[cfg(linux_supported)]
+    if !matches!(command.roots, args::RunRoots::Host) {
+        return run_private(command, sandbox.shield);
+    }
     let policy = command
         .policy
         .resolve(&command.cwd, Some(command.tool.as_os_str()))?;
@@ -137,7 +135,7 @@ fn run_private(command: &mut RunCommand, shield: host::Shield) -> Result<Command
     let usage = |message: &str| Error::Usage {
         message: message.to_owned(),
     };
-    let (Some(runtime), Some(app)) = (&command.runtime, &command.app) else {
+    let args::RunRoots::Private { runtime, app } = &command.roots else {
         return Err(usage("--runtime and --app must be specified together").into());
     };
     if shield != host::Shield::Container {

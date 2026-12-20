@@ -63,14 +63,21 @@ pub(super) enum Command {
     },
 }
 
+#[cfg(linux_supported)]
+#[derive(Debug)]
+pub(super) enum RunRoots {
+    Host,
+    Private { runtime: PathBuf, app: PathBuf },
+    // Report the usage error through the monitor after it connects.
+    Incomplete,
+}
+
 #[derive(Debug)]
 pub(super) struct RunCommand {
     pub(super) policy: PolicyInput,
     pub(super) cwd: PathBuf,
     #[cfg(linux_supported)]
-    pub(super) runtime: Option<PathBuf>,
-    #[cfg(linux_supported)]
-    pub(super) app: Option<PathBuf>,
+    pub(super) roots: RunRoots,
     #[cfg(unix)]
     pub(super) monitor_socket: Option<Socket>,
     #[cfg(target_os = "windows")]
@@ -585,11 +592,20 @@ impl RunArgs {
             message: "run requires a program".to_owned(),
         })?;
         #[cfg(linux_supported)]
-        let cwd = if self.runtime.is_some() || self.app.is_some() {
-            self.cwd
-                .map_or_else(|| PathBuf::from("/app"), |s| input.native(s).into())
-        } else {
-            input.cwd(self.cwd)?
+        let roots = match (self.runtime, self.app) {
+            (None, None) => RunRoots::Host,
+            (Some(runtime), Some(app)) => RunRoots::Private {
+                runtime: input.native(runtime).into(),
+                app: input.native(app).into(),
+            },
+            _ => RunRoots::Incomplete,
+        };
+        #[cfg(linux_supported)]
+        let cwd = match roots {
+            RunRoots::Host => input.cwd(self.cwd)?,
+            RunRoots::Private { .. } | RunRoots::Incomplete => self
+                .cwd
+                .map_or_else(|| PathBuf::from("/app"), |s| input.native(s).into()),
         };
         #[cfg(not(linux_supported))]
         let cwd = input.cwd(self.cwd)?;
@@ -641,9 +657,7 @@ impl RunArgs {
             },
             cwd,
             #[cfg(linux_supported)]
-            runtime: self.runtime.map(|s| input.native(s).into()),
-            #[cfg(linux_supported)]
-            app: self.app.map(|s| input.native(s).into()),
+            roots,
             #[cfg(unix)]
             monitor_socket,
             #[cfg(target_os = "windows")]
