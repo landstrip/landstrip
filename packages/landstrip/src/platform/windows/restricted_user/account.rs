@@ -104,10 +104,10 @@ pub(super) fn lookup_sid(name: &str) -> Result<String> {
     unsafe { LocalSid::format(sid.as_mut_ptr().cast()) }.context("format sandbox account SID")
 }
 
-pub(super) fn random_identifier(bytes: usize) -> Result<String> {
-    let mut random = vec![0_u8; bytes];
+pub(super) fn random_identifier<const N: usize>() -> Result<String> {
+    let mut random = [0; N];
     fill_random(&mut random)?;
-    Ok(hex::encode(&random))
+    Ok(hex::encode(random))
 }
 
 fn create(name: &str, password: &str) -> Result<()> {

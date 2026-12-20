@@ -123,14 +123,14 @@ fn setup(
     if Installation::load_optional_from(&store)?.is_some() {
         remove_installation(&store).context("remove previous restricted-user installation")?;
     }
-    let id = account::random_identifier(8)?;
+    let id = account::random_identifier::<8>()?;
     let restricted_count = usize::from(restricted_accounts);
     let filter_count = restricted_count
         .checked_mul(FILTERS_PER_RESTRICTED_ACCOUNT)
         .context("WFP filter count overflow")?;
     let mut wfp_filters = Vec::with_capacity(filter_count);
     for _ in 0..filter_count {
-        wfp_filters.push(account::random_identifier(16)?);
+        wfp_filters.push(account::random_identifier::<16>()?);
     }
     let runner_path = install_runner()?;
 
@@ -139,8 +139,8 @@ fn setup(
         id,
         proxy_port_low,
         proxy_port_high,
-        wfp_provider: account::random_identifier(16)?,
-        wfp_sublayer: account::random_identifier(16)?,
+        wfp_provider: account::random_identifier::<16>()?,
+        wfp_sublayer: account::random_identifier::<16>()?,
         wfp_filters,
         complete: false,
         runner_path,
