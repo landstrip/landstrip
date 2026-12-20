@@ -33,10 +33,10 @@ describe('access evaluation helpers in pi-landstrip', () => {
 
     expect(
       evaluateReadAccess(
-        '/home/user/.cache/app/data',
+        '/workspace/user/.cache/app/data',
         {
-          allowRead: ['/home/user/.cache'],
-          denyRead: ['/home/user'],
+          allowRead: ['/workspace/user/.cache'],
+          denyRead: ['/workspace/user'],
           denyReadAlways: [],
         },
         { baseDirectory: cwd },
@@ -45,10 +45,10 @@ describe('access evaluation helpers in pi-landstrip', () => {
 
     expect(
       evaluateReadAccess(
-        '/home/user/.cache/secret',
+        '/workspace/user/.cache/secret',
         {
-          allowRead: ['/home/user'],
-          denyRead: ['/home/user/.cache/secret'],
+          allowRead: ['/workspace/user'],
+          denyRead: ['/workspace/user/.cache/secret'],
           denyReadAlways: [],
         },
         { baseDirectory: cwd },
