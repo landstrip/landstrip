@@ -10,8 +10,8 @@ use crate::error::Error as LandstripError;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Write};
 use std::mem;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -40,14 +40,26 @@ struct Request {
     environment: Vec<u16>,
 }
 
-pub(super) fn write_request(
+pub(super) struct RequestFile<'a>(&'a Path);
+
+impl Drop for RequestFile<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_file(self.0)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, "remove restricted-user request");
+        }
+    }
+}
+
+pub(super) fn write_request<'a>(
     store: &StateStore,
-    path: &Path,
+    path: &'a Path,
     account_sid: &str,
     tool: &OsStr,
     args: &[OsString],
     cwd: &Path,
-) -> Result<()> {
+) -> Result<RequestFile<'a>> {
     let request = Request {
         version: REQUEST_VERSION,
         account_sid: account_sid.to_owned(),
@@ -62,19 +74,16 @@ pub(super) fn write_request(
     if !parent.is_dir() {
         bail!("restricted-user runtime directory is missing");
     }
-    let bytes = serde_json::to_vec(&request)?;
-    let result = (|| {
-        let mut file = OpenOptions::new().create_new(true).write(true).open(path)?;
-        file.write_all(&bytes)?;
-        file.write_all(b"\n")?;
-        file.sync_all()?;
-        drop(file);
-        store.protect_path(path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(path);
-    }
-    result
+    let file = File::create_new(path)?;
+    let guard = RequestFile(path);
+    let mut writer = BufWriter::new(file);
+    serde_json::to_writer(&mut writer, &request)?;
+    writer.write_all(b"\n")?;
+    writer.flush()?;
+    writer.get_ref().sync_all()?;
+    drop(writer);
+    store.protect_path(path)?;
+    Ok(guard)
 }
 
 pub(crate) fn run(path: &Path) -> Result<i32> {

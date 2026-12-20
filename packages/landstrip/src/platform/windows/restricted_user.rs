@@ -16,7 +16,6 @@ use crate::error::Error;
 use crate::policy::AccessPolicy;
 use anyhow::Result;
 use std::ffi::{OsStr, OsString};
-use std::fs;
 use std::path::Path;
 
 pub(super) use manage::{install, status, uninstall};
@@ -58,12 +57,10 @@ pub(super) fn execute(
     let request_id = account::random_identifier(16).map_err(Error::sandbox_setup)?;
     let request_path = store.runs_dir().join(format!("{request_id}.json"));
     let mut grants = access::GrantPlan::new(policy, &request_path)?;
-    worker::write_request(&store, &request_path, &lease.account().sid, tool, args, cwd)
-        .map_err(Error::sandbox_setup)?;
-    if let Err(error) = lease.write_journal(&grants) {
-        let _ = fs::remove_file(&request_path);
-        return Err(Error::sandbox_setup(error).into());
-    }
+    let _request =
+        worker::write_request(&store, &request_path, &lease.account().sid, tool, args, cwd)
+            .map_err(Error::sandbox_setup)?;
+    lease.write_journal(&grants).map_err(Error::sandbox_setup)?;
 
     let launch_result = match grants.apply(&lease.account().sid) {
         Ok(()) => {
@@ -74,7 +71,6 @@ pub(super) fn execute(
                 if revoke_result.is_ok() {
                     let _ = lease.clear_journal();
                 }
-                let _ = fs::remove_file(&request_path);
                 return Err(Error::sandbox_setup(error).into());
             }
             broker::launch(lease.account(), &installation.runner_path, &request_path)
@@ -89,7 +85,6 @@ pub(super) fn execute(
     } else {
         Ok(())
     };
-    let _ = fs::remove_file(&request_path);
     let exit_code = launch_result?;
     revoke_result?;
     clear_result?;
