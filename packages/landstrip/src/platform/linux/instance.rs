@@ -22,7 +22,6 @@ use nix::sys::memfd::{MFdFlags, memfd_create};
 use nix::unistd::{Pid, getpid};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
-use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{BufWriter, Read};
 use std::os::fd::OwnedFd;
@@ -37,11 +36,10 @@ impl InstanceName {
     fn generate() -> Result<Self> {
         let mut bytes = [0_u8; 8];
         crate::random::fill(&mut bytes).context("generate sandbox name")?;
-        let mut name = String::from("landstrip-");
-        for byte in bytes {
-            write!(name, "{byte:02x}")?;
-        }
-        Ok(Self(name))
+        Ok(Self(format!(
+            "landstrip-{:016x}",
+            u64::from_be_bytes(bytes)
+        )))
     }
 
     pub(crate) fn as_str(&self) -> &str {
