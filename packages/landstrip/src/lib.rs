@@ -18,6 +18,8 @@ pub(crate) mod paths;
 pub(crate) mod platform;
 pub(crate) mod policy;
 pub(crate) mod protocol;
+#[cfg(any(linux_supported, windows))]
+mod random;
 #[cfg(feature = "selftest")]
 pub(crate) mod selftest;
 #[cfg(any(linux_supported, windows))]

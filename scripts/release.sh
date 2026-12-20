@@ -87,12 +87,6 @@ worktree_status="$(git status --porcelain)" \
 [[ -z "$(git tag -l "$next_ver")" ]] \
   || die "tag $next_ver already exists"
 
-if [[ "$(uname -s)" == Linux ]]; then
-  command -v pkg-config >/dev/null || die "Linux builds require pkg-config"
-  pkg-config --exists openssl \
-    || die "Linux builds require OpenSSL development files (Debian/Ubuntu: libssl-dev)"
-fi
-
 check_tag="landstrip-signing-check-$next_ver-$$"
 [[ -z "$(git tag -l "$check_tag")" ]] \
   || die "temporary signing-check tag already exists: $check_tag"

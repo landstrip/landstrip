@@ -6,9 +6,7 @@ Varlink service.
 
 ## Build
 
-Use the Rust toolchain in [rust-toolchain.toml]. Linux builds also require
-`pkg-config` and the OpenSSL development files (`libssl-dev` on Debian and
-Ubuntu). From `packages/landstrip`, run:
+Use the Rust toolchain in [rust-toolchain.toml]. From `packages/landstrip`, run:
 
 ```sh
 make all
@@ -83,10 +81,9 @@ make package PLATFORMS=linux-x64
 ```
 
 Packaging requires a clean checkout and either Docker with BuildKit or Apple
-`container`. The build runs in Debian 12 and writes to `../../artifacts/`. Each
-AppImage includes `libssl.so.3`, `libcrypto.so.3`, and a separate KVM broker.
-The host needs glibc 2.36 or later. Set `APPIMAGE_EXTRACT_AND_RUN=1` to run from
-an extracted image as an alternative to a FUSE mount.
+`container`. The Debian 12 build links `landstrip` and the KVM broker and writes
+the AppImage to `../../artifacts/`. The host needs glibc 2.36 or later. Set
+`APPIMAGE_EXTRACT_AND_RUN=1` to extract and run the image without FUSE.
 
 ## Tests
 

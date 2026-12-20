@@ -36,7 +36,7 @@ pub(crate) struct InstanceName(String);
 impl InstanceName {
     fn generate() -> Result<Self> {
         let mut bytes = [0_u8; 8];
-        openssl::rand::rand_bytes(&mut bytes).context("generate sandbox name")?;
+        crate::random::fill(&mut bytes).context("generate sandbox name")?;
         let mut name = String::from("landstrip-");
         for byte in bytes {
             write!(name, "{byte:02x}")?;

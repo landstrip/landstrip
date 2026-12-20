@@ -476,7 +476,7 @@ impl Supervisor {
                 return Self::respond(&reply, libc::EINVAL);
             }
             let mut bytes = [0; RANDOM_SIZE];
-            if let Err(error) = openssl::rand::rand_bytes(&mut bytes) {
+            if let Err(error) = crate::random::fill(&mut bytes) {
                 tracing::error!(%error, "generate AT_RANDOM bytes");
                 return Self::respond(&reply, libc::EIO);
             }

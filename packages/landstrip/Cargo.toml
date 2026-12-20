@@ -49,6 +49,7 @@ walkdir = "2.5"
 which = "8.0"
 
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
+getrandom = { version = "0.4", features = ["std"] }
 hex = "0.4"
 
 [target.'cfg(unix)'.dependencies]
@@ -99,7 +100,6 @@ linux-raw-sys = { version = "0.12", default-features = false, features = [
     "ptrace",
 ] }
 memmap2 = "0.9.12"
-openssl = "0.10"
 zerocopy = { version = "0.8", features = ["derive"] }
 zbus = { version = "6.6", default-features = false, features = [
     "default-rt",
@@ -109,7 +109,6 @@ futures-core = "0.3"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 chacha20 = { version = "0.10", features = ["rng", "zeroize"] }
-getrandom = "0.4"
 rand = "0.10"
 zeroize = "1.8"
 windows-sys = { version = "0.101", features = [
