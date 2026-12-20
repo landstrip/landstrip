@@ -23,11 +23,8 @@ const ACCOUNT_COMMENT: &str = "Landstrip restricted-user sandbox account";
 const PASSWORD_BYTES: usize = 32;
 
 pub(super) fn provision(name: &str, network_mode: NetworkMode) -> Result<Account> {
-    let mut password = random_password()?;
-    if let Err(error) = create(name, &password) {
-        password.zeroize();
-        return Err(error);
-    }
+    let password = Zeroizing::new(random_password()?);
+    create(name, &password)?;
 
     let result = (|| {
         let sid = lookup_sid(name)?;
@@ -39,7 +36,7 @@ pub(super) fn provision(name: &str, network_mode: NetworkMode) -> Result<Account
             network_mode,
         })
     })();
-    password.zeroize();
+    drop(password);
 
     match result {
         Ok(account) => Ok(account),

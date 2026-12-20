@@ -13,10 +13,8 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::cell::OnceCell;
 use std::env;
-use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetNamedSecurityInfoW};
@@ -68,8 +66,8 @@ pub(super) struct SecretWide(Vec<u16>);
 
 impl SecretWide {
     pub(super) fn encrypt(password: &str) -> Result<String> {
+        let clear_len = u32::try_from(password.len()).context("password is too long")?;
         let mut clear = password.as_bytes().to_vec();
-        let clear_len = u32::try_from(clear.len()).context("password is too long")?;
         let input = CRYPT_INTEGER_BLOB {
             cbData: clear_len,
             pbData: clear.as_mut_ptr(),
@@ -125,11 +123,16 @@ impl SecretWide {
 
         let size = output.cbData as usize;
         let output = unsafe { OwnedLocal::from_raw(output.pbData) };
-        let mut clear = unsafe { std::slice::from_raw_parts(output.as_ptr(), size).to_vec() };
-        let wide = std::str::from_utf8(&clear)
+        if size == 0 || output.as_ptr::<u8>().is_null() {
+            bail!("empty sandbox password");
+        }
+        // DPAPI transfers this allocation to us. Wipe it before LocalFree.
+        let clear = unsafe { std::slice::from_raw_parts_mut(output.as_ptr::<u8>(), size) };
+        let wide = std::str::from_utf8(clear)
             .context("sandbox password is not UTF-8")
             .map(|password| {
-                let mut wide = OsStr::new(password).encode_wide().collect::<Vec<_>>();
+                let mut wide = Vec::with_capacity(password.len() + 1);
+                wide.extend(password.encode_utf16());
                 wide.push(0);
                 Self(wide)
             });
