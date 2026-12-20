@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) Jarkko Sakkinen 2026
 
-import { type ChildProcess, spawn, spawnSync, type StdioOptions } from 'node:child_process';
+import {
+  type ChildProcess,
+  execFileSync,
+  spawn,
+  spawnSync,
+  type StdioOptions,
+} from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -702,6 +708,21 @@ function readAllowed(path: string, allowRead: string[], denyRead: string[], cwd:
   return isPathReadAllowed(path, allowRead, denyRead, cwd);
 }
 
+function containerBuildArchive(path: string, cwd: string): string | undefined {
+  if (
+    process.platform !== 'darwin' ||
+    !/\/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(path) ||
+    dirname(path) !==
+      canonicalizePath('~/Library/Application Support/com.apple.container/builder', cwd)
+  ) {
+    return;
+  }
+  // Apple Container stages a second UUID in Darwin's per-user temp directory,
+  // even when the shell overrides TMPDIR. Both names change on replay.
+  const temp = execFileSync('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'], { encoding: 'utf8' });
+  return join(realpathSync.native(temp.trim()), '????????-????-????-????-????????????.tar');
+}
+
 function extractDeniedPathMention(
   output: string,
   cwd: string,
@@ -1278,7 +1299,7 @@ function createLandstripIntegrationWithPrompts(
   ): Promise<boolean> {
     const { allowances, scope, onceOnly, note } = options;
     const store = new SandboxConfigStore(ctx.cwd);
-    const { denyRead, denyWrite } = config.filesystem;
+    const { denyRead, denyWrite, denyWriteAlways } = config.filesystem;
     const explicit = allowances?.explicitDenyRead;
     const effectiveDenyRead = explicit
       ? mergeArray(denyRead, [...explicit.patterns, ...[...explicit.globRoots.values()].flat()])
@@ -1290,6 +1311,22 @@ function createLandstripIntegrationWithPrompts(
         operation === 'read'
           ? readGrantScopesFor(path, reads, effectiveDenyRead, cwd, scope)
           : writeGrantScopesFor(path, writes, denyWrite, cwd, scope);
+      if (operation === 'write' && options.retryCommand !== undefined) {
+        const archive = containerBuildArchive(path, cwd);
+        if (
+          archive &&
+          !matchesPathPattern(archive, writes, cwd) &&
+          !matchesWriteDenyPattern(
+            archive,
+            [...denyWrite, ...denyWriteAlways, ...(allowances?.protectedPaths ?? [])],
+            cwd,
+            // Native policy anchors relative denials at the glob's fixed directory.
+            [...writes, dirname(archive)],
+          )
+        ) {
+          scopes.push(archive);
+        }
+      }
       const allowed = operation === 'read' ? reads : writes;
       allowed.push(...scopes);
       return { permission: operation, resource: path, scopes };
