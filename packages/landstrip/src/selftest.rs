@@ -35,7 +35,7 @@ use self::probe::Probe;
 #[cfg(target_os = "linux")]
 use self::process::Process;
 use crate::error::Error;
-use crate::platform::{NativeSandbox, Sandbox};
+use crate::host::{NativeSandbox, Sandbox};
 use crate::protocol::outcome::CommandOutcome;
 use argh::FromArgs;
 use std::hash::{BuildHasher, RandomState};

@@ -5,14 +5,17 @@
 //! user.
 
 use super::{Attachments, parameter};
-use crate::platform::linux::instance::{InstanceRecord, LookupError, Registry, Usage};
+use crate::host::linux::instance::{InstanceRecord, LookupError, Registry, Usage};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::io::BufRead;
 use varlink::{Call, CallTrait, Interface, Reply};
 
 const INTERFACE: &str = "io.github.landstrip.Instances";
-const DESCRIPTION: &str = include_str!("../../../varlink/io.github.landstrip.Instances.varlink");
+const DESCRIPTION: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/varlink/io.github.landstrip.Instances.varlink"
+));
 
 /// A method of the interface, with the parameter it takes.
 enum Method {

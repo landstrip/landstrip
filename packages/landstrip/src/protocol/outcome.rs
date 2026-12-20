@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use crate::platform::{Shield, ShieldOrder};
+#[cfg(linux_supported)]
+use crate::host::linux::placement::PlacementReport;
+use crate::host::{Shield, ShieldOrder};
 use serde::Serialize;
 use std::io::{self, Write};
 #[cfg(target_os = "windows")]
@@ -13,7 +15,7 @@ pub(crate) struct DoctorReport {
     platform: &'static str,
     shields: ShieldOrder,
     #[cfg(linux_supported)]
-    placement: crate::platform::linux::placement::PlacementReport,
+    placement: PlacementReport,
     supported: FeatureCapabilities,
     available: FeatureCapabilities,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -24,7 +26,7 @@ pub(crate) struct DoctorReport {
 impl DoctorReport {
     pub(crate) fn new(
         shield: Shield,
-        #[cfg(linux_supported)] placement: crate::platform::linux::placement::PlacementReport,
+        #[cfg(linux_supported)] placement: PlacementReport,
         probe: anyhow::Result<()>,
     ) -> Self {
         let supported = FeatureCapabilities {

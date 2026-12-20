@@ -3,11 +3,12 @@
 
 mod args;
 #[cfg(target_os = "windows")]
+#[path = "host/windows/cli/monitor_pipe.rs"]
 mod monitor_pipe;
 
 use self::args::{Command, Invocation, ParseOutcome, PolicyRequest, RunCommand};
 use crate::error::Error;
-use crate::platform::{self, Sandbox};
+use crate::host::{self, Sandbox};
 use crate::protocol;
 use crate::protocol::monitor::Call;
 #[cfg(target_os = "windows")]
@@ -97,15 +98,15 @@ fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
         Command::SelftestWorker(args) => Ok(args.run()),
         #[cfg(target_os = "windows")]
         Command::Windows(command) => {
-            let report = platform::manage_windows(command)?;
+            let report = host::manage_windows(command)?;
             Ok(CommandOutcome::report(report.healthy, report)?)
         }
         #[cfg(target_os = "windows")]
-        Command::Worker { request } => platform::run_worker(request).map(CommandOutcome::Exit),
+        Command::Worker { request } => host::run_worker(request).map(CommandOutcome::Exit),
     }
 }
 
-fn run(command: &mut RunCommand, sandbox: platform::NativeSandbox) -> Result<CommandOutcome> {
+fn run(command: &mut RunCommand, sandbox: host::NativeSandbox) -> Result<CommandOutcome> {
     let policy = command
         .policy
         .resolve(&command.cwd, Some(command.tool.as_os_str()))?;
@@ -129,8 +130,8 @@ fn run(command: &mut RunCommand, sandbox: platform::NativeSandbox) -> Result<Com
 }
 
 #[cfg(linux_supported)]
-fn run_private(command: &mut RunCommand, shield: platform::Shield) -> Result<CommandOutcome> {
-    use platform::linux::container::PrivateLaunch;
+fn run_private(command: &mut RunCommand, shield: host::Shield) -> Result<CommandOutcome> {
+    use host::linux::container::PrivateLaunch;
     use std::path::Path;
 
     let usage = |message: &str| Error::Usage {
@@ -139,7 +140,7 @@ fn run_private(command: &mut RunCommand, shield: platform::Shield) -> Result<Com
     let (Some(runtime), Some(app)) = (&command.runtime, &command.app) else {
         return Err(usage("--runtime and --app must be specified together").into());
     };
-    if shield != platform::Shield::Container {
+    if shield != host::Shield::Container {
         return Err(usage("--runtime and --app require the container shield").into());
     }
     if !command.policy.paths.is_empty() || command.policy.format.is_some() {
@@ -165,10 +166,7 @@ fn run_private(command: &mut RunCommand, shield: platform::Shield) -> Result<Com
     .map(CommandOutcome::Exit)
 }
 
-fn check_policy(
-    request: &PolicyRequest,
-    sandbox: platform::NativeSandbox,
-) -> Result<CommandOutcome> {
+fn check_policy(request: &PolicyRequest, sandbox: host::NativeSandbox) -> Result<CommandOutcome> {
     let policy = request
         .policy
         .resolve(&request.cwd, request.tool.as_deref())?;

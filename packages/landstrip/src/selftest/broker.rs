@@ -7,7 +7,7 @@ mod kvm;
 use self::kvm::{AddressSpaceModel, BitmapModel};
 use super::context::SandboxContext;
 use super::machine::{Failure, Machine, Progress, RunConfig, ScenarioMachine};
-use crate::platform::Shield;
+use crate::host::Shield;
 use hegel::TestCase;
 
 pub fn run(

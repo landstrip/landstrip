@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::{CPath, OsResult, ProbeError, ProbeResult};
-use crate::platform::Shield;
+use crate::host::Shield;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 use std::net::UdpSocket;

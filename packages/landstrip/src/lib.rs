@@ -11,11 +11,13 @@
 //! Sandbox library: policy loading and lowering, platform enforcement, and
 //! structured Varlink replies and monitor calls.
 
+#[cfg(linux_supported)]
+mod arch;
 mod cli;
 pub use cli::execute;
 pub(crate) mod error;
+pub(crate) mod host;
 pub(crate) mod paths;
-pub(crate) mod platform;
 pub(crate) mod policy;
 pub(crate) mod protocol;
 #[cfg(any(linux_supported, windows))]
@@ -29,7 +31,7 @@ pub(crate) mod sync;
 #[cfg(linux_supported)]
 #[doc(hidden)]
 pub fn run_broker() {
-    if let Some(result) = platform::resume_if_requested() {
+    if let Some(result) = host::resume_if_requested() {
         std::process::exit(result.unwrap_or_else(|error| {
             eprintln!("broker restart: {error:#}");
             127

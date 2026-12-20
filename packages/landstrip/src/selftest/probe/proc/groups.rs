@@ -5,7 +5,7 @@
 
 use super::super::{Probe, ProbeReply, sys::ioprio};
 use super::{OsResult, ProbeError, ProbeResult, ProcProbe};
-use crate::platform::Shield;
+use crate::host::Shield;
 use nix::sys::signal::{SigSet, Signal};
 use nix::unistd::{getpgrp, getpid, getuid};
 use std::io::{self, Write};

@@ -9,7 +9,7 @@ use super::filter::FilterSet;
 use super::landlock::{Grant, LandlockRuleset};
 use super::mounts;
 use crate::error::Error;
-use crate::platform::unix::close_inherited_fds;
+use crate::host::posix::fd::close_inherited_fds;
 use crate::policy::settings::EXECUTABLE_POLICY_XATTR;
 use crate::protocol::monitor::Call;
 use crate::protocol::socket::Socket;

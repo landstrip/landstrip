@@ -7,8 +7,8 @@
 //! one.
 
 use super::InstanceRecord;
-use crate::platform::linux::placement::cgroup::{Cgroup, Usage};
-use crate::platform::linux::process::{ProcessStatus, open_pidfd};
+use crate::host::linux::placement::cgroup::{Cgroup, Usage};
+use crate::host::linux::process::{ProcessStatus, open_pidfd};
 use anyhow::{Context, anyhow};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::signal::Signal;

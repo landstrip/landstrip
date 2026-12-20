@@ -6,10 +6,13 @@
 
 mod diagnostics;
 #[cfg(linux_supported)]
+#[path = "../host/linux/protocol/service/instances.rs"]
 mod instances;
 #[cfg(linux_supported)]
+#[path = "../host/linux/protocol/service/rights.rs"]
 mod rights;
 #[cfg(unix)]
+#[path = "../host/posix/protocol/service/unix.rs"]
 mod unix;
 
 use self::diagnostics::Diagnostics;
@@ -17,9 +20,9 @@ use self::diagnostics::Diagnostics;
 use self::instances::Instances;
 #[cfg(linux_supported)]
 use self::rights::Attachments;
-use crate::platform::NativeSandbox;
+use crate::host::NativeSandbox;
 #[cfg(linux_supported)]
-use crate::platform::linux::instance::Registry;
+use crate::host::linux::instance::Registry;
 use anyhow::Result;
 use serde_json::Value;
 use std::io::{self, BufRead, BufReader, Read};
@@ -74,13 +77,13 @@ pub(crate) fn serve(
         )
     });
     #[cfg(windows)]
-    crate::platform::serve_pipe(name, |client| handle(&service, client))
+    crate::host::serve_pipe(name, |client| handle(&service, client))
 }
 
 fn handle(
     service: &VarlinkService,
     #[cfg(unix)] client: &mut unix::Client<'_>,
-    #[cfg(windows)] client: &mut crate::platform::Pipe,
+    #[cfg(windows)] client: &mut crate::host::Pipe,
     #[cfg(linux_supported)] attachments: &Attachments,
 ) -> io::Result<()> {
     let mut reader = BufReader::new(client);

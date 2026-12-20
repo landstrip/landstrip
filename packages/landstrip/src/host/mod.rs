@@ -5,14 +5,16 @@
 //!
 //! The CLI uses the same sandbox operations on every target.
 
+#[cfg(target_os = "macos")]
+mod apple;
 #[cfg(not(any(linux_supported, target_os = "macos", target_os = "windows")))]
 mod fallback;
 #[cfg(linux_supported)]
 pub(crate) mod linux;
-#[cfg(target_os = "macos")]
-mod macos;
 #[cfg(any(linux_supported, target_os = "macos"))]
-mod unix;
+mod posix {
+    pub(super) mod fd;
+}
 #[cfg(target_os = "windows")]
 mod windows;
 

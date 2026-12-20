@@ -20,6 +20,7 @@
 //! granted write scopes.
 
 #[cfg(linux_supported)]
+#[path = "host/linux/policy/exec_state.rs"]
 pub(crate) mod exec_state;
 mod lowering;
 pub(crate) mod resources;

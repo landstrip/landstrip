@@ -10,6 +10,7 @@ pub(crate) mod outcome;
 #[cfg(any(linux_supported, target_os = "macos", windows))]
 pub(crate) mod service;
 #[cfg(unix)]
+#[path = "host/posix/protocol/socket.rs"]
 pub(crate) mod socket;
 
 use failure::Failure;

@@ -25,6 +25,20 @@ target/debug/landstrip doctor seatbelt
 target/debug/landstrip.exe doctor appcontainer
 ```
 
+## Source layout
+
+Keep shared modules in `src/`. For platform-specific code, preserve the module's
+relative path under the most specific directory that applies:
+
+- `src/host/posix/`: code shared by Unix hosts.
+- `src/host/{apple,linux,windows}/`: code for one host.
+- `src/arch/{arm64,x64}/`: CPU-specific code shared across hosts.
+- `src/host/<host>/arch/<cpu>/`: code specific to both a host and a CPU.
+
+`src/host/linux/machine/vm.rs` defines the common KVM interface and selects
+`src/host/linux/arch/<cpu>/machine/vm.rs` for `arm64` (AArch64) or `x64`
+(x86-64). ELF machine IDs live in `src/arch/<cpu>/elf.rs`.
+
 ## Install on Unix
 
 ```sh

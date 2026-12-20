@@ -4,7 +4,7 @@
 //! `io.github.landstrip.Diagnostics`: the host check of `landstrip doctor`.
 
 use super::parameter;
-use crate::platform::{NativeSandbox, Sandbox};
+use crate::host::{NativeSandbox, Sandbox};
 use std::io::BufRead;
 use varlink::{Call, CallTrait, Interface, Reply};
 

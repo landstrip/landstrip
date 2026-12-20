@@ -23,7 +23,7 @@ use super::instance::{HostLaunch, HostRequest, HostShield};
 use super::namespace::{self, NamespaceChild};
 use super::supervision::HostEvents;
 use crate::error::Error as LandstripError;
-use crate::platform::unix::close_inherited_fds;
+use crate::host::posix::fd::close_inherited_fds;
 use crate::policy::{AccessPolicy, ReadAccess};
 use crate::protocol::monitor::Call;
 use crate::protocol::socket::Socket;

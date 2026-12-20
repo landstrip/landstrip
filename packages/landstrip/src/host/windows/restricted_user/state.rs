@@ -49,7 +49,7 @@ pub(super) struct Account {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(in crate::platform::windows) struct Installation {
+pub(in crate::host::windows) struct Installation {
     pub(super) version: u32,
     pub(super) id: String,
     pub(super) proxy_port_low: u16,
@@ -339,10 +339,10 @@ impl Installation {
         }
     }
 
-    pub(in crate::platform::windows) const NOT_INSTALLED: &str =
+    pub(in crate::host::windows) const NOT_INSTALLED: &str =
         "restricted-user is not installed; run landstrip windows install";
 
-    pub(in crate::platform::windows) fn load_installed() -> crate::error::Result<Self> {
+    pub(in crate::host::windows) fn load_installed() -> crate::error::Result<Self> {
         Self::load_optional()
             .and_then(|installation| installation.context(Self::NOT_INSTALLED))
             .map_err(|error| LandstripError::sandbox_setup(error.into_boxed_dyn_error()))

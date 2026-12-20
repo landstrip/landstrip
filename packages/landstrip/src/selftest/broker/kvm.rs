@@ -1,25 +1,23 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use crate::platform::linux::machine::fds::{
-    BrokerBitmap, DEFAULT_RESERVE_FLOOR, HIGH_SPAN, LOW_LIMIT,
-};
-use crate::platform::linux::machine::memory::{GuestMemory, HostCString};
-use crate::platform::linux::machine::network::{Info, Kind};
-use crate::platform::linux::machine::payload::{
+use crate::host::linux::machine::fds::{BrokerBitmap, DEFAULT_RESERVE_FLOOR, HIGH_SPAN, LOW_LIMIT};
+use crate::host::linux::machine::memory::{GuestMemory, HostCString};
+use crate::host::linux::machine::network::{Info, Kind};
+use crate::host::linux::machine::payload::{
     INTERPRETER_FLOOR, Image, MACHINE, PAYLOAD_BASE, SHEBANG_LIMIT, Shebang,
 };
-use crate::platform::linux::machine::policy::{
+use crate::host::linux::machine::policy::{
     Access, DirBase, Missing, Policy, ProbeOpen, ResolveFlags,
 };
-use crate::platform::linux::machine::service::mm::{
+use crate::host::linux::machine::service::mm::{
     AddressSpace, ImageSource, MappingKind, MappingMeta,
 };
-use crate::platform::linux::machine::vm::{
+use crate::host::linux::machine::vm::{
     MAPPING_CEILING, PAGE_BYTES, RESERVED_END, USER_ADDRESS_BYTES,
 };
-use crate::platform::linux::path_resolution::SymlinkMode;
-use crate::platform::linux::sockaddr::UnixTarget;
+use crate::host::linux::path_resolution::SymlinkMode;
+use crate::host::linux::sockaddr::UnixTarget;
 use crate::policy::settings::{PathSelector, SandboxFilesystem, SandboxNetwork, Settings};
 use crate::selftest::context::SandboxContext;
 use crate::selftest::machine::Require;

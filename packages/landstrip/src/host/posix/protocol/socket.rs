@@ -7,7 +7,7 @@
 use super::monitor::Reply;
 use super::monitor::{Call, Monitor};
 #[cfg(linux_supported)]
-use crate::platform::linux::machine::fds::BrokerFd;
+use crate::host::linux::machine::fds::BrokerFd;
 use std::io;
 #[cfg(linux_supported)]
 use std::os::fd::FromRawFd;

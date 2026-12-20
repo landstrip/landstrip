@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use crate::platform::linux::container::error::BrokerError;
-use crate::platform::linux::container::network::{
+use crate::host::linux::container::error::BrokerError;
+use crate::host::linux::container::network::{
     NetBroker, SocketInfo, SocketKind, TargetSocket, USER_MMSGHDR_BYTES, ip_endpoint,
 };
-use crate::platform::linux::container::process::{MissingTarget, TargetFilesystem, TargetProcess};
-use crate::platform::linux::container::procfs::{OpenHow, ProcFd, ProcPath};
-use crate::platform::linux::container::supervise::{Denials, SyscallClass};
-use crate::platform::linux::denial::{Denial, QueryPermission, QuerySubject};
-use crate::platform::linux::path_resolution::SymlinkMode;
+use crate::host::linux::container::process::{MissingTarget, TargetFilesystem, TargetProcess};
+use crate::host::linux::container::procfs::{OpenHow, ProcFd, ProcPath};
+use crate::host::linux::container::supervise::{Denials, SyscallClass};
+use crate::host::linux::denial::{Denial, QueryPermission, QuerySubject};
+use crate::host::linux::path_resolution::SymlinkMode;
 use crate::policy::DenialReason;
 use crate::policy::settings::{SandboxNetwork, Settings};
 use crate::protocol::monitor::{

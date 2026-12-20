@@ -10,7 +10,7 @@ use super::machine::{Require, ScenarioMachine};
 use super::probe::{Probe, ProbeReply, SysCheck, SysProbe};
 use super::state::SandboxState;
 #[cfg(linux_supported)]
-use crate::platform::Shield;
+use crate::host::Shield;
 use hegel::TestCase;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;

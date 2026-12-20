@@ -4,9 +4,9 @@
 #[cfg(target_os = "windows")]
 use super::monitor_pipe::MonitorPipe;
 use crate::error::Error;
-use crate::platform::NativeSandbox;
+use crate::host::NativeSandbox;
 #[cfg(target_os = "windows")]
-use crate::platform::{RESTRICTED_USER_RUNNER, WindowsCommand};
+use crate::host::{RESTRICTED_USER_RUNNER, WindowsCommand};
 use crate::policy::AccessPolicy;
 use crate::policy::settings::{PolicyFormat, Settings};
 #[cfg(unix)]

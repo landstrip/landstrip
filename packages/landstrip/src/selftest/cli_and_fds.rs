@@ -90,7 +90,7 @@ impl CliAndFds {
         let report = DoctorReport::new(
             self.state.ctx.shield,
             #[cfg(linux_supported)]
-            crate::platform::linux::placement::PlacementReport::pid(),
+            crate::host::linux::placement::PlacementReport::pid(),
             error
                 .as_ref()
                 .map_or(Ok(()), |message| Err(anyhow::anyhow!("{message}"))),
@@ -147,7 +147,7 @@ impl CliAndFds {
         let healthy = error.is_none();
         let report = if tc.draw(gs::booleans()) {
             WindowsStatusReport {
-                active: crate::platform::Shield::RestrictedUser,
+                active: crate::host::Shield::RestrictedUser,
                 installed: true,
                 healthy,
                 version: Some(3),

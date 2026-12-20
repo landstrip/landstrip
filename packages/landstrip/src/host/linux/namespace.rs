@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::process::open_pidfd;
-use crate::platform::unix::close_inherited_fds;
+use crate::host::posix::fd::close_inherited_fds;
 use anyhow::{Context, Result, bail, ensure};
 use linux_raw_sys::general::_LINUX_CAPABILITY_VERSION_3;
 use nix::errno::Errno;

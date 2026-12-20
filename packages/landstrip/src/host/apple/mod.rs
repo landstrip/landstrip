@@ -3,7 +3,7 @@
 
 //! macOS Seatbelt (SBPL) sandbox platform.
 
-use super::{NativeSandbox, Sandbox, Shield, unix::close_inherited_fds};
+use super::{NativeSandbox, Sandbox, Shield, posix::fd::close_inherited_fds};
 use crate::error::{Error, PolicyViolation};
 use crate::paths::{GlobPattern, OverridesDeny, PathExt};
 use crate::policy::settings::SandboxDarwin;

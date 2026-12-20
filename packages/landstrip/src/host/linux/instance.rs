@@ -14,7 +14,7 @@ pub(crate) use super::placement::cgroup::Usage;
 use super::placement::{Placement, PlacementRecord};
 use super::supervision::HostSupervisor;
 use crate::error::Error;
-use crate::platform::{Shield, ShieldOrder};
+use crate::host::{Shield, ShieldOrder};
 use crate::policy::resources::ResourceLimits;
 use anyhow::{Context, Result, ensure};
 use nix::fcntl::{FcntlArg, SealFlag, fcntl};

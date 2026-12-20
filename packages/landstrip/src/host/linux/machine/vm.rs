@@ -12,15 +12,11 @@
 //! Each architecture provides the same [`Machine`], [`VcpuState`], and
 //! [`Regs`] interface, so the syscall broker never names a guest register.
 
-#[cfg(target_arch = "aarch64")]
-mod aarch64;
-#[cfg(target_arch = "x86_64")]
-mod x86_64;
+#[cfg_attr(target_arch = "aarch64", path = "../arch/arm64/machine/vm.rs")]
+#[cfg_attr(target_arch = "x86_64", path = "../arch/x64/machine/vm.rs")]
+mod arch;
 
-#[cfg(target_arch = "aarch64")]
-pub(super) use aarch64::{Machine, Regs, VcpuState};
-#[cfg(target_arch = "x86_64")]
-pub(super) use x86_64::{Machine, Regs, VcpuState};
+pub(super) use arch::{Machine, Regs, VcpuState};
 
 use super::ErrnoExt;
 use super::fds::BrokerHandle;

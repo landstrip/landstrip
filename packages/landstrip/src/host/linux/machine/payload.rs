@@ -19,10 +19,6 @@ use super::vm::{
 use anyhow::{Context, Result, bail, ensure};
 use goblin::container::{Container, Ctx, Endian};
 use goblin::elf::Elf;
-#[cfg(target_arch = "aarch64")]
-use goblin::elf::header::EM_AARCH64;
-#[cfg(target_arch = "x86_64")]
-use goblin::elf::header::EM_X86_64;
 use goblin::elf::header::{ET_DYN, ET_EXEC};
 use goblin::elf::program_header::program_header64::SIZEOF_PHDR;
 use goblin::elf::program_header::{PT_INTERP, PT_LOAD, ProgramHeader};
@@ -37,11 +33,7 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use syscalls::Errno;
 
-/// `e_machine` of payloads the guest, which shares the host ABI, can run.
-#[cfg(target_arch = "x86_64")]
-pub(crate) const MACHINE: (u16, &str) = (EM_X86_64, "x86-64");
-#[cfg(target_arch = "aarch64")]
-pub(crate) const MACHINE: (u16, &str) = (EM_AARCH64, "AArch64");
+pub(crate) use crate::arch::elf::MACHINE;
 pub(super) const RANDOM_SIZE: usize = 16;
 pub(crate) const SHEBANG_LIMIT: usize = 256;
 const MAX_SHEBANG_DEPTH: usize = 4;

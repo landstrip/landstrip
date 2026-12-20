@@ -3,7 +3,7 @@
 
 use super::machine::Require;
 use super::probe::Probe;
-use crate::platform::Shield;
+use crate::host::Shield;
 use hegel::DefaultGenerator;
 use serde_json::Value;
 use std::io::{Read, Write};

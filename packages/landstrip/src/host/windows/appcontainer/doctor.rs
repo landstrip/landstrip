@@ -2,11 +2,11 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::{AppContainerProfile, LookupRoots, ProcThreadAttributeList};
-use crate::platform::windows::null_device;
-use crate::platform::windows::process::{
+use crate::host::windows::null_device;
+use crate::host::windows::process::{
     AppContainerCommand, BreakawayError, SandboxJob, SpawnedProcess,
 };
-use crate::platform::windows::win32::OwnedSecurityDescriptor;
+use crate::host::windows::win32::OwnedSecurityDescriptor;
 use crate::policy::settings::AppContainerMode;
 use crate::protocol::outcome::WindowsStatusReport;
 use anyhow::{Context, Result, anyhow, bail};
@@ -28,11 +28,11 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::System::WindowsProgramming::PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
 
-pub(in crate::platform::windows) fn status() -> WindowsStatusReport {
+pub(in crate::host::windows) fn status() -> WindowsStatusReport {
     WindowsStatusReport::app_container(probe_null_device().err().map(|error| format!("{error:#}")))
 }
 
-pub(in crate::platform::windows) fn probe_null_device() -> Result<()> {
+pub(in crate::host::windows) fn probe_null_device() -> Result<()> {
     let errors = [
         ("standard", AppContainerMode::Standard),
         ("lpac", AppContainerMode::Lpac),

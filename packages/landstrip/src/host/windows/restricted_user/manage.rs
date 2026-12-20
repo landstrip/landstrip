@@ -10,7 +10,7 @@ use super::account;
 use super::lease::Lease;
 use super::state::{INSTALLATION_VERSION, Installation, NetworkMode, StateStore};
 use super::wfp;
-use crate::platform::Shield;
+use crate::host::Shield;
 use crate::protocol::outcome::WindowsStatusReport;
 use anyhow::{Context, Result, bail};
 use std::env;
@@ -23,7 +23,7 @@ const FILTERS_PER_RESTRICTED_ACCOUNT: usize = 6;
 const INSTALL_DIRECTORY: &str = "Landstrip";
 const MANAGEMENT_MUTEX: &str = "Global\\LandstripRestrictedUserManagement";
 
-pub(in crate::platform::windows) fn install(
+pub(in crate::host::windows) fn install(
     restricted_accounts: u16,
     unrestricted_accounts: u16,
     proxy_port_low: u16,
@@ -64,7 +64,7 @@ fn current_user_sid() -> Result<String> {
         .context("query requesting or elevated Windows user SID")
 }
 
-pub(in crate::platform::windows) fn uninstall() -> Result<()> {
+pub(in crate::host::windows) fn uninstall() -> Result<()> {
     if !ProcessToken::is_current_elevated()? {
         return SpawnedProcess::elevate("windows uninstall");
     }
@@ -74,7 +74,7 @@ pub(in crate::platform::windows) fn uninstall() -> Result<()> {
     remove_installation(&store)
 }
 
-pub(in crate::platform::windows) fn status() -> Result<Option<WindowsStatusReport>> {
+pub(in crate::host::windows) fn status() -> Result<Option<WindowsStatusReport>> {
     let Some(installation) = Installation::load_optional()? else {
         return Ok(None);
     };
