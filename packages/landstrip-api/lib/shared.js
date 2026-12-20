@@ -1216,8 +1216,20 @@ function extractCandidatePaths(command) {
   return [...new Set(candidatePaths(command))];
 }
 
+// Cocoa's fileWriteNoPermission error names the absolute path in UserInfo,
+// separately from the localized message and the percent-encoded file URL.
+function cocoaWriteDeniedPath(output, cwd) {
+  const match = output.match(
+    /\bDomain=NSCocoaErrorDomain Code=513\b[^{}\r\n]*(?:\r?\n[ \t]*)?UserInfo=\{\s*NSFilePath=(\/[^,{}\r\n]+)(?=,\s*\w+=|\})/,
+  );
+  if (!match) return null;
+  const path = normalizeBlockedPath(match[1], cwd);
+  return /[*?[\]\uFFFD]/.test(path) ? null : path;
+}
+
 function extractNativeDeniedPath(output, cwd = process.cwd()) {
   if (typeof output !== 'string') return null;
+  if (output.includes('Domain=NSCocoaErrorDomain Code=513')) return cocoaWriteDeniedPath(output, cwd);
   const denial = String.raw`(?:Access is denied\.?|Operation not permitted|Permission denied)`;
   let match = output.match(new RegExp(String.raw`['"]([^'"\n]+)['"][^\r\n]{0,120}${denial}`, 'i'));
   if (match) return normalizePathMatch(match[1], cwd);
@@ -1327,7 +1339,7 @@ function extractNativeWriteDeniedPath(output, cwd = process.cwd(), command) {
     return normalizePathMatch(match[2], cwd);
   }
 
-  return null;
+  return cocoaWriteDeniedPath(output, cwd);
 }
 
 function extractMonitorBlockedPath(trapOutput, cwd = process.cwd(), operation) {
