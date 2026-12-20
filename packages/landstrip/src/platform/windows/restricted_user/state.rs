@@ -204,13 +204,13 @@ impl StateStore {
 
         let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
         let bytes = serde_json::to_vec_pretty(value)?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&temporary)
+            .with_context(|| format!("create {label} {}", temporary.display()))?;
         let result = (|| {
-            let mut file = OpenOptions::new()
-                .create(true)
-                .truncate(true)
-                .write(true)
-                .open(&temporary)
-                .with_context(|| format!("create {label} {}", temporary.display()))?;
             file.write_all(&bytes)?;
             file.write_all(b"\n")?;
             file.sync_all()?;
