@@ -4,7 +4,11 @@
 FROM docker.io/library/rust:1.95
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends bubblewrap \
+    && apt-get install -y --no-install-recommends bubblewrap mold \
     && rm -rf /var/lib/apt/lists/*
+
+# Rust defaults to LLD on x86_64; disabling it is unstable on aarch64.
+ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C linker-features=-lld -C link-arg=-fuse-ld=mold" \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold"
 
 RUN rustup component add clippy

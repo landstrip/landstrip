@@ -38,6 +38,8 @@ check_arch /runtime
 openssl_dso='lib(crypto|ssl)\.so'
 for binary in "$host" "$broker"; do
   check_arch "$binary"
+  [[ "$(readelf -p .comment "$binary")" == *'mold '* ]] \
+    || die "$binary was not linked with mold"
   dynamic="$(readelf -dW "$binary")"
   if [[ "$binary" == "$host" && "$dynamic" != *'Shared library: [libc.so.6]'* ]]; then
     die 'host must use glibc'
