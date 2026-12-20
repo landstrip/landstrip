@@ -78,6 +78,9 @@ function sessionScopeFor(filePath, baseDirectory) {
     if (pathUnderDirectory(dir, boundary)) {
       const parts = relative(boundary, dir).split(sep).filter(Boolean);
       if (parts.length === 0) return filePath;
+      // macOS apps share Library. Keep per-build UUIDs scoped to their
+      // containing directory, not every application's data.
+      if (parts[0] === 'Library') return parts.length >= 3 ? dir : filePath;
       if (parts[0] === '.cache' || parts[0] === '.config') {
         return parts.length >= 2 ? join(boundary, parts[0], parts[1]) : filePath;
       }
