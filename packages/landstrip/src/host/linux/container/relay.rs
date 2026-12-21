@@ -2,12 +2,12 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::super::denial::QuerySubject;
-use super::supervise::CONTROL_BUFFER_MAX;
+use super::supervise::{CONTROL_BUFFER_MAX, MAX_PENDING_QUERIES};
 use crate::protocol::monitor::{FilesystemOperation, NetworkOperation, QueryId, parse_query_id};
 use crate::protocol::socket::Socket;
 use nix::sys::socket::{MsgFlags, recv};
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
@@ -52,11 +52,22 @@ impl MonitorRelay {
         }
     }
 
-    pub(super) fn forward(&mut self, monitor: &Socket, query_enabled: bool) -> io::Result<bool> {
+    pub(super) fn forward(
+        &mut self,
+        monitor: &Socket,
+        query_enabled: bool,
+        reply_order: &mut VecDeque<QueryId>,
+    ) -> io::Result<bool> {
         let mut chunk = [0; 8192];
         loop {
             let len = match recv(self.socket.as_raw_fd(), &mut chunk, MsgFlags::MSG_DONTWAIT) {
-                Ok(0) => return Ok(false),
+                Ok(0) if self.buffer.is_empty() => return Ok(false),
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "truncated broker monitor call",
+                    ));
+                }
                 Ok(len) => len,
                 Err(nix::errno::Errno::EINTR) => continue,
                 Err(nix::errno::Errno::EAGAIN) => return Ok(true),
@@ -77,11 +88,17 @@ impl MonitorRelay {
                     self.buffer.as_slice()
                 };
                 let frame = std::str::from_utf8(record).map_err(io::Error::other)?;
-                if query_enabled
-                    && let Some((id, subject)) = Self::query(&record[..record.len() - 1])?
-                    && (self.pending.len() >= 1024 || self.pending.insert(id, subject).is_some())
-                {
-                    return Err(io::Error::other("invalid pending broker query"));
+                if let Some((id, subject)) = Self::query(&record[..record.len() - 1])? {
+                    if !query_enabled {
+                        self.buffer.clear();
+                        continue;
+                    }
+                    if reply_order.len() >= MAX_PENDING_QUERIES
+                        || self.pending.insert(id, subject).is_some()
+                    {
+                        return Err(io::Error::other("invalid pending broker query"));
+                    }
+                    reply_order.push_back(id);
                 }
                 monitor.write_record(frame)?;
                 self.buffer.clear();

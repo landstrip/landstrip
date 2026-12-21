@@ -676,6 +676,7 @@ Append a NUL byte to the JSON object:
 .Pp
 A reply may contain up to 4096 bytes including the NUL byte.
 The Node.js monitor decoder accepts up to 1 MiB per call before the NUL.
+Respond to questions in the order received.
 A mismatched ID, malformed or incomplete reply, or disconnect leaves the
 operation denied.
 A Varlink error reply ends further questions for this run.

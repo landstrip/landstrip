@@ -85,8 +85,8 @@ closes when the program starts.
 
 Linux policy runs also report denied operations. When `isQuestion(event)`
 returns true, write `decisionReply(event.question, 'allow')` or
-`decisionReply(event.question, 'deny')` to the stream. Each decision applies to
-the same operation and target for the rest of the run.
+`decisionReply(event.question, 'deny')` to the stream in call order. Each
+decision applies to the same operation and target for the rest of the run.
 
 ## Query the Varlink service
 

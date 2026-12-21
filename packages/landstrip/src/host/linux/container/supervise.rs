@@ -20,7 +20,7 @@ use anyhow::Result;
 use indexmap::IndexSet;
 use nix::poll::PollFlags;
 use nix::sys::wait::WaitStatus;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io;
 use std::num::NonZeroU32;
@@ -30,6 +30,8 @@ use std::os::unix::net::UnixStream;
 use syscalls::Errno;
 
 pub(super) const CONTROL_BUFFER_MAX: usize = 64 * 1024;
+// Pending queries pin the notification's grant and any descriptors it owns.
+pub(super) const MAX_PENDING_QUERIES: usize = 64;
 const MAX_REPORTS: usize = 1024;
 
 pub(crate) struct Denials<'a> {
@@ -294,6 +296,7 @@ pub(super) struct Supervisor<'a> {
     mount_namespace: NamespaceId,
     denials: Denials<'a>,
     pending_queries: HashMap<QueryId, PendingQuery>,
+    reply_order: VecDeque<QueryId>,
     relay: Option<MonitorRelay>,
     frame_buffer: Vec<u8>,
     dbus_proxies: DbusProxies,
@@ -356,6 +359,7 @@ impl<'a> Supervisor<'a> {
             mount_namespace,
             denials: Denials::new(monitor_socket),
             pending_queries: HashMap::new(),
+            reply_order: VecDeque::new(),
             relay: relay.map(MonitorRelay::new),
             frame_buffer: Vec::new(),
             dbus_proxies: DbusProxies::new(),
@@ -367,9 +371,15 @@ impl<'a> Supervisor<'a> {
         if let Some(relay) = &mut self.relay
             && let Some(monitor) = self.denials.monitor_socket
         {
-            match relay.forward(monitor, self.denials.query_enabled) {
+            match relay.forward(monitor, self.denials.query_enabled, &mut self.reply_order) {
                 Ok(true) => (),
-                Ok(false) => self.relay = None,
+                Ok(false) => {
+                    let unanswered = !relay.pending.is_empty();
+                    self.relay = None;
+                    if unanswered {
+                        self.disconnect_control();
+                    }
+                }
                 Err(error) => {
                     tracing::warn!(%error, "relay broker monitor calls");
                     self.relay = None;
@@ -393,6 +403,17 @@ impl<'a> Supervisor<'a> {
             HandleResult::Respond(response) => self.notify.respond(response)?,
             HandleResult::Pending(decision) => {
                 let decision = *decision;
+                if self.reply_order.len() >= MAX_PENDING_QUERIES {
+                    // Release grants the tracee no longer needs, but keep their
+                    // slots until the monitor answers in wire order.
+                    self.pending_queries.retain(|_, pending| {
+                        !matches!(self.notify.is_id_valid(pending.request.id), Ok(false))
+                    });
+                    self.denials.record(decision.denial);
+                    return self
+                        .notify
+                        .respond(NotificationResponse::error(request.id, Errno::EACCES));
+                }
                 let monitor = decision.denial.to_call(Some(decision.query_id));
                 if let Err(error) = self.denials.write(&monitor) {
                     tracing::debug!(%error, "monitor query write failed");
@@ -401,6 +422,7 @@ impl<'a> Supervisor<'a> {
                     self.notify
                         .respond(NotificationResponse::error(request.id, Errno::EACCES))?;
                 } else {
+                    self.reply_order.push_back(decision.query_id);
                     self.pending_queries.insert(
                         decision.query_id,
                         PendingQuery {
@@ -569,6 +591,9 @@ impl<'a> Supervisor<'a> {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
                 Err(_) => return Ok(true),
             };
+            if self.reply_order.pop_front() != Some(reply.query_id) {
+                return Ok(true);
+            }
             if let Some(relay) = &mut self.relay
                 && let Some(subject) = relay.pending.remove(&reply.query_id)
             {
@@ -604,6 +629,7 @@ impl<'a> Supervisor<'a> {
     }
 
     fn disconnect_control(&mut self) {
+        self.reply_order.clear();
         if let Some(relay) = &mut self.relay {
             relay.pending.clear();
             if let Err(error) = nix::sys::socket::shutdown(
