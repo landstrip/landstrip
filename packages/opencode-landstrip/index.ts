@@ -70,9 +70,11 @@ type ShellProxy = FilterProxyHandle & Pick<ProxyCredentials, 'token'>;
 
 interface BashSandboxState {
   readonly originalCommand: string;
-  readonly wrappedCommand: string;
+  readonly initialCommand: string;
+  wrappedCommand: string;
   readonly sessionID: string | undefined;
-  readonly policyDir: string;
+  readonly policy: { dir: string; path: string };
+  readonly shield: ReturnType<typeof sandboxShield>;
   readonly proxy: ShellProxy | null;
   readonly monitor: ShellMonitor;
   readonly darwinLogTag?: string | undefined;
@@ -494,9 +496,11 @@ const plugin: Plugin.Plugin = {
       }
     }
 
-    function forgetPendingCommand(command: string, callID: string): void {
-      if (pendingByCommand.get(command)?.callID !== callID) return;
-      pendingByCommand.delete(command);
+    function forgetPendingCommand(state: BashSandboxState, callID: string): void {
+      const { initialCommand, wrappedCommand } = state;
+      if (pendingByCommand.get(initialCommand)?.callID !== callID) return;
+      pendingByCommand.delete(initialCommand);
+      if (wrappedCommand !== initialCommand) pendingByCommand.delete(wrappedCommand);
       pruneExitedShells();
     }
 
@@ -531,11 +535,11 @@ const plugin: Plugin.Plugin = {
 
       activeBash.delete(callID);
       clearTimeout(state.pendingShellTimer);
-      forgetPendingCommand(state.wrappedCommand, callID);
+      forgetPendingCommand(state, callID);
       if (state.shell) callByShellID.delete(state.shell.id);
 
-      const { policyDir, proxy, monitor } = state;
-      const cleanup = releaseBashResources(policyDir, proxy, monitor, drainMonitor).finally(() => {
+      const { policy, proxy, monitor } = state;
+      const cleanup = releaseBashResources(policy.dir, proxy, monitor, drainMonitor).finally(() => {
         cleaningBash.delete(callID);
       });
       cleaningBash.set(callID, cleanup);
@@ -571,8 +575,29 @@ const plugin: Plugin.Plugin = {
       if (
         existing &&
         existing.sessionID === normalizedSessionID &&
-        (args.command === existing.originalCommand || args.command === existing.wrappedCommand)
+        (args.command === existing.originalCommand ||
+          args.command === existing.initialCommand ||
+          args.command === existing.wrappedCommand)
       ) {
+        if (overrideShell !== undefined) {
+          const { initialCommand, originalCommand, policy, monitor, shield } = existing;
+          const command = buildWrappedCommand(
+            policy.path,
+            overrideShell,
+            originalCommand,
+            monitor,
+            shield,
+          );
+          if (command !== existing.wrappedCommand) {
+            // Keep the tool's initial wrapper as a lookup key for repeated hooks.
+            const pending = pendingByCommand.get(initialCommand);
+            if (existing.wrappedCommand !== initialCommand) {
+              pendingByCommand.delete(existing.wrappedCommand);
+            }
+            existing.wrappedCommand = command;
+            if (pending && command !== initialCommand) pendingByCommand.set(command, pending);
+          }
+        }
         applyBashSandbox(args, existing, env);
         return;
       }
@@ -640,9 +665,11 @@ const plugin: Plugin.Plugin = {
 
         const state: BashSandboxState = {
           originalCommand,
+          initialCommand: wrappedCommand,
           wrappedCommand,
           sessionID: normalizedSessionID,
-          policyDir: policy.dir,
+          policy,
+          shield,
           proxy,
           monitor,
           darwinLogTag,
@@ -756,7 +783,7 @@ const plugin: Plugin.Plugin = {
       if (state.shell) callByShellID.delete(state.shell.id);
       // Creation and the tool result can arrive in either order, even after exit.
       const earlyExit = exitedShells.get(id);
-      const pending = pendingByCommand.get(state.wrappedCommand);
+      const pending = pendingByCommand.get(state.initialCommand);
       const finished =
         exited ||
         (state.shell?.id === id && state.shell.status === 'exited') ||
@@ -766,7 +793,7 @@ const plugin: Plugin.Plugin = {
           earlyExit.expiresAt > performance.now());
       exitedShells.delete(id);
       state.shell = { id, status: finished ? 'exited' : 'running' };
-      forgetPendingCommand(state.wrappedCommand, callID);
+      forgetPendingCommand(state, callID);
       if (!finished && !shellEventsEnded) callByShellID.set(id, callID);
       return finished;
     }
@@ -780,7 +807,9 @@ const plugin: Plugin.Plugin = {
           const callID = pendingByCommand.get(command)?.callID ?? callByShellID.get(id);
           if (callID === undefined) continue;
           const state = activeBash.get(callID);
-          if (!state || state.wrappedCommand !== command) continue;
+          if (!state || (state.wrappedCommand !== command && state.initialCommand !== command)) {
+            continue;
+          }
           const finished = trackShell(callID, state, id, status !== 'running');
           if (finished && state.finishOnShellExit) await finishOnShellExit(callID, state);
           continue;

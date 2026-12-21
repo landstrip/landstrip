@@ -421,11 +421,16 @@ test('proxy authenticates requests and connects to allowed private destinations'
           const invocation = {
             command: event.input.command,
             cwd: tempDir,
-            shell: '/bin/sh',
+            shell: '/bin/fish',
             timeout: 1000,
             env: {},
           };
           await handlers.shell['create.before'](invocation);
+          assert.deepEqual(parseShell(invocation.command).slice(-3), [
+            invocation.shell,
+            '-c',
+            'curl https://example.com',
+          ]);
           const env = invocation.env;
           const proxyUrl = new URL(env.HTTP_PROXY);
           const authorization = `Basic ${Buffer.from(
@@ -531,7 +536,9 @@ test(
             env: {},
           };
           await handlers.shell['create.before'](invocation);
-          assert.equal(invocation.command, wrapped);
+          const argv = parseShell(invocation.command);
+          assert.deepEqual(argv.slice(0, -3), parseShell(wrapped).slice(0, -3));
+          assert.deepEqual(argv.slice(-3), [invocation.shell, '-lc', command]);
           assert.equal(event.input.description, 'write once before failure (landstrip)');
           await assert.rejects(
             execFileAsync('/bin/bash', ['-c', invocation.command], {
