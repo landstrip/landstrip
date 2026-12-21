@@ -33,6 +33,9 @@ mod ptrace;
 mod reaper;
 mod robust;
 pub(crate) mod service;
+#[cfg_attr(target_arch = "aarch64", path = "arch/arm64/machine/syscall.rs")]
+#[cfg_attr(target_arch = "x86_64", path = "arch/x64/machine/syscall.rs")]
+mod syscall;
 pub(crate) mod vm;
 
 use super::container::{Activation, ContainerHost, Layer};

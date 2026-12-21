@@ -44,6 +44,7 @@ use super::policy::{Access, DirBase, Missing, Policy};
 use super::ptrace::PtraceTable;
 use super::reaper::{Lease, Reaper};
 use super::robust::RobustMirror;
+use super::syscall::{CLONE_CHILD_TID_ARGUMENT, CLONE_TLS_ARGUMENT};
 use super::vm::{ExitReason, Machine, PAGE_BYTES, RESERVED_END, Regs, VcpuState};
 use crate::protocol::monitor::{Call as MonitorCall, Monitor};
 use crate::protocol::socket::Socket;
@@ -75,14 +76,6 @@ const TIMESPEC_BYTES: u64 = std::mem::size_of::<libc::timespec>() as u64;
 const ARG_LIMIT: usize = 32_768;
 const ARG_STRING_LIMIT: usize = 131_072;
 const ARG_BYTES_LIMIT: usize = 8 << 20;
-#[cfg(target_arch = "x86_64")]
-const CLONE_CHILD_TID_ARGUMENT: usize = 3;
-#[cfg(target_arch = "x86_64")]
-const CLONE_TLS_ARGUMENT: usize = 4;
-#[cfg(target_arch = "aarch64")]
-const CLONE_TLS_ARGUMENT: usize = 3;
-#[cfg(target_arch = "aarch64")]
-const CLONE_CHILD_TID_ARGUMENT: usize = 4;
 const SIGINFO_BYTES: u64 = std::mem::size_of::<libc::siginfo_t>() as u64;
 
 #[derive(Clone, Copy)]
