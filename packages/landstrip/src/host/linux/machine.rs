@@ -316,7 +316,7 @@ impl HostShield for MachineLaunch<'_> {
             return Ok(code);
         }
         let message = String::from_utf8(events.message).context("decode the payload result")?;
-        Call::emit_record(&message, monitor_socket.as_deref());
+        service::emit_host_record(&message, monitor_socket.as_deref());
         Ok(1)
     }
 }

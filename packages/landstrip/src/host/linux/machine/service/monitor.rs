@@ -10,9 +10,7 @@ use super::super::memory::HostCString;
 use super::super::policy::{self, Access, DirBase, Missing, Policy, ResolveFlags};
 use super::super::vm::Regs;
 use super::WORD_SIZE;
-use crate::protocol::monitor::{
-    Call, FilesystemDenial, Monitor, NetworkOperation, QueryId, ReplyAction,
-};
+use crate::protocol::monitor::{Call, FilesystemDenial, NetworkOperation, QueryId, ReplyAction};
 use crate::protocol::socket::Socket;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result};
@@ -76,6 +74,7 @@ pub(super) struct Denials {
     seen: Mutex<HashSet<String>>,
     pending: Mutex<PendingDenials>,
     query: Mutex<QueryState>,
+    writer: Mutex<()>,
     /// Whether this process is the one the payload started.
     root: AtomicBool,
     flushed: AtomicBool,
@@ -192,6 +191,7 @@ impl Denials {
                 reply_buffer: Vec::new(),
                 approvals: Approvals::default(),
             }),
+            writer: Mutex::new(()),
             root: AtomicBool::new(true),
             flushed: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
@@ -221,6 +221,7 @@ impl Denials {
             seen: Mutex::new(seen),
             pending: Mutex::new(PendingDenials::default()),
             query: Mutex::new(query_state),
+            writer: Mutex::new(()),
             root: AtomicBool::new(false),
             flushed: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
@@ -238,6 +239,13 @@ impl Denials {
         self.channel.release_forked_fds();
     }
 
+    fn write_record(&self, socket: &Socket, record: &str) -> io::Result<()> {
+        // Record locks serialize processes, not the workers within a process.
+        let _writer = self.writer.lock_ignore_poison();
+        let _frame = MonitorLock::acquire(socket.as_fd(), MonitorLock::WRITE, &self.cancelled)?;
+        socket.write_record(record)
+    }
+
     fn emit_unique(&self, record: &str) {
         {
             let mut seen = self.seen.lock_ignore_poison();
@@ -249,7 +257,15 @@ impl Denials {
                 seen.insert(record.to_owned());
             }
         }
-        Call::emit_record(record, self.monitor.as_ref());
+        if let Some(socket) = &self.monitor {
+            if let Err(error) = self.write_record(socket, record)
+                && error.raw_os_error() != Some(libc::ECANCELED)
+            {
+                eprintln!("landstrip: write monitor record: {error}");
+            }
+        } else {
+            Call::emit_record(record, None);
+        }
     }
 
     fn report(&self, monitor: &Call) {
@@ -306,26 +322,18 @@ impl Denials {
         query_id: QueryId,
         monitor: &Call,
     ) -> QueryOutcome {
-        // Forked payload processes share the monitor descriptor, so the write and
-        // the read of one query must not interleave with another process's: a
-        // concurrent query can tear a reply line or consume its answer. The
-        // record lock is not inherited across `fork`, so a child can never
-        // deadlock on a query its parent has in flight.
-        let _exclusive = match MonitorLock::acquire(monitor_socket.as_fd(), &self.cancelled) {
+        // Only asks own the reply channel. Reports take just the frame lock,
+        // so they need not wait for the responder to decide an unrelated ask.
+        let fd = monitor_socket.as_fd();
+        let _reply = match MonitorLock::acquire(fd, MonitorLock::REPLY, &self.cancelled) {
             Ok(guard) => guard,
-            Err(error) => {
-                if error.raw_os_error() == Some(libc::ECANCELED) {
-                    return QueryOutcome::Cancelled;
-                }
-                tracing::debug!(query_id, %error, "cannot lock the monitor descriptor");
-                state.queryable = false;
-                return QueryOutcome::Denied;
-            }
+            Err(error) => return Self::query_write_failed(state, query_id, &error),
         };
-        if let Err(error) = monitor_socket.send(monitor) {
-            tracing::debug!(query_id, %error, "cannot query the responder");
-            state.queryable = false;
-            return QueryOutcome::Denied;
+        if let Err(error) = monitor
+            .encode()
+            .and_then(|record| self.write_record(monitor_socket, &record))
+        {
+            return Self::query_write_failed(state, query_id, &error);
         }
         // A process the payload forked shares the monitor descriptor, so answers
         // for its queries arrive here too.
@@ -352,6 +360,23 @@ impl Denials {
         }
         tracing::debug!(query_id, "no answer for query");
         state.queryable = false;
+        QueryOutcome::Denied
+    }
+
+    fn query_write_failed(
+        state: &mut QueryState,
+        query_id: QueryId,
+        error: &io::Error,
+    ) -> QueryOutcome {
+        if error.raw_os_error() == Some(libc::ECANCELED) {
+            return QueryOutcome::Cancelled;
+        }
+        tracing::debug!(query_id, %error, "cannot send monitor query");
+        // fcntl detects lock cycles by process, even when different workers
+        // own the two ranges. Deny this request without disabling later asks.
+        if error.raw_os_error() != Some(libc::EDEADLK) {
+            state.queryable = false;
+        }
         QueryOutcome::Denied
     }
 
@@ -415,15 +440,42 @@ impl Denials {
     }
 }
 
-/// Serializes monitor queries on a descriptor shared by forked payload
-/// processes. An fcntl record lock is held by the process, so fork cannot
-/// hand a held lock to a child that would deadlock on it.
-struct MonitorLock<'fd>(BorrowedFd<'fd>);
+/// Emit the host's final broker diagnostic. In machine-only mode the socket
+/// is shared directly with the payload's forked processes.
+pub(in super::super) fn emit_host_record(record: &str, monitor: Option<&Socket>) {
+    let _frame = if let Some(socket) = monitor {
+        match MonitorLock::acquire(socket.as_fd(), MonitorLock::WRITE, &AtomicBool::new(false)) {
+            Ok(guard) => Some(guard),
+            Err(error) => {
+                tracing::warn!(%error, "cannot lock the monitor to report payload failure");
+                Call::emit_record(record, None);
+                return;
+            }
+        }
+    } else {
+        None
+    };
+    Call::emit_record(record, monitor);
+}
+
+/// The two byte ranges protect the reply reader and the frame writer
+/// independently. Process-owned record locks are not inherited across fork.
+struct MonitorLock<'fd> {
+    fd: BorrowedFd<'fd>,
+    offset: libc::off_t,
+}
 
 #[allow(clippy::cast_possible_truncation)]
 impl<'fd> MonitorLock<'fd> {
+    const REPLY: libc::off_t = 0;
+    const WRITE: libc::off_t = 1;
+
     /// Takes the lock, retrying interruption unless exec retires the worker.
-    fn acquire(fd: BorrowedFd<'fd>, cancelled: &AtomicBool) -> io::Result<Self> {
+    fn acquire(
+        fd: BorrowedFd<'fd>,
+        offset: libc::off_t,
+        cancelled: &AtomicBool,
+    ) -> io::Result<Self> {
         loop {
             if cancelled.load(Ordering::Acquire) {
                 return Err(Errno::ECANCELED.into_io());
@@ -431,8 +483,8 @@ impl<'fd> MonitorLock<'fd> {
             let lock = libc::flock {
                 l_type: libc::F_WRLCK as libc::c_short,
                 l_whence: libc::SEEK_SET as libc::c_short,
-                l_start: 0,
-                l_len: 0,
+                l_start: offset,
+                l_len: 1,
                 l_pid: 0,
             };
             match Client::invoke(
@@ -446,7 +498,7 @@ impl<'fd> MonitorLock<'fd> {
                     0,
                 ],
             ) {
-                Ok(_) => return Ok(Self(fd)),
+                Ok(_) => return Ok(Self { fd, offset }),
                 Err(Errno::EINTR) => {}
                 Err(errno) => return Err(errno.into_io()),
             }
@@ -460,13 +512,13 @@ impl Drop for MonitorLock<'_> {
         let unlock = libc::flock {
             l_type: libc::F_UNLCK as libc::c_short,
             l_whence: libc::SEEK_SET as libc::c_short,
-            l_start: 0,
-            l_len: 0,
+            l_start: self.offset,
+            l_len: 1,
             l_pid: 0,
         };
         // SAFETY: the descriptor is open while the lock lives; if it were
         // closed, the kernel would have dropped the lock already.
-        unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_SETLK, &unlock) };
+        unsafe { libc::fcntl(self.fd.as_raw_fd(), libc::F_SETLK, &unlock) };
     }
 }
 

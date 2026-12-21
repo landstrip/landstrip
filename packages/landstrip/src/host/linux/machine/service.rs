@@ -23,6 +23,7 @@ mod transfer;
 
 pub(super) use ipc::MqueueNamespace;
 pub(crate) use monitor::Channel;
+pub(super) use monitor::emit_host_record;
 pub(super) use restart::State as RestartState;
 
 use self::args::{Arg, SyscallArgs};
