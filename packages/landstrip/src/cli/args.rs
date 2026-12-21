@@ -153,7 +153,7 @@ struct RunArgs {
 
     /// policy file (repeat to merge, - for stdin)
     #[argh(option, short = 'p', arg_name = "file", from_str_fn(parse_policy_path))]
-    policy: Vec<PathBuf>,
+    policy: Vec<String>,
 
     /// json or yaml (required for stdin)
     #[argh(option, arg_name = "format")]
@@ -210,7 +210,7 @@ struct CheckArgs {
 
     /// policy file (repeat to merge, - for stdin)
     #[argh(option, short = 'p', arg_name = "file", from_str_fn(parse_policy_path))]
-    policy: Vec<PathBuf>,
+    policy: Vec<String>,
 
     /// json or yaml (required for stdin)
     #[argh(option, arg_name = "format")]
@@ -236,7 +236,7 @@ struct CheckArgs {
 struct ResolveArgs {
     /// policy file (repeat to merge, - for stdin)
     #[argh(option, short = 'p', arg_name = "file", from_str_fn(parse_policy_path))]
-    policy: Vec<PathBuf>,
+    policy: Vec<String>,
 
     /// json or yaml (required for stdin)
     #[argh(option, arg_name = "format")]
@@ -536,6 +536,16 @@ impl<'a> Argv<'a> {
         value.into()
     }
 
+    fn policy(&self, paths: Vec<String>, format: Option<PolicyFormat>) -> PolicyInput {
+        PolicyInput {
+            paths: paths
+                .into_iter()
+                .map(|path| self.native(path).into())
+                .collect(),
+            format,
+        }
+    }
+
     fn cwd(&self, value: Option<String>) -> Result<PathBuf, Error> {
         let cwd = value.map_or_else(|| OsString::from("."), |s| self.native(s));
         std::path::absolute(cwd).map_err(|error| Error::Usage {
@@ -548,7 +558,7 @@ impl CliCommand {
     fn into_command(self, input: &Argv<'_>) -> Result<Command, Error> {
         let request = |paths, format, cwd, tool: Option<String>| -> Result<_, Error> {
             Ok(PolicyRequest {
-                policy: PolicyInput { paths, format },
+                policy: input.policy(paths, format),
                 cwd: input.cwd(cwd)?,
                 tool: tool.map(|tool| input.native(tool)),
             })
@@ -651,10 +661,7 @@ impl RunArgs {
             })
             .transpose()?;
         Ok(RunCommand {
-            policy: PolicyInput {
-                paths: self.policy,
-                format: self.policy_format,
-            },
+            policy: input.policy(self.policy, self.policy_format),
             cwd,
             #[cfg(linux_supported)]
             roots,
@@ -713,14 +720,11 @@ impl Invocation {
     }
 }
 
-fn parse_policy_path(path: &str) -> Result<PathBuf, String> {
-    if path.starts_with('\0') {
-        return Err("policy path must be UTF-8".to_owned());
-    }
+fn parse_policy_path(path: &str) -> Result<String, String> {
     if path.is_empty() {
         return Err("policy path cannot be empty".to_owned());
     }
-    Ok(PathBuf::from(path))
+    Ok(path.to_owned())
 }
 
 #[cfg(unix)]
