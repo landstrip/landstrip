@@ -70,7 +70,7 @@ cleanup_local_root() {
 if ((local_root)); then
   pack_dir="$(mktemp -d)"
   trap cleanup_local_root EXIT
-  platform_package="npm/$(node -p '`${process.platform}-${process.arch}`')"
+  platform_package="npm/$(node -p 'process.platform + "-" + process.arch')"
   [[ -d "$platform_package" ]] || {
     printf 'no local binary package for %s\n' "$platform_package" >&2
     exit 1

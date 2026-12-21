@@ -54,7 +54,7 @@ binary_name=landstrip
   elif [[ "$host_platform" == linux-* ]]; then
     shields=(container)
     if "target/debug/$binary_name" doctor machine >/dev/null 2>&1; then
-      shields+=(machine container,machine machine,container)
+      shields+=(machine 'container,machine' 'machine,container')
     fi
   elif [[ "$host_platform" == win32-* ]]; then
     shields=(appcontainer)
