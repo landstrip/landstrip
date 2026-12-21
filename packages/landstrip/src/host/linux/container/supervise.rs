@@ -109,7 +109,7 @@ impl<'a> Denials<'a> {
                             query_id,
                             subject,
                             denial,
-                            followup: iter.next(),
+                            remaining: iter.collect(),
                             grant,
                         })));
                     }
@@ -279,7 +279,7 @@ struct PendingQuery {
     request: libc::seccomp_notif,
     subject: QuerySubject,
     denial: Denial,
-    followup: Option<(Denial, QueryPermission)>,
+    remaining: Vec<(Denial, QueryPermission)>,
     grant: Option<Grant>,
 }
 
@@ -319,7 +319,7 @@ impl HostEvents for Supervisor<'_> {
         }
         if let Some(fd) = self.denials.control_fd() {
             let dead = if control.contains(PollFlags::POLLIN) {
-                self.read_control_responses(fd)
+                self.read_control_responses(fd)?
             } else {
                 control.intersects(PollFlags::POLLERR | PollFlags::POLLHUP)
             };
@@ -404,7 +404,7 @@ impl<'a> Supervisor<'a> {
                             request,
                             subject: decision.subject,
                             denial: decision.denial,
-                            followup: decision.followup,
+                            remaining: decision.remaining,
                             grant: decision.grant,
                         },
                     );
@@ -530,7 +530,7 @@ impl<'a> Supervisor<'a> {
         Ok(Some((request, handle_result)))
     }
 
-    fn read_control_responses(&mut self, control_fd: BorrowedFd<'_>) -> bool {
+    fn read_control_responses(&mut self, control_fd: BorrowedFd<'_>) -> Result<bool> {
         let mut chunk = [0u8; 4096];
         let n = loop {
             let n = unsafe {
@@ -546,13 +546,13 @@ impl<'a> Supervisor<'a> {
             break n;
         };
         if n == 0 {
-            return true;
+            return Ok(true);
         }
         if n < 0 {
-            return io::Error::last_os_error().kind() != io::ErrorKind::WouldBlock;
+            return Ok(io::Error::last_os_error().kind() != io::ErrorKind::WouldBlock);
         }
         let Ok(n) = usize::try_from(n) else {
-            return true;
+            return Ok(true);
         };
         // Drain this read in place. Only a partial reply survives between reads.
         let mut bytes = chunk[..n].iter().copied();
@@ -563,15 +563,15 @@ impl<'a> Supervisor<'a> {
                     .ok_or_else(|| io::Error::from(io::ErrorKind::WouldBlock))
             }) {
                 Ok(reply) => reply,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return false,
-                Err(_) => return true,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+                Err(_) => return Ok(true),
             };
             if let Some(relay) = &mut self.relay
                 && let Some(subject) = relay.pending.remove(&reply.query_id)
             {
                 self.denials.cache_decision(subject, reply.action);
                 if relay.socket.write_record(record).is_err() {
-                    return true;
+                    return Ok(true);
                 }
                 self.frame_buffer.clear();
                 continue;
@@ -580,38 +580,23 @@ impl<'a> Supervisor<'a> {
             let Some(pending) = self.pending_queries.remove(&reply.query_id) else {
                 continue;
             };
-            self.denials.cache_decision(pending.subject, reply.action);
             let id = pending.request.id;
-            if !self.notify.is_id_valid(id).unwrap_or(false) {
+            if !self
+                .notify
+                .is_id_valid(id)
+                .map_err(LandstripError::supervise_errno)?
+            {
                 continue;
             }
-            match reply.action {
-                ReplyAction::Allow => {
-                    if let Some((next_denial, next_query)) = pending.followup {
-                        let next_result = self.denials.deny(next_denial, next_query, pending.grant);
-                        let handle = Self::result_to_handle(id, next_result);
-                        let _ = self.finish_request(pending.request, handle);
-                    } else if let Some(grant) = pending.grant {
-                        grant.apply(
-                            self.policy,
-                            &mut self.dbus_proxies,
-                            &mut self.abstract_sockets,
-                            self.notify,
-                            &pending.request,
-                        );
-                    } else {
-                        let _ = self
-                            .notify
-                            .respond(NotificationResponse::continue_syscall(id));
-                    }
-                }
+            self.denials.cache_decision(pending.subject, reply.action);
+            let result = match reply.action {
+                ReplyAction::Allow => self.denials.deny_chain(pending.remaining, pending.grant),
                 ReplyAction::Deny => {
                     self.denials.record(pending.denial);
-                    let _ = self
-                        .notify
-                        .respond(NotificationResponse::error(id, Errno::EACCES));
+                    Err(BrokerError::PolicyDenied)
                 }
-            }
+            };
+            self.finish_request(pending.request, Self::result_to_handle(id, result))?;
         }
     }
 

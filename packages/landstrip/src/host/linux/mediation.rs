@@ -230,8 +230,8 @@ impl Request<'_> {
         Some(Refusal::at(0, Access::Write, reason, query))
     }
 
-    /// A mutation is refused by the first rule it breaks: a hard one before
-    /// any a responder may grant, and a write before a read.
+    /// A hard refusal ends evaluation; otherwise collect every required
+    /// approval, checking writes before reads.
     fn mutation(rules: &AccessPolicy, mutation: Mutation, targets: &[Target<'_>]) -> Verdict {
         let reparent = mutation == Mutation::Reparent;
         let name_change = mutation.changes_name();
@@ -281,13 +281,14 @@ impl Request<'_> {
                 refusals.push(Refusal::ask(index, Access::Write, DenialReason::DenyMatch));
             }
         }
-        if name_change
-            && let Some(index) = position(&|target| {
-                rules.is_denied_link(target.lexical)
+        if name_change {
+            for (index, target) in targets.iter().enumerate() {
+                if rules.is_denied_link(target.lexical)
                     || (target.aliased() && rules.is_denied_link(target.label))
-            })
-        {
-            refusals.push(Refusal::ask(index, Access::Write, DenialReason::DenyMatch));
+                {
+                    refusals.push(Refusal::ask(index, Access::Write, DenialReason::DenyMatch));
+                }
+            }
         }
         match mutation {
             Mutation::Removal => {

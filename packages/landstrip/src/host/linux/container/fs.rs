@@ -1075,29 +1075,31 @@ impl FsBroker {
         }
 
         let targets: Vec<_> = paths.iter().map(|(target, _)| target.target()).collect();
-        let refusal = Request::Mutation(spec.kind.mutation(), &targets)
+        let refusals = Request::Mutation(spec.kind.mutation(), &targets)
             .decide(policy)
-            .first();
-        let denial = refusal.map(|refusal| {
-            let (target, path) = &paths[refusal.index];
-            refused(
-                refusal,
-                target.label.clone(),
-                path.clone(),
-                spec.kind.into(),
-                Vec::new(),
-                process.context(),
-            )
-        });
-        let grant = spec.kind.grant(request, &process, paths);
-        let (Some(denial), Some(refusal)) = (denial, refusal) else {
-            return Ok(NotificationResult::grant(grant?));
-        };
-        let grant = denials
-            .can_query(refusal.query)
-            .then_some(grant)
-            .transpose()?;
-        denials.deny(denial, refusal.query, grant)
+            .into_refusals()
+            .into_iter()
+            .map(|refusal| {
+                let (target, path) = &paths[refusal.index];
+                let denial = refused(
+                    refusal,
+                    target.label.clone(),
+                    path.clone(),
+                    spec.kind.into(),
+                    Vec::new(),
+                    process.context(),
+                );
+                (denial, refusal.query)
+            });
+        let decision = denials.deny_chain(refusals, None)?;
+        let grant = spec.kind.grant(request, &process, paths)?;
+        Ok(match decision {
+            NotificationResult::Query(mut query) => {
+                query.grant = Some(grant);
+                NotificationResult::Query(query)
+            }
+            _ => NotificationResult::Grant(grant),
+        })
     }
 
     fn mutation_target_fd(

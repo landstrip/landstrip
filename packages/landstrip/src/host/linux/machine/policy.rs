@@ -1075,35 +1075,35 @@ impl Policy {
         }
     }
 
-    /// The refusal that stands for `mutation` of `paths`: the first that
-    /// `approved` does not grant.
-    pub(crate) fn mutation_denial(
+    /// Returns every required approval, or a single final refusal.
+    pub(crate) fn mutation_denials(
         &self,
         mutation: Mutation,
         paths: &[Resolved],
         mut approved: impl FnMut(usize, &Denial) -> bool,
-    ) -> Option<Denial> {
+    ) -> Vec<Denial> {
         if let Some(target) = paths.iter().find(|target| {
             Self::is_forbidden_proc_or_internal(&target.label)
                 || Self::is_forbidden_proc_or_internal(&target.lexical)
         }) {
-            return Some(Denial {
+            return vec![Denial {
                 access: Access::Write,
                 path: target.label.clone(),
                 requested_path: target.lexical.clone(),
                 reason: DenialReason::DenyMatch,
                 query: QueryPermission::Final,
-            });
+            }];
         }
         let targets: Vec<_> = paths.iter().map(Resolved::target).collect();
         Request::Mutation(mutation, &targets)
             .decide(&self.rules)
             .into_refusals()
             .into_iter()
-            .find_map(|refusal| {
+            .filter_map(|refusal| {
                 let denial = Denial::refused(refusal, targets[refusal.index]);
                 (!approved(refusal.index, &denial)).then_some(denial)
             })
+            .collect()
     }
 }
 

@@ -78,7 +78,7 @@ pub(crate) struct QueryDecision {
     pub(crate) query_id: QueryId,
     pub(crate) subject: QuerySubject,
     pub(crate) denial: Denial,
-    pub(crate) followup: Option<(Denial, QueryPermission)>,
+    pub(crate) remaining: Vec<(Denial, QueryPermission)>,
     pub(super) grant: Option<Grant>,
 }
 

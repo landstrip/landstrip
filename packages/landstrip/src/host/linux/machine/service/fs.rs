@@ -1003,24 +1003,27 @@ impl Call<'_> {
                 && source_fd
                     .is_some_and(|fd| self.sink.inherits_tmpfile_allow(self.policy, denial, fd))
         };
-        let denial = self
-            .policy
-            .mutation_denial(mutation, &paths, approved)
-            .filter(|_| reached);
-        self.finish_mutation(denial, pinned, copied.first(), &ptrs)
+        let denials = if reached {
+            self.policy.mutation_denials(mutation, &paths, approved)
+        } else {
+            Vec::new()
+        };
+        self.finish_mutation(denials, pinned, copied.first(), &ptrs)
     }
 
     fn finish_mutation(
         self,
-        denial: Option<policy::Denial>,
+        denials: Vec<policy::Denial>,
         pinned: Option<Pinned>,
         path: Option<&HostCString>,
         ptrs: &[Arg<'_>],
     ) -> std::result::Result<u64, Errno> {
         let syscall = self.syscall;
-        if let Some(denial) = denial {
-            if let Some(errno) = self.sink.refuse(self.policy, syscall, denial, Vec::new()) {
-                return Err(errno);
+        if !denials.is_empty() {
+            for denial in denials {
+                if let Some(errno) = self.sink.refuse(self.policy, syscall, denial, Vec::new()) {
+                    return Err(errno);
+                }
             }
             if let Some(pinned) = pinned {
                 if path

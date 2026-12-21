@@ -200,7 +200,7 @@ impl<'a> DenialsModel<'a> {
                     None if self.query_enabled => {
                         let expected_id = self.next_query_id;
                         self.next_query_id += 1;
-                        let expected_followup = iter.next();
+                        let expected_remaining: Vec<_> = iter.collect();
                         let decision = actual
                             .require("query notification")
                             .require("expected query outcome");
@@ -209,9 +209,11 @@ impl<'a> DenialsModel<'a> {
                         assert_eq!(decision.denial, denial);
                         assert_eq!(
                             decision
-                                .followup
-                                .map(|(denial, query)| (denial, query.can_query())),
-                            expected_followup
+                                .remaining
+                                .into_iter()
+                                .map(|(denial, query)| (denial, query.can_query()))
+                                .collect::<Vec<_>>(),
+                            expected_remaining
                         );
                         return;
                     }
