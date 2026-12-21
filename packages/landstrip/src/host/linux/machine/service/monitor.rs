@@ -27,6 +27,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use syscalls::{Errno, Sysno};
 
+const MAX_SEEN_REPORTS: usize = 1024;
+const MAX_DEFERRED_REPORTS: usize = 256;
+
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct QueryState {
     queryable: bool,
@@ -236,17 +239,17 @@ impl Denials {
     }
 
     fn emit_unique(&self, record: &str) {
-        let inserted = {
+        {
             let mut seen = self.seen.lock_ignore_poison();
             if seen.contains(record) {
-                false
-            } else {
-                seen.insert(record.to_owned())
+                return;
             }
-        };
-        if inserted {
-            Call::emit_record(record, self.monitor.as_ref());
+            // Continue reporting new records even when the deduplication history is full.
+            if seen.len() < MAX_SEEN_REPORTS {
+                seen.insert(record.to_owned());
+            }
         }
+        Call::emit_record(record, self.monitor.as_ref());
     }
 
     fn report(&self, monitor: &Call) {
@@ -377,7 +380,10 @@ impl Denials {
         if already_emitted {
             return;
         }
-        self.pending.lock_ignore_poison().insert(record);
+        let mut pending = self.pending.lock_ignore_poison();
+        if pending.len() < MAX_DEFERRED_REPORTS {
+            pending.insert(record);
+        }
     }
 
     /// Reports the denials the payload's failure leaves unexplained, and drops
@@ -540,7 +546,7 @@ impl Channel {
 
     fn receive(&self) -> Vec<String> {
         let mut records = Vec::new();
-        loop {
+        for _ in 0..MAX_DEFERRED_REPORTS {
             // Peek the datagram length so a long denial is not truncated.
             // SAFETY: nothing is read from the null buffer with length 0.
             let length = unsafe {

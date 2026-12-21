@@ -30,6 +30,7 @@ use std::os::unix::net::UnixStream;
 use syscalls::Errno;
 
 pub(super) const CONTROL_BUFFER_MAX: usize = 64 * 1024;
+const MAX_REPORTS: usize = 1024;
 
 pub(crate) struct Denials<'a> {
     monitor_socket: Option<&'a Socket>,
@@ -74,7 +75,9 @@ impl<'a> Denials<'a> {
     }
 
     pub(crate) fn record(&mut self, denial: Denial) {
-        self.pending.insert(denial);
+        if self.pending.len() < MAX_REPORTS {
+            self.pending.insert(denial);
+        }
     }
 
     pub(super) fn deny(
