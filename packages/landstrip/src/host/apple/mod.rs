@@ -14,7 +14,7 @@ use crate::protocol::outcome::DoctorReport;
 use crate::protocol::socket::Socket;
 use anyhow::Result;
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fmt::{self, Write};
 use std::fs;
@@ -367,53 +367,45 @@ impl ProfileBuilder {
             )?;
         }
 
-        let mut ancestors = Vec::new();
-        // Ancestors that are themselves granted write roots must not
-        // receive unlink protection: a granted root's own lifecycle (for
-        // example a lock directory released with rmdir) must stay intact,
-        // and denied descendants are already protected by their own write
-        // denies.
-        let is_granted_root = |p: &Path| policy.write_roots.iter().any(|root| root.as_path() == p);
-        for root in policy
-            .write_denials
-            .roots
-            .iter()
-            .chain(policy.read_denials.roots.iter())
-        {
-            for ancestor in root.ancestors().skip(1) {
-                if ancestor != Path::new("/")
-                    && !is_granted_root(ancestor)
-                    && ancestor.is_under_any(&policy.write_roots)
-                {
-                    ancestors.push(ancestor);
-                }
-            }
-        }
-        for pattern in policy
+        // Patterns also protect ancestors inside write carveouts. Visit them
+        // first so a shared ancestor always gets the broader check.
+        let patterns = policy
             .write_denials
             .patterns
             .iter()
-            .chain(policy.read_denials.patterns.iter())
-        {
-            let base = pattern.base();
+            .chain(&policy.read_denials.patterns)
+            .map(|pattern| (pattern.base(), true));
+        let parents = policy
+            .write_denials
+            .roots
+            .iter()
+            .chain(&policy.read_denials.roots)
+            .filter_map(|root| root.parent().map(|parent| (parent, false)));
+        let mut ancestors = BTreeMap::new();
+        for (base, pattern) in patterns.chain(parents) {
             for ancestor in base.ancestors() {
-                if ancestor != Path::new("/")
-                    && !is_granted_root(ancestor)
-                    && (ancestor.is_under_any(&policy.write_roots)
-                        || policy
-                            .write_denials
-                            .carveouts
-                            .patterns
-                            .iter()
-                            .any(|allow| ancestor.is_under(allow.base())))
-                {
-                    ancestors.push(ancestor);
+                if ancestor == Path::new("/") || ancestors.contains_key(ancestor) {
+                    break;
                 }
+                ancestors.insert(ancestor, pattern);
             }
         }
-        ancestors.sort_unstable();
-        ancestors.dedup();
-        for ancestor in &ancestors {
+        for (ancestor, pattern) in ancestors {
+            // Granted roots must remain removable, e.g. lock directories.
+            if policy.write_roots.iter().any(|root| root == ancestor) {
+                continue;
+            }
+            let in_carveout = || {
+                policy
+                    .write_denials
+                    .carveouts
+                    .patterns
+                    .iter()
+                    .any(|allow| ancestor.is_under(allow.base()))
+            };
+            if !(ancestor.is_under_any(&policy.write_roots) || pattern && in_carveout()) {
+                continue;
+            }
             let escaped = escape_sbpl_literal(ancestor.to_string_lossy());
             writeln!(
                 self.sb,
