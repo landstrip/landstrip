@@ -19,12 +19,13 @@ use super::vm::{
 use anyhow::{Context, Result, bail, ensure};
 use goblin::container::{Container, Ctx, Endian};
 use goblin::elf::Elf;
-use goblin::elf::header::{ET_DYN, ET_EXEC};
+use goblin::elf::header::{ET_DYN, ET_EXEC, Header};
 use goblin::elf::program_header::program_header64::SIZEOF_PHDR;
 use goblin::elf::program_header::{PT_INTERP, PT_LOAD, ProgramHeader};
 use memmap2::Mmap;
 use serde::{Deserialize, Serialize};
 use std::ffi::{CString, OsStr, OsString};
+use std::fs::File;
 use std::io::{self, Read};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -154,8 +155,7 @@ impl Image {
         Self::parse_bytes(ImageBytes::Owned(bytes), base)
     }
 
-    fn parse_bytes(image_bytes: ImageBytes, base: u64) -> Result<Self> {
-        let bytes = image_bytes.as_slice();
+    fn parse_header(bytes: &[u8]) -> Result<Header> {
         let header = Elf::parse_header(bytes).context("payload is not an ELF image")?;
         let container = header.container().context("invalid ELF class")?;
         let endianness = header.endianness().context("invalid ELF endianness")?;
@@ -178,6 +178,12 @@ impl Image {
                 header.e_phentsize
             );
         }
+        Ok(header)
+    }
+
+    fn parse_bytes(image_bytes: ImageBytes, base: u64) -> Result<Self> {
+        let bytes = image_bytes.as_slice();
+        let header = Self::parse_header(bytes)?;
         let ph_table_bytes = u64::from(header.e_phnum)
             .checked_mul(u64::from(header.e_phentsize))
             .context("program header table size overflow")?;
@@ -193,7 +199,7 @@ impl Image {
             bytes,
             usize::try_from(header.e_phoff)?,
             usize::from(header.e_phnum),
-            Ctx::new(container, endianness),
+            Ctx::new(Container::Big, Endian::Little),
         )
         .context("payload has a truncated program header table")?;
 
@@ -733,17 +739,18 @@ impl<'a> LoadRequest<'a> {
         self,
         mut authorize: impl FnMut(&Path) -> Option<syscalls::Errno>,
     ) -> std::result::Result<LoadedProgram, LoadError> {
-        let (mut bytes, mut canonical, mut comm) = match self.source {
+        let executable = match self.source {
             LoadSource::Path { dirfd, path } => {
                 Executable::open_path(dirfd, path, self.follow, self.relocate_fds)?
             }
             LoadSource::Descriptor(fd) => Executable::read_fd(fd, SymlinkMode::Follow)?,
         };
-        if !canonical.as_os_str().is_empty()
-            && let Some(errno) = authorize(&canonical)
+        if !executable.canonical.as_os_str().is_empty()
+            && let Some(errno) = authorize(&executable.canonical)
         {
             return Err(LoadError::Denied(errno));
         }
+        let (mut bytes, mut canonical, mut comm) = executable.read_image()?;
         let mut argv = self.arguments;
         for depth in 0..=MAX_SHEBANG_DEPTH {
             let Some(shebang) = Shebang::parse(&bytes) else {
@@ -769,7 +776,8 @@ impl<'a> LoadRequest<'a> {
                 interpreter,
                 SymlinkMode::Follow,
                 self.relocate_fds,
-            )?;
+            )?
+            .read_image()?;
             let mut next_argv = Vec::with_capacity(argv.len() + 2);
             next_argv.push(interpreter.as_os_str().to_owned());
             if let Some(argument) = shebang.argument {
@@ -805,7 +813,8 @@ impl<'a> LoadRequest<'a> {
                     interp_path,
                     SymlinkMode::Follow,
                     self.relocate_fds,
-                )?;
+                )?
+                .read_image()?;
                 Some(Image::parse(interp_bytes, interpreter_base).map_err(LoadError::InvalidElf)?)
             }
             None => None,
@@ -822,7 +831,12 @@ impl<'a> LoadRequest<'a> {
     }
 }
 
-struct Executable;
+struct Executable {
+    file: File,
+    length: u64,
+    canonical: PathBuf,
+    comm: CString,
+}
 
 impl Executable {
     fn open_path(
@@ -830,7 +844,7 @@ impl Executable {
         path: &Path,
         follow: SymlinkMode,
         relocate: bool,
-    ) -> io::Result<(Vec<u8>, PathBuf, CString)> {
+    ) -> io::Result<Self> {
         let cpath =
             CString::new(path.as_os_str().as_bytes()).map_err(|_| Errno::EINVAL.into_io())?;
         let mut flags = libc::O_PATH | libc::O_CLOEXEC;
@@ -858,10 +872,7 @@ impl Executable {
         }
     }
 
-    fn read_fd(
-        fd: std::os::fd::BorrowedFd<'_>,
-        follow: SymlinkMode,
-    ) -> io::Result<(Vec<u8>, PathBuf, CString)> {
+    fn read_fd(fd: std::os::fd::BorrowedFd<'_>, follow: SymlinkMode) -> io::Result<Self> {
         let mut stat = MaybeUninit::<libc::stat>::uninit();
         if unsafe { libc::fstat(fd.as_raw_fd(), stat.as_mut_ptr()) } < 0 {
             return Err(io::Error::last_os_error());
@@ -902,68 +913,70 @@ impl Executable {
             target
         };
         let comm = Self::name(Path::new(OsStr::from_bytes(name)))?;
-        let file = std::fs::File::open(&proc_fd)?;
-        let bytes = Self::read_image(file, stat.st_size.cast_unsigned())?;
-        Ok((bytes, canonical, comm))
+        Ok(Self {
+            file: File::open(&proc_fd)?,
+            length: stat.st_size.cast_unsigned(),
+            canonical,
+            comm,
+        })
     }
 
-    fn read_image(file: std::fs::File, length: u64) -> io::Result<Vec<u8>> {
+    fn read_image(self) -> std::result::Result<(Vec<u8>, PathBuf, CString), LoadError> {
         let mut prefix = [0; SHEBANG_LIMIT + b"#!".len()];
-        let prefix_len = usize::try_from(length)
+        let prefix_len = usize::try_from(self.length)
             .unwrap_or(usize::MAX)
             .min(prefix.len());
         let prefix = &mut prefix[..prefix_len];
-        file.read_exact_at(prefix, 0)?;
-        if prefix.starts_with(b"#!") {
-            return Ok(prefix.to_vec());
-        }
-
-        // Keep only bytes that the kernel-style ELF loader can use. In
-        // particular, debug sections should not be read and copied at every
-        // exec or serialized into the sealed broker handoff.
-        let limit = Self::elf_load_end(&file, prefix, length)?.unwrap_or(length);
-        let mut bytes = Vec::new();
-        file.take(limit).read_to_end(&mut bytes)?;
-        Ok(bytes)
+        self.file.read_exact_at(prefix, 0)?;
+        let bytes = if prefix.starts_with(b"#!") {
+            prefix.to_vec()
+        } else {
+            // Debug sections need not be copied on exec or into the sealed handoff.
+            let limit = self.elf_load_end(prefix)?;
+            let mut bytes = Vec::new();
+            self.file.take(limit).read_to_end(&mut bytes)?;
+            bytes
+        };
+        Ok((bytes, self.canonical, self.comm))
     }
 
-    fn elf_load_end(file: &std::fs::File, prefix: &[u8], length: u64) -> io::Result<Option<u64>> {
-        let Ok(header) = Elf::parse_header(prefix) else {
-            return Ok(None);
-        };
-        if header.container().ok() != Some(Container::Big)
-            || header.endianness().ok() != Some(Endian::Little)
-            || usize::from(header.e_phentsize) != SIZEOF_PHDR
-        {
-            return Ok(None);
-        }
+    fn elf_load_end(&self, prefix: &[u8]) -> std::result::Result<u64, LoadError> {
+        let header = Image::parse_header(prefix).map_err(LoadError::InvalidElf)?;
         let count = usize::from(header.e_phnum);
         let table_len = count * SIZEOF_PHDR;
-        let Some(mut end) = header.e_phoff.checked_add(table_len as u64) else {
-            return Ok(None);
-        };
-        if end > length {
-            return Ok(None);
-        }
+        let mut end = header
+            .e_phoff
+            .checked_add(table_len as u64)
+            .filter(|&end| end <= self.length)
+            .context("payload has a truncated program header table")
+            .map_err(LoadError::InvalidElf)?;
         let mut table = vec![0; table_len];
-        file.read_exact_at(&mut table, header.e_phoff)?;
-        let Ok(headers) =
+        self.file.read_exact_at(&mut table, header.e_phoff)?;
+        let headers =
             ProgramHeader::parse(&table, 0, count, Ctx::new(Container::Big, Endian::Little))
-        else {
-            return Ok(None);
-        };
+                .context("payload has a truncated program header table")
+                .map_err(LoadError::InvalidElf)?;
+        let mut has_interpreter = false;
         for header in headers {
-            if matches!(header.p_type, PT_LOAD | PT_INTERP) {
-                let Some(segment_end) = header.p_offset.checked_add(header.p_filesz) else {
-                    return Ok(None);
-                };
-                if segment_end > length {
-                    return Ok(None);
+            let truncated = match header.p_type {
+                PT_INTERP if !has_interpreter => {
+                    has_interpreter = true;
+                    "payload has a truncated interpreter path"
                 }
-                end = end.max(segment_end);
-            }
+                PT_LOAD if header.p_memsz != 0 || header.p_filesz != 0 => {
+                    "payload has a truncated segment"
+                }
+                _ => continue,
+            };
+            let segment_end = header
+                .p_offset
+                .checked_add(header.p_filesz)
+                .filter(|&end| end <= self.length)
+                .context(truncated)
+                .map_err(LoadError::InvalidElf)?;
+            end = end.max(segment_end);
         }
-        Ok(Some(end.max(prefix.len() as u64)))
+        Ok(end.max(prefix.len() as u64))
     }
 
     fn name(path: &Path) -> io::Result<CString> {
