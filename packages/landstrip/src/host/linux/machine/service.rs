@@ -987,24 +987,13 @@ impl Broker {
                 return Ok(());
             }
         }
-        let is_vfork = {
+        let mut vfork_pair = match syscall {
             #[cfg(target_arch = "x86_64")]
-            let legacy_vfork = syscall == Sysno::vfork;
-            #[cfg(not(target_arch = "x86_64"))]
-            let legacy_vfork = false;
-            legacy_vfork || (syscall == Sysno::clone && flags & u64::from(CLONE_VFORK) != 0)
-        };
-        let shares_vm = {
-            #[cfg(target_arch = "x86_64")]
-            let legacy_vfork = syscall == Sysno::vfork;
-            #[cfg(not(target_arch = "x86_64"))]
-            let legacy_vfork = false;
-            legacy_vfork || (syscall == Sysno::clone && flags & u64::from(CLONE_VM) != 0)
-        };
-        let mut vfork_pair = if is_vfork {
-            Some(VforkSync::pair(shares_vm)?)
-        } else {
-            None
+            Sysno::vfork => Some(VforkSync::pair(true)?),
+            Sysno::clone if flags & u64::from(CLONE_VFORK) != 0 => {
+                Some(VforkSync::pair(flags & u64::from(CLONE_VM) != 0)?)
+            }
+            _ => None,
         };
         let snapshot = process.fork_snapshot(vcpu.get())?;
         let child = unsafe { libc::fork() };
