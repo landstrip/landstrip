@@ -89,6 +89,7 @@ type SandboxPermissionDecision =
 type ToastVariant = 'info' | 'success' | 'warning' | 'error';
 
 const SHELL_CREATION_EVENT_TIMEOUT_MS = 30_000;
+const MAX_EARLY_SHELL_EXITS = 256;
 
 function commandDenial(command: string, config: SandboxConfig): string | undefined {
   if (config.network.allowNetwork) return;
@@ -414,7 +415,7 @@ const plugin: Plugin.Plugin = {
     const preparingBash = new Map<string, Promise<void>>();
     const cleaningBash = new Map<string, Promise<void>>();
     const callByShellID = new Map<string, string>();
-    const exitedShells = new Map<string, number>();
+    const exitedShells = new Map<string, { sequence: number; expiresAt: number }>();
     const shellEventsAbort = new AbortController();
     let shellEventsEnded = false;
     const notified = new Set<string>();
@@ -477,16 +478,26 @@ const plugin: Plugin.Plugin = {
       return config;
     }
 
+    function pruneExitedShells(now = performance.now()): void {
+      // An early exit can only belong to a command already pending when it arrived.
+      const oldest = pendingByCommand.values().next().value;
+      for (const [id, exit] of exitedShells) {
+        if (
+          oldest &&
+          exit.sequence >= oldest.sequence &&
+          exit.expiresAt > now &&
+          exitedShells.size <= MAX_EARLY_SHELL_EXITS
+        ) {
+          break;
+        }
+        exitedShells.delete(id);
+      }
+    }
+
     function forgetPendingCommand(command: string, callID: string): void {
       if (pendingByCommand.get(command)?.callID !== callID) return;
       pendingByCommand.delete(command);
-      // An early exit can only belong to a command already pending when it arrived.
-      // Both maps are in arrival order, even if the pending queue never empties.
-      const oldest = pendingByCommand.values().next().value;
-      for (const [id, sequence] of exitedShells) {
-        if (oldest && sequence >= oldest.sequence) break;
-        exitedShells.delete(id);
-      }
+      pruneExitedShells();
     }
 
     async function releaseBashResources(
@@ -744,10 +755,16 @@ const plugin: Plugin.Plugin = {
       delete state.pendingShellTimer;
       if (state.shell) callByShellID.delete(state.shell.id);
       // Creation and the tool result can arrive in either order, even after exit.
+      const earlyExit = exitedShells.get(id);
+      const pending = pendingByCommand.get(state.wrappedCommand);
       const finished =
-        exitedShells.delete(id) ||
         exited ||
-        (state.shell?.id === id && state.shell.status === 'exited');
+        (state.shell?.id === id && state.shell.status === 'exited') ||
+        (earlyExit !== undefined &&
+          pending !== undefined &&
+          earlyExit.sequence >= pending.sequence &&
+          earlyExit.expiresAt > performance.now());
+      exitedShells.delete(id);
       state.shell = { id, status: finished ? 'exited' : 'running' };
       forgetPendingCommand(state.wrappedCommand, callID);
       if (!finished && !shellEventsEnded) callByShellID.set(id, callID);
@@ -773,8 +790,15 @@ const plugin: Plugin.Plugin = {
         const { id } = event.data;
         const callID = callByShellID.get(id);
         if (callID === undefined) {
-          if (pendingByCommand.size > 0 && !exitedShells.has(id)) {
-            exitedShells.set(id, commandSequence);
+          const now = performance.now();
+          const previous = exitedShells.get(id);
+          if (pendingByCommand.size > 0 && (!previous || previous.expiresAt <= now)) {
+            exitedShells.delete(id);
+            exitedShells.set(id, {
+              sequence: commandSequence,
+              expiresAt: now + SHELL_CREATION_EVENT_TIMEOUT_MS,
+            });
+            pruneExitedShells(now);
           }
           continue;
         }
