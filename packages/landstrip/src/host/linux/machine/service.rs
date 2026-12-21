@@ -239,7 +239,7 @@ struct Process {
     timers: Timers,
     space: Mutex<AddressSpace>,
     /// Auxiliary vector of the current guest image, served as `/proc/self/auxv`.
-    auxv: Mutex<Vec<u8>>,
+    auxv: Mutex<Arc<[u8]>>,
     threads: (Mutex<Threads>, Condvar),
     error_pipe: Option<Mutex<BrokerHandle<UnixStream>>>,
     cancellation: Arc<Client>,
@@ -468,7 +468,7 @@ impl Broker {
     pub(super) fn new(
         machine: (Machine, BrokerHandle<VcpuFd>),
         launch: payload::Launch,
-        auxv: Vec<u8>,
+        auxv: Arc<[u8]>,
         policy: Policy,
         files: BrokerFiles,
     ) -> Result<Self> {
@@ -1200,8 +1200,8 @@ impl Process {
         Ok(())
     }
 
-    pub(super) fn auxv_snapshot(&self) -> Vec<u8> {
-        self.auxv.lock_ignore_poison().clone()
+    fn auxv_snapshot(&self) -> Arc<[u8]> {
+        Arc::clone(&self.auxv.lock_ignore_poison())
     }
 
     pub(super) fn space_snapshot(&self) -> AddressSpace {

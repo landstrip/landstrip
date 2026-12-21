@@ -511,14 +511,14 @@ impl Call<'_> {
 
     /// Serves a read-only open of the guest's own `/proc` entry `name` from a
     /// memfd holding `content`.
-    fn open_proc_synthetic(
+    fn open_proc_synthetic<B: AsRef<[u8]>>(
         self,
         dir: DirBase<'_>,
         path: &HostCString,
         flags: i32,
         follow: SymlinkMode,
         name: &CStr,
-        content: impl FnOnce() -> Vec<u8>,
+        content: impl FnOnce() -> B,
     ) -> Option<Result<u64, Errno>> {
         if flags & (libc::O_WRONLY | libc::O_RDWR | libc::O_CREAT | libc::O_PATH) != 0 {
             return None;

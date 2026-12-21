@@ -31,7 +31,9 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use syscalls::Errno;
+use zerocopy::IntoBytes;
 
 pub(crate) use crate::arch::elf::MACHINE;
 pub(super) const RANDOM_SIZE: usize = 16;
@@ -414,7 +416,7 @@ pub(crate) struct Launch {
 pub(crate) struct InitialStack {
     pub(crate) pointer: u64,
     /// `(key, value)` pairs through `AT_NULL` in the `/proc/self/auxv` layout.
-    pub(crate) auxv: Vec<u8>,
+    pub(crate) auxv: Arc<[u8]>,
 }
 
 impl Launch {
@@ -465,11 +467,8 @@ impl Launch {
             (AT_RANDOM, cursor),
             (AT_NULL, 0),
         ];
-        let mut auxv_bytes = Vec::with_capacity(auxv.len() * 16);
-        for (key, value) in auxv {
-            auxv_bytes.extend_from_slice(&key.to_ne_bytes());
-            auxv_bytes.extend_from_slice(&value.to_ne_bytes());
-        }
+        let auxv = auxv.map(|(key, value)| [key, value]);
+        let auxv_bytes = auxv.as_bytes();
 
         let words_size = u64::try_from(std::mem::size_of_val(words.as_slice()))?;
         let length = words_size
@@ -483,13 +482,11 @@ impl Launch {
             cursor >= MAPPING_CEILING,
             "initial stack exceeds stack reservation"
         );
-        for (index, word) in words.iter().enumerate() {
-            memory.write_obj(cursor + u64::try_from(index)? * 8, word)?;
-        }
-        memory.write(cursor + words_size, &auxv_bytes)?;
+        memory.write(cursor, words.as_bytes())?;
+        memory.write(cursor + words_size, auxv_bytes)?;
         Ok(InitialStack {
             pointer: cursor,
-            auxv: auxv_bytes,
+            auxv: Arc::from(auxv_bytes),
         })
     }
 
