@@ -427,8 +427,26 @@ impl<'a> GrantedAccess<'a> {
     fn new(entries: &'a [PathAccessEntry], sid: &'a OwnedSid) -> Result<Self> {
         let mut granted = Self { sid, entries: &[] };
         for (index, entry) in entries.iter().enumerate() {
-            apply_appcontainer_entry(entry, sid.0)?;
-            // On partial failure, revoke only the successfully applied prefix.
+            if let Err((api, error)) = entry.apply(sid.0) {
+                if api == "SetNamedSecurityInfoW" {
+                    // A failed propagating write may have updated part of the tree.
+                    granted.entries = &entries[..=index];
+                } else if api != FILESYSTEM_ACL_LOCK
+                    && api != "SetEntriesInAclW"
+                    && entry.access_mode == GRANT_ACCESS
+                    && OsStatus::is_locked(&error)
+                {
+                    // An inaccessible grant that did not propagate is fail-closed.
+                    continue;
+                }
+                return Err(PathAccessEntry::format_error(
+                    &entry.path,
+                    entry.access_mode,
+                    api,
+                    &error,
+                )
+                .into());
+            }
             granted.entries = &entries[..=index];
         }
         Ok(granted)
@@ -528,25 +546,6 @@ impl Drop for GrantedAccess<'_> {
             if let Err((api, error)) = entry.revoke(self.sid.0) {
                 tracing::warn!(path = %entry.path.display(), api, %error, "revoke AppContainer access");
             }
-        }
-    }
-}
-
-fn apply_appcontainer_entry(entry: &PathAccessEntry, sid: PSID) -> Result<()> {
-    match entry.apply(sid) {
-        Ok(()) => Ok(()),
-        Err((api, error))
-            if api != FILESYSTEM_ACL_LOCK
-                && api != "SetEntriesInAclW"
-                && entry.access_mode == GRANT_ACCESS
-                && OsStatus::is_locked(&error) =>
-        {
-            // Skipping an inaccessible grant or descendant during propagation is
-            // fail-closed because AppContainer SIDs have no access by default.
-            Ok(())
-        }
-        Err((api, error)) => {
-            Err(PathAccessEntry::format_error(&entry.path, entry.access_mode, api, &error).into())
         }
     }
 }
