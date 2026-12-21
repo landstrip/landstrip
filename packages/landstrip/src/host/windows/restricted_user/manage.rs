@@ -224,12 +224,12 @@ fn remove_installation(store: &StateStore) -> Result<()> {
     };
 
     installation.complete = false;
+    // Leave the on-disk state unchanged if any account is still leased.
+    let _leases = Lease::recover_all(store, &installation)
+        .context("recover restricted-user filesystem grants before uninstall")?;
     installation
         .save(store)
         .context("mark restricted-user installation unavailable")?;
-
-    let _leases = Lease::recover_all(store, &installation)
-        .context("recover restricted-user filesystem grants before uninstall")?;
     wfp::uninstall(&installation).context("remove restricted-user WFP policy")?;
     for provisioned in &installation.accounts {
         account::remove(&provisioned.name)
