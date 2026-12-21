@@ -82,7 +82,7 @@ function frames(pipe: Duplex, receive: (value: Record<string, unknown>) => void,
   pipe.on('close', bad);
   return {
     send(value: unknown) {
-      if (closed || pipe.destroyed) throw channelError();
+      if (closed || pipe.destroyed || pipe.writableNeedDrain) throw channelError();
       const line = JSON.stringify(value);
       if (Buffer.byteLength(line) > MAX_FRAME_BYTES) throw channelError();
       pipe.write(`${line}\n`, (error) => {
