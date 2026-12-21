@@ -191,15 +191,15 @@ impl Instance {
         supervise: impl FnOnce(NamespaceParent) -> Result<T>,
     ) -> Result<T> {
         let pid = init.pid();
-        let result = match Self::establish(mode, pid) {
-            Ok(_instance) => supervise(init),
-            Err(error) => Err(error.into()),
-        };
-        result.inspect_err(|_| {
+        let cleanup = |_: &anyhow::Error| {
             if let Err(error) = kill_and_reap(pid) {
                 tracing::error!(init_pid = pid.as_raw(), %error, "clean up namespace init");
             }
-        })
+        };
+        let _instance = Self::establish(mode, pid)
+            .map_err(anyhow::Error::from)
+            .inspect_err(cleanup)?;
+        supervise(init).inspect_err(cleanup)
     }
 
     fn establish(mode: LaunchMode<'_>, init: Pid) -> crate::error::Result<Self> {
