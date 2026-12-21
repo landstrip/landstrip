@@ -570,9 +570,14 @@ function validateStringArrayFields(value, fields, prefix = '') {
   for (const field of fields) {
     const entry = value[field];
     if (entry === undefined) continue;
-    if (!Array.isArray(entry) || entry.some((item) => typeof item !== 'string')) {
-      throw new Error(`${prefix}${field} must be an array of strings`);
+    if (Array.isArray(entry)) {
+      let i = 0;
+      for (; i < entry.length; i++) {
+        if (!Object.hasOwn(entry, i) || typeof entry[i] !== 'string') break;
+      }
+      if (i === entry.length) continue;
     }
+    throw new Error(`${prefix}${field} must be an array of strings`);
   }
 }
 
