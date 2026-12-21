@@ -217,18 +217,29 @@ export class RpcProcess {
 
   public async request(...[type, fields]: RpcRequest): Promise<unknown> {
     if (!type) throw new Error('RPC request type must not be empty');
-    if (!this.canWrite(this.session)) throw this.notRunningError();
+    const session = this.session;
+    if (!this.canWrite(session)) throw this.notRunningError();
     if (this.fatalError) throw this.fatalError;
 
     const id = `rpc-${++this.nextRequestId}`;
     const record = { ...fields, id, type };
     const response = await new Promise<RpcResponse>((resolve, reject) => {
+      let writing = true;
       const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(this.withStderr(`Timed out waiting for ${type} response`));
+        const error = this.withStderr(
+          writing ? `Timed out writing ${type} request` : `Timed out waiting for ${type} response`,
+        );
+        this.takePending(id)?.reject(error);
+        if (writing && this.session === session && this.canWrite(session)) {
+          // A request timeout does not cancel its buffered write. Close the
+          // pipe to discard queued data and reject further writes.
+          session.child.stdin.destroy();
+          this.fail(error);
+        }
       }, this.options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
       this.pending.set(id, { command: type, resolve, reject, timer });
       this.write(record, (error) => {
+        writing = false;
         if (!error) return;
         this.takePending(id)?.reject(this.asError(error, `Failed to write ${type} request`));
       });
@@ -614,7 +625,9 @@ export class RpcProcess {
     }
     if (this.session !== session || !this.canWrite(session) || session.stopped) return;
     this.write({ ...result, type: 'extension_ui_response', id: event.id }, (error) => {
-      if (error) this.reportError(this.asError(error, 'Failed to write extension UI response'));
+      if (error && !session.stopped && !this.fatalError) {
+        this.handleChildError(session, error, 'Failed to write extension UI response');
+      }
     });
   }
 
@@ -650,12 +663,18 @@ export class RpcProcess {
 
   private write(record: RpcRecord, callback: (error?: Error | null) => void): void {
     const session = this.session;
-    if (!this.canWrite(session)) {
+    if (!this.canWrite(session) || this.fatalError) {
       callback(this.notRunningError());
       return;
     }
+    const { stdin } = session.child;
+    // Once a write crosses the high-water mark, do not enqueue more frames.
+    if (stdin.writableNeedDrain) {
+      callback(this.withStderr('RPC stdin is backpressured'));
+      return;
+    }
     try {
-      session.child.stdin.write(`${JSON.stringify(record)}\n`, callback);
+      stdin.write(`${JSON.stringify(record)}\n`, callback);
     } catch (error) {
       callback(error instanceof Error ? error : this.asError(error, 'RPC write failed'));
     }
