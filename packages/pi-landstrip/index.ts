@@ -3162,8 +3162,12 @@ function createLandstripIntegrationWithPrompts(
     on,
     register,
     emit: emitEvent,
-    runSandboxedCommand(command, cwd, execOptions, ctx) {
-      const ops = ensureSandboxState(ctx)
+    async runSandboxedCommand(command, cwd, execOptions, ctx) {
+      const enabled = ensureSandboxState(ctx);
+      if (!enabled && sandboxState !== 'disabled') {
+        throw new Error('Sandbox is unavailable; refusing command');
+      }
+      const ops = enabled
         ? createLandstripBashOps(ctx, execOptions)
         : externalShellProvider !== undefined
           ? createProviderBashOps()
