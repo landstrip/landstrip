@@ -3,6 +3,7 @@
 'use strict';
 
 const { spawn } = require('node:child_process');
+const { constants } = require('node:os');
 const { binaryPath } = require('../lib');
 
 let child;
@@ -38,6 +39,9 @@ child.on('exit', (code, signal) => {
       process.exit(1);
     }
 
+    // Node ignores some signals (e.g. SIGPIPE), so re-signalling may not exit.
+    const number = constants.signals[signal];
+    process.exitCode = number === undefined ? 1 : 128 + number;
     process.kill(process.pid, signal);
     return;
   }
