@@ -183,8 +183,8 @@ impl DenySelectors {
             }
             patterns.extend(glob.into_spellings()?);
         }
-        concrete.normalize_roots();
-        expanded.normalize_roots();
+        concrete.sort_and_dedup();
+        expanded.sort_and_dedup();
         patterns.normalize_patterns();
         Ok(ResolvedDenyPaths {
             concrete,
@@ -686,7 +686,7 @@ impl PolicyResolver {
             }
             patterns.extend(glob.into_spellings()?);
         }
-        roots.normalize_roots();
+        roots.sort_and_dedup();
         patterns.normalize_patterns();
 
         Ok(ResolvedAllowPaths { roots, patterns })

@@ -95,13 +95,15 @@ impl PathExt for Path {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            std::iter::once(self.normalize()).chain(None)
+            std::iter::once(self.canonicalize_existing_prefix().clean_lexically())
         }
     }
 }
 
 pub(crate) trait NormalizeRoots {
+    #[cfg(any(target_os = "linux", target_os = "windows", feature = "selftest"))]
     fn normalize_roots(&mut self);
+    fn sort_and_dedup(&mut self);
 
     #[cfg(target_os = "windows")]
     fn retain_windows_allow_roots(&mut self);
@@ -111,10 +113,15 @@ pub(crate) trait NormalizeRoots {
 }
 
 impl NormalizeRoots for Vec<PathBuf> {
+    #[cfg(any(target_os = "linux", target_os = "windows", feature = "selftest"))]
     fn normalize_roots(&mut self) {
         for path in self.iter_mut() {
             *path = path.clean_lexically();
         }
+        self.sort_and_dedup();
+    }
+
+    fn sort_and_dedup(&mut self) {
         self.sort_unstable();
         self.dedup();
     }
