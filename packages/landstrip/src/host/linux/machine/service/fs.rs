@@ -16,7 +16,10 @@ use linux_raw_sys::general::{
     FUTEX_CMD_MASK, FUTEX_LOCK_PI, FUTEX_LOCK_PI2, FUTEX_WAIT, FUTEX_WAIT_BITSET,
     FUTEX_WAIT_REQUEUE_PI, open_how,
 };
+use nix::sys::memfd::{MFdFlags, memfd_create};
 use std::ffi::{CStr, CString};
+use std::fs::File;
+use std::io::Write;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use syscalls::{Errno, Sysno};
@@ -531,36 +534,19 @@ impl Call<'_> {
         }
         let backing = {
             let _fd_lock = GuestFd::write_fd_table();
-            let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
-            if fd < 0 {
-                return Some(Err(Errno::last_os(Errno::EMFILE)));
-            }
-            match GuestFd::relocate_above(unsafe { OwnedFd::from_raw_fd(fd) }) {
-                Ok(backing) => backing,
+            let fd = match memfd_create(name, MFdFlags::MFD_CLOEXEC) {
+                Ok(fd) => fd,
+                Err(error) => return Some(Err(Errno::new(error as i32))),
+            };
+            match GuestFd::relocate_above(fd) {
+                Ok(backing) => backing.map_same_fd(File::from),
                 Err(error) => return Some(Err(Errno::from_io(&error, Errno::EMFILE))),
             }
         };
-        let fd = backing.as_raw_fd();
-        let bytes = content();
-        let mut offset = 0usize;
-        while offset < bytes.len() {
-            // SAFETY: `fd` is a newly created writable memfd and `bytes[offset..]` is valid.
-            let written =
-                unsafe { libc::write(fd, bytes[offset..].as_ptr().cast(), bytes.len() - offset) };
-            if written < 0 {
-                if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
-                    continue;
-                }
-                return Some(Err(Errno::EIO));
-            }
-            let Ok(step) = usize::try_from(written) else {
-                return Some(Err(Errno::EIO));
-            };
-            if step == 0 {
-                return Some(Err(Errno::EIO));
-            }
-            offset += step;
+        if let Err(error) = backing.get().write_all(content().as_ref()) {
+            return Some(Err(Errno::from_io(&error, Errno::EIO)));
         }
+        let fd = backing.as_raw_fd();
         let path = CString::new(format!("/proc/self/fd/{fd}")).ok()?;
         let _fd_lock = GuestFd::write_fd_table();
         let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | (flags & libc::O_CLOEXEC)) };
