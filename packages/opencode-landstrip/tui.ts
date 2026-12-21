@@ -68,7 +68,7 @@ const promptBorderChars = {
 interface MonitorSession {
   source: string;
   root: string;
-  pending: Map<string, QueueEntry>;
+  pending: Map<string, QueueEntry | Verdict>;
 }
 
 interface PendingQuery {
@@ -488,8 +488,19 @@ const tui: TuiPlugin.Definition = {
       queue.delete(entry);
       const pending = sockets.get(socket)?.pending;
       if (pending?.get(queryId) !== entry) return;
-      pending.delete(queryId);
-      if (!socket.destroyed) socket.write(decisionReply(queryId, action));
+      pending.set(queryId, action);
+      flushReplies(socket, pending);
+    }
+
+    function flushReplies(socket: NetSocket, pending: MonitorSession['pending']): void {
+      if (socket.writableNeedDrain) return;
+      for (const [id, decision] of pending) {
+        if (typeof decision !== 'string' || socket.destroyed) return;
+        pending.delete(id);
+        if (socket.write(decisionReply(id, decision))) continue;
+        socket.once('drain', () => flushReplies(socket, pending));
+        return;
+      }
     }
 
     function canAnswerPrompt(entry: QueueEntry): boolean {
@@ -611,7 +622,7 @@ const tui: TuiPlugin.Definition = {
         const routeSessionID = context.data.session.root(sourceSessionID);
         const sessionDirectory = source.location.directory || directory;
         const sessionConfig = configStore.forDirectory(sessionDirectory);
-        const pending = new Map<string, QueueEntry>();
+        const pending: MonitorSession['pending'] = new Map();
         sockets.set(socket, { source: sourceSessionID, root: routeSessionID, pending });
         const decoder = new MonitorDecoder();
         socket.on('data', (chunk: Buffer) => {
@@ -622,7 +633,9 @@ const tui: TuiPlugin.Definition = {
                 console.error(`opencode-landstrip: ${formatMonitorEvent(trap)}`);
                 continue;
               }
-              if (pending.has(trap.question)) continue;
+              if (pending.has(trap.question) || pending.size >= 1024) {
+                throw new TypeError('Invalid outstanding monitor question');
+              }
 
               config ??= sessionConfig.load();
               const query = {
@@ -663,7 +676,9 @@ const tui: TuiPlugin.Definition = {
           if (!sockets.delete(socket)) return;
           if (!socket.destroyed) socket.destroy();
           if (pending.size === 0) return;
-          for (const entry of pending.values()) queue.delete(entry);
+          for (const entry of pending.values()) {
+            if (typeof entry !== 'string') queue.delete(entry);
+          }
           pending.clear();
           if (activeEntry()?.socket === socket) finishActive();
           else queueMicrotask(pump);
