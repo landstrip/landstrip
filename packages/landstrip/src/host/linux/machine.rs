@@ -231,6 +231,7 @@ pub(super) struct MachineLaunch<'a> {
 
 struct MachineEvents {
     supervisor: cancel::Supervisor,
+    request_words: Box<[u64]>,
     reader: Option<UnixStream>,
     message: Vec<u8>,
 }
@@ -264,7 +265,7 @@ impl HostEvents for MachineEvents {
             }
         }
         if request.contains(PollFlags::POLLIN) {
-            self.supervisor.receive()?;
+            self.supervisor.receive(&mut self.request_words)?;
         }
         Ok(())
     }
@@ -292,6 +293,8 @@ impl HostShield for MachineLaunch<'_> {
         drop(self.writer);
         let mut events = MachineEvents {
             supervisor: cancel::Supervisor::new(self.supervisor, launch.pid().as_raw()),
+            // A cancellation datagram holds one tag byte and up to 64 KiB total.
+            request_words: vec![0; (65536 - 1) / size_of::<u64>()].into_boxed_slice(),
             reader: Some(self.reader),
             message: Vec::new(),
         };

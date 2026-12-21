@@ -192,13 +192,24 @@ impl Client {
     }
 
     pub(super) fn request(&self, request: Request<'_>) -> Result<()> {
-        self.exchange(&request.encode(), &mut [0; size_of::<i32>()])
-            .context("cancel guest workers")
+        let mut status = [0; size_of::<i32>()];
+        match request {
+            Request::Attach(tids) => {
+                let pc = landstrip_broker_syscall_return as *const () as u64;
+                self.exchange(Request::TAG_ATTACH, &[pc], tids, &mut status)
+            }
+            Request::Interrupt => self.exchange(Request::TAG_INTERRUPT, &[], &[], &mut status),
+            Request::Retire(tid) => self.exchange(Request::TAG_RETIRE, &[tid], &[], &mut status),
+            Request::WatchRobust(tid) => {
+                self.exchange(Request::TAG_WATCH_ROBUST, &[tid], &[], &mut status)
+            }
+        }
+        .context("cancel guest workers")
     }
 
     pub(super) fn at_random(&self) -> Result<[u8; RANDOM_SIZE]> {
         let mut bytes = [0; RANDOM_SIZE];
-        self.exchange(&[Request::TAG_RANDOM], &mut bytes)
+        self.exchange(Request::TAG_RANDOM, &[], &[], &mut bytes)
             .context("request AT_RANDOM bytes")?;
         Ok(bytes)
     }
@@ -208,32 +219,35 @@ impl Client {
         if head == 0 {
             return Ok(0);
         }
-        let mut message = [0; 17];
-        message[0] = Request::TAG_QUERY_ROBUST;
-        message[1..9].copy_from_slice(&u64::from(tid.cast_unsigned()).to_ne_bytes());
-        message[9..].copy_from_slice(&head.to_ne_bytes());
+        let arguments = [u64::from(tid.cast_unsigned()), head];
         let mut bytes = [0; 8];
-        self.exchange(&message, &mut bytes).map_err(|error| {
-            error
-                .downcast_ref::<io::Error>()
-                .map_or(Errno::EIO, |e| Errno::from_io(e, Errno::EIO))
-        })?;
+        self.exchange(Request::TAG_QUERY_ROBUST, &arguments, &[], &mut bytes)
+            .map_err(|error| {
+                error
+                    .downcast_ref::<io::Error>()
+                    .map_or(Errno::EIO, |e| Errno::from_io(e, Errno::EIO))
+            })?;
         Ok(u64::from_ne_bytes(bytes))
     }
 
     // Serialize the entire exchange, including deferred retirement replies.
     // A data reply is always longer than the four-byte errno.
-    fn exchange(&self, message: &[u8], reply: &mut [u8]) -> Result<()> {
+    fn exchange(&self, tag: u8, arguments: &[u64], tids: &[u64], reply: &mut [u8]) -> Result<()> {
+        let message = [
+            IoSlice::new(std::slice::from_ref(&tag)),
+            IoSlice::new(arguments.as_bytes()),
+            IoSlice::new(tids.as_bytes()),
+        ];
         let response = self.response.lock_ignore_poison();
         let descriptors = [self.reply.as_raw_fd()];
         let length = sendmsg::<()>(
             self.request.as_raw_fd(),
-            &[IoSlice::new(message)],
+            &message,
             &[ControlMessage::ScmRights(&descriptors)],
             MsgFlags::empty(),
             None,
         )?;
-        if length != message.len() {
+        if length != message.iter().map(|part| part.len()).sum::<usize>() {
             bail!("short supervisor request");
         }
         // MSG_TRUNC reports the full datagram length even for a status buffer.
@@ -279,64 +293,18 @@ impl Request<'_> {
     const TAG_WATCH_ROBUST: u8 = 3;
     const TAG_RANDOM: u8 = 4;
     const TAG_QUERY_ROBUST: u8 = 5;
-
-    fn encode(self) -> Vec<u8> {
-        match self {
-            Self::Attach(tids) => {
-                let mut message = Vec::with_capacity(1 + (1 + tids.len()) * 8);
-                message.push(Self::TAG_ATTACH);
-                let return_pc = landstrip_broker_syscall_return as *const () as u64;
-                message.extend_from_slice(&return_pc.to_ne_bytes());
-                for tid in tids {
-                    message.extend_from_slice(&tid.to_ne_bytes());
-                }
-                message
-            }
-            Self::Interrupt => vec![Self::TAG_INTERRUPT],
-            Self::Retire(tid) => {
-                let mut message = Vec::with_capacity(9);
-                message.push(Self::TAG_RETIRE);
-                message.extend_from_slice(&tid.to_ne_bytes());
-                message
-            }
-            Self::WatchRobust(tid) => {
-                let mut message = Vec::with_capacity(9);
-                message.push(Self::TAG_WATCH_ROBUST);
-                message.extend_from_slice(&tid.to_ne_bytes());
-                message
-            }
-        }
-    }
 }
 
 impl<'a> Command<'a> {
     fn decode(tag: u8, arguments: &'a [u64]) -> Result<Self> {
-        match tag {
-            Request::TAG_ATTACH => {
-                let (&return_pc, tids) = arguments
-                    .split_first()
-                    .context("missing broker return PC")?;
+        match (tag, arguments) {
+            (Request::TAG_ATTACH, &[return_pc, ref tids @ ..]) => {
                 Ok(Self::Attach { return_pc, tids })
             }
-            Request::TAG_INTERRUPT => {
-                if !arguments.is_empty() {
-                    bail!("unexpected interrupt arguments");
-                }
-                Ok(Self::Interrupt)
-            }
-            Request::TAG_RETIRE => {
-                let &[tid] = arguments else {
-                    bail!("missing retired TID");
-                };
-                Ok(Self::Retire(tid))
-            }
-            Request::TAG_WATCH_ROBUST => {
-                let &[tid] = arguments else {
-                    bail!("missing robust TID");
-                };
-                Ok(Self::WatchRobust(tid))
-            }
-            _ => bail!("unknown cancellation operation"),
+            (Request::TAG_INTERRUPT, []) => Ok(Self::Interrupt),
+            (Request::TAG_RETIRE, &[tid]) => Ok(Self::Retire(tid)),
+            (Request::TAG_WATCH_ROBUST, &[tid]) => Ok(Self::WatchRobust(tid)),
+            _ => bail!("invalid cancellation operation or arguments"),
         }
     }
 }
@@ -402,10 +370,13 @@ impl Supervisor {
         Err(Errno::ESRCH.into_io().into())
     }
 
-    pub(super) fn receive(&mut self) -> Result<()> {
-        let mut buffer = vec![0u8; 65536];
+    pub(super) fn receive(&mut self, words: &mut [u64]) -> Result<()> {
+        let mut tag = [0];
         let mut ancillary = nix::cmsg_space!(libc::ucred, [libc::c_int; 1]);
-        let mut slices = [IoSliceMut::new(&mut buffer)];
+        let mut slices = [
+            IoSliceMut::new(&mut tag),
+            IoSliceMut::new(words.as_mut_bytes()),
+        ];
         let msg = recvmsg::<()>(
             self.socket.as_raw_fd(),
             &mut slices,
@@ -417,27 +388,30 @@ impl Supervisor {
             .flags
             .intersects(MsgFlags::MSG_TRUNC | MsgFlags::MSG_CTRUNC);
         let mut pid = None;
-        let mut replies = Vec::new();
+        let mut reply = None;
+        let mut multiple = false;
         for cmsg in msg.cmsgs()? {
             match cmsg {
                 ControlMessageOwned::ScmCredentials(cred) => pid = Some(cred.pid()),
                 ControlMessageOwned::ScmRights(fds) => {
-                    replies.extend(
-                        fds.into_iter()
-                            .map(|fd| unsafe { OwnedFd::from_raw_fd(fd) }),
-                    );
+                    for fd in fds {
+                        // Take ownership of every descriptor, including surplus ones.
+                        multiple |= reply.replace(unsafe { OwnedFd::from_raw_fd(fd) }).is_some();
+                    }
                 }
                 _ => {}
             }
         }
         let pid = pid.context("missing cancellation credentials")?;
-        if truncated || length == 0 || (length - 1) % 8 != 0 || replies.len() != 1 {
+        if truncated || multiple || length == 0 || !(length - 1).is_multiple_of(size_of::<u64>()) {
             bail!("invalid cancellation request");
         }
-        let reply = UnixDatagram::from(replies.pop().context("missing cancellation reply socket")?);
+        let reply = UnixDatagram::from(reply.context("missing cancellation reply socket")?);
+        let [tag] = tag;
+        let arguments = &words[..(length - 1) / size_of::<u64>()];
         // RNG failures must not tear down the sender's cancellation or exit watches.
-        if buffer[0] == Request::TAG_RANDOM {
-            if length != 1 {
+        if tag == Request::TAG_RANDOM {
+            if !arguments.is_empty() {
                 return Self::respond(&reply, libc::EINVAL);
             }
             let mut bytes = [0; RANDOM_SIZE];
@@ -447,16 +421,8 @@ impl Supervisor {
             }
             return Self::send_reply(&reply, &bytes);
         }
-        let arguments = buffer[1..length]
-            .chunks_exact(8)
-            .map(|raw| {
-                let mut bytes = [0u8; 8];
-                bytes.copy_from_slice(raw);
-                u64::from_ne_bytes(bytes)
-            })
-            .collect::<Vec<_>>();
-        if buffer[0] == Request::TAG_QUERY_ROBUST {
-            let &[tid, head] = arguments.as_slice() else {
+        if tag == Request::TAG_QUERY_ROBUST {
+            let &[tid, head] = arguments else {
                 return Self::respond(&reply, libc::EINVAL);
             };
             let owner = self
@@ -472,8 +438,7 @@ impl Supervisor {
             };
             return Self::send_reply(&reply, &value.to_ne_bytes());
         }
-        let result =
-            Command::decode(buffer[0], &arguments).and_then(|command| self.command(command, pid));
+        let result = Command::decode(tag, arguments).and_then(|command| self.command(command, pid));
         match result {
             Ok(Some(host)) => {
                 self.traced
