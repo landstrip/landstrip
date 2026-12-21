@@ -97,7 +97,19 @@ pub(super) enum Failure {
     InternalError { diagnostic: Diagnostic },
 }
 
+#[derive(Serialize)]
+pub(super) struct FailureBody<'a> {
+    error: &'static str,
+    parameters: &'a Failure,
+}
+
 impl Failure {
+    pub(super) fn body(&self) -> FailureBody<'_> {
+        FailureBody {
+            error: self.into(),
+            parameters: self,
+        }
+    }
     pub(super) fn reply(&self) -> serde_json::Result<Reply> {
         let name = <&'static str>::from(self);
         Ok(Reply::error(name, Some(serde_json::to_value(self)?)))

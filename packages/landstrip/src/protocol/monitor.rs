@@ -77,7 +77,7 @@ impl Call {
             }
             Method::Fail(failure) => serde_json::to_string(&Request {
                 method: "io.github.landstrip.Monitor.Fail",
-                parameters: failure.reply()?,
+                parameters: failure.body(),
                 oneway: true,
             }),
         }?;
