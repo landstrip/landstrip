@@ -78,9 +78,10 @@ Create a listener before launching `run SHIELD --monitor ENDPOINT`. The
   connected socket or `undefined` if the listener closed first. Close the
   listener with `pipe.close()` and destroy the accepted socket separately.
 
-Pass each chunk to `MonitorDecoder.push()`. It returns complete events. On a
-framing error, close the stream. All platforms report sandbox failures. On macOS
-the connection closes when the program starts.
+Iterate `MonitorDecoder.frames(chunk)` for each chunk. It yields valid events
+before throwing on a later framing error in the same chunk. Close the stream on
+a framing error. All platforms report sandbox failures; on macOS the connection
+closes when the program starts.
 
 Linux policy runs also report denied operations. When `isQuestion(event)`
 returns true, write `decisionReply(event.question, 'allow')` or

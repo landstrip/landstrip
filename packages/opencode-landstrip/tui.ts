@@ -617,7 +617,7 @@ const tui: TuiPlugin.Definition = {
         socket.on('data', (chunk: Buffer) => {
           try {
             let config: SandboxConfig | undefined;
-            for (const trap of decoder.push(chunk)) {
+            for (const trap of decoder.frames(chunk)) {
               if (!isQuestion(trap)) {
                 console.error(`opencode-landstrip: ${formatMonitorEvent(trap)}`);
                 continue;

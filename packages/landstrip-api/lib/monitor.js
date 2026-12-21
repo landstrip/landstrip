@@ -183,9 +183,12 @@ class VarlinkDecoder {
   }
 
   push(chunk) {
+    return [...this.frames(chunk)];
+  }
+
+  *frames(chunk) {
     if (this.#closed) throw new TypeError('Monitor decoder is closed');
     const delimiter = typeof chunk === 'string' ? '\0' : 0;
-    const events = [];
     let start = 0;
     try {
       // String chunks may split a UTF-16 pair before UTF-8 encoding.
@@ -212,15 +215,15 @@ class VarlinkDecoder {
         }
         if (this.#pending) {
           this.#append(part, true);
-          events.push(this.decodeFrame(this.#pending.subarray(0, this.#length)));
+          const frame = this.#pending.subarray(0, this.#length);
           this.#pending = undefined;
           this.#length = 0;
+          yield this.decodeFrame(frame);
         } else {
-          events.push(this.decodeFrame(frameBytes(part)));
+          yield this.decodeFrame(frameBytes(part));
         }
         start = end + 1;
       }
-      return events;
     } catch (error) {
       this.#closed = true;
       this.#highSurrogate = '';

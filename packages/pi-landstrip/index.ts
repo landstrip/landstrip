@@ -1825,7 +1825,7 @@ function createLandstripIntegrationWithPrompts(
     };
     socket.on('data', (data: Buffer) => {
       try {
-        for (const event of decoder.push(data)) handleEvent(event);
+        for (const event of decoder.frames(data)) handleEvent(event);
       } catch (error) {
         failProtocol(error);
       }
@@ -2648,7 +2648,7 @@ function createLandstripIntegrationWithPrompts(
               monitorSocket = socket;
               socket.on('data', (data: Buffer) => {
                 try {
-                  for (const event of monitorDecoder.push(data)) processMonitorEvent(event);
+                  for (const event of monitorDecoder.frames(data)) processMonitorEvent(event);
                 } catch (error) {
                   failProtocol(error);
                 }

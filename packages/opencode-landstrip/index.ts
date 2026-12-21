@@ -237,7 +237,7 @@ function startMonitorServer(filesystem: SandboxConfig['filesystem'], baseDirecto
     };
     monitorSocket.on('data', (data: Buffer) => {
       try {
-        for (const event of decoder.push(data)) handleEvent(event);
+        for (const event of decoder.frames(data)) handleEvent(event);
       } catch (error) {
         failProtocol(error);
       }

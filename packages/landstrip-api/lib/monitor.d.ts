@@ -50,10 +50,13 @@ export function decisionReply(id: string, verdict: Verdict): string;
 /** Strict incremental framing with a 1 MiB per-frame limit. */
 export class VarlinkDecoder {
   push(chunk: Uint8Array | string): unknown[];
+  /** Consume the iterator fully; valid frames precede any later framing error. */
+  frames(chunk: Uint8Array | string): IterableIterator<unknown>;
   end(): void;
 }
 export class MonitorDecoder extends VarlinkDecoder {
   push(chunk: Uint8Array | string): MonitorEvent[];
+  frames(chunk: Uint8Array | string): IterableIterator<MonitorEvent>;
 }
 export function parseMonitorFrame(frame: Uint8Array | string): MonitorEvent;
 /** Iterate complete diagnostic calls without retaining previous events. */
