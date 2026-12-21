@@ -99,7 +99,8 @@ controller stops the launch.
 
 `run SHIELD --monitor ENDPOINT` connects to the caller's monitor for one run. On
 Linux the monitor can approve a pending operation. On macOS and Windows it
-receives failure notifications.
+receives failure notifications. The experimental `Monitor` interface changes in
+place, so use a client from the same release as `landstrip`.
 
 `serve SHIELD --listen ENDPOINT` starts a foreground [Varlink] service. Clients
 can query the host with `io.github.landstrip.Diagnostics.Doctor`. On Linux,

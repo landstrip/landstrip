@@ -16,7 +16,7 @@ use super::policy::{Denial, Policy};
 use crate::policy::{SessionBusMode, UnixPathAccess, UnixSocketAccess};
 use crate::protocol::monitor::NetworkOperation;
 use socket2::SockRef;
-use std::ffi::{CString, OsStr};
+use std::ffi::{CString, OsStr, OsString};
 use std::mem;
 use std::net::SocketAddr;
 use std::os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
@@ -26,7 +26,7 @@ use syscalls::Errno;
 
 pub(crate) struct NetworkDenial {
     pub(crate) operation: NetworkOperation,
-    pub(crate) target: String,
+    pub(crate) target: OsString,
     pub(crate) query: QueryPermission,
 }
 
@@ -40,7 +40,7 @@ pub(crate) enum Verdict {
     /// User D-Bus session socket filtered through `xdg-dbus-proxy`.
     SessionBus {
         upstream: super::fds::BrokerFd,
-        target: String,
+        target: OsString,
         allowed: bool,
     },
     /// The operation fails with `errno`, reported when `denial` is set.
@@ -169,7 +169,7 @@ impl Verdict {
                     Self::refuse(
                         Errno::EACCES,
                         NetworkOperation::Bind,
-                        Some(endpoint.to_string()),
+                        Some(endpoint.to_string().into()),
                         QueryPermission::unless_final(!bound),
                     )
                 }
@@ -296,7 +296,7 @@ impl Verdict {
             Self::refuse(
                 Errno::EACCES,
                 operation,
-                Some(endpoint.to_string()),
+                Some(endpoint.to_string().into()),
                 QueryPermission::Ask,
             )
         }
@@ -342,7 +342,7 @@ impl Verdict {
                     Self::refuse(
                         Errno::EACCES,
                         operation,
-                        Some("abstract".to_owned()),
+                        Some("abstract".into()),
                         QueryPermission::Final,
                     )
                 }
@@ -362,7 +362,7 @@ impl Verdict {
                             NetworkOperation::Connect => Errno::ECONNREFUSED,
                         },
                         operation,
-                        Some("abstract".to_owned()),
+                        Some("abstract".into()),
                         QueryPermission::Final,
                     ),
                 }
@@ -407,7 +407,7 @@ impl Verdict {
                 label: bus_label,
                 allowed,
             } if operation == NetworkOperation::Connect => {
-                let target = bus_label.to_string_lossy().into_owned();
+                let target = bus_label.as_os_str().to_owned();
                 return match target_fd {
                     Some(upstream) => Self::SessionBus {
                         upstream,
@@ -451,7 +451,7 @@ impl Verdict {
                 errno: Errno::EACCES,
                 denial: Some(NetworkDenial {
                     operation,
-                    target: label.to_string_lossy().into_owned(),
+                    target: label.as_os_str().to_owned(),
                     query: QueryPermission::Ask,
                 }),
                 pinned,
@@ -472,7 +472,7 @@ impl Verdict {
         Self::refuse(
             Errno::EACCES,
             operation,
-            Some(path.to_string_lossy().into_owned()),
+            Some(path.as_os_str().to_owned()),
             QueryPermission::Final,
         )
     }
@@ -480,7 +480,7 @@ impl Verdict {
     fn refuse(
         errno: Errno,
         operation: NetworkOperation,
-        target: Option<String>,
+        target: Option<OsString>,
         query: QueryPermission,
     ) -> Self {
         Self::Refuse {

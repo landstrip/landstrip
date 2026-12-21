@@ -13,7 +13,11 @@ export interface FilesystemDenial {
   kind: 'filesystem';
   operation: 'read' | 'write';
   path: string;
+  /** Exact resolved name as lowercase hex when it is not UTF-8. */
+  pathBytes?: string;
   requestedPath?: string;
+  /** Exact requested name as lowercase hex when it is not UTF-8. */
+  requestedPathBytes?: string;
   syscall: string;
   flags: string[];
   reason: 'deny_match' | 'allow_miss';
@@ -26,6 +30,8 @@ export interface NetworkDenial {
   kind: 'network';
   operation: 'connect' | 'bind';
   target: string;
+  /** Exact Unix socket path as lowercase hex when it is not UTF-8. */
+  targetBytes?: string;
   syscall: string;
   process: MonitorProcess;
   question?: string;
@@ -47,7 +53,7 @@ export function decodeMonitorCall(call: unknown): MonitorEvent;
 /** Encode a domain event as one NUL-terminated Varlink call. */
 export function serializeMonitorEvent(event: MonitorEvent): string;
 export function decisionReply(id: string, verdict: Verdict): string;
-/** Strict incremental framing with a 1 MiB per-frame limit. */
+/** Strict incremental framing with a 1 MiB per-frame limit, including NUL. */
 export class VarlinkDecoder {
   push(chunk: Uint8Array | string): unknown[];
   /** Consume the iterator fully; valid frames precede any later framing error. */

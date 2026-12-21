@@ -2,11 +2,15 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::super::denial::QuerySubject;
-use super::supervise::{CONTROL_BUFFER_MAX, MAX_PENDING_QUERIES};
-use crate::protocol::monitor::{FilesystemOperation, NetworkOperation, QueryId, parse_query_id};
+use super::supervise::MAX_PENDING_QUERIES;
+use crate::protocol::monitor::{
+    ASK_FILESYSTEM, ASK_NETWORK, FilesystemOperation, MAX_CALL_BYTES, NativeText, NetworkOperation,
+    QueryId, parse_query_id,
+};
 use crate::protocol::socket::Socket;
 use nix::sys::socket::{MsgFlags, recv};
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -19,28 +23,26 @@ pub(super) struct MonitorRelay {
 }
 
 #[derive(Deserialize)]
-struct Ask {
-    id: String,
-    denial: Access,
+struct Request<T> {
+    parameters: T,
 }
 
 #[derive(Deserialize)]
-struct Access {
-    #[serde(flatten)]
-    subject: Subject,
+struct FilesystemAsk<'a> {
+    #[serde(borrow)]
+    id: Cow<'a, str>,
+    operation: FilesystemOperation,
+    #[serde(borrow)]
+    path: NativeText<'a>,
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Subject {
-    Filesystem {
-        operation: FilesystemOperation,
-        path: String,
-    },
-    Network {
-        operation: NetworkOperation,
-        target: String,
-    },
+struct NetworkAsk<'a> {
+    #[serde(borrow)]
+    id: Cow<'a, str>,
+    operation: NetworkOperation,
+    #[serde(borrow)]
+    target: NativeText<'a>,
 }
 
 impl MonitorRelay {
@@ -74,10 +76,10 @@ impl MonitorRelay {
                 Err(error) => return Err(error.into()),
             };
             for part in chunk[..len].split_inclusive(|byte| *byte == 0) {
-                if self.buffer.len() + part.len() > CONTROL_BUFFER_MAX {
+                let complete = part.last() == Some(&0);
+                if self.buffer.len() + part.len() + usize::from(!complete) > MAX_CALL_BYTES {
                     return Err(io::Error::other("oversized broker monitor call"));
                 }
-                let complete = part.last() == Some(&0);
                 let record = if complete && self.buffer.is_empty() {
                     part
                 } else {
@@ -107,22 +109,38 @@ impl MonitorRelay {
     }
 
     fn query(frame: &[u8]) -> io::Result<Option<(QueryId, QuerySubject)>> {
-        let request: varlink::Request = serde_json::from_slice(frame)?;
-        if request.method != "io.github.landstrip.Monitor.Ask" {
-            return Ok(None);
+        #[derive(Deserialize)]
+        struct Header<'a> {
+            #[serde(borrow)]
+            method: Cow<'a, str>,
+            #[serde(default)]
+            oneway: bool,
         }
-        let params = request
-            .parameters
-            .ok_or_else(|| io::Error::other("missing broker query parameters"))?;
-        let ask: Ask = serde_json::from_value(params)?;
-        let id = parse_query_id(&ask.id)?;
+
+        let header: Header<'_> = serde_json::from_slice(frame)?;
+        let (id, subject) = match header.method.as_ref() {
+            ASK_FILESYSTEM if !header.oneway => {
+                let Request { parameters: ask } =
+                    serde_json::from_slice::<Request<FilesystemAsk<'_>>>(frame)?;
+                (
+                    parse_query_id(&ask.id)?,
+                    QuerySubject::filesystem_bytes(ask.operation, ask.path.into_bytes()?),
+                )
+            }
+            ASK_NETWORK if !header.oneway => {
+                let Request { parameters: ask } =
+                    serde_json::from_slice::<Request<NetworkAsk<'_>>>(frame)?;
+                (
+                    parse_query_id(&ask.id)?,
+                    QuerySubject::network_bytes(ask.operation, ask.target.into_bytes()?),
+                )
+            }
+            _ if header.oneway => return Ok(None),
+            _ => return Err(io::Error::other("invalid broker query method")),
+        };
         if u32::try_from(id.get()).is_ok() {
             return Err(io::Error::other("invalid broker query id"));
         }
-        let subject = match ask.denial.subject {
-            Subject::Filesystem { operation, path } => QuerySubject::filesystem(operation, path),
-            Subject::Network { operation, target } => QuerySubject::network(operation, target),
-        };
         Ok(Some((id, subject)))
     }
 }

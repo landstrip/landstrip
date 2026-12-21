@@ -14,13 +14,19 @@ use super::socket::Socket;
 use serde::Serialize;
 use std::io::{self, Write};
 
+pub(crate) const MAX_CALL_BYTES: usize = 1024 * 1024;
+
+#[cfg(linux_supported)]
+pub(crate) const ASK_FILESYSTEM: &str = "io.github.landstrip.Monitor.AskFilesystem";
+#[cfg(linux_supported)]
+pub(crate) const ASK_NETWORK: &str = "io.github.landstrip.Monitor.AskNetwork";
+
 #[derive(Debug)]
 enum Method {
     #[cfg(linux_supported)]
-    Access {
-        id: Option<QueryId>,
-        denial: Denial,
-    },
+    Filesystem(FilesystemDenial, Option<QueryId>),
+    #[cfg(linux_supported)]
+    Network(NetworkDenial, Option<QueryId>),
     Fail(Failure),
 }
 
@@ -53,34 +59,37 @@ impl Call {
 
         let mut frame = match &self.0 {
             #[cfg(linux_supported)]
-            Method::Access { id, denial } => {
-                #[derive(Serialize)]
-                struct Parameters<'a> {
-                    #[serde(skip_serializing_if = "Option::is_none")]
-                    id: Option<String>,
-                    denial: &'a Denial,
-                }
-
-                let method = if id.is_some() {
-                    "io.github.landstrip.Monitor.Ask"
+            Method::Filesystem(denial, id) => serde_json::to_string(&Request {
+                method: if id.is_some() {
+                    ASK_FILESYSTEM
                 } else {
-                    "io.github.landstrip.Monitor.Report"
-                };
-                serde_json::to_string(&Request {
-                    method,
-                    parameters: Parameters {
-                        id: id.map(|id| id.to_string()),
-                        denial,
-                    },
-                    oneway: id.is_none(),
-                })
-            }
+                    "io.github.landstrip.Monitor.ReportFilesystem"
+                },
+                parameters: FilesystemParameters::new(denial, *id),
+                oneway: id.is_none(),
+            }),
+            #[cfg(linux_supported)]
+            Method::Network(denial, id) => serde_json::to_string(&Request {
+                method: if id.is_some() {
+                    ASK_NETWORK
+                } else {
+                    "io.github.landstrip.Monitor.ReportNetwork"
+                },
+                parameters: NetworkParameters::new(denial, *id),
+                oneway: id.is_none(),
+            }),
             Method::Fail(failure) => serde_json::to_string(&Request {
                 method: "io.github.landstrip.Monitor.Fail",
                 parameters: failure.body(),
                 oneway: true,
             }),
         }?;
+        if frame.len() >= MAX_CALL_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "monitor call exceeds the frame limit",
+            ));
+        }
         frame.push('\0');
         Ok(frame)
     }

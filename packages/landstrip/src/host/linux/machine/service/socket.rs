@@ -7,6 +7,7 @@ use super::args::KernelMsghdr;
 use super::monitor::QueryOutcome;
 use super::{Arg, GuestMemory, GuestReg, Process, Regs, SyscallArgs};
 use crate::protocol::monitor::NetworkOperation;
+use std::ffi::OsString;
 use std::os::fd::{AsRawFd, RawFd};
 use syscalls::{Errno, Sysno};
 
@@ -119,7 +120,7 @@ impl SocketCall<'_> {
         proxies: &super::DbusProxies,
         descriptor: RawFd,
         upstream: &BrokerFd,
-        target: String,
+        target: OsString,
         allowed: bool,
     ) -> Result<u64, Errno> {
         if !proxies.is_available() {

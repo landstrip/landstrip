@@ -188,7 +188,7 @@ class MonitorSummary {
   failed = false;
 
   record(event: MonitorEvent): void {
-    if (!this.blocked && isFilesystemDenial(event)) {
+    if (!this.blocked && isFilesystemDenial(event) && event.pathBytes === undefined) {
       this.blocked = { path: event.path, operation: event.operation };
     }
     if (event.kind === 'failure') this.failed = true;
@@ -212,7 +212,7 @@ function startMonitorServer(filesystem: SandboxConfig['filesystem'], baseDirecto
     const handleEvent = (trap: MonitorEvent): void => {
       if (isQuestion(trap)) {
         const queryId = trap.question;
-        if (trap.kind === 'filesystem') {
+        if (trap.kind === 'filesystem' && trap.pathBytes === undefined) {
           const path = canonicalizePath(trap.path, baseDirectory);
           const allowed =
             trap.operation === 'read'

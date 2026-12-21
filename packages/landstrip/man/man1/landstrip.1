@@ -654,13 +654,13 @@ On macOS the connection closes when the program starts.
 The
 .Li io.github.landstrip.Monitor
 interface uses NUL-terminated UTF-8 JSON messages:
-.Bl -tag -width Report
+.Bl -tag -width ReportFilesystem
 .It Cm Fail
 One-way notification with a sandbox error name and parameters.
-.It Cm Report
+.It Cm ReportFilesystem , ReportNetwork
 One-way notification of a denied Linux file or network operation and the
 process that attempted it.
-.It Cm Ask
+.It Cm AskFilesystem , AskNetwork
 A Linux policy run requests a decision on a pending operation.
 Reply with the request's decimal string
 .Va id
@@ -674,8 +674,8 @@ Append a NUL byte to the JSON object:
 .Ed
 .El
 .Pp
-A reply may contain up to 4096 bytes including the NUL byte.
-The Node.js monitor decoder accepts up to 1 MiB per call before the NUL.
+Calls are at most 1 MiB and replies are at most 4096 bytes, including the NUL.
+Paths and network targets use UTF-8 or encode their exact bytes in lowercase hex.
 Respond to questions in the order received.
 A mismatched ID, malformed or incomplete reply, or disconnect leaves the
 operation denied.

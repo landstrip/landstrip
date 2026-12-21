@@ -85,8 +85,14 @@ closes when the program starts.
 
 Linux policy runs also report denied operations. When `isQuestion(event)`
 returns true, write `decisionReply(event.question, 'allow')` or
-`decisionReply(event.question, 'deny')` to the stream in call order. Each
-decision applies to the same operation and target for the rest of the run.
+`decisionReply(event.question, 'deny')` to the stream in call order. The
+decision applies to the same operation and target for the rest of the run. When
+`pathBytes` or `targetBytes` is present, `path` or `target` is for display only.
+Match policy against the exact bytes, or deny the question if you cannot.
+
+The `Monitor` wire interface changed in place. Filesystem and network calls use
+separate methods and flat parameters instead of `Ask` and `Report`. Use the same
+release of the native binary and the API.
 
 ## Query the Varlink service
 

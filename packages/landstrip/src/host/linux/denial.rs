@@ -10,6 +10,7 @@ use crate::protocol::monitor::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
@@ -33,7 +34,7 @@ impl QueryPermission {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum Denial {
     Filesystem(FilesystemDenial),
-    Network(NetworkOperation, String, ProcessContext),
+    Network(NetworkOperation, OsString, ProcessContext),
 }
 
 impl Denial {
@@ -89,24 +90,30 @@ impl From<Denial> for Call {
 pub(crate) enum QuerySubject {
     FilesystemRead(Vec<u8>),
     FilesystemWrite(Vec<u8>),
-    NetworkConnect(String),
-    NetworkBind(String),
+    NetworkConnect(Vec<u8>),
+    NetworkBind(Vec<u8>),
 }
 
 impl QuerySubject {
     pub(crate) fn filesystem(operation: FilesystemOperation, path: impl Into<PathBuf>) -> Self {
-        let raw = path.into().into_os_string().into_vec();
+        Self::filesystem_bytes(operation, path.into().into_os_string().into_vec())
+    }
+
+    pub(crate) fn filesystem_bytes(operation: FilesystemOperation, raw: Vec<u8>) -> Self {
         match operation {
             FilesystemOperation::Read => Self::FilesystemRead(raw),
             FilesystemOperation::Write => Self::FilesystemWrite(raw),
         }
     }
 
-    pub(crate) fn network(operation: NetworkOperation, target: impl Into<String>) -> Self {
-        let target = target.into();
+    pub(crate) fn network(operation: NetworkOperation, target: impl Into<OsString>) -> Self {
+        Self::network_bytes(operation, target.into().into_vec())
+    }
+
+    pub(crate) fn network_bytes(operation: NetworkOperation, raw: Vec<u8>) -> Self {
         match operation {
-            NetworkOperation::Connect => Self::NetworkConnect(target),
-            NetworkOperation::Bind => Self::NetworkBind(target),
+            NetworkOperation::Connect => Self::NetworkConnect(raw),
+            NetworkOperation::Bind => Self::NetworkBind(raw),
         }
     }
 }

@@ -414,19 +414,21 @@ fn check_linux_monitor(tc: &TestCase, program: &str, message: &str) {
     let parameters = &call["parameters"];
     assert_eq!(parameters["id"], json!(query_id.map(|id| id.to_string())));
     assert_eq!(call["oneway"], json!(query_id.is_none().then_some(true)));
-    let parsed_fs = &parameters["denial"]["filesystem"];
-    assert_eq!(parsed_fs["path"], path_text);
     assert_eq!(
-        parsed_fs["requestedPath"],
-        json!((!same_req).then_some(req_text.as_str()))
+        parameters["path"],
+        json!({"encoding": "utf8", "value": path_text})
     );
-    assert_eq!(parsed_fs["flags"], json!(["O_RDONLY", "O_CLOEXEC"]));
-    assert_eq!(parameters["denial"]["process"]["exe"], program);
-    assert_eq!(parameters["denial"]["process"]["cwd"], message);
+    assert_eq!(
+        parameters["requestedPath"],
+        json!((!same_req).then(|| json!({"encoding": "utf8", "value": req_text})))
+    );
+    assert_eq!(parameters["flags"], json!(["O_RDONLY", "O_CLOEXEC"]));
+    assert_eq!(parameters["process"]["exe"], program);
+    assert_eq!(parameters["process"]["cwd"], message);
 
     let net = Call::network(
         NetworkOperation::Connect,
-        req_text.clone(),
+        req_text.clone().into(),
         ProcessContext {
             pid,
             exe: None,
@@ -436,14 +438,10 @@ fn check_linux_monitor(tc: &TestCase, program: &str, message: &str) {
     );
     let parsed_net = verify_monitor_framing(&net.encode().require("encode network call"));
     assert_eq!(
-        parsed_net["parameters"]["denial"]["network"]["target"],
-        req_text
+        parsed_net["parameters"]["target"],
+        json!({"encoding": "utf8", "value": req_text})
     );
-    assert!(
-        parsed_net["parameters"]["denial"]["process"]
-            .get("exe")
-            .is_none()
-    );
+    assert!(parsed_net["parameters"]["process"].get("exe").is_none());
     check_monitor_reply(tc);
 }
 

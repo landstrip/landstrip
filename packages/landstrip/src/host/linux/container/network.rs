@@ -157,7 +157,7 @@ impl TargetSocket {
         let target = endpoint.to_string();
         let process = TargetProcess::from_raw(pid).context();
         denials.deny(
-            Denial::Network(operation, target, process),
+            Denial::Network(operation, target.into(), process),
             QueryPermission::Ask,
             Some(Grant::from(self.into_grant(call))),
         )
@@ -259,7 +259,7 @@ impl UnixSocketOp<'_> {
         }
         denials.record(Denial::Network(
             self.operation(),
-            "abstract".to_owned(),
+            "abstract".into(),
             process.context(),
         ));
         match self {
@@ -366,7 +366,7 @@ impl UnixSocketOp<'_> {
             items.push((
                 Denial::Network(
                     operation,
-                    target.label.to_string_lossy().into_owned(),
+                    target.label.as_os_str().to_owned(),
                     process.context(),
                 ),
                 QueryPermission::Ask,
@@ -406,7 +406,7 @@ impl UnixSocketOp<'_> {
             return denials.deny(
                 Denial::Network(
                     self.operation(),
-                    label.to_string_lossy().into_owned(),
+                    label.as_os_str().to_owned(),
                     process.context(),
                 ),
                 QueryPermission::Ask,
@@ -603,7 +603,7 @@ impl NetBroker {
                     denials.deny(
                         Denial::Network(
                             NetworkOperation::Connect,
-                            endpoint.to_string(),
+                            endpoint.to_string().into(),
                             target.context(),
                         ),
                         QueryPermission::Ask,
@@ -624,7 +624,7 @@ impl NetBroker {
                     denials.deny(
                         Denial::Network(
                             NetworkOperation::Connect,
-                            endpoint.to_string(),
+                            endpoint.to_string().into(),
                             target.context(),
                         ),
                         QueryPermission::Ask,
@@ -663,7 +663,7 @@ impl NetBroker {
             ) {
                 denials.record(Denial::Network(
                     NetworkOperation::Connect,
-                    "abstract".to_owned(),
+                    "abstract".into(),
                     target.context(),
                 ));
                 return Err(BrokerError::syscall(Errno::ECONNREFUSED));
@@ -703,7 +703,7 @@ impl NetBroker {
             UnixPathAccess::Denied => denials.deny(
                 Denial::Network(
                     NetworkOperation::Connect,
-                    resolved.label.to_string_lossy().into_owned(),
+                    resolved.label.as_os_str().to_owned(),
                     target.context(),
                 ),
                 QueryPermission::Ask,

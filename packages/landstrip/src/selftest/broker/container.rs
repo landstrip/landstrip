@@ -146,8 +146,8 @@ fn draw_sample_denial(tc: &TestCase) -> Denial {
             },
             process,
         }),
-        4 => Denial::Network(NetworkOperation::Connect, "1.1.1.1:443".to_owned(), process),
-        _ => Denial::Network(NetworkOperation::Bind, "0.0.0.0:8080".to_owned(), process),
+        4 => Denial::Network(NetworkOperation::Connect, "1.1.1.1:443".into(), process),
+        _ => Denial::Network(NetworkOperation::Bind, "0.0.0.0:8080".into(), process),
     }
 }
 
@@ -725,7 +725,7 @@ pub fn check_supervise_laws(tc: TestCase) {
     }));
     denials.record(Denial::Network(
         NetworkOperation::Connect,
-        "93.184.216.34:80".to_owned(),
+        "93.184.216.34:80".into(),
         process,
     ));
     let status = if exit_zero {

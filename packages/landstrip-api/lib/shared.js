@@ -1358,6 +1358,7 @@ function monitorBlockedPath(output, cwd, operation) {
     if (
       isFilesystemDenial(trap) &&
       !isQuestion(trap) &&
+      trap.pathBytes === undefined &&
       (!operation || trap.operation === operation)
     ) {
       return { path: normalizeBlockedPath(trap.path, cwd), failed };

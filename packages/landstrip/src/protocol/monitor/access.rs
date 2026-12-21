@@ -5,8 +5,10 @@ use super::{Call, Method};
 use crate::policy::DenialReason;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::ffi::{OsStr, OsString};
 use std::io;
 pub(crate) use std::num::NonZeroU64 as QueryId;
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -46,38 +48,120 @@ pub(crate) struct FilesystemDenial {
     pub(crate) process: ProcessContext,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct FilesystemAccess {
-    operation: FilesystemOperation,
-    path: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    requested_path: Option<String>,
-    syscall: &'static str,
-    flags: Vec<&'static str>,
-    reason: DenialReason,
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct NetworkAccess {
-    operation: NetworkOperation,
-    target: String,
-    syscall: &'static str,
-}
-
-#[derive(Debug, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Access {
-    Filesystem(FilesystemAccess),
-    Network(NetworkAccess),
+enum Encoding {
+    Utf8,
+    Hex,
 }
 
-/// The enum guarantees exactly one access family is present on the wire.
-#[derive(Debug, Serialize)]
-pub(crate) struct Denial {
-    #[serde(flatten)]
-    access: Access,
+/// Native names use UTF-8 where possible, and otherwise preserve exact bytes.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct NativeText<'a> {
+    encoding: Encoding,
+    #[serde(borrow)]
+    value: Cow<'a, str>,
+}
+
+impl<'a> NativeText<'a> {
+    fn new(name: &'a OsStr) -> Self {
+        match name.to_str() {
+            Some(text) => Self {
+                encoding: Encoding::Utf8,
+                value: Cow::Borrowed(text),
+            },
+            None => Self {
+                encoding: Encoding::Hex,
+                value: Cow::Owned(hex::encode(name.as_bytes())),
+            },
+        }
+    }
+
+    pub(crate) fn into_bytes(self) -> io::Result<Vec<u8>> {
+        match self.encoding {
+            Encoding::Utf8 => Ok(self.value.into_owned().into_bytes()),
+            Encoding::Hex
+                if self
+                    .value
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
+            {
+                hex::decode(self.value.as_bytes())
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+            }
+            Encoding::Hex => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid monitor hex value",
+            )),
+        }
+    }
+}
+
+struct DecimalId(QueryId);
+
+impl Serialize for DecimalId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&self.0)
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FilesystemParameters<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<DecimalId>,
+    operation: FilesystemOperation,
+    path: NativeText<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    requested_path: Option<NativeText<'a>>,
+    syscall: &'static str,
+    flags: &'a [&'static str],
+    reason: DenialReason,
+    process: &'a ProcessContext,
+}
+
+impl<'a> FilesystemParameters<'a> {
+    pub(crate) fn new(denial: &'a FilesystemDenial, id: Option<QueryId>) -> Self {
+        let path = denial.path.as_os_str();
+        let requested_path = denial.requested_path.as_os_str();
+        Self {
+            id: id.map(DecimalId),
+            operation: denial.operation,
+            path: NativeText::new(path),
+            requested_path: (path != requested_path).then(|| NativeText::new(requested_path)),
+            syscall: denial.syscall,
+            flags: &denial.flags,
+            reason: denial.reason,
+            process: &denial.process,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct NetworkDenial {
+    operation: NetworkOperation,
+    target: OsString,
     process: ProcessContext,
+}
+
+#[derive(Serialize)]
+pub(crate) struct NetworkParameters<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<DecimalId>,
+    operation: NetworkOperation,
+    target: NativeText<'a>,
+    process: &'a ProcessContext,
+}
+
+impl<'a> NetworkParameters<'a> {
+    pub(crate) fn new(denial: &'a NetworkDenial, id: Option<QueryId>) -> Self {
+        Self {
+            id: id.map(DecimalId),
+            operation: denial.operation,
+            target: NativeText::new(&denial.target),
+            process: &denial.process,
+        }
+    }
 }
 
 impl FilesystemDenial {
@@ -86,54 +170,25 @@ impl FilesystemDenial {
     }
 
     pub(crate) fn into_call(self, query_id: Option<QueryId>) -> Call {
-        // Reuse the owned path buffers for UTF-8 paths, including cloned queries.
-        let display = |path: PathBuf| {
-            path.into_os_string()
-                .into_string()
-                .unwrap_or_else(|path| path.to_string_lossy().into_owned())
-        };
-        let path = display(self.path);
-        let requested = display(self.requested_path);
-        let requested_path = (requested != path).then_some(requested);
-        Call::access(
-            Denial {
-                access: Access::Filesystem(FilesystemAccess {
-                    operation: self.operation,
-                    path,
-                    requested_path,
-                    syscall: self.syscall,
-                    flags: self.flags,
-                    reason: self.reason,
-                }),
-                process: self.process,
-            },
-            query_id,
-        )
+        Call(Method::Filesystem(self, query_id))
     }
 }
 
 impl Call {
-    fn access(denial: Denial, id: Option<QueryId>) -> Self {
-        Self(Method::Access { id, denial })
-    }
-
     pub(crate) fn network(
         operation: NetworkOperation,
-        target: String,
+        target: OsString,
         process: ProcessContext,
         query_id: Option<QueryId>,
     ) -> Self {
-        Self::access(
-            Denial {
-                access: Access::Network(NetworkAccess {
-                    operation,
-                    target,
-                    syscall: operation.into(),
-                }),
+        Self(Method::Network(
+            NetworkDenial {
+                operation,
+                target,
                 process,
             },
             query_id,
-        )
+        ))
     }
 }
 

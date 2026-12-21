@@ -62,22 +62,25 @@ pub struct MonitorRecord(serde_json::Value);
 impl MonitorRecord {
     pub fn get(&self, key: &str) -> Option<&str> {
         let parameters = &self.0["parameters"];
-        let denial = &parameters["denial"];
+        let method = self.0["method"].as_str()?;
         match key {
-            "state" => match self.0["method"].as_str()? {
-                "io.github.landstrip.Monitor.Ask" => Some("query"),
-                "io.github.landstrip.Monitor.Report" => Some("info"),
+            "state" => match method {
+                "io.github.landstrip.Monitor.AskFilesystem"
+                | "io.github.landstrip.Monitor.AskNetwork" => Some("query"),
+                "io.github.landstrip.Monitor.ReportFilesystem"
+                | "io.github.landstrip.Monitor.ReportNetwork" => Some("info"),
                 _ => None,
             },
             "query_id" => parameters["id"].as_str(),
-            "kind" if denial["filesystem"].is_object() => Some("filesystem"),
-            "kind" if denial["network"].is_object() => Some("network"),
-            "requested_path" => denial["filesystem"]["requestedPath"].as_str(),
-            "error" => parameters["error"].as_str(),
-            _ => denial["filesystem"][key]
+            "kind" if method.ends_with("Filesystem") => Some("filesystem"),
+            "kind" if method.ends_with("Network") => Some("network"),
+            "path" => parameters["path"]["value"].as_str(),
+            "requested_path" => parameters["requestedPath"]["value"].as_str(),
+            "target" => parameters["target"]["value"].as_str(),
+            "syscall" if method.ends_with("Network") => parameters["operation"].as_str(),
+            _ => parameters[key]
                 .as_str()
-                .or_else(|| denial["network"][key].as_str())
-                .or_else(|| denial["process"][key].as_str())
+                .or_else(|| parameters["process"][key].as_str())
                 .or_else(|| parameters["parameters"][key].as_str()),
         }
     }
@@ -87,8 +90,10 @@ impl MonitorRecord {
             .filter_map(|frame| {
                 let value: serde_json::Value = serde_json::from_str(frame).ok()?;
                 match value["method"].as_str()? {
-                    "io.github.landstrip.Monitor.Ask"
-                    | "io.github.landstrip.Monitor.Report"
+                    "io.github.landstrip.Monitor.AskFilesystem"
+                    | "io.github.landstrip.Monitor.AskNetwork"
+                    | "io.github.landstrip.Monitor.ReportFilesystem"
+                    | "io.github.landstrip.Monitor.ReportNetwork"
                     | "io.github.landstrip.Monitor.Fail" => Some(Self(value)),
                     _ => None,
                 }
@@ -396,7 +401,7 @@ impl SandboxContext {
             let mut frame = Vec::new();
             if reader
                 .by_ref()
-                .take(1024 * 1024)
+                .take(crate::protocol::monitor::MAX_CALL_BYTES as u64)
                 .read_until(0, &mut frame)
                 .is_err()
                 || frame.last() != Some(&0)

@@ -1568,6 +1568,13 @@ function createLandstripIntegrationWithPrompts(
     signal?: AbortSignal,
     readScope?: string,
   ): Promise<MonitorQueryResult> {
+    // Config paths cannot represent an arbitrary native byte string.
+    if (
+      'question' in trap &&
+      (trap.kind === 'filesystem' ? trap.pathBytes !== undefined : trap.targetBytes !== undefined)
+    ) {
+      return { action: 'deny', reason: 'hard-deny' };
+    }
     // Non-loopback IP endpoints only carry address:port and can only be granted
     // for the current command or session. Filesystem Unix domain sockets carry
     // their socket path and can also be persisted to network.allowUnixSockets.
@@ -2461,7 +2468,7 @@ function createLandstripIntegrationWithPrompts(
 
             const reportMonitorEvent = (event: MonitorEvent): void => {
               if (ctx.hasUI || callbacks.onMonitorMessages) {
-                if (isFilesystemDenial(event)) {
+                if (isFilesystemDenial(event) && event.pathBytes === undefined) {
                   blocked[event.operation] ??= normalizeBlockedPath(event.path, cwd);
                 }
                 if (messageBytes < DIAGNOSTIC_LIMIT_BYTES) {

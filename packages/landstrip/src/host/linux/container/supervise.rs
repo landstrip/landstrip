@@ -29,7 +29,6 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use syscalls::Errno;
 
-pub(super) const CONTROL_BUFFER_MAX: usize = 64 * 1024;
 // Pending queries pin the notification's grant and any descriptors it owns.
 pub(super) const MAX_PENDING_QUERIES: usize = 64;
 const MAX_REPORTS: usize = 1024;

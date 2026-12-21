@@ -10,17 +10,34 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 
 const INTERFACE = 'io.github.landstrip.Monitor';
-const MAX_FRAME_BYTES = 1024 * 1024;
-const utf8 = new TextDecoder('utf-8', { fatal: true });
+const MAX_PAYLOAD_BYTES = 1024 * 1024 - 1; // Excludes the terminating NUL.
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-const optionalString = (value) => value === undefined || typeof value === 'string';
+const optionalString = (value) => value == null || typeof value === 'string';
 
 function isQueryId(value) {
   return (
     typeof value === 'string' &&
     /^[1-9][0-9]{0,19}$/.test(value) &&
-    BigInt(value) <= 18446744073709551615n
+    (value.length < 20 || value <= '18446744073709551615')
   );
+}
+
+function decodeNativeText(text) {
+  if (object(text) && typeof text.value === 'string') {
+    if (text.encoding === 'utf8') return text.value;
+    if (text.encoding === 'hex' && text.value.length % 2 === 0 && /^[0-9a-f]*$/.test(text.value)) {
+      return Buffer.from(text.value, 'hex').toString('utf8');
+    }
+  }
+  throw new TypeError('Invalid native text');
+}
+
+function encodeNativeText(display, bytes) {
+  if (typeof display !== 'string') throw new TypeError('Invalid native text');
+  return bytes === undefined
+    ? { encoding: 'utf8', value: display }
+    : { encoding: 'hex', value: bytes };
 }
 
 /** Decode a Varlink call into a domain event, not a second wire protocol. */
@@ -28,7 +45,7 @@ function decodeMonitorCall(call) {
   if (
     !object(call) ||
     !object(call.parameters) ||
-    Object.keys(call).some((key) => !['method', 'parameters', 'oneway'].includes(key))
+    Object.keys(call).some((key) => key !== 'method' && key !== 'parameters' && key !== 'oneway')
   ) {
     throw new TypeError('Invalid monitor call');
   }
@@ -44,94 +61,124 @@ function decodeMonitorCall(call) {
     }
     return { kind: 'failure', error: parameters.error, parameters: parameters.parameters };
   }
-  const question = method === `${INTERFACE}.Ask`;
+
+  const filesystem =
+    method === `${INTERFACE}.AskFilesystem` || method === `${INTERFACE}.ReportFilesystem`;
+  const network = method === `${INTERFACE}.AskNetwork` || method === `${INTERFACE}.ReportNetwork`;
+  const question = method === `${INTERFACE}.AskFilesystem` || method === `${INTERFACE}.AskNetwork`;
   if (
-    (!question && method !== `${INTERFACE}.Report`) ||
+    (!filesystem && !network) ||
     (question ? call.oneway !== undefined && call.oneway !== false : call.oneway !== true) ||
     (question ? !isQueryId(parameters.id) : parameters.id !== undefined)
   ) {
     throw new TypeError('Invalid monitor method or question ID');
   }
-  const denial = parameters.denial;
+
+  const { process, operation } = parameters;
   if (
-    !object(denial) ||
-    !object(denial.process) ||
-    !Number.isInteger(denial.process.pid) ||
-    denial.process.pid < 1 ||
-    denial.process.pid > 0xffffffff ||
-    !optionalString(denial.process.exe) ||
-    !optionalString(denial.process.cwd)
+    !object(process) ||
+    !Number.isInteger(process.pid) ||
+    process.pid < 1 ||
+    process.pid > 0xffffffff ||
+    !optionalString(process.exe) ||
+    !optionalString(process.cwd)
   ) {
     throw new TypeError('Invalid monitor process');
   }
-  const fs = denial.filesystem;
-  const net = denial.network;
-  if ((fs !== undefined) === (net !== undefined)) {
-    throw new TypeError('Expected exactly one denial family');
-  }
-  let access;
-  if (fs !== undefined) {
+  // Project nullable process fields to optional strings in the public API.
+  const origin = { pid: process.pid };
+  if (process.exe != null) origin.exe = process.exe;
+  if (process.cwd != null) origin.cwd = process.cwd;
+
+  let event;
+  if (filesystem) {
+    const { path, requestedPath, syscall, flags, reason } = parameters;
     if (
-      !object(fs) ||
-      !['read', 'write'].includes(fs.operation) ||
-      typeof fs.path !== 'string' ||
-      !optionalString(fs.requestedPath) ||
-      typeof fs.syscall !== 'string' ||
-      !Array.isArray(fs.flags) ||
-      !fs.flags.every((flag) => typeof flag === 'string') ||
-      !['deny_match', 'allow_miss'].includes(fs.reason)
+      (operation !== 'read' && operation !== 'write') ||
+      typeof syscall !== 'string' ||
+      !Array.isArray(flags) ||
+      flags.includes(undefined) ||
+      flags.some((flag) => typeof flag !== 'string') ||
+      (reason !== 'deny_match' && reason !== 'allow_miss')
     ) {
       throw new TypeError('Invalid filesystem denial');
     }
-    access = {
+    event = {
       kind: 'filesystem',
-      operation: fs.operation,
-      path: fs.path,
-      ...(fs.requestedPath === undefined ? {} : { requestedPath: fs.requestedPath }),
-      syscall: fs.syscall,
-      flags: fs.flags,
-      reason: fs.reason,
+      operation,
+      path: decodeNativeText(path),
+      syscall,
+      flags,
+      reason,
+      process: origin,
     };
+    if (path.encoding === 'hex') event.pathBytes = path.value;
+    if (requestedPath != null) {
+      event.requestedPath = decodeNativeText(requestedPath);
+      if (requestedPath.encoding === 'hex') event.requestedPathBytes = requestedPath.value;
+    }
   } else {
-    if (
-      !object(net) ||
-      !['connect', 'bind'].includes(net.operation) ||
-      typeof net.target !== 'string' ||
-      typeof net.syscall !== 'string'
-    ) {
+    if (operation !== 'connect' && operation !== 'bind') {
       throw new TypeError('Invalid network denial');
     }
-    access = {
+    const { target } = parameters;
+    event = {
       kind: 'network',
-      operation: net.operation,
-      target: net.target,
-      syscall: net.syscall,
+      operation,
+      target: decodeNativeText(target),
+      syscall: operation,
+      process: origin,
     };
+    if (target.encoding === 'hex') event.targetBytes = target.value;
   }
-  return { ...access, process: denial.process, ...(question ? { question: parameters.id } : {}) };
+  if (question) event.question = parameters.id;
+  return event;
 }
 
 function serializeMonitorEvent(event) {
-  let call;
-  if (event.kind === 'failure') {
-    call = {
-      method: `${INTERFACE}.Fail`,
-      oneway: true,
-      parameters: { error: event.error, parameters: event.parameters },
-    };
-  } else {
-    const { kind, process, question, ...access } = event;
-    call = {
-      method: `${INTERFACE}.${question === undefined ? 'Report' : 'Ask'}`,
-      ...(question === undefined ? { oneway: true } : {}),
-      parameters: {
-        ...(question === undefined ? {} : { id: question }),
-        denial: { [kind]: access, process },
-      },
-    };
+  const { kind, process, question } = event;
+  const oneway = kind === 'failure' || question === undefined;
+  const prefix = oneway ? 'Report' : 'Ask';
+  let method;
+  let parameters;
+  switch (kind) {
+    case 'failure':
+      method = 'Fail';
+      parameters = { error: event.error, parameters: event.parameters };
+      break;
+    case 'filesystem':
+      method = `${prefix}Filesystem`;
+      parameters = {
+        operation: event.operation,
+        path: encodeNativeText(event.path, event.pathBytes),
+        syscall: event.syscall,
+        flags: event.flags,
+        reason: event.reason,
+        process,
+      };
+      if (event.requestedPath !== undefined || event.requestedPathBytes !== undefined) {
+        parameters.requestedPath = encodeNativeText(event.requestedPath, event.requestedPathBytes);
+      }
+      break;
+    case 'network':
+      method = `${prefix}Network`;
+      parameters = {
+        operation: event.operation,
+        target: encodeNativeText(event.target, event.targetBytes),
+        process,
+      };
+      if (event.syscall !== event.operation) throw new TypeError('Invalid network syscall');
+      break;
+    default:
+      throw new TypeError('Invalid monitor event');
   }
+  const call = { method: `${INTERFACE}.${method}`, parameters };
+  if (oneway) call.oneway = true;
+  else parameters.id = question;
   decodeMonitorCall(call);
-  return `${JSON.stringify(call)}\0`;
+  const json = JSON.stringify(call);
+  frameLength(json);
+  return `${json}\0`;
 }
 
 function decisionReply(id, verdict) {
@@ -142,13 +189,13 @@ function decisionReply(id, verdict) {
 }
 
 function framePart(chunk, start, end, pending = 0) {
-  if (end - start > MAX_FRAME_BYTES - pending) throw new RangeError('Monitor frame is too large');
+  if (end - start > MAX_PAYLOAD_BYTES - pending) throw new RangeError('Monitor frame is too large');
   return typeof chunk === 'string' ? chunk.slice(start, end) : chunk.subarray(start, end);
 }
 
 function frameLength(part, pending = 0) {
   const length = pending + Buffer.byteLength(part);
-  if (length > MAX_FRAME_BYTES) throw new RangeError('Monitor frame is too large');
+  if (length > MAX_PAYLOAD_BYTES) throw new RangeError('Monitor frame is too large');
   return length;
 }
 
@@ -173,7 +220,7 @@ class VarlinkDecoder {
     const length = frameLength(part, this.#length);
     if (!this.#pending || length > this.#pending.length) {
       const capacity = final ? length : Math.max(length, (this.#pending?.length ?? 0) * 2);
-      const next = Buffer.allocUnsafe(Math.min(capacity, MAX_FRAME_BYTES));
+      const next = Buffer.allocUnsafe(Math.min(capacity, MAX_PAYLOAD_BYTES));
       this.#pending?.copy(next, 0, 0, this.#length);
       this.#pending = next;
     }
@@ -269,9 +316,9 @@ function* monitorEvents(output) {
     if (end < 0) break; // Ignore an unterminated final frame.
     const offset = start;
     start = end + 1;
-    if (end - offset > MAX_FRAME_BYTES) continue;
+    if (end - offset > MAX_PAYLOAD_BYTES) continue;
     const frame = output.slice(offset, end);
-    if (Buffer.byteLength(frame) > MAX_FRAME_BYTES) continue;
+    if (Buffer.byteLength(frame) > MAX_PAYLOAD_BYTES) continue;
     let event;
     try {
       event = decodeMonitorCall(JSON.parse(frame));

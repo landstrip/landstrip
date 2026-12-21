@@ -636,6 +636,15 @@ const tui: TuiPlugin.Definition = {
               if (pending.has(trap.question) || pending.size >= 1024) {
                 throw new TypeError('Invalid outstanding monitor question');
               }
+              if (
+                trap.kind === 'filesystem'
+                  ? trap.pathBytes !== undefined
+                  : trap.targetBytes !== undefined
+              ) {
+                pending.set(trap.question, 'deny');
+                flushReplies(socket, pending);
+                continue;
+              }
 
               config ??= sessionConfig.load();
               const query = {

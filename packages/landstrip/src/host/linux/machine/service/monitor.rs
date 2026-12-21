@@ -17,6 +17,7 @@ use anyhow::{Context, Result};
 use indexmap::IndexSet;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
@@ -304,7 +305,7 @@ impl Denials {
         &self,
         policy: &Policy,
         operation: NetworkOperation,
-        target: &str,
+        target: &OsStr,
     ) -> QueryOutcome {
         self.query(&Denial::Network(
             operation,
@@ -775,7 +776,7 @@ impl Denials {
         &self,
         policy: &Policy,
         operation: NetworkOperation,
-        target: String,
+        target: OsString,
     ) {
         self.record(Denial::Network(operation, target, policy.process_context()));
     }

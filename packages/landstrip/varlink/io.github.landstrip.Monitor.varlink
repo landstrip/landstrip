@@ -1,66 +1,67 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# Receives what a sandbox refuses, and decides about the accesses a user may
-# approve. A monitor serves this interface on the stream that
-# `landstrip run SHIELD --monitor ENDPOINT` is given, and landstrip calls it.
-#
-# Every message is a JSON object terminated by a NUL byte. `Report` and `Fail`
-# are called with "oneway": true and get no reply. `Ask` expects a reply; an
-# error reply to it ends all further questions for the run.
+# A monitor receives these calls from `landstrip run SHIELD --monitor ENDPOINT`.
+# Calls are NUL-terminated UTF-8 JSON, up to 1 MiB including the NUL. Each
+# Report and Fail call sets oneway. Ask calls take one final reply each, in
+# call order, up to 4096 bytes including the NUL. An error reply to Ask ends
+# all further questions for this run.
 interface io.github.landstrip.Monitor
 
-# The sandboxed process that made a request.
+# Linux paths and Unix socket names are byte strings, not necessarily UTF-8.
+# Use utf8 for valid UTF-8, otherwise encode the bytes as lowercase hex.
+type NativeText (encoding: (utf8, hex), value: string)
+
 type Process (
   pid: int,
-  # The executable of the process, when it is known.
   exe: ?string,
-  # The working directory of the process, when it is known.
   cwd: ?string
 )
 
-# A refused filesystem access.
-type FilesystemAccess (
-  operation: (read, write),
-  # The resolved path.
-  path: string,
-  # The path the program named, when it differs from `path`.
-  requestedPath: ?string,
-  # The system call that made the request, such as "openat".
+type FilesystemOperation (read, write)
+type NetworkOperation (connect, bind)
+type DenialReason (deny_match, allow_miss)
+type Verdict (allow, deny)
+
+# The path is the resolved path. requestedPath is absent when the program
+# named exactly the same bytes. A read that no allow rule granted is reported
+# only when the program fails.
+method ReportFilesystem(
+  operation: FilesystemOperation,
+  path: NativeText,
+  requestedPath: ?NativeText,
   syscall: string,
-  # The open flags of the request, such as "O_RDONLY".
   flags: []string,
-  # `deny_match` when a deny rule matched, `allow_miss` when no allow rule did.
-  reason: (deny_match, allow_miss)
-)
-
-# A refused network operation.
-type NetworkAccess (
-  operation: (connect, bind),
-  # An address and port, an absolute Unix socket path, or "abstract".
-  target: string,
-  syscall: string
-)
-
-# An access the policy refused. Exactly one of `filesystem` and `network` is
-# set.
-type Denial (
-  filesystem: ?FilesystemAccess,
-  network: ?NetworkAccess,
+  reason: DenialReason,
   process: Process
-)
+) -> ()
 
-# Reports an access the sandbox refused. A read that no allow rule granted is
-# reported only when the program fails, since only then does it explain
-# anything.
-method Report(denial: Denial) -> ()
+# Echo the id unchanged. IDs are nonzero decimal u64 strings with no leading
+# zeroes. A refusal that is not approved may be reported afterwards.
+method AskFilesystem(
+  id: string,
+  operation: FilesystemOperation,
+  path: NativeText,
+  requestedPath: ?NativeText,
+  syscall: string,
+  flags: []string,
+  reason: DenialReason,
+  process: Process
+) -> (id: string, verdict: Verdict)
 
-# Asks whether to allow an access the policy refused. `id` is unique within
-# the run and is returned unchanged, because processes forked inside the
-# sandbox share the stream. An access the monitor denies is reported
-# afterwards like any other.
-# IDs are nonzero decimal u64 strings, preserving precision in every client.
-method Ask(id: string, denial: Denial) -> (id: string, verdict: (allow, deny))
+# The target is an IP endpoint, a Unix socket path, or the diagnostic label
+# "abstract" for an abstract Unix socket. Abstract sockets are not queried.
+method ReportNetwork(
+  operation: NetworkOperation,
+  target: NativeText,
+  process: Process
+) -> ()
 
-# Reports that landstrip failed. `error` is an error name of
-# io.github.landstrip.Sandbox and `parameters` are its parameters.
+method AskNetwork(
+  id: string,
+  operation: NetworkOperation,
+  target: NativeText,
+  process: Process
+) -> (id: string, verdict: Verdict)
+
+# error and parameters are the name and parameters of a Sandbox error.
 method Fail(error: string, parameters: object) -> ()
