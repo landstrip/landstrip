@@ -11,8 +11,8 @@ pub(crate) use access::*;
 use super::failure::Failure;
 #[cfg(unix)]
 use super::socket::Socket;
+use serde::Serialize;
 use std::io::{self, Write};
-use varlink::{Request, sansio::protocol::serialize_request};
 
 #[derive(Debug)]
 enum Method {
@@ -43,10 +43,18 @@ impl Monitor for Stderr {
 
 impl Call {
     pub(crate) fn encode(&self) -> io::Result<String> {
-        let (method, parameters, oneway) = match &self.0 {
+        #[derive(Serialize)]
+        struct Request<T> {
+            method: &'static str,
+            parameters: T,
+            #[serde(skip_serializing_if = "std::ops::Not::not")]
+            oneway: bool,
+        }
+
+        let mut frame = match &self.0 {
             #[cfg(linux_supported)]
             Method::Access { id, denial } => {
-                #[derive(serde::Serialize)]
+                #[derive(Serialize)]
                 struct Parameters<'a> {
                     #[serde(skip_serializing_if = "Option::is_none")]
                     id: Option<String>,
@@ -58,22 +66,23 @@ impl Call {
                 } else {
                     "io.github.landstrip.Monitor.Report"
                 };
-                let parameters = serde_json::to_value(Parameters {
-                    id: id.map(|id| id.to_string()),
-                    denial,
-                })?;
-                (method, parameters, id.is_none())
+                serde_json::to_string(&Request {
+                    method,
+                    parameters: Parameters {
+                        id: id.map(|id| id.to_string()),
+                        denial,
+                    },
+                    oneway: id.is_none(),
+                })
             }
-            Method::Fail(failure) => (
-                "io.github.landstrip.Monitor.Fail",
-                serde_json::to_value(failure.reply()?)?,
-                true,
-            ),
-        };
-        let mut request = Request::create(method, Some(parameters));
-        request.oneway = oneway.then_some(true);
-        let frame = serialize_request(&request).map_err(io::Error::other)?;
-        String::from_utf8(frame).map_err(io::Error::other)
+            Method::Fail(failure) => serde_json::to_string(&Request {
+                method: "io.github.landstrip.Monitor.Fail",
+                parameters: failure.reply()?,
+                oneway: true,
+            }),
+        }?;
+        frame.push('\0');
+        Ok(frame)
     }
 
     #[cfg(unix)]
