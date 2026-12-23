@@ -44,16 +44,23 @@ binary_name=landstrip
 (
   cd packages/landstrip
 
+  # A concurrent cargo build can replace the executable between worker launches.
+  mkdir -p target
+  test_dir="$(mktemp -d target/selftest.XXXXXXXX)"
+  trap 'rm -rf "$test_dir"' EXIT
+  test_binary="./$test_dir/debug/$binary_name"
+
   features=selftest
   [[ "$host_platform" == linux-* ]] && features+=,appimage
   printf '==> cargo build --features %s\n' "$features"
-  "$CARGO" build --features "$features"
+  "$CARGO" build --features "$features" --target-dir "$test_dir" \
+    --config 'build.build-dir="target"'
 
   printf '==> native supervision and resource smoke tests\n'
-  "$NODE" "$repo_root/scripts/check-native-run.mjs" "./target/debug/$binary_name"
+  "$NODE" "$repo_root/scripts/check-native-run.mjs" "$test_binary"
 
   printf '==> Varlink service smoke test\n'
-  "$NODE" "$repo_root/scripts/check-varlink.mjs" "./target/debug/$binary_name"
+  "$NODE" "$repo_root/scripts/check-varlink.mjs" "$test_binary"
 
   printf '==> Sandbox Varlink interface check\n'
   "$CARGO" run --example sandbox_interface -- --check
@@ -62,14 +69,14 @@ binary_name=landstrip
     printf '==> landstrip selftest'
     printf ' %s' "$@"
     printf '\n'
-    "target/debug/$binary_name" selftest "$@"
+    "$test_binary" selftest "$@"
   }
 
   case "$host_platform" in
     darwin-*) selftest --shield seatbelt ;;
     linux-*)
       selftest --shield container
-      if "target/debug/$binary_name" doctor --shield machine >/dev/null 2>&1; then
+      if "$test_binary" doctor --shield machine >/dev/null 2>&1; then
         selftest --shield machine
         selftest --shield container --shield machine
         selftest --shield machine --shield container
@@ -77,7 +84,7 @@ binary_name=landstrip
       ;;
     win32-*)
       selftest --shield appcontainer
-      if "target/debug/$binary_name" doctor --shield restricted-user >/dev/null 2>&1; then
+      if "$test_binary" doctor --shield restricted-user >/dev/null 2>&1; then
         selftest --shield restricted-user
       fi
       ;;
