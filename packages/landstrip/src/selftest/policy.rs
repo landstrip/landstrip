@@ -751,14 +751,15 @@ impl Policy {
             },
             "network": { "allowUnixSockets": items }
         });
+        let line_doc = line_doc.to_string();
         let parsed_lines = PolicyFormat::Json
-            .parse_document(&line_doc.to_string())
+            .parse_document(&line_doc)
             .context("parse JSON path lines")?;
         let parsed_list = PolicyFormat::Json
             .parse_document(&list_doc.to_string())
             .context("parse JSON path list")?;
         let parsed_yaml = PolicyFormat::Yaml
-            .parse_document(&line_doc.to_string())
+            .parse_document(&line_doc)
             .context("parse YAML path lines")?;
         let mut yaml_block = String::from("filesystem:\n  allowWrite: |\n");
         for item in &items {
