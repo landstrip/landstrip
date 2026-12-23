@@ -9,6 +9,7 @@ use crate::host::linux::container::process::{MissingTarget, TargetFilesystem, Ta
 use crate::host::linux::container::procfs::{OpenHow, ProcFd, ProcPath};
 use crate::host::linux::container::supervise::{Denials, SyscallClass};
 use crate::host::linux::denial::{Denial, QueryPermission, QuerySubject};
+use crate::host::linux::machine::memory::GuardedBuffer;
 use crate::host::linux::path_resolution::SymlinkMode;
 use crate::policy::DenialReason;
 use crate::policy::settings::{SandboxNetwork, Settings};
@@ -31,10 +32,7 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::ptr;
 use syscalls::Errno;
-
-const PAGE: usize = 4096;
 
 struct ScratchRoot(PathBuf);
 
@@ -51,55 +49,6 @@ impl ScratchRoot {
 impl Drop for ScratchRoot {
     fn drop(&mut self) {
         let _ = robust_remove(&self.0);
-    }
-}
-
-struct GuardedArena {
-    ptr: *mut u8,
-    total_len: usize,
-}
-
-impl GuardedArena {
-    fn new() -> Self {
-        let rw_len = 2 * PAGE;
-        let total_len = 3 * PAGE;
-        let raw = unsafe {
-            libc::mmap(
-                ptr::null_mut(),
-                total_len,
-                libc::PROT_NONE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-                -1,
-                0,
-            )
-        };
-        assert_ne!(raw, libc::MAP_FAILED);
-        let rc = unsafe { libc::mprotect(raw, rw_len, libc::PROT_READ | libc::PROT_WRITE) };
-        assert_eq!(rc, 0);
-        Self {
-            ptr: raw.cast::<u8>(),
-            total_len,
-        }
-    }
-
-    fn rw_end(&self) -> usize {
-        self.ptr.addr() + 2 * PAGE
-    }
-
-    fn write_at(&mut self, offset: usize, bytes: &[u8]) -> usize {
-        assert!(offset + bytes.len() <= 2 * PAGE);
-        unsafe {
-            ptr::copy_nonoverlapping(bytes.as_ptr(), self.ptr.add(offset), bytes.len());
-        }
-        self.ptr.addr() + offset
-    }
-}
-
-impl Drop for GuardedArena {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = libc::munmap(self.ptr.cast(), self.total_len);
-        }
     }
 }
 
@@ -409,54 +358,45 @@ pub fn check_procfs_fd_labels(tc: &TestCase) {
 }
 
 pub fn check_remote_memory_reads(tc: &TestCase) {
-    let mut arena = GuardedArena::new();
+    let page = rustix::param::page_size();
+    let mut buffer = GuardedBuffer::new(2 * page).require("map guarded arena");
+    let arena = buffer.bytes();
     let me = TargetProcess::new(Pid::this());
-    let len = tc.draw(gs::integers::<usize>().min_value(0).max_value(PAGE + 128));
+    let len = tc.draw(gs::integers::<usize>().min_value(0).max_value(page + 128));
     let fill_byte = tc.draw(gs::integers::<u8>().min_value(1));
-    let mut payload = vec![fill_byte; len];
-    for (idx, slot) in payload.iter_mut().enumerate() {
-        let mixed = slot.wrapping_add(u8::try_from(idx % 251).unwrap_or(0));
-        *slot = if mixed == 0 { 1 } else { mixed };
+    let payload = &mut arena[2 * page - len - 1..];
+    for (slot, delta) in payload.iter_mut().take(len).zip((0_u8..251).cycle()) {
+        *slot = fill_byte.wrapping_add(delta).max(1);
     }
-
-    let mut with_nul = payload.clone();
-    with_nul.push(0);
-    let addr = arena.write_at(2 * PAGE - with_nul.len(), &with_nul);
-    assert_eq!(addr + with_nul.len(), arena.rw_end());
-
-    let got = me.read_string(addr, 2 * PAGE).require("read before guard");
-    assert_eq!(got, payload);
+    let addr = payload.as_ptr().addr();
+    let got = me.read_string(addr, 2 * page).require("read before guard");
+    assert!(got == payload[..len]);
     if len > 0 {
-        assert_eq!(me.read_string(addr, len), Err(BrokerError::NameTooLong));
+        assert!(me.read_string(addr, len) == Err(BrokerError::NameTooLong));
     }
 
-    let _ = arena.write_at(2 * PAGE - 1, b"z");
-    assert_eq!(me.read_string(addr, 2 * PAGE), Err(BrokerError::BadAddress));
-    assert_eq!(me.read_string(0, 64), Err(BrokerError::BadAddress));
+    payload[len] = b'z';
+    assert!(me.read_string(addr, 2 * page) == Err(BrokerError::BadAddress));
+    assert!(me.read_string(0, 64) == Err(BrokerError::BadAddress));
 
-    let path_addr = arena.write_at(PAGE - 4, b"dir/\xff\0");
+    let path_bytes = &mut arena[page - 4..page + 2];
+    path_bytes.copy_from_slice(b"dir/\xff\0");
+    let path_addr = path_bytes.as_ptr().addr();
     let path = me
         .read_nonempty_path(path_addr)
         .require("read non-UTF-8 path");
-    assert_eq!(path.as_os_str().as_encoded_bytes(), b"dir/\xff");
+    assert!(path.as_os_str().as_encoded_bytes() == b"dir/\xff");
 
-    let empty_addr = arena.write_at(0, &[0]);
-    assert_eq!(
-        me.read_nonempty_path(empty_addr),
-        Err(BrokerError::syscall(Errno::ENOENT))
-    );
-    assert_eq!(
-        me.read_bytes(addr as u64, 65_537),
-        Err(BrokerError::syscall(Errno::E2BIG))
-    );
+    arena[0] = 0;
+    let empty_addr = arena.as_ptr().addr();
+    assert!(me.read_nonempty_path(empty_addr) == Err(BrokerError::syscall(Errno::ENOENT)));
+    assert!(me.read_bytes(addr as u64, 65_537) == Err(BrokerError::syscall(Errno::E2BIG)));
 
-    let mut over_xattr = vec![b'a'; 256];
-    over_xattr.push(0);
-    let xattr_addr = arena.write_at(16, &over_xattr);
-    assert_eq!(
-        me.read_xattr_name(xattr_addr as u64),
-        Err(BrokerError::syscall(Errno::ERANGE))
-    );
+    let over_xattr = &mut arena[16..=272];
+    over_xattr[..256].fill(b'a');
+    over_xattr[256] = 0;
+    let xattr_addr = over_xattr.as_ptr().addr();
+    assert!(me.read_xattr_name(xattr_addr as u64) == Err(BrokerError::syscall(Errno::ERANGE)));
 }
 
 pub fn check_scoped_path_resolution(tc: &TestCase) {
