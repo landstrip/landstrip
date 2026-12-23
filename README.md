@@ -18,7 +18,8 @@ npm installs the native executable for x64 or arm64. See the
 
 ## Usage
 
-Choose a shield for `doctor`, `check`, `run`, and `serve`:
+Omit `--shield` to use native process supervision without file or network rules.
+Use `doctor` to check the host and `check` to validate the policy.
 
 | Platform | Shield            | Execution environment                    |
 | -------- | ----------------- | ---------------------------------------- |
@@ -99,15 +100,12 @@ command still runs if the host cannot apply a limit.
 
 ## Monitoring and diagnostics
 
-`run SHIELD --monitor ENDPOINT` connects to the caller's monitor for one run. On
-Linux the monitor can approve a pending operation. On macOS and Windows it
-receives failure notifications. The experimental `Monitor` interface changes in
-place, so use a client from the same release as `landstrip`.
+`run --monitor ENDPOINT` reports failures for one run. On Linux, a shielded run
+with a policy can also ask the monitor to approve an operation. Use a monitor
+client from the same release as `landstrip`.
 
-`serve SHIELD --listen ENDPOINT` starts a foreground [Varlink] service. Clients
-can query the host with `io.github.landstrip.Diagnostics.Doctor`. On Linux,
-`io.github.landstrip.Instances` also lists, inspects, identifies, and stops the
-user's running sandboxes. See the [service examples].
+`serve --listen ENDPOINT` exposes `Doctor` over [Varlink]. On Linux, it also
+lists, inspects, identifies, and stops managed runs. See the [service examples].
 
 ## Packages
 

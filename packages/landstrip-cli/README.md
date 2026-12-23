@@ -15,8 +15,16 @@ AppImages require glibc 2.36 or later. Choose a FUSE mount (the default) or set
 
 ## Run a command
 
-`doctor` checks the selected shield. `check` validates a policy against that
-shield. `run` starts the program and returns its exit status.
+`doctor` checks native process supervision if no shield is selected. With
+`--shield`, it checks the selected shield. `check` validates policy for the
+selected mode without starting a program. Without shields, `check` does not
+resolve file or network rules. Linux checks cgroup controller availability at
+launch. `run` starts the program and returns its exit status.
+
+Omit `--shield` to run a managed command without file or network restrictions
+from Landstrip, for example `npx landstrip run -- cksum policy.json`.
+Landstrip applies `resources.memory`, `resources.cpu`, and `resources.pids`
+where supported. Unavailable limits do not prevent launch.
 
 Use the [example policy] for Linux or macOS:
 
@@ -66,7 +74,7 @@ byte. The [Node.js API] provides `parseCommandReply()` for this format.
 Start a listener in the calling application. Pass its address to `run` with
 `--monitor unix:/absolute/path` on Linux and macOS or `--monitor pipe:NAME` on
 Windows. Landstrip connects before launch. The monitor receives sandbox failures
-and, for Linux policy runs, denial reports and permission requests.
+and, for Linux shielded runs, denial reports and permission requests.
 
 The npm launcher forwards standard input, output, and error. To pass extra Unix
 descriptors with `--inherit FD` (once per descriptor) or `--monitor fd:N`,
@@ -82,7 +90,7 @@ node -p "require('@landstrip/landstrip').binaryPath()"
 
 ```sh
 # Linux
-npx landstrip serve container --listen "unix:$XDG_RUNTIME_DIR/landstrip.sock"
+npx landstrip serve --listen "unix:$XDG_RUNTIME_DIR/landstrip.sock"
 
 # macOS
 npx landstrip serve -s seatbelt --listen "unix:${TMPDIR%/}/landstrip.sock"
@@ -91,15 +99,11 @@ npx landstrip serve -s seatbelt --listen "unix:${TMPDIR%/}/landstrip.sock"
 npx landstrip serve -s appcontainer --listen pipe:landstrip
 ```
 
-On Unix, choose a new socket path in a private directory. Landstrip creates the
-socket with mode `0600` and removes it on `SIGINT`, `SIGTERM`, or `SIGHUP`. On
-Windows, `pipe:landstrip` creates `\\.\pipe\landstrip` for the current user.
-Press Ctrl+C to stop the service.
+Use a private directory for Unix sockets. On Windows, `pipe:landstrip` creates
+`\\.\pipe\landstrip` for the current user. Press Ctrl+C to stop the service.
 
-Call `org.varlink.service.GetInfo` to list interfaces and
-`io.github.landstrip.Diagnostics.Doctor` to check the selected shield. Linux
-also provides `io.github.landstrip.Instances` for managing running sandboxes.
-See [landstrip(1)] for request limits and method arguments.
+`Doctor` checks the shields selected with `-s`, or native supervision if none
+are selected. See [landstrip(1)] for request limits and Linux instance methods.
 
 ## License
 

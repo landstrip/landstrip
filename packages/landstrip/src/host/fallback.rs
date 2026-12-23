@@ -6,7 +6,7 @@
 //! Returns an error to communicate that the current operating system is not yet
 //! supported by landstrip.
 
-use super::{NativeSandbox, Sandbox};
+use super::{NativeLaunch, NativeSandbox, Sandbox};
 use crate::error::Error;
 use crate::policy::AccessPolicy;
 use crate::protocol::outcome::DoctorReport;
@@ -35,6 +35,12 @@ impl Sandbox for NativeSandbox {
         #[cfg(unix)] _monitor_socket: Option<&mut Socket>,
         #[cfg(unix)] _inherited_fds: &[std::os::fd::RawFd],
     ) -> Result<i32> {
+        Err(Error::PlatformUnsupported.into())
+    }
+}
+
+impl NativeLaunch<'_> {
+    pub(crate) fn execute(self) -> Result<i32> {
         Err(Error::PlatformUnsupported.into())
     }
 }

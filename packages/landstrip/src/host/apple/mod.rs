@@ -3,6 +3,8 @@
 
 //! macOS Seatbelt (SBPL) sandbox platform.
 
+mod native;
+
 use super::{NativeSandbox, Sandbox, Shield, posix::fd::close_inherited_fds};
 use crate::error::{Error, PolicyViolation};
 use crate::paths::{GlobPattern, OverridesDeny, PathExt};
@@ -67,7 +69,7 @@ impl Sandbox for NativeSandbox {
     }
 
     fn doctor(&self) -> Result<DoctorReport> {
-        Ok(DoctorReport::new(self.shield, self.probe()))
+        Ok(DoctorReport::new(Some(self.shield), self.probe()))
     }
 
     fn execute(

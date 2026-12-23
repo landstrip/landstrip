@@ -43,14 +43,14 @@ pub(super) enum ParseOutcome {
 
 #[derive(Debug)]
 pub(super) enum Command {
-    Run(NativeSandbox, RunCommand),
-    Check(NativeSandbox, PolicyRequest),
+    Run(Option<NativeSandbox>, RunCommand),
+    Check(Option<NativeSandbox>, PolicyRequest),
     Resolve(PolicyRequest),
-    Doctor(NativeSandbox),
+    Doctor(Option<NativeSandbox>),
     #[cfg(any(linux_supported, target_os = "macos"))]
-    Serve(NativeSandbox, PathBuf),
+    Serve(Option<NativeSandbox>, PathBuf),
     #[cfg(windows)]
-    Serve(NativeSandbox, String),
+    Serve(Option<NativeSandbox>, String),
     #[cfg(feature = "selftest")]
     Selftest(NativeSandbox, SelftestArgs),
     #[cfg(feature = "selftest")]
@@ -101,7 +101,7 @@ pub(super) struct PolicyInput {
     pub(super) format: Option<PolicyFormat>,
 }
 
-/// Run commands in a sandbox.
+/// Run commands with optional sandbox shields.
 #[derive(FromArgs)]
 #[argh(
     usage = "[options] <command> [<args>]",
@@ -135,12 +135,12 @@ enum CliCommand {
     Windows(WindowsArgs),
 }
 
-/// Run a sandboxed command.
+/// Run a managed command, optionally with sandbox shields.
 #[derive(FromArgs)]
 #[argh(
     subcommand,
     name = "run",
-    usage = "--shield <shield>... [options] [--] <program> [<args>...]",
+    usage = "[--shield <shield>]... [options] [--] <program> [<args>...]",
     help_triggers("-h", "--help", "help")
 )]
 struct RunArgs {
@@ -199,7 +199,7 @@ struct RunArgs {
 #[argh(
     subcommand,
     name = "check",
-    usage = "--shield <shield> [--shield <shield>] [options]",
+    usage = "[--shield <shield>] [--shield <shield>] [options]",
     help_triggers("-h", "--help", "help")
 )]
 struct CheckArgs {
@@ -255,12 +255,12 @@ struct ResolveArgs {
     tool: Option<String>,
 }
 
-/// Report sandbox capabilities.
+/// Report native supervision or shield capabilities.
 #[derive(FromArgs)]
 #[argh(
     subcommand,
     name = "doctor",
-    usage = "--shield <shield> [--shield <shield>]",
+    usage = "[--shield <shield>] [--shield <shield>]",
     help_triggers("-h", "--help", "help")
 )]
 struct DoctorArgs {
@@ -280,7 +280,7 @@ struct DoctorArgs {
 #[argh(
     subcommand,
     name = "serve",
-    usage = "--shield <shield> [--shield <shield>] --listen <endpoint>",
+    usage = "[--shield <shield>] [--shield <shield>] --listen <endpoint>",
     help_triggers("-h", "--help", "help")
 )]
 struct ServeArgs {
@@ -574,11 +574,11 @@ impl CliCommand {
         };
         Ok(match self {
             Self::Run(args) => Command::Run(
-                NativeSandbox::from_layers(&args.shield)?,
+                NativeSandbox::from_optional_layers(&args.shield)?,
                 args.into_command(input)?,
             ),
             Self::Check(args) => Command::Check(
-                NativeSandbox::from_layers(&args.shield)?,
+                NativeSandbox::from_optional_layers(&args.shield)?,
                 request(args.policy, args.policy_format, args.cwd, args.tool)?,
             ),
             Self::Resolve(args) => Command::Resolve(request(
@@ -587,14 +587,17 @@ impl CliCommand {
                 args.cwd,
                 args.tool,
             )?),
-            Self::Doctor(args) => Command::Doctor(NativeSandbox::from_layers(&args.shield)?),
-            #[cfg(windows)]
-            Self::Serve(args) => {
-                Command::Serve(NativeSandbox::from_layers(&args.shield)?, args.listen)
+            Self::Doctor(args) => {
+                Command::Doctor(NativeSandbox::from_optional_layers(&args.shield)?)
             }
+            #[cfg(windows)]
+            Self::Serve(args) => Command::Serve(
+                NativeSandbox::from_optional_layers(&args.shield)?,
+                args.listen,
+            ),
             #[cfg(any(linux_supported, target_os = "macos"))]
             Self::Serve(args) => Command::Serve(
-                NativeSandbox::from_layers(&args.shield)?,
+                NativeSandbox::from_optional_layers(&args.shield)?,
                 parse_listen_endpoint(&input.native(args.listen))
                     .map_err(|message| Error::Usage { message })?,
             ),
@@ -890,9 +893,24 @@ impl TryFrom<&PolicyInput> for PolicyFormat {
 
 impl PolicyInput {
     pub(super) fn resolve(&self, cwd: &Path, tool: Option<&OsStr>) -> Result<AccessPolicy, Error> {
+        self.load(cwd, tool)?.resolve(cwd)
+    }
+
+    pub(super) fn load_for_native_run(
+        &self,
+        cwd: &Path,
+        tool: Option<&OsStr>,
+    ) -> Result<Settings, Error> {
+        let settings = self.load(cwd, tool)?;
+        if !cfg!(any(linux_supported, target_os = "macos", windows)) {
+            return Err(Error::PlatformUnsupported);
+        }
+        Ok(settings)
+    }
+
+    fn load(&self, cwd: &Path, tool: Option<&OsStr>) -> Result<Settings, Error> {
         let format = PolicyFormat::try_from(self)?;
-        tracing::debug!(cwd = %cwd.display(), "resolve policy");
-        let settings = Settings::load(&self.paths, format, tool, cwd)?;
-        settings.resolve(cwd)
+        tracing::debug!(cwd = %cwd.display(), "load policy");
+        Settings::load(&self.paths, format, tool, cwd)
     }
 }

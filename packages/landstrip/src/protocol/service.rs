@@ -65,7 +65,7 @@ fn write_frame(call: &mut Call, frame: &[u8]) -> varlink::Result<()> {
 pub(crate) fn serve(
     #[cfg(unix)] path: &std::path::Path,
     #[cfg(windows)] name: &str,
-    sandbox: NativeSandbox,
+    sandbox: Option<NativeSandbox>,
 ) -> Result<()> {
     #[cfg(linux_supported)]
     let attachments = Attachments::default();

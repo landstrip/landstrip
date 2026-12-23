@@ -3,9 +3,12 @@
 
 pub(super) mod startup;
 
+use self::startup::{ProcThreadAttributeList, StandardHandles};
+use super::NativeLaunch;
 use super::win32::{OsStatus, ToWideNul};
 use crate::error::Error;
 use crate::policy::resources::ResourceLimits;
+use crate::protocol::outcome::DoctorReport;
 use anyhow::{Context, Result, bail};
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -30,14 +33,70 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW,
     EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess, INFINITE,
-    PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
-    TerminateProcess, WaitForSingleObject,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION,
+    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
+    WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::{
     SEE_MASK_NO_CONSOLE, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHELLEXECUTEINFOW_0,
     ShellExecuteExW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+impl NativeLaunch<'_> {
+    pub(crate) fn doctor() -> DoctorReport {
+        DoctorReport::new(None, Self::probe())
+    }
+
+    fn probe() -> Result<()> {
+        let executable = env::current_exe().context("locate executable for suspended job probe")?;
+        let job = SandboxJob::new(None)?;
+        let mut job_handle = job.as_raw();
+        let mut attributes = ProcThreadAttributeList::new(1)?;
+        attributes.update(PROC_THREAD_ATTRIBUTE_JOB_LIST, &mut job_handle)?;
+        let mut startup = STARTUPINFOEXW {
+            StartupInfo: unsafe { mem::zeroed() },
+            lpAttributeList: attributes.as_mut_ptr(),
+        };
+        startup.StartupInfo.cb = u32::try_from(mem::size_of_val(&startup))?;
+        let process = SpawnedProcess::create_extended(
+            ExtendedCommand::Probe(&executable),
+            &mut startup,
+            HostJob::Keep,
+        )
+        .map_err(BreakawayError::into_io)
+        .context("create suspended process in native job")?;
+        drop(attributes);
+        drop(job);
+        SpawnedProcess::wait_exit(&process.process).map(|_| ())
+    }
+
+    pub(crate) fn execute(self) -> Result<i32> {
+        let job = SandboxJob::new(self.limits)?;
+        let mut job_handle = job.as_raw();
+        let handles = StandardHandles::duplicate()?;
+        let mut inherited_handles = handles.raw();
+        let mut startup = handles.startup_info()?;
+        let mut attributes = ProcThreadAttributeList::new(2)?;
+        attributes.update(PROC_THREAD_ATTRIBUTE_JOB_LIST, &mut job_handle)?;
+        attributes.update(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &mut inherited_handles)?;
+        startup.lpAttributeList = attributes.as_mut_ptr();
+        let mut command_line = CommandLine::for_program(self.tool, self.args)
+            .map_err(|error| Error::launch(self.tool, error))?;
+        let process = SpawnedProcess::create_extended(
+            ExtendedCommand::Run {
+                command_line: &mut command_line,
+                cwd: self.cwd,
+            },
+            &mut startup,
+            HostJob::Keep,
+        )
+        .map_err(|error| Error::launch(self.tool, error.into_io()))?;
+        drop(attributes);
+        drop(handles);
+        SpawnedProcess::wait_exit(&process.process).map(u32::cast_signed)
+    }
+}
 
 pub(super) struct SandboxJob {
     handle: OwnedHandle,
@@ -226,12 +285,18 @@ impl CommandLine {
     }
 }
 
-pub(super) enum AppContainerCommand<'a> {
+pub(super) enum ExtendedCommand<'a> {
     Probe(&'a Path),
     Run {
         command_line: &'a mut CommandLine,
         cwd: &'a Path,
     },
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum HostJob {
+    Keep,
+    BreakAwayIfNeeded,
 }
 pub(super) enum BreakawayError {
     IncompatibleJob(io::Error),
@@ -271,12 +336,13 @@ impl SpawnedProcess {
     }
 
     pub(super) fn create_extended(
-        command: AppContainerCommand<'_>,
+        command: ExtendedCommand<'_>,
         startup_info: &mut STARTUPINFOEXW,
+        host_job: HostJob,
     ) -> std::result::Result<Self, BreakawayError> {
         let path;
         let (app_ptr, command_ptr, cwd_ptr, inherit, creation_flags) = match command {
-            AppContainerCommand::Probe(executable) => {
+            ExtendedCommand::Probe(executable) => {
                 path = executable.to_wide_nul();
                 (
                     path.as_ptr(),
@@ -286,7 +352,7 @@ impl SpawnedProcess {
                     CREATE_SUSPENDED | CREATE_NO_WINDOW,
                 )
             }
-            AppContainerCommand::Run { command_line, cwd } => {
+            ExtendedCommand::Run { command_line, cwd } => {
                 path = cwd.to_wide_nul();
                 (ptr::null(), command_line.as_mut_ptr(), path.as_ptr(), 1, 0)
             }
@@ -316,7 +382,10 @@ impl SpawnedProcess {
         let flags = EXTENDED_STARTUPINFO_PRESENT | creation_flags;
         match spawn(flags) {
             Ok(process) => Ok(process),
-            Err(source) if OsStatus::code(&source) == Some(ERROR_ACCESS_DENIED) => {
+            Err(source)
+                if matches!(host_job, HostJob::BreakAwayIfNeeded)
+                    && OsStatus::code(&source) == Some(ERROR_ACCESS_DENIED) =>
+            {
                 match Self::current_in_job() {
                     Ok(true) => spawn(flags | CREATE_BREAKAWAY_FROM_JOB).map_err(|retry| {
                         if OsStatus::code(&retry) == Some(ERROR_ACCESS_DENIED) {

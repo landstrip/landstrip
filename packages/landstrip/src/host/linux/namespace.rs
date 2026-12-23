@@ -47,14 +47,15 @@ impl Launch {
     /// # Safety
     /// The launcher must be single-threaded, and the child must exec or _exit.
     pub(super) unsafe fn fork(self) -> Result<ForkResult> {
+        unsafe { self.fork_with_ipc(true) }
+    }
+
+    pub(super) unsafe fn fork_with_ipc(self, isolate_ipc: bool) -> Result<ForkResult> {
+        let ipc = if isolate_ipc { libc::CLONE_NEWIPC } else { 0 };
         let pid = unsafe {
             libc::syscall(
                 libc::SYS_clone,
-                libc::CLONE_NEWUSER
-                    | libc::CLONE_NEWPID
-                    | libc::CLONE_NEWNS
-                    | libc::CLONE_NEWIPC
-                    | libc::SIGCHLD,
+                libc::CLONE_NEWUSER | libc::CLONE_NEWPID | libc::CLONE_NEWNS | ipc | libc::SIGCHLD,
                 0_usize,
                 0_usize,
                 0_usize,

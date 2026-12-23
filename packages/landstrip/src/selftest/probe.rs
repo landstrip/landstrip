@@ -5,6 +5,8 @@
 //! typed reply it writes back on stdout.
 
 mod fs;
+#[cfg(windows)]
+mod memory;
 #[cfg(unix)]
 mod net;
 #[cfg(target_os = "linux")]
@@ -42,6 +44,10 @@ pub enum Probe {
     Exit(ExitProbe),
     #[cfg(target_os = "linux")]
     Sys(SysProbe),
+    #[cfg(windows)]
+    CommitMemory {
+        bytes: usize,
+    },
 }
 
 impl Probe {
@@ -67,6 +73,8 @@ impl Probe {
             },
             #[cfg(target_os = "linux")]
             Self::Sys(probe) => probe.run(),
+            #[cfg(windows)]
+            Self::CommitMemory { bytes } => memory::commit(*bytes).map(|()| Vec::new()),
         };
         ProbeReply::from(result).send()
     }

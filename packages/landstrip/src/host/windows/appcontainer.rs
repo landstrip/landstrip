@@ -10,7 +10,7 @@ pub(super) use doctor::{probe_null_device, status};
 use super::acl::{FILESYSTEM_ACL_LOCK, PathAccessEntry};
 use super::process::startup::{ProcThreadAttributeList, StandardHandles};
 use super::process::{
-    AppContainerCommand, BreakawayError, CommandLine, SandboxJob, SpawnedProcess,
+    BreakawayError, CommandLine, ExtendedCommand, HostJob, SandboxJob, SpawnedProcess,
 };
 use super::win32::{LocalSid, NamedMutex, OsStatus, ToWideNul};
 use crate::error::{Cause, Error as LandstripError, PolicyViolation};
@@ -614,11 +614,12 @@ fn create_process_in_appcontainer(
 
     startup_info.lpAttributeList = attribute_list.as_mut_ptr();
     let spawned = SpawnedProcess::create_extended(
-        AppContainerCommand::Run {
+        ExtendedCommand::Run {
             command_line: &mut command_line,
             cwd,
         },
         &mut startup_info,
+        HostJob::BreakAwayIfNeeded,
     )
     .map_err(|error| match error {
         BreakawayError::IncompatibleJob(source) => LandstripError::HostJobIncompatible {

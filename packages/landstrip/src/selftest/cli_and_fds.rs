@@ -95,7 +95,7 @@ impl CliAndFds {
     fn doctor_reply(&mut self, tc: TestCase) {
         let error = tc.draw(gs::optional(gs::from_regex(r"[a-z][a-z :]{0,31}")));
         let report = DoctorReport::new(
-            self.state.ctx.shield,
+            Some(self.state.ctx.shield),
             #[cfg(linux_supported)]
             crate::host::linux::placement::PlacementReport::pid(),
             error

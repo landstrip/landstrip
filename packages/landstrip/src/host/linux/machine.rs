@@ -40,7 +40,7 @@ pub(crate) mod vm;
 
 use super::container::{Activation, ContainerHost, Layer};
 use super::errno::ErrnoExt;
-use super::instance::{HostLaunch, HostShield};
+use super::instance::{HostLaunch, HostPayload};
 use super::namespace::{self, NamespaceChild};
 use super::remote_memory::RemoteMemory;
 use super::supervision::{HostEvents, HostSupervisor};
@@ -271,7 +271,7 @@ impl HostEvents for MachineEvents {
     }
 }
 
-impl HostShield for MachineLaunch<'_> {
+impl HostPayload for MachineLaunch<'_> {
     fn exec(self, child: NamespaceChild) -> ! {
         let code = self.with_payload(|payload| {
             child.spawn_tool(&[payload.writer.as_raw_fd()], || {

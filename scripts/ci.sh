@@ -49,6 +49,9 @@ binary_name=landstrip
   printf '==> cargo build --features %s\n' "$features"
   "$CARGO" build --features "$features"
 
+  printf '==> native supervision and resource smoke tests\n'
+  "$NODE" "$repo_root/scripts/check-native-run.mjs" "./target/debug/$binary_name"
+
   selftest() {
     printf '==> landstrip selftest'
     printf ' %s' "$@"

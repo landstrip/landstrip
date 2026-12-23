@@ -67,24 +67,25 @@ pub(super) enum LaunchMode<'a> {
     PrivateContainer(&'a OsStr),
 }
 
-pub(super) trait HostShield {
+pub(super) trait HostPayload {
     fn exec(self, child: NamespaceChild) -> !;
     fn supervise(self, launch: HostLaunch<'_>) -> Result<i32>;
 }
 
 pub(super) struct HostRequest<'a> {
-    pub(super) shield: Shield,
+    pub(super) shield: Option<Shield>,
     pub(super) program: &'a OsStr,
     pub(super) limits: Option<&'a ResourceLimits>,
 }
 
 impl HostRequest<'_> {
-    pub(super) fn run(self, shield: impl HostShield) -> Result<i32> {
+    pub(super) fn run(self, payload: impl HostPayload) -> Result<i32> {
         let setup_error = |error: anyhow::Error| Error::sandbox_setup(error.into_boxed_dyn_error());
         let launch = Launch::new().map_err(setup_error)?;
-        match unsafe { launch.fork() }.map_err(setup_error)? {
-            ForkResult::Child(child) => shield.exec(child),
-            ForkResult::Parent(init) => shield.supervise(HostLaunch {
+        let isolate_ipc = self.shield.is_some();
+        match unsafe { launch.fork_with_ipc(isolate_ipc) }.map_err(setup_error)? {
+            ForkResult::Child(child) => payload.exec(child),
+            ForkResult::Parent(init) => payload.supervise(HostLaunch {
                 request: self,
                 init,
             }),
@@ -213,7 +214,7 @@ impl Instance {
             ),
             LaunchMode::PrivateContainer(program) => (
                 program,
-                Shield::Container,
+                Some(Shield::Container),
                 Layout::Private,
                 Placement::pid(),
             ),
@@ -236,7 +237,7 @@ impl Instance {
         tracing::debug!(
             instance_id = record.id.as_str(),
             init_pid = record.init_pid,
-            shield = %shield,
+            ?shield,
             "publish sandbox instance"
         );
         let publication = record.publish().map_err(Error::supervise)?;

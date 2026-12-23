@@ -22,12 +22,13 @@ type Placement (
   controllers: [](cpu, memory, pids)
 )
 
-# Return the same report as landstrip doctor SHIELD. An unhealthy host returns
+# Return the same report as landstrip doctor for the service's shield selection.
+# An empty selection checks native supervision. An unhealthy host returns
 # ok=false and an error message. Linux also reports resource placement.
 method Doctor() -> (
   ok: bool,
   platform: (linux, macos, windows),
-  # Shield names in activation order, e.g. ["machine", "container"].
+  # Shield names in activation order. Empty for native supervision.
   shields: []string,
   placement: ?Placement,
   supported: Capabilities,

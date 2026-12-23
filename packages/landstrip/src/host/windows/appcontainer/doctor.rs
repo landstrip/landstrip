@@ -5,7 +5,7 @@ use super::{AppContainerProfile, LookupRoots};
 use crate::host::windows::null_device;
 use crate::host::windows::process::startup::ProcThreadAttributeList;
 use crate::host::windows::process::{
-    AppContainerCommand, BreakawayError, SandboxJob, SpawnedProcess,
+    BreakawayError, ExtendedCommand, HostJob, SandboxJob, SpawnedProcess,
 };
 use crate::host::windows::win32::OwnedSecurityDescriptor;
 use crate::policy::settings::AppContainerMode;
@@ -80,10 +80,13 @@ fn probe(mode: AppContainerMode) -> Result<()> {
     startup.StartupInfo.cb = u32::try_from(mem::size_of_val(&startup))?;
     let executable =
         std::env::current_exe().context("locate executable for suspended AppContainer probe")?;
-    let SpawnedProcess { process, thread } =
-        SpawnedProcess::create_extended(AppContainerCommand::Probe(&executable), &mut startup)
-            .map_err(BreakawayError::into_io)
-            .context("create suspended AppContainer probe")?;
+    let SpawnedProcess { process, thread } = SpawnedProcess::create_extended(
+        ExtendedCommand::Probe(&executable),
+        &mut startup,
+        HostJob::BreakAwayIfNeeded,
+    )
+    .map_err(BreakawayError::into_io)
+    .context("create suspended AppContainer probe")?;
     drop(attributes);
     drop(thread);
     let result = ProbeToken::try_from(&process).and_then(|token| token.spawn_probe(mode));

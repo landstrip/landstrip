@@ -78,7 +78,13 @@ fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
         Command::Check(sandbox, request) => check_policy(request, *sandbox),
         Command::Resolve(request) => resolve_policy(request),
         Command::Doctor(sandbox) => {
-            let report = sandbox.doctor()?;
+            let report = match sandbox {
+                Some(sandbox) => sandbox.doctor()?,
+                #[cfg(any(linux_supported, target_os = "macos", windows))]
+                None => host::NativeLaunch::doctor(),
+                #[cfg(not(any(linux_supported, target_os = "macos", windows)))]
+                None => return Err(Error::PlatformUnsupported.into()),
+            };
             Ok(CommandOutcome::report(report.ok, report)?)
         }
         #[cfg(any(linux_supported, target_os = "macos", windows))]
@@ -100,11 +106,36 @@ fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
     }
 }
 
-fn run(command: &mut RunCommand, sandbox: host::NativeSandbox) -> Result<CommandOutcome> {
+fn run(command: &mut RunCommand, sandbox: Option<host::NativeSandbox>) -> Result<CommandOutcome> {
     #[cfg(linux_supported)]
     if !matches!(command.roots, args::RunRoots::Host) {
-        return run_private(command, sandbox.shield);
+        return run_private(command, sandbox.map(|sandbox| sandbox.shield));
     }
+    #[cfg(unix)]
+    let inherited_fds = command
+        .inherited_fds
+        .iter()
+        .map(std::os::fd::AsRawFd::as_raw_fd)
+        .collect::<Vec<_>>();
+    let Some(sandbox) = sandbox else {
+        let settings = command
+            .policy
+            .load_for_native_run(&command.cwd, Some(&command.tool))?;
+        let limits = settings.resources.filter(|limits| !limits.is_empty());
+        drop(settings);
+        return host::NativeLaunch {
+            cwd: &command.cwd,
+            tool: &command.tool,
+            args: &command.tool_args,
+            limits,
+            #[cfg(any(linux_supported, target_os = "macos"))]
+            monitor: command.monitor_socket.as_ref(),
+            #[cfg(any(linux_supported, target_os = "macos"))]
+            inherited_fds: &inherited_fds,
+        }
+        .execute()
+        .map(CommandOutcome::Exit);
+    };
     let policy = command
         .policy
         .resolve(&command.cwd, Some(command.tool.as_os_str()))?;
@@ -118,17 +149,13 @@ fn run(command: &mut RunCommand, sandbox: host::NativeSandbox) -> Result<Command
             #[cfg(unix)]
             command.monitor_socket.as_mut(),
             #[cfg(unix)]
-            &command
-                .inherited_fds
-                .iter()
-                .map(std::os::fd::AsRawFd::as_raw_fd)
-                .collect::<Vec<_>>(),
+            &inherited_fds,
         )
         .map(CommandOutcome::Exit)
 }
 
 #[cfg(linux_supported)]
-fn run_private(command: &mut RunCommand, shield: host::Shield) -> Result<CommandOutcome> {
+fn run_private(command: &mut RunCommand, shield: Option<host::Shield>) -> Result<CommandOutcome> {
     use host::linux::container::PrivateLaunch;
     use std::path::Path;
 
@@ -138,7 +165,7 @@ fn run_private(command: &mut RunCommand, shield: host::Shield) -> Result<Command
     let args::RunRoots::Private { runtime, app } = &command.roots else {
         return Err(usage("--runtime and --app must be specified together").into());
     };
-    if shield != host::Shield::Container {
+    if shield != Some(host::Shield::Container) {
         return Err(usage("--runtime and --app require the container shield").into());
     }
     if !command.policy.paths.is_empty() || command.policy.format.is_some() {
@@ -164,11 +191,17 @@ fn run_private(command: &mut RunCommand, shield: host::Shield) -> Result<Command
     .map(CommandOutcome::Exit)
 }
 
-fn check_policy(request: &PolicyRequest, sandbox: host::NativeSandbox) -> Result<CommandOutcome> {
-    let policy = request
-        .policy
-        .resolve(&request.cwd, request.tool.as_deref())?;
-    sandbox.check(&policy)?;
+fn check_policy(
+    request: &PolicyRequest,
+    sandbox: Option<host::NativeSandbox>,
+) -> Result<CommandOutcome> {
+    let tool = request.tool.as_deref();
+    if let Some(sandbox) = sandbox {
+        let policy = request.policy.resolve(&request.cwd, tool)?;
+        sandbox.check(&policy)?;
+    } else {
+        request.policy.load_for_native_run(&request.cwd, tool)?;
+    }
     Ok(CommandOutcome::report(true, serde_json::json!({}))?)
 }
 

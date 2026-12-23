@@ -39,7 +39,7 @@ struct Diagnostic {
     message: String,
 }
 
-pub(super) struct Diagnostics(pub(super) NativeSandbox);
+pub(super) struct Diagnostics(pub(super) Option<NativeSandbox>);
 
 impl Diagnostics {
     fn probe(&self) -> Result<Vec<u8>> {
@@ -49,7 +49,9 @@ impl Diagnostics {
         let exe = std::env::current_exe().context("locate landstrip executable")?;
         // Namespace probes require a fresh single-threaded process.
         let mut command = Command::new(exe);
-        command.arg("doctor").args(self.0.shield.cli_args());
+        command
+            .arg("doctor")
+            .args(self.0.iter().flat_map(|sandbox| sandbox.shield.cli_args()));
         let (status, output) = probe::capture(&mut command, PROBE_TIMEOUT)?;
         let frame = output
             .strip_suffix(b"\0")

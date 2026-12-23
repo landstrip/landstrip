@@ -19,7 +19,7 @@ pub(crate) mod supervise;
 
 pub(crate) use self::private::PrivateLaunch;
 use super::errno::ErrnoExt;
-use super::instance::{HostLaunch, HostRequest, HostShield};
+use super::instance::{HostLaunch, HostPayload, HostRequest};
 use super::namespace::{self, NamespaceChild};
 use super::supervision::HostEvents;
 use crate::error::Error as LandstripError;
@@ -334,7 +334,7 @@ pub(super) struct ContainerHost<'a> {
     subreaper: Subreaper,
 }
 
-impl<F: FnOnce() -> Result<i32>> HostShield for ContainerLaunch<'_, F> {
+impl<F: FnOnce() -> Result<i32>> HostPayload for ContainerLaunch<'_, F> {
     fn exec(mut self, child: NamespaceChild) -> ! {
         drop(self.host.parent);
         let monitor_socket = self.container.monitor_socket;

@@ -9,6 +9,7 @@ pub(crate) mod instance;
 pub(crate) mod machine;
 mod mediation;
 mod namespace;
+mod native;
 pub(crate) mod path_resolution;
 pub(crate) mod placement;
 mod process;
@@ -57,7 +58,7 @@ impl Sandbox for NativeSandbox {
         // Probe namespaces before the systemd client can start a runtime thread.
         let probe = self.probe();
         Ok(DoctorReport::new(
-            self.shield,
+            Some(self.shield),
             PlacementReport::probe(),
             probe,
         ))
@@ -73,7 +74,7 @@ impl Sandbox for NativeSandbox {
         inherited_fds: &[RawFd],
     ) -> Result<i32> {
         let request = HostRequest {
-            shield: self.shield,
+            shield: Some(self.shield),
             program: tool,
             limits: policy.resources.as_ref(),
         };

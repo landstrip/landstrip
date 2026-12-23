@@ -1,8 +1,8 @@
 # landstrip
 
-The native `landstrip` executable runs commands under a file and network policy.
-[landstrip(1)] documents the command line, policy fields, monitor protocol, and
-Varlink service.
+The native `landstrip` executable manages commands with optional file and
+network isolation. [landstrip(1)] documents the command line, policy fields,
+monitor protocol, and Varlink service.
 
 ## Build
 
@@ -71,8 +71,12 @@ the running executable.
 - `-s container -s machine` applies Landlock and seccomp before VM creation.
   `-s machine -s container` applies them after the broker loads the guest.
 
-All four selections use user, PID, and mount namespaces. `doctor` reports the
-available cgroup controllers for `linux.resources`.
+All four shield selections use user, PID, and mount namespaces. A run with no
+shields uses these namespaces for lifecycle management without Landlock,
+seccomp, or KVM. Linux tries systemd, then delegated cgroups, then PID-only
+supervision. Each available cgroup controller applies its `resources.memory`,
+`resources.cpu`, or `resources.pids` limit. Missing controllers do not prevent
+launch.
 
 ### Private application tree
 

@@ -25,7 +25,7 @@ pub(crate) struct DoctorReport {
 #[cfg(any(linux_supported, target_os = "macos", windows))]
 impl DoctorReport {
     pub(crate) fn new(
-        shield: Shield,
+        shield: Option<Shield>,
         #[cfg(linux_supported)] placement: PlacementReport,
         probe: anyhow::Result<()>,
     ) -> Self {
@@ -43,6 +43,14 @@ impl DoctorReport {
             network_mediation: true,
             unix_socket_filtering: cfg!(unix),
             process_isolation: cfg!(linux_supported),
+        };
+        let supported = if shield.is_some() {
+            supported
+        } else {
+            FeatureCapabilities {
+                process_isolation: supported.process_isolation,
+                ..FeatureCapabilities::default()
+            }
         };
         let ok = probe.is_ok();
         Self {

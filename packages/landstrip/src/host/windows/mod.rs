@@ -14,7 +14,7 @@ mod win32;
 pub(crate) use pipe::{Pipe, serve_pipe};
 pub(crate) use restricted_user::run_worker;
 
-use super::{NativeSandbox, Sandbox, Shield, WindowsCommand};
+use super::{NativeLaunch, NativeSandbox, Sandbox, Shield, WindowsCommand};
 use crate::error::PolicyViolation;
 use crate::policy::{AccessPolicy, ReadAccess};
 use crate::protocol::outcome::{DoctorReport, WindowsStatusReport};
@@ -92,7 +92,7 @@ impl Sandbox for NativeSandbox {
     }
 
     fn doctor(&self) -> Result<DoctorReport> {
-        Ok(DoctorReport::new(self.shield, self.probe()))
+        Ok(DoctorReport::new(Some(self.shield), self.probe()))
     }
 
     fn execute(

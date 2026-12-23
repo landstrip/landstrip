@@ -110,11 +110,12 @@ impl Shield {
 
 /// The selected shields in activation order, as reported on the wire.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ShieldOrder(pub(crate) Shield);
+pub(crate) struct ShieldOrder(pub(crate) Option<Shield>);
 
 impl serde::Serialize for ShieldOrder {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.0.layers().iter().map(AsRef::as_ref))
+        let layers = self.0.as_ref().map_or(&[][..], Shield::layers);
+        serializer.collect_seq(layers.iter().map(AsRef::as_ref))
     }
 }
 
@@ -126,25 +127,28 @@ impl<'de> serde::Deserialize<'de> for ShieldOrder {
         struct Order;
 
         impl<'de> Visitor<'de> for Order {
-            type Value = Shield;
+            type Value = Option<Shield>;
 
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("one or two distinct Linux shields")
+                f.write_str("zero to two distinct Linux shields")
             }
 
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Shield, A::Error> {
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                 let first = seq.next_element::<Shield>()?;
                 let second = seq.next_element::<Shield>()?;
                 if second.is_some() && seq.next_element::<IgnoredAny>()?.is_some() {
                     return Err(A::Error::invalid_length(3, &self));
                 }
                 match (first, second) {
-                    (Some(shield @ (Shield::Container | Shield::Machine)), None) => Ok(shield),
+                    (None, None) => Ok(None),
+                    (Some(shield @ (Shield::Container | Shield::Machine)), None) => {
+                        Ok(Some(shield))
+                    }
                     (Some(Shield::Container), Some(Shield::Machine)) => {
-                        Ok(Shield::ContainerMachine)
+                        Ok(Some(Shield::ContainerMachine))
                     }
                     (Some(Shield::Machine), Some(Shield::Container)) => {
-                        Ok(Shield::MachineContainer)
+                        Ok(Some(Shield::MachineContainer))
                     }
                     _ => Err(A::Error::custom("invalid shield order")),
                 }
@@ -161,6 +165,11 @@ pub(crate) struct NativeSandbox {
 }
 
 impl NativeSandbox {
+    pub(crate) fn from_optional_layers(layers: &[Shield]) -> crate::error::Result<Option<Self>> {
+        (!layers.is_empty())
+            .then(|| Self::from_layers(layers))
+            .transpose()
+    }
     pub(crate) fn from_layers(layers: &[Shield]) -> crate::error::Result<Self> {
         let shield = match layers {
             [shield] if shield.layers().len() == 1 => *shield,
@@ -186,6 +195,21 @@ impl NativeSandbox {
         };
         Ok(Self { shield })
     }
+}
+
+#[cfg_attr(
+    not(any(linux_supported, target_os = "macos", windows)),
+    allow(dead_code)
+)]
+pub(crate) struct NativeLaunch<'a> {
+    pub(crate) cwd: &'a Path,
+    pub(crate) tool: &'a OsStr,
+    pub(crate) args: &'a [OsString],
+    pub(crate) limits: Option<crate::policy::resources::ResourceLimits>,
+    #[cfg(any(linux_supported, target_os = "macos"))]
+    pub(crate) monitor: Option<&'a Socket>,
+    #[cfg(any(linux_supported, target_os = "macos"))]
+    pub(crate) inherited_fds: &'a [RawFd],
 }
 
 #[cfg(target_os = "windows")]

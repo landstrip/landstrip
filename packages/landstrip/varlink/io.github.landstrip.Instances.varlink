@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Jarkko Sakkinen
 #
-# Lists, attests, and stops the running Linux sandboxes of the calling user.
-# `landstrip serve SHIELD --listen unix:/absolute/path` serves this interface. Each
-# launcher publishes a sealed record of its sandbox for as long as it runs.
+# Lists, attests, and stops managed Linux runs of the calling user.
+# `landstrip serve --listen unix:/absolute/path` serves this interface.
+# Each launcher publishes a sealed record of its sandbox for as long as it runs.
 # The service trusts only launchers of its own user in its own PID namespace,
 # so no process inside a sandbox can publish or alter a record.
 interface io.github.landstrip.Instances
@@ -11,9 +11,9 @@ interface io.github.landstrip.Instances
 type Instance (
   # Unique to the run. A systemd instance runs in unit <id>.scope.
   id: string,
-  # Shield names in activation order, e.g. ["machine", "container"].
+  # Shield names in activation order, or an empty array without shields.
   shields: []string,
-  # host is the host root under the policy, private a runtime and an app.
+  # host uses the host root; private uses a runtime and an app.
   layout: (host, private),
   # The program as given on the command line.
   program: string,
