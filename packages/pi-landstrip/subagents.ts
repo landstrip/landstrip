@@ -43,8 +43,16 @@ import {
   Text,
   truncateToWidth,
   visibleWidth,
+  wrapTextWithAnsi,
 } from '@earendil-works/pi-tui';
-import { canonicalizeHost, canonicalizePath } from '@landstrip/landstrip-api/shared';
+import {
+  canonicalizeHost,
+  canonicalizePath,
+  type HostReadiness,
+  probeHostReadiness,
+  sandboxPlatform,
+  sandboxShieldChoices,
+} from '@landstrip/landstrip-api/shared';
 import { type Static, Type } from 'typebox';
 import { Check } from 'typebox/value';
 
@@ -224,7 +232,8 @@ const SANDBOX_HELP_ROWS = [
   ['/', 'Filter policy rules by type, value or origin'],
   ['Page Up / Down', 'Scroll by page'],
   ['Home / End', 'Jump to top or bottom'],
-  ['Enter', 'Overview: toggle sandbox. Policy: inspect group or apply filter'],
+  ['← / →', 'Overview: select ordered shields'],
+  ['Enter', 'Overview: apply shields. Policy: inspect group or apply filter'],
   ['Esc', 'Clear filter, go back, cancel confirmation or close'],
   ['Ctrl+C', 'Close'],
 ] as const;
@@ -2081,7 +2090,13 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     let maxSubagentsSettings = loadMaxSubagentsSettings(ctx.cwd, projectTrusted);
     let settingsList: SettingsList | undefined;
     let saving = false;
-    let confirmingSandboxDisable = false;
+    let confirmingEmptyShields = false;
+    const shieldChoices = sandboxShieldChoices(sandboxPlatform());
+    const activeShields = overview?.shields.join(' ');
+    let shieldChoice = Math.max(
+      0,
+      shieldChoices.findIndex((choice) => choice.join(' ') === activeShields),
+    );
 
     type LandstripTab =
       | 'overview'
@@ -2365,6 +2380,22 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           tui.requestRender();
         });
         const finish = (): void => done(undefined);
+        let probe: AbortController | undefined;
+        let readiness: HostReadiness | undefined;
+        let disposed = false;
+        const refreshReadiness = (): void => {
+          if (disposed || !overview) return;
+          probe?.abort();
+          const controller = new AbortController();
+          probe = controller;
+          readiness = undefined;
+          void probeHostReadiness(overview.shields, controller.signal).then((result) => {
+            if (controller.signal.aborted) return;
+            readiness = result;
+            tui.requestRender();
+          });
+        };
+        if (tab === 'overview') refreshReadiness();
         const runSaving = (errorPrefix: string, action: () => Promise<void>): void => {
           saving = true;
           void action()
@@ -2708,7 +2739,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             return pane(lines);
           }
           const body = buildBody();
-          const footerLines = (saving ? 2 : 0) + 1 + (confirmingSandboxDisable ? 2 : 1);
+          const footerLines = (saving ? 2 : 0) + 1 + (confirmingEmptyShields ? 2 : 1);
           const availableContentRows =
             paneHeight === undefined ? undefined : Math.max(1, paneHeight - 3 - footerLines);
           const scrollable =
@@ -2716,9 +2747,9 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           const footer: string[] = [];
           if (saving) footer.push('', theme.fg('dim', 'Saving…'));
           footer.push('');
-          if (confirmingSandboxDisable) {
+          if (confirmingEmptyShields) {
             footer.push(
-              theme.fg('error', 'Disable the sandbox? Commands will run without OS isolation.'),
+              theme.fg('warning', 'Run without shields? Landstrip still manages commands.'),
               dialogKeys(theme, [
                 ['Enter', 'confirm'],
                 ['Esc', 'cancel'],
@@ -2729,7 +2760,9 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               dialogKeys(theme, [
                 ...(scrollable ? ([['↑ / ↓', 'scroll']] as const) : ([] as const)),
                 ['Tab', 'next tab'],
-                ['Enter', `${overview.enabled ? 'disable' : 'enable'} in ${overview.changeScope}`],
+                ['← / →', 'select shields'],
+                ['Enter', `apply in ${overview.changeScope}`],
+                ['R', 'refresh host'],
                 ['Esc', 'close'],
               ]),
             );
@@ -2752,11 +2785,13 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         const item = (label: string, value: string): string =>
           `  ${theme.fg('dim', label.padEnd(20))} ${value}`;
         const shellReadLabel = (current: NonNullable<typeof overview>): string =>
-          current.shield === 'appcontainer' || current.shield === 'restricted-user'
-            ? 'Policy (required)'
-            : current.shellReadMode === 'host'
-              ? 'Host-aligned'
-              : 'Policy';
+          current.shields.length === 0
+            ? 'Unrestricted'
+            : current.shields[0] === 'appcontainer' || current.shields[0] === 'restricted-user'
+              ? 'Policy (required)'
+              : current.shellReadMode === 'host'
+                ? 'Host-aligned'
+                : 'Policy';
         let policy: PolicyInspector | undefined;
         const policyInspector = () => {
           if (!overview) return undefined;
@@ -2769,22 +2804,34 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             renderSandboxTab(frame, () => {
               if (!overview) return [];
               const { contentWidth } = frame;
-              const status: { color: 'success' | 'warning'; label: string } = overview.noSandboxFlag
-                ? { color: 'warning', label: 'Disabled by --no-sandbox' }
-                : !overview.enabled
-                  ? { color: 'warning', label: 'Disabled by configuration' }
-                  : !overview.running
-                    ? { color: 'warning', label: 'Inactive' }
-                    : { color: 'success', label: 'Active' };
+              const status: { color: 'success' | 'warning'; label: string } = !overview.running
+                ? { color: 'warning', label: 'Unavailable' }
+                : overview.shields.length === 0
+                  ? { color: 'warning', label: 'Managed · no shields' }
+                  : { color: 'success', label: 'Shields selected' };
               const changePath =
                 overview.changeScope === 'project' ? overview.paths.project : overview.paths.global;
               const valueWidth = Math.max(10, contentWidth - 23);
               const body = [
                 `${theme.fg(status.color, '●')} ${theme.fg('text', status.label)}`,
+                item('Shields', overview.shields.join(', ') || 'none'),
+                item('Select shields', shieldChoices[shieldChoice]!.join(', ') || 'none'),
                 item(
-                  'Configured',
-                  overview.enabled ? theme.fg('text', 'Enabled') : theme.fg('warning', 'Disabled'),
+                  'Host readiness',
+                  !readiness
+                    ? 'Checking…'
+                    : readiness.status === 'ready'
+                      ? theme.fg('success', 'Ready')
+                      : theme.fg(
+                          'warning',
+                          readiness.status === 'unavailable' ? 'Unavailable' : 'Check failed',
+                        ),
                 ),
+                ...(readiness && readiness.status !== 'ready'
+                  ? wrapTextWithAnsi(readiness.reason, Math.max(1, contentWidth - 2)).map(
+                      (line) => `  ${line}`,
+                    )
+                  : []),
                 item(
                   'Runtime',
                   overview.running
@@ -2818,10 +2865,9 @@ export class SubagentRuntime implements CommandSubagentRuntime {
                 item('Change file', truncateToWidth(changePath, valueWidth)),
                 item('Project file', truncateToWidth(overview.paths.project, valueWidth)),
                 item('Global file', truncateToWidth(overview.paths.global, valueWidth)),
-                item('Landstrip binary', truncateToWidth(overview.paths.binary, valueWidth)),
+                item('Landstrip binary', truncateToWidth(readiness?.binary ?? '—', valueWidth)),
               ];
-              body.push(item('Shields', overview.shield.split(',').join(', ')));
-              if (overview.shield === 'appcontainer') {
+              if (overview.shields[0] === 'appcontainer') {
                 body.push(item('AppContainer mode', overview.config.windows.appContainerMode));
               }
               return body;
@@ -3069,9 +3115,10 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           },
         };
         const handleSandboxTabInput = (data: string): void => {
-          if (confirmingSandboxDisable) {
+          if (saving) return;
+          if (confirmingEmptyShields) {
             if (matchesKey(data, 'escape')) {
-              confirmingSandboxDisable = false;
+              confirmingEmptyShields = false;
               tui.requestRender();
               return;
             }
@@ -3079,6 +3126,17 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           }
           if (matchesKey(data, 'escape')) {
             finish();
+            return;
+          }
+          if (data.toLowerCase() === 'r') {
+            refreshReadiness();
+            tui.requestRender();
+            return;
+          }
+          if (matchesKey(data, 'left') || matchesKey(data, 'right')) {
+            const step = matchesKey(data, 'left') ? -1 : 1;
+            shieldChoice = (shieldChoice + step + shieldChoices.length) % shieldChoices.length;
+            tui.requestRender();
             return;
           }
           if (matchesKey(data, 'up')) {
@@ -3118,28 +3176,25 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             ctx.ui.notify('Sandbox settings are unavailable', 'warning');
             return;
           }
-          const enabled = !current.enabled;
-          if (!enabled && !confirmingSandboxDisable) {
-            confirmingSandboxDisable = true;
+          const shields = shieldChoices[shieldChoice]!;
+          if (shields.length === 0 && !confirmingEmptyShields) {
+            confirmingEmptyShields = true;
             tui.requestRender();
             return;
           }
-          confirmingSandboxDisable = false;
+          confirmingEmptyShields = false;
           saving = true;
           tui.requestRender();
           void callbacks
-            .setEnabled(ctx, enabled, current.changeScope)
+            .setShields(ctx, shields, current.changeScope)
             .then(() => {
               overview = callbacks.overview(ctx.cwd, projectTrusted);
               policy = undefined;
-              if (enabled && overview.noSandboxFlag) {
-                ctx.ui.notify('Sandbox remains disabled via --no-sandbox', 'warning');
-              } else {
-                ctx.ui.notify(
-                  `Sandbox ${enabled ? 'enabled' : 'disabled'} in ${current.changeScope} config`,
-                  'info',
-                );
-              }
+              refreshReadiness();
+              ctx.ui.notify(
+                `Shields: ${shields.join(', ') || 'none'} (${current.changeScope} config)`,
+                'info',
+              );
             })
             .catch((error: unknown) =>
               ctx.ui.notify(`Could not update config: ${formatError(error)}`, 'error'),
@@ -3426,6 +3481,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
                   : undefined;
               const nextIndex = (TAB_ORDER.indexOf(tab) + 1) % TAB_ORDER.length;
               tab = TAB_ORDER[nextIndex]!;
+              if (tab === 'overview') refreshReadiness();
               if (tab === 'primary' || tab === 'subagent') {
                 const listedAgents = agentsForTab();
                 const preferredName =
@@ -3449,7 +3505,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               }
               confirmingDeleteAgent = undefined;
               pendingTaskAction = undefined;
-              confirmingSandboxDisable = false;
+              confirmingEmptyShields = false;
               settingsList = undefined;
               steering = undefined;
               reloadAgents();
@@ -3462,7 +3518,11 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           invalidate() {
             cachedTaskLog = undefined;
           },
-          dispose: unsubscribe,
+          dispose() {
+            disposed = true;
+            probe?.abort();
+            unsubscribe();
+          },
         };
       },
       {

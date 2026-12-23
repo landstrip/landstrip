@@ -7,6 +7,11 @@ import type {
   ExtensionContext,
 } from '@earendil-works/pi-coding-agent';
 import { type AutocompleteItem, fuzzyFilter } from '@earendil-works/pi-tui';
+import {
+  probeHostReadiness,
+  sandboxPlatform,
+  sandboxShieldChoices,
+} from '@landstrip/landstrip-api/shared';
 import type { AgentCatalog } from './agents.ts';
 import { isProjectTrusted, loadMaxSubagentsSettings } from './config.ts';
 import type { LandstripIntegration } from './index.ts';
@@ -107,69 +112,71 @@ export function matchingTasksById<T extends { id: string }>(
   return matches;
 }
 
-async function runSandboxToggle(action: string, { ctx, integration }: CommandDeps): Promise<void> {
-  const callbacks = integration.sandboxCallbacks;
-  const overview = integration.sandboxCallbacks?.overview?.(ctx.cwd, isProjectTrusted(ctx));
-  if (!callbacks || !overview) {
-    ctx.ui.notify('Sandbox controls are unavailable', 'warning');
-    return;
-  }
-  const scope = overview.changeScope;
-  const normalized = action.toLowerCase();
-
-  if (!normalized) {
-    ctx.ui.notify(
-      `Sandbox is ${overview.enabled ? 'enabled' : 'disabled'} in ${scope} configuration`,
-      'info',
-    );
-    return;
-  }
-  if (normalized === 'on') {
-    await callbacks.setEnabled(ctx, true, scope);
-    ctx.ui.notify(`Sandbox enabled in ${scope} configuration`, 'info');
-    return;
-  }
-  if (normalized === 'off') {
-    const confirm = (ctx.ui as { confirm?: (title: string, body: string) => Promise<boolean> })
-      .confirm;
-    if (ctx.mode === 'tui' && confirm) {
-      const confirmed = await confirm(
-        'Disable sandbox?',
-        `Commands will run without OS isolation.\nScope: ${scope} configuration`,
-      );
-      if (!confirmed) return;
+const shieldsSubcommand: Subcommand = {
+  name: 'shields',
+  summary: 'Select ordered shields, none, or inherit',
+  complete: () => [
+    ...sandboxShieldChoices(sandboxPlatform()).map((choice) => {
+      const label = choice.join(' ') || 'none';
+      return { value: `shields ${label}`, label };
+    }),
+    { value: 'shields inherit', label: 'inherit' },
+  ],
+  run: async ({ rest }, { ctx, integration }) => {
+    const callbacks = integration.sandboxCallbacks;
+    if (!callbacks) {
+      ctx.ui.notify('Shield selection is unavailable', 'warning');
+      return;
     }
-    await callbacks.setEnabled(ctx, false, scope);
-    ctx.ui.notify(`Sandbox disabled in ${scope} configuration`, 'warning');
-    return;
-  }
-  ctx.ui.notify(`Unknown sandbox action: ${action}. Use on or off.`, 'error');
-}
+    const overview = callbacks.overview(ctx.cwd, isProjectTrusted(ctx));
+    if (!rest) {
+      ctx.ui.notify(`Shields: ${overview.shields.join(', ') || 'none'}`, 'info');
+      return;
+    }
+    const scope = overview.changeScope;
+    const choices = sandboxShieldChoices(sandboxPlatform());
+    const selection = choices.find((choice) => (choice.join(' ') || 'none') === rest);
+    if (selection === undefined && rest !== 'inherit') {
+      const names = choices.map((choice) => choice.join(' ') || 'none').join(' | ');
+      ctx.ui.notify(`Expected shields: ${names} | inherit`, 'error');
+      return;
+    }
+    if (
+      selection?.length === 0 &&
+      ctx.mode === 'tui' &&
+      !(await ctx.ui.confirm('Run without shields?', 'Landstrip will still manage commands.'))
+    )
+      return;
+    await callbacks.setShields(ctx, selection, scope);
+    ctx.ui.notify(`Shield selection updated in ${scope} configuration`, 'info');
+  },
+};
 
 const statusSubcommand: Subcommand = {
   name: 'status',
   summary: 'Inspect sandbox & agent runtime status',
   pane: (argv) => (argv.rest ? undefined : 'overview'),
-  run: (_argv, { ctx, runtime, integration }) => {
+  run: async (_argv, { ctx, runtime, integration }) => {
     const overview = integration.sandboxCallbacks?.overview?.(ctx.cwd, isProjectTrusted(ctx));
-    const sandbox = !overview
-      ? 'unavailable'
-      : !overview.enabled
-        ? 'disabled'
-        : overview.running
-          ? 'active'
-          : 'enabled (inactive)';
+    const shields = overview ? overview.shields.join(', ') || 'none' : 'unknown';
+    const readiness = overview ? await probeHostReadiness(overview.shields) : undefined;
+    const host = !readiness
+      ? 'not checked'
+      : readiness.status === 'ready'
+        ? 'ready'
+        : `${readiness.status === 'unavailable' ? 'unavailable' : 'check failed'}: ${readiness.reason}`;
     const primary = runtime.primaryAgentName();
     const tasks = runtime.getTasks();
     const running = tasks.filter((task) => task.state === 'running').length;
     const queued = tasks.filter((task) => task.state === 'queued').length;
     ctx.ui.notify(
       [
-        `Sandbox: ${sandbox}`,
+        `Shields: ${shields}`,
+        `Host: ${host}`,
         `Primary agent: ${primary ? `@${primary}` : 'none'}`,
         `Tasks: ${running} running, ${queued} queued, ${tasks.length} total`,
       ].join(' · '),
-      'info',
+      readiness?.status === 'ready' || !readiness ? 'info' : 'warning',
     );
   },
 };
@@ -337,16 +344,7 @@ const logsSubcommand: Subcommand = {
 const SANDBOX_SUBCOMMANDS: readonly Subcommand[] = [
   statusSubcommand,
   policySubcommand,
-  {
-    name: 'on',
-    summary: 'Enable OS sandbox isolation',
-    run: async (_argv, deps) => runSandboxToggle('on', deps),
-  },
-  {
-    name: 'off',
-    summary: 'Disable OS sandbox isolation',
-    run: async (_argv, deps) => runSandboxToggle('off', deps),
-  },
+  shieldsSubcommand,
   {
     name: 'help',
     summary: 'Show Landstrip sandbox commands and shortcuts',

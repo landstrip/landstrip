@@ -21,6 +21,7 @@ import {
   SessionManager,
 } from '@earendil-works/pi-coding-agent';
 import { visibleWidth } from '@earendil-works/pi-tui';
+import { binaryPath } from '@landstrip/landstrip-api';
 import fc from 'fast-check';
 import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 
@@ -389,7 +390,6 @@ describe('Landstrip Split Views (/landstrip-sandbox and /landstrip-subagents)', 
       writeFileSync(
         join(root, 'sandbox.json'),
         JSON.stringify({
-          enabled: true,
           filesystem: {
             denyRead: ['/secret-read'],
             denyReadAlways: ['/hard-secret-read'],
@@ -443,8 +443,7 @@ describe('Landstrip Split Views (/landstrip-sandbox and /landstrip-subagents)', 
       expect(getLandstripSandboxArgumentCompletions('').map((item) => item.value)).toEqual([
         'status',
         'policy',
-        'on',
-        'off',
+        'shields',
         'help',
       ]);
       expect(
@@ -459,13 +458,12 @@ describe('Landstrip Split Views (/landstrip-sandbox and /landstrip-subagents)', 
       expect(initialFrame).not.toContain('Subagent');
       expect(initialFrame).toContain('Read rules           8 · Workers only');
       expect(initialFrame).toContain('Write rules          9');
-      expect(initialFrame).toContain('Enter disable in global');
+      expect(initialFrame).toContain('Enter apply in global');
 
+      capturedComponent.handleInput('\x1b[D');
       capturedComponent.handleInput('\r');
       const confirmFrame = capturedComponent.render(100).join('\n');
-      expect(confirmFrame).toContain(
-        'Disable the sandbox? Commands will run without OS isolation.',
-      );
+      expect(confirmFrame).toContain('Run without shields? Landstrip still manages commands.');
       expect(confirmFrame).toContain('Enter confirm  ·  Esc cancel');
 
       capturedComponent.handleInput('\x1b');
@@ -669,7 +667,6 @@ describe('Primary sandbox tool behavior', () => {
       writeFileSync(
         join(root, 'sandbox.json'),
         JSON.stringify({
-          enabled: true,
           shell: { readAccess: 'host' },
           filesystem: {
             allowRead: [root],
@@ -750,7 +747,6 @@ describe('Primary sandbox tool behavior', () => {
       writeFileSync(
         join(root, 'sandbox.json'),
         JSON.stringify({
-          enabled: true,
           shell: { readAccess: 'policy' },
           filesystem: {
             allowRead: [root],
@@ -767,7 +763,14 @@ describe('Primary sandbox tool behavior', () => {
         reason: 'Filesystem access requires approval',
       });
 
-      writeFileSync(join(root, 'sandbox.json'), JSON.stringify({ enabled: false }));
+      writeFileSync(
+        join(root, 'sandbox.json'),
+        JSON.stringify({
+          linux: { shields: [] },
+          macos: { shields: [] },
+          windows: { shields: [] },
+        }),
+      );
       expect(await callTool('read', { path: join(root, 'hard-secret.txt') })).toBeUndefined();
       expect(await callTool('write', { path: join(root, 'outside.txt') })).toBeUndefined();
     } finally {
@@ -787,7 +790,6 @@ describe('Primary sandbox tool behavior', () => {
       writeFileSync(
         join(root, 'sandbox.json'),
         JSON.stringify({
-          enabled: true,
           shell: { readAccess: 'host' },
           network: { allowNetwork: true },
           filesystem: {
@@ -956,6 +958,32 @@ describe('Primary sandbox tool behavior', () => {
       await expect(abortedRetry).rejects.toThrow(/Command aborted$/);
       await expect(abortedRetry).rejects.not.toThrow('Permission request cancelled');
       expect(abortOnPromptSelect).toHaveBeenCalledTimes(1);
+
+      if (process.platform === 'linux') {
+        writeFileSync(
+          join(root, 'sandbox.json'),
+          JSON.stringify({
+            linux: { shields: [] },
+            filesystem: { denyWriteAlways: [join(projectDir, 'immutable.txt')] },
+          }),
+        );
+        const select = vi.fn();
+        const managed = await bashTool.execute(
+          'call-without-shields',
+          {
+            command:
+              'echo native > immutable.txt && ' +
+              'IFS= read -r -d "" launcher < "/proc/$PPID/cmdline" && printf "%s\\n" "$launcher"',
+          } satisfies LandstripBashInput,
+          new AbortController().signal,
+          () => {},
+          { ...ctx, mode: 'rpc', hasUI: true, ui: { ...ctx.ui, select } },
+        );
+        expect(managed.isError, textOf(managed)).not.toBe(true);
+        expect(textOf(managed).trim()).toBe(binaryPath());
+        expect(readFileSync(join(projectDir, 'immutable.txt'), 'utf8')).toBe('native\n');
+        expect(select).not.toHaveBeenCalled();
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -1091,7 +1119,14 @@ describe('Pi client task model', () => {
     };
 
     try {
-      writeFileSync(join(root, 'sandbox.json'), JSON.stringify({ enabled: false }));
+      writeFileSync(
+        join(root, 'sandbox.json'),
+        JSON.stringify({
+          linux: { shields: [] },
+          macos: { shields: [] },
+          windows: { shields: [] },
+        }),
+      );
       const register = vi
         .spyOn(subagents, 'registerSubagents')
         .mockImplementationOnce((pi, integration, prompts) => {

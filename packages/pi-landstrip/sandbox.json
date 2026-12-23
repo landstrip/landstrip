@@ -1,5 +1,4 @@
 {
-  "enabled": true,
   "shell": {
     "readAccess": "host"
   },
@@ -27,10 +26,10 @@
     "denyWriteAlways": []
   },
   "linux": {
-    "shield": "container"
+    "shields": ["container"]
   },
   "windows": {
-    "shield": "appcontainer",
+    "shields": ["appcontainer"],
     "appContainerMode": "standard",
     "allowLoopback": false
   }

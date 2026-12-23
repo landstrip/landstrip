@@ -1,8 +1,8 @@
 # pi-landstrip
 
-Pi runs each shell command (`bash`, `!`, or `!!`) and each subagent worker in a
-separate Landstrip sandbox. The primary agent's file tools run on the host after
-Pi checks their paths against the policy.
+Pi runs shell commands (`bash`, `!`, or `!!`) and subagent workers through
+Landstrip. With shields selected, Pi checks the primary agent's host file tools
+against the policy.
 
 ## Install the extension
 
@@ -12,13 +12,17 @@ Use Pi 0.82.0 or later and Node.js 22.19.0 or later.
 pi install npm:pi-landstrip
 ```
 
-Pi enables sandboxing by default. A setup error stops the command.
+Pi selects a default shield. A setup error stops the command; Pi does not fall
+back to launching it directly.
 
-## Check or change sandbox status
+## Check or change shields
 
-Open `/landstrip-sandbox`. Press Enter in **Overview** to toggle sandboxing.
-Append `on` for sandboxed execution or `off` for host execution. To run on the
-host by default, set `enabled` to `false` in `sandbox.json`.
+Open `/landstrip-sandbox`. **Overview** checks whether the selected shields, or
+native supervision when none are selected, are available on this host. Press
+**R** to refresh. Select shields with Left or Right and press Enter to apply.
+You can also use `/landstrip-sandbox shields machine container` on Linux. Use
+`shields none` for managed execution without shields or `shields inherit` to
+remove the override in the current configuration scope.
 
 In `@build:0D:2W`, `build` is the primary agent. The sandbox has no configured
 domains (`0D`) and two writable paths (`2W`). Session grants apply separately.
@@ -27,11 +31,12 @@ domains (`0D`) and two writable paths (`2W`). Session grants apply separately.
 - `*D`: The proxy accepts all domains subject to `network.deniedDomains`.
 - `OPEN`: Commands access the network directly.
 - `BLOCK`: Windows AppContainer isolates commands from the network and proxy.
-- `@build:OFF`: Commands run directly on the host.
+- `@build:NO SHIELDS`: Landstrip manages commands without enforcing policy.
 
 ## Configure the policy
 
-Later files extend lists and replace scalar values:
+Later files replace shield selections and scalar values, and extend policy
+lists:
 
 1. Bundled [`sandbox.json`](sandbox.json)
 2. User file: `~/.pi/agent/sandbox.json`
@@ -42,18 +47,40 @@ with Up or Down and press Enter. Press `/` to filter by type, value, or source,
 then Enter to apply. Page Up and Page Down scroll. Esc clears the filter or
 returns to the group list.
 
-### Choose a shield
+### Choose shields
 
-- **macOS:** Pi selects `seatbelt` automatically.
-- **Linux:** `linux.shield` defaults to `container`. For `machine` or either
-  ordered pair, check `/dev/kvm` access with `landstrip doctor machine`.
-  `container,machine` confines VM setup. `machine,container` confines the broker
-  after it loads the guest. Both shields apply before the guest starts.
-- **Windows:** `windows.shield` defaults to `appcontainer` (`standard` mode).
-  For a separate account, run `landstrip windows install` with elevation as the
-  requesting user. Set `windows.shield` to `restricted-user` and
+Set `shields` in the host's platform section. An empty array keeps execution
+managed without filesystem or network enforcement or permission prompts. The old
+`enabled` and `shield` fields are rejected.
+
+- **macOS:** `macos.shields` defaults to `["seatbelt"]`.
+- **Linux:** `linux.shields` defaults to `["container"]`. For `machine` or
+  either ordered pair, check `/dev/kvm` access with
+  `landstrip doctor -s machine`. `["container", "machine"]` confines VM setup.
+  `["machine", "container"]` confines the broker after it loads the guest. Both
+  apply before guest startup.
+- **Windows:** `windows.shields` defaults to `["appcontainer"]` (`standard`
+  mode). For a separate account, run `landstrip windows install` with elevation
+  as the requesting user. Set `windows.shields` to `["restricted-user"]` and
   `windows.allowAdditiveGrants` to `true`. File grants add to the account's
   existing Windows `Users` group rights.
+
+### Limit resources
+
+Set limits in `sandbox.json` for each managed run, including shell commands and
+subagents, with or without shields:
+
+```json
+{
+  "resources": { "memory": "2G", "cpu": 0.5, "pids": 64 }
+}
+```
+
+`resources.memory` is bytes (with an optional `K`, `M`, `G`, or `T` suffix).
+`cpu` sets CPU seconds per second. `pids` counts processes and, on Linux,
+threads. Linux uses cgroups and Windows uses a Job Object. macOS limits only the
+data segment of each process. Settings merge per limit. The command still runs
+if a limit is unavailable.
 
 ### Set filesystem access
 

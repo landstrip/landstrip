@@ -34,7 +34,6 @@ import type {
 import {
   type BashOperations,
   createBashToolDefinition,
-  createLocalBashOperations,
   getShellConfig,
   SettingsManager,
   type ToolDefinition,
@@ -53,6 +52,7 @@ import {
   type SandboxShellConfig,
   type SandboxWindowsConfig,
   type ShellReadAccess,
+  type ShieldSelection,
 } from '@landstrip/landstrip-api';
 import {
   buildLandstripPolicy as assembleLandstripPolicy,
@@ -72,7 +72,8 @@ import {
   mergeArray,
   parseCommandReply,
   parseSandboxConfig,
-  sandboxShield,
+  sandboxPlatform,
+  sandboxShields,
   canonicalizeGlobPattern,
   canonicalizePath,
   createDarwinLogTag,
@@ -204,7 +205,7 @@ export function formatSandboxPromptGuidelines(
     interactive?: boolean;
   },
 ): string[] {
-  if (!config.enabled) return [];
+  if (sandboxShields(config).length === 0) return [];
   const interactive = session?.interactive ?? true;
   const writeRoots = mergeArray(
     config.filesystem.allowWrite,
@@ -263,18 +264,18 @@ export function formatSandboxPromptGuidelines(
 }
 
 export function buildLandstripRunArgs(
-  policyPath: string,
+  policyPath: string | undefined,
   command: string,
   args: readonly string[],
   options: {
-    shield: ReturnType<typeof sandboxShield>;
+    shields: ShieldSelection;
     inheritFd?: number;
     monitorFd?: number;
     monitorPipe?: MonitorPipe;
   },
 ): string[] {
-  const runArgs = ['run', ...options.shield.split(',').flatMap((name) => ['--shield', name])];
-  runArgs.push('-p', policyPath);
+  const runArgs = ['run', ...options.shields.flatMap((name) => ['--shield', name])];
+  if (policyPath !== undefined) runArgs.push('-p', policyPath);
   if (options.inheritFd !== undefined) runArgs.push('--inherit', String(options.inheritFd));
   if (options.monitorFd !== undefined) runArgs.push('--monitor', `fd:${options.monitorFd}`);
   if (options.monitorPipe !== undefined) runArgs.push('--monitor', options.monitorPipe.endpoint);
@@ -315,7 +316,6 @@ interface ExecutionAllowances {
   readonly targetVerdicts: Map<string, Verdict>;
 }
 
-const SUPPORTED_PLATFORMS = new Set<NodeJS.Platform>(['linux', 'darwin', 'win32']);
 // Grace period after the child exits for its stdio to drain before we stop
 // waiting, as Pi does, so a background process cannot keep the tool open.
 const EXIT_STDIO_GRACE_MS = 100;
@@ -401,20 +401,21 @@ class SandboxConfigStore {
     };
   }
 
-  enabledSettings(includeProject: boolean): { global: boolean; project?: boolean } {
-    const global = this.load(false).enabled;
-    if (!includeProject || !existsSync(this.projectPath)) return { global };
-    const project = SandboxConfigStore.readOrEmpty(this.projectPath).enabled;
-    return { global, project };
-  }
-
-  async setEnabled(scope: SandboxConfigScope, enabled: boolean | undefined): Promise<void> {
+  async setShields(scope: SandboxConfigScope, shields: ShieldSelection | undefined): Promise<void> {
     const path = scope === 'project' ? this.projectPath : this.globalPath;
     await withFileMutationQueue(path, async () => {
       const config = SandboxConfigStore.readOrEmpty(path);
-      if (enabled === undefined) delete config.enabled;
-      else config.enabled = enabled;
-      SandboxConfigStore.write(path, config);
+      const platform = sandboxPlatform();
+      const section = config[platform];
+      if (shields === undefined) {
+        if (section) delete section.shields;
+        SandboxConfigStore.write(path, config);
+      } else {
+        SandboxConfigStore.write(
+          path,
+          parseSandboxConfig({ ...config, [platform]: { ...section, shields } }),
+        );
+      }
     });
   }
 
@@ -583,12 +584,9 @@ class SessionGrants {
   }
 }
 
-function shouldStartProxy(
-  config: SandboxConfig,
-  shield: ReturnType<typeof sandboxShield>,
-): boolean {
-  if (config.network.allowNetwork) return false;
-  return shield !== 'appcontainer' || config.windows.allowLoopback;
+function shouldStartProxy(config: SandboxConfig, shields: ShieldSelection): boolean {
+  if (shields.length === 0 || config.network.allowNetwork) return false;
+  return shields[0] !== 'appcontainer' || config.windows.allowLoopback;
 }
 
 function restrictedUserProxyPortRange(): ProxyPortRange {
@@ -983,7 +981,7 @@ export interface LandstripIntegration extends PiLandstripRuntimeV3 {
   getExtensionContext(): ExtensionContext | undefined;
   /** Publish an integration lifecycle event from an embedded runtime. */
   emit(event: LandstripEvent): void;
-  /** Callbacks for querying and toggling sandbox state. */
+  /** Read the sandbox overview and change the selected shields. */
   readonly sandboxCallbacks?: SandboxCallbacks;
   /** Run a command through the effective Landstrip shell environment and sandbox. */
   runSandboxedCommand?(
@@ -998,23 +996,23 @@ export interface LandstripIntegration extends PiLandstripRuntimeV3 {
 
 /** Callbacks for editing sandbox state from the agents dashboard. */
 export interface SandboxCallbacks {
-  load(cwd: string, includeProject: boolean): { global: boolean; project?: boolean };
-  setEnabled(ctx: ExtensionContext, enabled: boolean, scope: SandboxConfigScope): Promise<void>;
-  clearProject(ctx: ExtensionContext): Promise<void>;
+  setShields(
+    ctx: ExtensionContext,
+    shields: ShieldSelection | undefined,
+    scope: SandboxConfigScope,
+  ): Promise<void>;
   overview(cwd: string, includeProject: boolean): SandboxOverview;
 }
 
 /** Display data for the sandbox section of the settings pane. */
 export interface SandboxOverview {
-  readonly enabled: boolean;
   readonly running: boolean;
-  readonly noSandboxFlag: boolean;
   readonly networkMode: 'unrestricted' | 'blocked' | 'proxied';
   readonly shellReadMode: 'host' | 'policy';
   readonly readRuleScope: string;
-  readonly shield: ReturnType<typeof sandboxShield>;
+  readonly shields: ShieldSelection;
   readonly changeScope: SandboxConfigScope;
-  readonly paths: { readonly global: string; readonly project: string; readonly binary: string };
+  readonly paths: { readonly global: string; readonly project: string };
   readonly config: SandboxConfig;
   readonly sources: Readonly<Record<'Bundled' | 'Global' | 'Project', SandboxConfigFile>>;
   readonly sessionDomains: readonly string[];
@@ -1092,7 +1090,6 @@ function createLandstripIntegrationWithPrompts(
   }
 
   let sandboxState: LandstripSandboxState = 'unavailable';
-  let unsandboxedWorkerWarningShown = false;
   let activeContext: ExtensionContext | undefined;
   let unpublishRuntime: (() => void) | undefined;
   const defaultShellProvider = createPosixShellProvider();
@@ -1365,8 +1362,6 @@ function createLandstripIntegrationWithPrompts(
       ).values(),
     ];
 
-    if (getNoSandboxFlag()) return { allowed: true, prompted: false };
-
     const blockedAccesses = (config: SandboxConfig): FilesystemToolAccess[] => {
       const enforceReads = enforcesShellReadPolicy(config.shell.readAccess);
       return normalized.filter((access) =>
@@ -1389,7 +1384,7 @@ function createLandstripIntegrationWithPrompts(
 
     const current = (): FilesystemToolAuthorization | undefined => {
       const config = loadConfig(ctx);
-      if (!config.enabled) return { allowed: true, prompted: false };
+      if (sandboxShields(config).length === 0) return { allowed: true, prompted: false };
       for (const access of normalized) {
         const denied =
           access.operation === 'read'
@@ -1485,9 +1480,8 @@ function createLandstripIntegrationWithPrompts(
     proxyPort: number | null,
     audience: PolicyAudience,
     allowances: ExecutionAllowances,
-    ctx: ExtensionContext,
+    config: LoadedSandboxConfig,
   ): LandstripPolicy {
-    const config = loadConfig(ctx);
     const readPolicy = resolveProcessReadPolicy(
       audience,
       config.shell.readAccess,
@@ -1510,6 +1504,7 @@ function createLandstripIntegrationWithPrompts(
         denyWrite: mergeArray(config.filesystem.denyWrite, allowances.protectedPaths),
         denyWriteAlways: mergeArray(config.filesystem.denyWriteAlways, allowances.protectedPaths),
       },
+      resources: config.resources,
       macos:
         allowances.darwinLogTag !== undefined
           ? { ...config.macos, logTag: allowances.darwinLogTag }
@@ -1524,10 +1519,20 @@ function createLandstripIntegrationWithPrompts(
     proxyPort: number | null,
     audience: PolicyAudience,
     allowances: ExecutionAllowances,
-    ctx: ExtensionContext,
+    config: LoadedSandboxConfig,
   ): { dir: string; path: string } {
     return writeLandstripPolicyFile(
-      buildLandstripPolicy(cwd, proxyPort, audience, allowances, ctx),
+      buildLandstripPolicy(cwd, proxyPort, audience, allowances, config),
+      'pi-landstrip-',
+    );
+  }
+
+  function writeUnshieldedPolicyFile(config: LoadedSandboxConfig) {
+    if (config.resources === undefined) return undefined;
+    return writeLandstripPolicyFile(
+      assembleLandstripPolicy({
+        resources: config.resources,
+      }),
       'pi-landstrip-',
     );
   }
@@ -1846,42 +1851,6 @@ function createLandstripIntegrationWithPrompts(
     });
   }
 
-  function prepareUnsandboxedProcess(options: LandstripRpcWorkerOptions): LandstripPreparedProcess {
-    let spawned = false;
-    let disposed = false;
-    let disposePromise: Promise<void> | undefined;
-    let preparedChild: ChildProcess | undefined;
-    const spawnWorker: LandstripSpawn = (command, args, spawnOptions) => {
-      if (disposed) throw new Error('Prepared process has been disposed');
-      if (spawned) throw new Error('Prepared process can only be spawned once');
-      spawned = true;
-      const child = spawn(command, [...args], {
-        ...spawnOptions,
-        cwd: options.cwd,
-        env: options.env,
-        detached: true,
-      });
-      patchProcessGroupKill(child);
-      preparedChild = child;
-      return child;
-    };
-
-    return {
-      command: options.command,
-      args: options.args,
-      cwd: options.cwd,
-      env: options.env,
-      spawn: spawnWorker,
-      dispose() {
-        disposePromise ??= (async () => {
-          disposed = true;
-          await stopChild(preparedChild);
-        })();
-        return disposePromise;
-      },
-    };
-  }
-
   // Seatbelt cannot extend the running worker's read policy after a failed PATH lookup.
   async function requestWorkerToolchain(
     { ctx, cwd, env, signal }: LandstripRpcWorkerOptions,
@@ -1923,101 +1892,93 @@ function createLandstripIntegrationWithPrompts(
     options: LandstripRpcWorkerOptions,
   ): Promise<LandstripPreparedProcess> {
     if (options.signal?.aborted) throw new Error('Task cancelled');
-    if (!ensureSandboxState(options.ctx)) {
-      if (sandboxState === 'unavailable') {
-        throw new Error('Sandbox is unavailable; refusing subagent process');
+    const config = ensureManaged(options.ctx);
+    const shields = sandboxShields(config);
+    let startupAllowances: ExecutionAllowances | undefined;
+    if (shields.length > 0) {
+      const allowances: ExecutionAllowances = {
+        permissionPromptLabel: options.permissionPromptLabel,
+        domains: [...(options.domains ?? [])],
+        readPaths: [...options.readPaths],
+        writePaths: [...options.writePaths],
+        targetVerdicts: new Map(),
+        protectedPaths: [
+          ...new Set(
+            (options.protectedPaths ?? []).flatMap((path) => {
+              if (/[*?[\]]/.test(path)) {
+                throw new Error(
+                  `Worker protected path "${path}" must be a concrete path, not a glob`,
+                );
+              }
+              return [expandPath(path, options.cwd), canonicalizePath(path, options.cwd)];
+            }),
+          ),
+        ],
+      };
+      const processAllowances = withWindowsProcessReadAccess(
+        allowances,
+        options.command,
+        options.cwd,
+      );
+      const explicitDenyGlobRoots = new Map<string, string[]>();
+      processAllowances.explicitDenyRead = {
+        patterns: config.explicitDenyRead,
+        globRoots: explicitDenyGlobRoots,
+        approvedPaths: [],
+      };
+      const startupPaths = [
+        ...new Set([options.cwd, options.command, ...processAllowances.readPaths]),
+      ];
+      for (const path of startupPaths) {
+        if (/[*?[\]]/.test(path)) {
+          throw new Error(`Worker startup read path "${path}" must be a concrete path, not a glob`);
+        }
+        if (
+          matchesPattern(
+            path,
+            mergeArray(config.filesystem.denyReadAlways, processAllowances.protectedPaths),
+            options.cwd,
+          )
+        ) {
+          throw new Error(`Worker startup read path "${path}" is denied by sandbox policy`);
+        }
       }
-      if (!unsandboxedWorkerWarningShown) {
-        warnUnsandboxed(
+      for (const path of startupPaths) {
+        const result = await resolveMonitorQuery(
+          { kind: 'filesystem', operation: 'read', path },
           options.ctx,
-          'Subagent processes are running without Landstrip sandboxing',
-          'warning',
+          options.cwd,
+          processAllowances,
+          true,
+          options.signal,
+          normalizeBlockedPath(path, options.cwd),
         );
-        unsandboxedWorkerWarningShown = true;
-      }
-      return prepareUnsandboxedProcess(options);
-    }
-    const allowances: ExecutionAllowances = {
-      permissionPromptLabel: options.permissionPromptLabel,
-      domains: [...(options.domains ?? [])],
-      readPaths: [...options.readPaths],
-      writePaths: [...options.writePaths],
-      targetVerdicts: new Map(),
-      protectedPaths: [
-        ...new Set(
-          (options.protectedPaths ?? []).flatMap((path) => {
-            if (/[*?[\]]/.test(path)) {
-              throw new Error(
-                `Worker protected path "${path}" must be a concrete path, not a glob`,
-              );
-            }
-            return [expandPath(path, options.cwd), canonicalizePath(path, options.cwd)];
-          }),
-        ),
-      ],
-    };
-    const processAllowances = withWindowsProcessReadAccess(
-      allowances,
-      options.command,
-      options.cwd,
-    );
-    const config = loadConfig(options.ctx);
-    const explicitDenyGlobRoots = new Map<string, string[]>();
-    processAllowances.explicitDenyRead = {
-      patterns: config.explicitDenyRead,
-      globRoots: explicitDenyGlobRoots,
-      approvedPaths: [],
-    };
-    const startupPaths = [
-      ...new Set([options.cwd, options.command, ...processAllowances.readPaths]),
-    ];
-    for (const path of startupPaths) {
-      if (/[*?[\]]/.test(path)) {
-        throw new Error(`Worker startup read path "${path}" must be a concrete path, not a glob`);
+        if (result.action !== 'allow') {
+          throw new Error(`Worker startup read access denied: ${path} (${result.reason})`);
+        }
       }
       if (
-        matchesPattern(
-          path,
-          mergeArray(config.filesystem.denyReadAlways, processAllowances.protectedPaths),
-          options.cwd,
-        )
+        process.platform === 'darwin' &&
+        options.hasBash &&
+        options.ctx.hasUI &&
+        isProjectTrusted(options.ctx)
       ) {
-        throw new Error(`Worker startup read path "${path}" is denied by sandbox policy`);
+        await requestWorkerToolchain(options, processAllowances);
       }
+      startupAllowances = processAllowances;
     }
-    for (const path of startupPaths) {
-      const result = await resolveMonitorQuery(
-        { kind: 'filesystem', operation: 'read', path },
-        options.ctx,
-        options.cwd,
-        processAllowances,
-        true,
-        options.signal,
-        normalizeBlockedPath(path, options.cwd),
-      );
-      if (result.action !== 'allow') {
-        throw new Error(`Worker startup read access denied: ${path} (${result.reason})`);
-      }
-    }
-    if (
-      process.platform === 'darwin' &&
-      options.hasBash &&
-      options.ctx.hasUI &&
-      isProjectTrusted(options.ctx)
-    ) {
-      await requestWorkerToolchain(options, processAllowances);
-    }
+    const processAllowances = startupAllowances;
     const { token: proxyToken, authorization: proxyAuthorization } = createProxyCredentials();
-    const shield = sandboxShield(config);
-    const proxy = shouldStartProxy(config, shield)
-      ? await startProxy(
-          options.ctx,
-          processAllowances,
-          options.signal,
-          proxyAuthorization,
-          shield === 'restricted-user' ? restrictedUserProxyPortRange() : undefined,
-        )
-      : null;
+    const proxy =
+      processAllowances && shouldStartProxy(config, shields)
+        ? await startProxy(
+            options.ctx,
+            processAllowances,
+            options.signal,
+            proxyAuthorization,
+            shields[0] === 'restricted-user' ? restrictedUserProxyPortRange() : undefined,
+          )
+        : null;
     let policy: ReturnType<typeof writePolicyFile> | undefined;
     let monitorSocket: NetSocket | undefined;
     let childEnd: NetSocket | undefined;
@@ -2046,31 +2007,29 @@ function createLandstripIntegrationWithPrompts(
     };
     try {
       if (options.signal?.aborted) throw new Error('Task cancelled');
-      const policyProxyPort = shield === 'appcontainer' ? null : (proxy?.port ?? null);
-      policy = writePolicyFile(
-        options.cwd,
-        policyProxyPort,
-        'worker',
-        processAllowances,
-        options.ctx,
-      );
-      const attachMonitor = (socket: NetSocket): void => {
-        monitorSocket = socket;
-        attachWorkerMonitor(socket, options.ctx, options.cwd, processAllowances, options.signal);
-      };
-      if (process.platform !== 'win32') {
-        [monitorSocket, childEnd] = await createMonitorPair();
-        if (options.signal?.aborted) throw new Error('Task cancelled');
-        attachMonitor(monitorSocket);
+      if (processAllowances) {
+        const policyProxyPort = shields[0] === 'appcontainer' ? null : (proxy?.port ?? null);
+        policy = writePolicyFile(options.cwd, policyProxyPort, 'worker', processAllowances, config);
+        const attachMonitor = (socket: NetSocket): void => {
+          monitorSocket = socket;
+          attachWorkerMonitor(socket, options.ctx, options.cwd, processAllowances, options.signal);
+        };
+        if (process.platform !== 'win32') {
+          [monitorSocket, childEnd] = await createMonitorPair();
+          if (options.signal?.aborted) throw new Error('Task cancelled');
+          attachMonitor(monitorSocket);
+        } else {
+          const pipe = await MonitorPipe.listen();
+          monitorPipe = pipe;
+          if (options.signal?.aborted) throw new Error('Task cancelled');
+          void pipe.accepted().then((socket) => {
+            if (!socket) return;
+            if (disposed) socket.destroy();
+            else attachMonitor(socket);
+          });
+        }
       } else {
-        const pipe = await MonitorPipe.listen();
-        monitorPipe = pipe;
-        if (options.signal?.aborted) throw new Error('Task cancelled');
-        void pipe.accepted().then((socket) => {
-          if (!socket) return;
-          if (disposed) socket.destroy();
-          else attachMonitor(socket);
-        });
+        policy = writeUnshieldedPolicyFile(config);
       }
     } catch (error) {
       const cleanupErrors = await cleanup();
@@ -2086,10 +2045,12 @@ function createLandstripIntegrationWithPrompts(
     const workerPolicy = policy;
     const workerChildEnd = childEnd;
     const workerMonitorPipe = monitorPipe;
-    const workerEnv = createProxyEnvironment(proxy?.port ?? null, {
-      token: proxyToken,
-      baseEnv: options.env ?? {},
-    });
+    const workerEnv = processAllowances
+      ? createProxyEnvironment(proxy?.port ?? null, {
+          token: proxyToken,
+          baseEnv: options.env ?? {},
+        })
+      : options.env;
     let spawned = false;
     let disposePromise: Promise<void> | undefined;
     const spawnWorker: LandstripSpawn = (_command, _args, spawnOptions) => {
@@ -2099,7 +2060,7 @@ function createLandstripIntegrationWithPrompts(
       const authPipe =
         Array.isArray(spawnOptions.stdio) && spawnOptions.stdio[WORKER_AUTH_FD] === 'pipe';
       if (authPipe && process.platform === 'win32') {
-        throw new Error('Sandboxed worker authentication requires inherited Unix file descriptors');
+        throw new Error('Authenticated workers require inherited Unix file descriptors');
       }
       const stdio: StdioOptions = ['pipe', 'pipe', 'pipe'];
       if (workerChildEnd || authPipe) stdio.push(workerChildEnd ?? 'ignore');
@@ -2107,11 +2068,11 @@ function createLandstripIntegrationWithPrompts(
         stdio.push('pipe');
       }
       const landstripArgs = buildLandstripRunArgs(
-        workerPolicy.path,
+        workerPolicy?.path,
         options.command,
         options.args,
         {
-          shield,
+          shields,
           ...(authPipe ? { inheritFd: WORKER_AUTH_FD } : {}),
           ...(workerChildEnd ? { monitorFd: 3 } : {}),
           ...(workerMonitorPipe ? { monitorPipe: workerMonitorPipe } : {}),
@@ -2120,7 +2081,7 @@ function createLandstripIntegrationWithPrompts(
       const child = spawn(binaryPath(), landstripArgs, {
         ...spawnOptions,
         cwd: options.cwd,
-        env: createLandstripLauncherEnvironment(workerEnv),
+        env: createLandstripLauncherEnvironment(workerEnv ?? process.env),
         detached: true,
         stdio,
       });
@@ -2167,9 +2128,6 @@ function createLandstripIntegrationWithPrompts(
   async function prepareProcess(
     options: LandstripProcessOptions,
   ): Promise<LandstripPreparedProcess> {
-    if (process.platform === 'win32' && (getNoSandboxFlag() || !loadConfig(options.ctx).enabled)) {
-      throw new Error('Generic process preparation requires sandboxing on Windows');
-    }
     return prepareManagedProcess({
       ...options,
       env: options.env ?? process.env,
@@ -2186,117 +2144,12 @@ function createLandstripIntegrationWithPrompts(
     }
     throw error;
   }
-  function createProviderBashOps(): BashOperations {
-    return {
-      async exec(command, cwd, { onData, signal, timeout, env }) {
-        if (!existsSync(cwd)) throw new Error(`Working directory does not exist: ${cwd}`);
-
-        const provider = activeShellProvider();
-        let invocation: LandstripShellInvocation | undefined;
-        try {
-          invocation = await provider.prepare({
-            command,
-            cwd,
-            env: shellEnvironment(env, cwd, null),
-            signal,
-          });
-          if (!invocation.executable.trim()) {
-            throw new Error(`Shell provider "${provider.id}" returned an empty executable`);
-          }
-          if (signal?.aborted) throw new Error('aborted');
-          const prepared = invocation;
-
-          return await new Promise<{ exitCode: number | null }>((resolvePromise, reject) => {
-            let timeoutHandle: NodeJS.Timeout | undefined;
-            let timedOut = false;
-            let settled = false;
-            let childExited = false;
-            let childExitCode: number | null = null;
-            let postExitTimer: NodeJS.Timeout | undefined;
-            let stdoutEnded = false;
-            let stderrEnded = false;
-
-            const child = spawn(prepared.executable, prepared.args, {
-              cwd,
-              env: createLandstripLauncherEnvironment(prepared.launcherEnv),
-              detached: true,
-              stdio: ['ignore', 'pipe', 'pipe'],
-            });
-            patchProcessGroupKill(child);
-
-            const cleanup = async (): Promise<void> => {
-              if (timeoutHandle) clearTimeout(timeoutHandle);
-              if (postExitTimer) clearTimeout(postExitTimer);
-              signal?.removeEventListener('abort', onAbort);
-              const toDispose = invocation;
-              invocation = undefined;
-              await toDispose?.dispose?.();
-            };
-            const finish = (code: number | null): void => {
-              if (settled) return;
-              settled = true;
-              child.stdout?.destroy();
-              child.stderr?.destroy();
-              void cleanup().then(() => {
-                if (signal?.aborted) reject(new Error('aborted'));
-                else if (timedOut) reject(new Error(`timeout:${timeout}`));
-                else resolvePromise({ exitCode: code });
-              }, reject);
-            };
-            const maybeFinishAfterExit = (): void => {
-              if (childExited && stdoutEnded && stderrEnded) finish(childExitCode);
-            };
-            const onChildError = (error: unknown): void => {
-              if (settled) return;
-              settled = true;
-              void rethrowAfterCleanup(error, cleanup).catch(reject);
-            };
-            const killChild = (): void => {
-              void stopChild(child).catch(onChildError);
-            };
-            function onAbort(): void {
-              killChild();
-            }
-
-            child.stdout?.on('data', onData);
-            child.stderr?.on('data', onData);
-            child.stdout?.once('end', () => {
-              stdoutEnded = true;
-              maybeFinishAfterExit();
-            });
-            child.stderr?.once('end', () => {
-              stderrEnded = true;
-              maybeFinishAfterExit();
-            });
-            child.once('error', onChildError);
-            child.once('exit', (code) => {
-              clearTimeout(timeoutHandle);
-              childExited = true;
-              childExitCode = code;
-              maybeFinishAfterExit();
-              if (!settled) postExitTimer = setTimeout(() => finish(code), EXIT_STDIO_GRACE_MS);
-            });
-            child.once('close', (code) => finish(code));
-
-            if (timeout !== undefined && timeout > 0) {
-              timeoutHandle = setTimeout(() => {
-                timedOut = true;
-                killChild();
-              }, timeout * 1000);
-            }
-            signal?.addEventListener('abort', onAbort, { once: true });
-            if (signal?.aborted) onAbort();
-          });
-        } catch (error) {
-          return rethrowAfterCleanup(error, () => invocation?.dispose?.());
-        }
-      },
-    };
-  }
   function createShellAttempt(
     ctx: ExtensionContext,
     callbacks: ShellOptions,
     allowances: ExecutionAllowances,
+    config: LoadedSandboxConfig,
+    shields: ShieldSelection,
   ): { exec(...args: Parameters<BashOperations['exec']>): Promise<ShellOutcome> } {
     return {
       async exec(command, cwd, { onData, signal, timeout, env }) {
@@ -2304,19 +2157,18 @@ function createLandstripIntegrationWithPrompts(
         if (!existsSync(cwd)) throw new Error(`Working directory does not exist: ${cwd}`);
 
         const provider = activeShellProvider();
-        const config = loadConfig(ctx);
+        const shielded = shields.length > 0;
         const { token: proxyToken, authorization: proxyAuthorization } = createProxyCredentials();
-        const shield = sandboxShield(config);
         // Both the proxy and monitor ask on behalf of this attempt only.
         const execAbort = new AbortController();
         const querySignal = signal ? AbortSignal.any([signal, execAbort.signal]) : execAbort.signal;
-        const proxy = shouldStartProxy(config, shield)
+        const proxy = shouldStartProxy(config, shields)
           ? await startProxy(
               ctx,
               allowances,
               querySignal,
               proxyAuthorization,
-              shield === 'restricted-user' ? restrictedUserProxyPortRange() : undefined,
+              shields[0] === 'restricted-user' ? restrictedUserProxyPortRange() : undefined,
             )
           : null;
 
@@ -2348,38 +2200,43 @@ function createLandstripIntegrationWithPrompts(
           invocation = await provider.prepare({
             command,
             cwd,
-            env: shellEnvironment(env, cwd, proxy?.port ?? null, proxy ? proxyToken : undefined),
+            env: shielded
+              ? shellEnvironment(env, cwd, proxy?.port ?? null, proxy ? proxyToken : undefined)
+              : { ...process.env, ...env, PWD: resolve(cwd) },
             signal,
           });
           if (!invocation.executable.trim()) {
             throw new Error(`Shell provider "${provider.id}" returned an empty executable`);
           }
           if (signal?.aborted) throw new Error('aborted');
-
-          const darwinLogTag =
-            process.platform === 'darwin'
-              ? createDarwinLogTag('pi-landstrip', config.macos?.logTag)
-              : undefined;
-          processAllowances = {
-            ...allowances,
-            ...(darwinLogTag ? { darwinLogTag } : {}),
-            readPaths: [...allowances.readPaths, ...(invocation.readPaths ?? [])],
-          };
-          processAllowances = withWindowsProcessReadAccess(
-            processAllowances,
-            invocation.executable,
-            cwd,
-          );
-          const policyProxyPort = shield === 'appcontainer' ? null : (proxy?.port ?? null);
-          policy = writePolicyFile(cwd, policyProxyPort, 'shell', processAllowances, ctx);
-          if (process.platform === 'win32') monitorPipe = await MonitorPipe.listen();
+          if (shielded) {
+            const darwinLogTag =
+              process.platform === 'darwin'
+                ? createDarwinLogTag('pi-landstrip', config.macos?.logTag)
+                : undefined;
+            processAllowances = {
+              ...allowances,
+              ...(darwinLogTag ? { darwinLogTag } : {}),
+              readPaths: [...allowances.readPaths, ...(invocation.readPaths ?? [])],
+            };
+            processAllowances = withWindowsProcessReadAccess(
+              processAllowances,
+              invocation.executable,
+              cwd,
+            );
+            const policyProxyPort = shields[0] === 'appcontainer' ? null : (proxy?.port ?? null);
+            policy = writePolicyFile(cwd, policyProxyPort, 'shell', processAllowances, config);
+            if (process.platform === 'win32') monitorPipe = await MonitorPipe.listen();
+          } else {
+            policy = writeUnshieldedPolicyFile(config);
+          }
           landstripArgs = buildLandstripRunArgs(
-            policy.path,
+            policy?.path,
             invocation.executable,
             invocation.args,
             {
-              shield,
-              ...(monitorPipe ? { monitorPipe } : { monitorFd: 3 }),
+              shields,
+              ...(monitorPipe ? { monitorPipe } : shielded ? { monitorFd: 3 } : {}),
             },
           );
         } catch (error) {
@@ -2394,7 +2251,7 @@ function createLandstripIntegrationWithPrompts(
             let cleaned = false;
             let monitorSocket: NetSocket | undefined;
             let childEnd: NetSocket | undefined;
-            if (process.platform !== 'win32') {
+            if (shielded && process.platform !== 'win32') {
               pendingSocketPair = await createMonitorPair();
               [monitorSocket, childEnd] = pendingSocketPair;
             }
@@ -2574,6 +2431,7 @@ function createLandstripIntegrationWithPrompts(
                     : [];
                 const output = stderr.toString();
                 if (
+                  shielded &&
                   ctx.hasUI &&
                   !blocked.read &&
                   !blocked.write &&
@@ -2752,7 +2610,9 @@ function createLandstripIntegrationWithPrompts(
           writePaths: [],
           targetVerdicts: new Map(),
         };
-        const shell = createShellAttempt(ctx, callbacks, allowances);
+        const config = ensureManaged(ctx);
+        const shields = sandboxShields(config);
+        const shell = createShellAttempt(ctx, callbacks, allowances, config, shields);
         const { signal } = options;
         const run = async () => {
           const outcome = await shell.exec(command, cwd, options);
@@ -2762,6 +2622,7 @@ function createLandstripIntegrationWithPrompts(
         const result = await run();
         const { exitCode, rejected } = result;
         if (
+          shields.length === 0 ||
           !ctx.hasUI ||
           !callbacks.promptOnBlock ||
           exitCode === 0 ||
@@ -2837,7 +2698,8 @@ function createLandstripIntegrationWithPrompts(
   }
 
   function warnIfWindowsSecurityDowngraded(ctx: ExtensionContext, config: SandboxConfig): void {
-    if (process.platform !== 'win32' || config.windows.shield !== 'appcontainer') return;
+    if (process.platform !== 'win32' || sandboxShields(config, 'win32')[0] !== 'appcontainer')
+      return;
     if (config.windows.appContainerMode === 'standard') {
       notify(
         ctx,
@@ -2869,7 +2731,7 @@ function createLandstripIntegrationWithPrompts(
     } else if (
       process.platform === 'win32' &&
       !config.windows.allowLoopback &&
-      config.windows.shield === 'appcontainer'
+      sandboxShields(config, 'win32')[0] === 'appcontainer'
     ) {
       network = theme.fg('accent', 'BLOCK');
     } else if (allowsAllDomains(allowedDomains)) {
@@ -2881,61 +2743,27 @@ function createLandstripIntegrationWithPrompts(
     setSandboxStatus(ctx, `${network}:${write}`);
   }
 
-  const headlessWarnings = new Set<string>();
-
-  // Explicitly disabling sandboxing permits the legacy unsandboxed fallback.
-  // Initialization failures remain fail-closed so commands never bypass policy silently.
-  function warnUnsandboxed(ctx: ExtensionContext, message: string, level: NotificationLevel): void {
-    notify(ctx, message, level);
-    if (!ctx.hasUI && !headlessWarnings.has(message)) {
-      headlessWarnings.add(message);
-      console.error(`pi-landstrip: ${message}`);
-    }
-  }
-
-  function enableSandbox(ctx: ExtensionContext, config: SandboxConfig): boolean {
-    if (!SUPPORTED_PLATFORMS.has(process.platform)) {
+  function ensureManaged(ctx: ExtensionContext, refresh = false): LoadedSandboxConfig {
+    try {
+      const config = loadConfig(ctx);
+      binaryPath();
+      const state = sandboxShields(config).length > 0 ? 'shielded' : 'unshielded';
+      if (refresh || state !== sandboxState) {
+        setSandboxState(state, ctx);
+        if (state === 'shielded') {
+          warnIfAllDomainsAllowed(ctx, config);
+          warnIfWindowsSecurityDowngraded(ctx, config);
+          enableStatus(ctx, config);
+        } else if (hasTuiStatus(ctx)) {
+          setSandboxStatus(ctx, ctx.ui.theme.fg('warning', 'NO SHIELDS'));
+        }
+      }
+      return config;
+    } catch (error) {
       setSandboxState('unavailable', ctx);
-      warnUnsandboxed(
-        ctx,
-        `landstrip sandboxing is not supported on ${process.platform}`,
-        'warning',
-      );
-      return false;
+      if (hasTuiStatus(ctx)) setSandboxStatus(ctx, ctx.ui.theme.fg('error', 'UNAVAILABLE'));
+      throw error;
     }
-
-    // Resolve through the plugin dependency. A missing platform package is a
-    // broken installation and must abort enablement instead of selecting an
-    // unsandboxed execution route.
-    binaryPath();
-
-    setSandboxState('enabled', ctx);
-    warnIfAllDomainsAllowed(ctx, config);
-    warnIfWindowsSecurityDowngraded(ctx, config);
-    enableStatus(ctx, config);
-    return true;
-  }
-
-  let getNoSandboxFlag = (): boolean => false;
-  function disableSandbox(ctx: ExtensionContext): void {
-    setSandboxState('disabled', ctx);
-    if (hasTuiStatus(ctx)) setSandboxStatus(ctx, ctx.ui.theme.fg('error', 'OFF'));
-  }
-
-  function ensureSandboxState(ctx: ExtensionContext): boolean {
-    if (getNoSandboxFlag()) {
-      disableSandbox(ctx);
-      return false;
-    }
-
-    const config = loadConfig(ctx);
-    if (!config.enabled) {
-      disableSandbox(ctx);
-      return false;
-    }
-
-    if (sandboxState === 'enabled') return true;
-    return enableSandbox(ctx, config);
   }
 
   function createBashTool(cwd: string): LandstripBashTool {
@@ -2984,29 +2812,11 @@ function createLandstripIntegrationWithPrompts(
       async execute(id, params, signal, onUpdate, ctx) {
         if (!ctx) throw new Error('Sandbox context is unavailable');
         if (params.background) {
-          if (!ensureSandboxState(ctx)) {
-            if (sandboxState === 'unavailable') {
-              throw new Error('Sandbox is unavailable; refusing command');
-            }
-          }
+          ensureManaged(ctx);
           if (!subagentRuntime) {
             throw new Error('Background task runtime is unavailable');
           }
           return subagentRuntime.runBackgroundShellTask(params, ctx);
-        }
-
-        if (!ensureSandboxState(ctx)) {
-          if (sandboxState === 'unavailable') {
-            throw new Error('Sandbox is unavailable; refusing command');
-          }
-          if (externalShellProvider !== undefined) {
-            const providerBash = createBashToolDefinition(ctx.cwd, {
-              operations: createProviderBashOps(),
-              shellPath: SettingsManager.create(ctx.cwd).getShellPath(),
-            });
-            return providerBash.execute(id, params, signal, onUpdate, ctx);
-          }
-          return localBash.execute(id, params, signal, onUpdate, ctx);
         }
 
         let messages: string | undefined;
@@ -3032,27 +2842,13 @@ function createLandstripIntegrationWithPrompts(
   }
 
   function register(pi: ExtensionAPI): void {
-    const maybePi = pi as ExtensionAPI & {
-      getFlag?: (name: string) => unknown;
-      registerCommand?: ExtensionAPI['registerCommand'];
-      registerFlag?: ExtensionAPI['registerFlag'];
-    };
-
-    maybePi.registerFlag?.('no-sandbox', {
-      description: 'Disable Landstrip OS sandboxing',
-      type: 'boolean',
-      default: false,
-    });
-    getNoSandboxFlag = () => Boolean(maybePi.getFlag?.('no-sandbox'));
-
     unpublishRuntime?.();
     unpublishRuntime = publishLandstripRuntime(pi, integration);
 
     if (shouldRegisterBashTool) pi.registerTool(createBashTool(localCwd));
 
     pi.on('before_agent_start', (event, ctx) => {
-      if (!ensureSandboxState(ctx)) return;
-      const config = loadConfig(ctx);
+      const config = ensureManaged(ctx);
       const session = sessionGrants.overview();
       const lines = formatSandboxPromptGuidelines(config, {
         allowWrite: session.sessionWritePaths,
@@ -3066,37 +2862,15 @@ function createLandstripIntegrationWithPrompts(
       };
     });
 
-    pi.on('user_bash', async (_event, ctx) => {
-      if (!ensureSandboxState(ctx)) {
-        if (sandboxState === 'unavailable') {
-          throw new Error('Sandbox is unavailable; refusing command');
-        }
-        if (externalShellProvider !== undefined) {
-          return { operations: createProviderBashOps() };
-        }
-        return;
-      }
-
-      return { operations: createLandstripBashOps(ctx, { promptOnBlock: true }) };
-    });
+    pi.on('user_bash', (_event, ctx) => ({
+      operations: createLandstripBashOps(ctx, { promptOnBlock: true }),
+    }));
 
     pi.on('session_start', async (_event, ctx) => {
       activeContext = ctx;
       permissionPrompts.reset();
       sessionGrants.reset();
-      unsandboxedWorkerWarningShown = false;
-      if (getNoSandboxFlag()) {
-        disableSandbox(ctx);
-        notify(ctx, 'Sandbox disabled via --no-sandbox', 'warning');
-      } else {
-        const config = loadConfig(ctx);
-        if (config.enabled) {
-          enableSandbox(ctx, config);
-        } else {
-          disableSandbox(ctx);
-          notify(ctx, 'Sandbox disabled via config', 'info');
-        }
-      }
+      ensureManaged(ctx, true);
       if (!unpublishRuntime) unpublishRuntime = publishLandstripRuntime(pi, integration);
     });
     pi.on('session_shutdown', () => {
@@ -3107,40 +2881,34 @@ function createLandstripIntegrationWithPrompts(
     });
   }
 
-  async function applySandboxSetting(
+  async function applyShieldSelection(
     ctx: ExtensionContext,
-    enabled: boolean | undefined,
+    shields: ShieldSelection | undefined,
     scope: SandboxConfigScope,
   ): Promise<void> {
-    await new SandboxConfigStore(ctx.cwd).setEnabled(scope, enabled);
-    const config = loadConfig(ctx);
-    if (!config.enabled) {
-      disableSandbox(ctx);
-    } else if (!getNoSandboxFlag()) {
-      enableSandbox(ctx, config);
-    }
+    await new SandboxConfigStore(ctx.cwd).setShields(scope, shields);
+    ensureManaged(ctx, true);
   }
 
   function sandboxOverview(cwd: string, includeProject: boolean): SandboxOverview {
     const store = new SandboxConfigStore(cwd);
     const { config, sources } = store.snapshot(includeProject);
-    const shield = sandboxShield(config);
+    const shields = sandboxShields(config);
     return {
-      enabled: config.enabled,
-      running: sandboxState === 'enabled',
-      noSandboxFlag: getNoSandboxFlag(),
-      networkMode: config.network.allowNetwork
-        ? 'unrestricted'
-        : shield === 'appcontainer' && !config.windows.allowLoopback
-          ? 'blocked'
-          : 'proxied',
+      running: sandboxState !== 'unavailable',
+      networkMode:
+        shields.length === 0 || config.network.allowNetwork
+          ? 'unrestricted'
+          : shields[0] === 'appcontainer' && !config.windows.allowLoopback
+            ? 'blocked'
+            : 'proxied',
       shellReadMode: process.platform === 'win32' ? 'policy' : config.shell.readAccess,
       readRuleScope: enforcesShellReadPolicy(config.shell.readAccess)
         ? 'Workers and shell'
         : 'Workers only',
-      shield,
+      shields,
       changeScope: store.changeScope(includeProject),
-      paths: { global: store.globalPath, project: store.projectPath, binary: binaryPath() },
+      paths: { global: store.globalPath, project: store.projectPath },
       config,
       sources,
       ...sessionGrants.overview(),
@@ -3148,9 +2916,7 @@ function createLandstripIntegrationWithPrompts(
   }
 
   const sandboxCallbacks: SandboxCallbacks = {
-    load: (cwd, includeProject) => new SandboxConfigStore(cwd).enabledSettings(includeProject),
-    setEnabled: (ctx, enabled, scope) => applySandboxSetting(ctx, enabled, scope),
-    clearProject: (ctx) => applySandboxSetting(ctx, undefined, 'project'),
+    setShields: applyShieldSelection,
     overview: sandboxOverview,
   };
 
@@ -3170,16 +2936,7 @@ function createLandstripIntegrationWithPrompts(
     register,
     emit: emitEvent,
     async runSandboxedCommand(command, cwd, execOptions, ctx) {
-      const enabled = ensureSandboxState(ctx);
-      if (!enabled && sandboxState !== 'disabled') {
-        throw new Error('Sandbox is unavailable; refusing command');
-      }
-      const ops = enabled
-        ? createLandstripBashOps(ctx, execOptions)
-        : externalShellProvider !== undefined
-          ? createProviderBashOps()
-          : createLocalBashOperations();
-      return ops.exec(command, cwd, {
+      return createLandstripBashOps(ctx, execOptions).exec(command, cwd, {
         onData: execOptions.onData ?? (() => {}),
         signal: execOptions.signal,
         timeout: execOptions.timeout,

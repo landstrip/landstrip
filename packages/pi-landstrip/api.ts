@@ -14,7 +14,7 @@ export const LANDSTRIP_RUNTIME_VERSION = 3;
 const RUNTIME_REGISTER_EVENT = 'landstrip:runtime:register:v3';
 const RUNTIME_DISCOVER_EVENT = 'landstrip:runtime:discover:v3';
 
-export type LandstripSandboxState = 'enabled' | 'disabled' | 'unavailable';
+export type LandstripSandboxState = 'shielded' | 'unshielded' | 'unavailable';
 
 export interface LandstripContextV3 {
   readonly version: 3;
@@ -408,7 +408,7 @@ export function contextFromEnvironment(
       value['host'] !== 'pi' ||
       value['role'] !== 'subagent' ||
       typeof value['sandbox'] !== 'string' ||
-      !['enabled', 'disabled', 'unavailable'].includes(value['sandbox']) ||
+      !['shielded', 'unshielded', 'unavailable'].includes(value['sandbox']) ||
       typeof value['cwd'] !== 'string' ||
       !Number.isInteger(value['depth']) ||
       (value['depth'] as number) < 0 ||

@@ -148,7 +148,6 @@ sandboxTest.for(
     writeFileSync(
       join(agentDir, 'sandbox.json'),
       JSON.stringify({
-        enabled: true,
         network: { allowedDomains: [], deniedDomains: denied ? [host] : [] },
         filesystem: {
           allowRead: [authPath],
@@ -239,7 +238,7 @@ sandboxTest.for(
           },
         });
         try {
-          expect(integration.getContext(f.ctx).sandbox).toBe('enabled');
+          expect(integration.getContext(f.ctx).sandbox).toBe('shielded');
           const { code, stdout, stderr } = await workerOutput(launch, workerTimeout);
           expect({ code, stderr }).toMatchObject({ code: 0 });
           expect(stderr).toBe('');

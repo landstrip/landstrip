@@ -30,7 +30,7 @@ async function checkResourceStartup(): Promise<void> {
     vi.stubEnv('PI_CODING_AGENT_DIR', agentDir);
     vi.stubEnv('TMUX', undefined);
     vi.stubEnv('TERM', 'dumb');
-    writeFileSync(join(agentDir, 'sandbox.json'), JSON.stringify({ enabled: true }));
+    writeFileSync(join(agentDir, 'sandbox.json'), JSON.stringify({}));
     writeFileSync(join(agentDir, 'models-store.json'), '{}');
     writeFileSync(join(root, 'parent', 'AGENTS.md'), 'resource-ancestor-context-ok');
     const marker = join(sessionDir, 'startup.json');
@@ -106,7 +106,6 @@ async function checkResourceStartup(): Promise<void> {
       writeFileSync(
         sandboxPath,
         JSON.stringify({
-          enabled: true,
           filesystem: {
             denyRead: [mode === 'broad-allow' ? cwd : root],
             allowRead: mode === 'broad-allow' ? [root] : [],
@@ -129,7 +128,6 @@ async function checkResourceStartup(): Promise<void> {
       writeFileSync(
         sandboxPath,
         JSON.stringify({
-          enabled: true,
           filesystem: {
             denyRead: [mode === 'global' ? root : cwd],
             allowRead: mode === 'saved' ? [cwd] : [],
@@ -171,7 +169,6 @@ async function checkResourceStartup(): Promise<void> {
       writeFileSync(
         sandboxPath,
         JSON.stringify({
-          enabled: true,
           filesystem: { denyRead: explicitDeny ? [root] : [] },
         }),
       );
