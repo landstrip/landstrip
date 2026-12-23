@@ -344,7 +344,7 @@ function resolveWriteRoots(writeRoots, baseDirectory) {
         if (depth < maxDepth && metadata.isDirectory() && !metadata.isSymbolicLink()) {
           const directory = opendirSync(current);
           try {
-            for (let entry; (entry = directory.readSync()) !== null; ) {
+            for (let entry; (entry = directory.readSync()) !== null;) {
               visit(join(current, entry.name), depth + 1);
             }
           } finally {
@@ -1096,9 +1096,10 @@ function grantScopesFor(operation, filePath, allow, deny, baseDirectory, scope) 
   const existing = Array.isArray(allow) ? allow : [];
   const patterns = Array.isArray(deny) ? deny : [];
   const withScope = [...existing, scope];
-  const resolved = operation === 'write'
-    ? resolveWriteDenyPatterns(patterns, baseDirectory, withScope, { anchorRootName: false })
-    : patterns;
+  const resolved =
+    operation === 'write'
+      ? resolveWriteDenyPatterns(patterns, baseDirectory, withScope, { anchorRootName: false })
+      : patterns;
   const carveouts = new Set();
   for (const denial of uncoveredDenials(filePath, withScope, resolved, baseDirectory)) {
     const carveout = scopedGlobCarveout(filePath, scope, denial, baseDirectory);
@@ -1111,9 +1112,10 @@ function grantScopesFor(operation, filePath, allow, deny, baseDirectory, scope) 
   // Recheck the proposed grants without the broader scope. Write roots may
   // change which relative deny selectors apply.
   const proposed = [...existing, ...carveouts];
-  const allowed = operation === 'write'
-    ? isPathWriteAllowed(filePath, proposed, patterns, baseDirectory)
-    : isPathReadAllowed(filePath, proposed, patterns, baseDirectory, { requireAllowMatch: true });
+  const allowed =
+    operation === 'write'
+      ? isPathWriteAllowed(filePath, proposed, patterns, baseDirectory)
+      : isPathReadAllowed(filePath, proposed, patterns, baseDirectory, { requireAllowMatch: true });
   return allowed ? [...carveouts] : [filePath];
 }
 
@@ -1198,10 +1200,7 @@ function isPathLike(value) {
   if (typeof value !== 'string') return false;
   const trimmed = value.trim();
   return (
-    trimmed === '~' ||
-    trimmed.startsWith('.') ||
-    trimmed.includes('/') ||
-    trimmed.includes('\\')
+    trimmed === '~' || trimmed.startsWith('.') || trimmed.includes('/') || trimmed.includes('\\')
   );
 }
 
@@ -1265,7 +1264,8 @@ function cocoaWriteDeniedPath(output, cwd) {
 
 function extractNativeDeniedPath(output, cwd = process.cwd()) {
   if (typeof output !== 'string') return null;
-  if (output.includes('Domain=NSCocoaErrorDomain Code=513')) return cocoaWriteDeniedPath(output, cwd);
+  if (output.includes('Domain=NSCocoaErrorDomain Code=513'))
+    return cocoaWriteDeniedPath(output, cwd);
   const denial = String.raw`(?:Access is denied\.?|Operation not permitted|Permission denied)`;
   let match = output.match(new RegExp(String.raw`['"]([^'"\n]+)['"][^\r\n]{0,120}${denial}`, 'i'));
   if (match) return normalizePathMatch(match[1], cwd);
