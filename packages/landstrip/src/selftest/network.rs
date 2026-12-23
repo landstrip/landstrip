@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
 use std::path::Path;
-#[cfg(target_os = "linux")]
 use std::time::Duration;
 
 pub struct Network {
@@ -48,20 +47,22 @@ impl Network {
             "filesystem": { "allowRead": ["/"] },
             "network": { "httpProxyPort": proxy_addr.port() }
         })];
-        let accept_thread = std::thread::spawn(move || {
-            let mut buf = [0_u8; 4];
-            if let Ok((mut s, _)) = proxy_listener.accept() {
-                let _ = s.read(&mut buf);
-            }
-            buf
-        });
         assert_eq!(
             self.state
                 .probe(&proxy_pol, NetProbe::TcpConnect { addr: proxy_addr }),
             ProbeOutcome::Allowed,
             "httpProxyPort must allow connecting to configured loopback port"
         );
-        assert_eq!(&accept_thread.join().unwrap_or([0; 4]), b"ping");
+        proxy_listener
+            .set_nonblocking(true)
+            .require("nonblocking proxy listener");
+        let (mut stream, _) = proxy_listener.accept().require("accept proxy connection");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .require("proxy read timeout");
+        let mut buf = [0; 4];
+        stream.read_exact(&mut buf).require("read proxy stream");
+        assert_eq!(&buf, b"ping");
 
         assert_eq!(
             self.state.probe(&proxy_pol, conn_other),
@@ -174,19 +175,21 @@ impl Network {
                 "allowUnixSockets": [sock_path]
             }
         })];
-        let srv_handle = std::thread::spawn(move || {
-            let mut buf = [0_u8; 7];
-            if let Ok((mut s, _)) = listener.accept() {
-                let _ = s.read(&mut buf);
-            }
-            buf
-        });
         assert_eq!(
             self.state.probe(&allow_pol, connect),
             ProbeOutcome::Allowed,
             "Unix connect must succeed when listed in allowUnixSockets"
         );
-        assert_eq!(&srv_handle.join().unwrap_or([0; 7]), b"unix-hi");
+        listener
+            .set_nonblocking(true)
+            .require("nonblocking Unix listener");
+        let (mut stream, _) = listener.accept().require("accept Unix connection");
+        stream
+            .set_nonblocking(true)
+            .require("nonblocking Unix stream");
+        let mut buf = [0; 7];
+        stream.read_exact(&mut buf).require("read Unix stream");
+        assert_eq!(&buf, b"unix-hi");
 
         let bind_sock = sock_dir.join("b.sock");
         let bind_allow = if cfg!(target_os = "macos") {
