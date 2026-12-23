@@ -273,7 +273,7 @@ impl Network {
                 "systemd private socket must remain terminal even via hardlink"
             );
             assert!(
-                !res.traps.iter().any(|t| t.get("state") == Some("query")),
+                !res.has_query(),
                 "systemd private socket must never emit interactive query"
             );
         }
@@ -379,10 +379,7 @@ impl Network {
         );
         if cfg!(target_os = "linux") {
             assert!(
-                deny_conn_res
-                    .traps
-                    .iter()
-                    .any(|t| { t.get("kind") == Some("network") }),
+                deny_conn_res.has_network_event(),
                 "expected NETWORK_DENIED monitor on Linux TCP denial: traps={:?}",
                 deny_conn_res.traps
             );
@@ -400,7 +397,7 @@ impl Network {
                 "TCP Fast Open send must fail under DenyAll"
             );
             assert!(
-                res.traps.iter().any(|t| t.get("kind") == Some("network")),
+                res.has_network_event(),
                 "expected NETWORK_DENIED monitor on TCP Fast Open denial: traps={:?}",
                 res.traps
             );

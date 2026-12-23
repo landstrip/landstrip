@@ -5,6 +5,7 @@ use super::machine::Require;
 use super::probe::Probe;
 use crate::host::Shield;
 use hegel::DefaultGenerator;
+use serde::Deserialize;
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -56,49 +57,60 @@ impl SandboxContext {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct MonitorRecord(serde_json::Value);
+#[derive(Debug, Deserialize)]
+pub struct MonitorPath {
+    value: PathBuf,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FailureParameters {
+    violation: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "method", content = "parameters")]
+pub enum MonitorRecord {
+    #[serde(rename = "io.github.landstrip.Monitor.AskFilesystem")]
+    AskFilesystem {
+        #[cfg(unix)]
+        id: String,
+        path: MonitorPath,
+    },
+    #[serde(rename = "io.github.landstrip.Monitor.AskNetwork")]
+    AskNetwork {
+        #[cfg(unix)]
+        id: String,
+    },
+    #[serde(rename = "io.github.landstrip.Monitor.ReportFilesystem")]
+    ReportFilesystem {
+        #[cfg(target_os = "linux")]
+        path: MonitorPath,
+    },
+    #[serde(rename = "io.github.landstrip.Monitor.ReportNetwork")]
+    ReportNetwork {},
+    #[serde(rename = "io.github.landstrip.Monitor.Fail")]
+    Fail {
+        error: String,
+        parameters: FailureParameters,
+    },
+}
 
 impl MonitorRecord {
-    pub fn get(&self, key: &str) -> Option<&str> {
-        let parameters = &self.0["parameters"];
-        let method = self.0["method"].as_str()?;
-        match key {
-            "state" => match method {
-                "io.github.landstrip.Monitor.AskFilesystem"
-                | "io.github.landstrip.Monitor.AskNetwork" => Some("query"),
-                "io.github.landstrip.Monitor.ReportFilesystem"
-                | "io.github.landstrip.Monitor.ReportNetwork" => Some("info"),
-                _ => None,
-            },
-            "query_id" => parameters["id"].as_str(),
-            "kind" if method.ends_with("Filesystem") => Some("filesystem"),
-            "kind" if method.ends_with("Network") => Some("network"),
-            "path" => parameters["path"]["value"].as_str(),
-            "requested_path" => parameters["requestedPath"]["value"].as_str(),
-            "target" => parameters["target"]["value"].as_str(),
-            "syscall" if method.ends_with("Network") => parameters["operation"].as_str(),
-            _ => parameters[key]
-                .as_str()
-                .or_else(|| parameters["process"][key].as_str())
-                .or_else(|| parameters["parameters"][key].as_str()),
+    #[cfg(unix)]
+    fn query_id(&self) -> Option<&str> {
+        match self {
+            Self::AskFilesystem { id, .. } | Self::AskNetwork { id } => Some(id),
+            _ => None,
         }
     }
 
-    pub fn parse_stream(text: &str) -> Vec<Self> {
-        text.split_terminator('\0')
-            .filter_map(|frame| {
-                let value: serde_json::Value = serde_json::from_str(frame).ok()?;
-                match value["method"].as_str()? {
-                    "io.github.landstrip.Monitor.AskFilesystem"
-                    | "io.github.landstrip.Monitor.AskNetwork"
-                    | "io.github.landstrip.Monitor.ReportFilesystem"
-                    | "io.github.landstrip.Monitor.ReportNetwork"
-                    | "io.github.landstrip.Monitor.Fail" => Some(Self(value)),
-                    _ => None,
-                }
-            })
-            .collect()
+    pub fn queries(&self, target: &Path) -> bool {
+        matches!(self, Self::AskFilesystem { path, .. } if path.value == target)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn reports(&self, target: &Path) -> bool {
+        matches!(self, Self::ReportFilesystem { path } if path.value == target)
     }
 }
 
@@ -121,12 +133,32 @@ impl RunResult {
         String::from_utf8_lossy(&self.stdout).into_owned()
     }
 
-    pub fn has_event(&self, pred: impl Fn(&MonitorRecord) -> bool) -> bool {
-        self.traps.iter().any(&pred) || self.stderr_traps().iter().any(&pred)
+    pub fn has_failure(&self, name: &str, violation: Option<&str>) -> bool {
+        let matches = |record: &MonitorRecord| {
+            matches!(record, MonitorRecord::Fail { error, parameters }
+                if error == name && parameters.violation.as_deref() == violation)
+        };
+        self.traps.iter().any(matches)
+            || self
+                .stderr
+                .split_terminator('\0')
+                .filter_map(|frame| serde_json::from_str(frame).ok())
+                .any(|record| matches(&record))
     }
 
-    pub fn stderr_traps(&self) -> Vec<MonitorRecord> {
-        MonitorRecord::parse_stream(&self.stderr)
+    #[cfg(target_os = "linux")]
+    pub fn has_query(&self) -> bool {
+        self.traps.iter().any(|record| record.query_id().is_some())
+    }
+
+    #[cfg(unix)]
+    pub fn has_network_event(&self) -> bool {
+        self.traps.iter().any(|record| {
+            matches!(
+                record,
+                MonitorRecord::AskNetwork { .. } | MonitorRecord::ReportNetwork {}
+            )
+        })
     }
 }
 
@@ -402,13 +434,11 @@ impl SandboxContext {
             {
                 break;
             }
-            let text = std::str::from_utf8(&frame).require("UTF-8 monitor frame");
-            let mut parsed = MonitorRecord::parse_stream(text);
-            assert_eq!(parsed.len(), 1, "invalid monitor call: {text}");
-            let current = parsed.remove(0);
-            if current.get("state") == Some("query")
-                && let Some(reply_action) = action
-                && let Some(id) = current.get("query_id")
+            frame.pop();
+            let current: MonitorRecord =
+                serde_json::from_slice(&frame).require("invalid monitor call");
+            if let Some(reply_action) = action
+                && let Some(id) = current.query_id()
             {
                 if let Some((from, to)) = rename_on_query.take() {
                     std::fs::rename(from, to).require("rename queried path");

@@ -19,6 +19,7 @@ use hegel::{DefaultGenerator, TestCase, generators as gs};
 use serde_json::json;
 #[cfg(target_os = "linux")]
 use std::collections::BTreeSet;
+#[cfg(target_os = "linux")]
 use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::time::Duration;
@@ -309,10 +310,7 @@ impl FsPolicy {
         if decision == Decision::Always {
             let target = self.state.abs_path(&target_rel);
             assert!(
-                !result.traps.iter().any(|t| {
-                    t.get("state") == Some("query")
-                        && t.get("path").map(Path::new) == Some(target.as_path())
-                }),
+                !result.traps.iter().any(|record| record.queries(&target)),
                 "hard denyReadAlways must never emit query monitor"
             );
         }
@@ -643,10 +641,7 @@ impl FsPolicy {
         };
         let soft_res = self.state.ctx.execute(&soft_spec);
         assert!(
-            soft_res
-                .traps
-                .iter()
-                .any(|t| t.get("state") == Some("query")),
+            soft_res.has_query(),
             "expected interactive query monitor on soft denyRead"
         );
         assert_eq!(
@@ -664,10 +659,10 @@ impl FsPolicy {
 
         let grant_target = self.state.abs_path("vault/grant_target.txt");
         assert_eq!(
-            soft_res.traps.iter().any(|t| {
-                t.get("state") == Some("info")
-                    && t.get("path").map(Path::new) == Some(grant_target.as_path())
-            }),
+            soft_res
+                .traps
+                .iter()
+                .any(|record| record.reports(&grant_target)),
             !allow_grant,
             "denied interactive query must emit state=info denial monitor"
         );
@@ -678,10 +673,7 @@ impl FsPolicy {
             .require("encode probe");
         let unlink_res = self.state.ctx.execute(&soft_spec);
         assert!(
-            unlink_res
-                .traps
-                .iter()
-                .any(|t| t.get("state") == Some("query")),
+            unlink_res.has_query(),
             "expected interactive query monitor on removing a soft denyRead name"
         );
         assert_eq!(
@@ -704,10 +696,7 @@ impl FsPolicy {
             "denyReadAlways must reject even with GrantAllow"
         );
         assert!(
-            !hard_res
-                .traps
-                .iter()
-                .any(|t| t.get("state") == Some("query")),
+            !hard_res.has_query(),
             "denyReadAlways must never emit query"
         );
     }
@@ -1279,10 +1268,7 @@ impl FsPolicy {
         let query_count = repeat_res
             .traps
             .iter()
-            .filter(|t| {
-                t.get("state") == Some("query")
-                    && t.get("path").map(Path::new) == Some(grant_target)
-            })
+            .filter(|record| record.queries(grant_target))
             .count();
         assert_eq!(
             query_count, 1,
@@ -1324,10 +1310,7 @@ impl FsPolicy {
         };
         let miss_ok = state.ctx.execute(&miss_spec);
         assert!(
-            !miss_ok.traps.iter().any(|t| {
-                t.get("state") == Some("info")
-                    && t.get("path").map(Path::new) == Some(unlisted.as_path())
-            }),
+            !miss_ok.traps.iter().any(|record| record.reports(&unlisted)),
             "AllowMiss query denied on a successful command must not flush state=info: {:?}",
             miss_ok.traps
         );
@@ -1340,10 +1323,10 @@ impl FsPolicy {
         .require("encode probe");
         let miss_fail = state.ctx.execute(&miss_spec);
         assert!(
-            miss_fail.traps.iter().any(|t| {
-                t.get("state") == Some("info")
-                    && t.get("path").map(Path::new) == Some(unlisted.as_path())
-            }),
+            miss_fail
+                .traps
+                .iter()
+                .any(|record| record.reports(&unlisted)),
             "AllowMiss query denied on a failing command must flush state=info: {:?}",
             miss_fail.traps
         );

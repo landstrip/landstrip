@@ -222,14 +222,16 @@ impl CliAndFds {
                 let _ = std::fs::write(&bad_json, b"{invalid");
                 let parse_res = run_noop(&bad_json);
                 assert!(!parse_res.success());
-                assert!(parse_res.has_event(|event| event.get("error")
-                    == Some("io.github.landstrip.Sandbox.PolicyParseFailed")));
+                assert!(
+                    parse_res.has_failure("io.github.landstrip.Sandbox.PolicyParseFailed", None)
+                );
             }
             ValidationCase::MissingPolicyFile => {
                 let missing_res = run_noop(&self.state.root.join("no-such-policy.json"));
                 assert!(!missing_res.success());
-                assert!(missing_res.has_event(|event| event.get("error")
-                    == Some("io.github.landstrip.Sandbox.PolicyIoFailed")));
+                assert!(
+                    missing_res.has_failure("io.github.landstrip.Sandbox.PolicyIoFailed", None)
+                );
             }
             ValidationCase::ZeroHttpProxyPort => {
                 let bad_port = vec![json!({ "network": { "httpProxyPort": 0 } })];
@@ -238,9 +240,10 @@ impl CliAndFds {
                 spec.responder = ResponderMode::ObserveFd;
                 let port_res = self.state.ctx.execute(&spec);
                 assert!(!port_res.success());
-                assert!(port_res.has_event(|t| t.get("error")
-                    == Some("io.github.landstrip.Sandbox.InvalidPolicy")
-                    && t.get("violation") == Some("invalidPort")));
+                assert!(port_res.has_failure(
+                    "io.github.landstrip.Sandbox.InvalidPolicy",
+                    Some("invalidPort")
+                ));
                 #[cfg(unix)]
                 assert_eq!(&port_res.stderr, "");
             }
@@ -251,9 +254,10 @@ impl CliAndFds {
                     RunSpec::worker(&self.state.root, &tag_pol, &Probe::Noop, &self.state.ctx);
                 let tag_res = self.state.ctx.execute(&tag_spec);
                 assert!(!tag_res.success());
-                assert!(tag_res.has_event(|event| event.get("error")
-                    == Some("io.github.landstrip.Sandbox.InvalidPolicy")
-                    && event.get("violation") == Some("invalidLogTag")));
+                assert!(tag_res.has_failure(
+                    "io.github.landstrip.Sandbox.InvalidPolicy",
+                    Some("invalidLogTag")
+                ));
             }
         }
     }
@@ -281,7 +285,7 @@ impl CliAndFds {
         let res = self.state.ctx.execute(&spec);
         assert!(!res.success());
         assert!(
-            res.has_event(|t| t.get("error") == Some("io.github.landstrip.Sandbox.LaunchFailed")),
+            res.has_failure("io.github.landstrip.Sandbox.LaunchFailed", None),
             "expected LAUNCH_FAILED monitor on missing tool: stderr={} traps={:?}",
             res.stderr,
             res.traps
@@ -646,8 +650,7 @@ impl CliAndFds {
             let result = state.ctx.execute(&spec);
             assert!(!result.success());
             assert!(
-                result.has_event(|event| event.get("error")
-                    == Some("io.github.landstrip.Sandbox.PolicyParseFailed")),
+                result.has_failure("io.github.landstrip.Sandbox.PolicyParseFailed", None),
                 "invalid deleted-executable policy was not rejected: {}",
                 result.stderr
             );

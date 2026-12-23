@@ -774,8 +774,12 @@ pub fn check_supervise_laws(tc: TestCase) {
     );
     let mut raw = String::new();
     peer.read_to_string(&mut raw).require("read trap socket");
-    let records = MonitorRecord::parse_stream(&raw);
-    assert_eq!(records.len(), if exit_zero { 2 } else { 3 });
+    let mut records = 0;
+    for frame in raw.split_terminator('\0') {
+        serde_json::from_str::<MonitorRecord>(frame).require("invalid denial call");
+        records += 1;
+    }
+    assert!(records == if exit_zero { 2 } else { 3 });
 
     let (sm_stream, _sm_peer) = UnixStream::pair().require("sm trap pair");
     let sm_trap_fd = Socket::from(OwnedFd::from(sm_stream));
