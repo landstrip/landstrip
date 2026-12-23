@@ -115,7 +115,7 @@ FUSE.
 
 ## Tests
 
-Enable the `selftest` feature to build the test runner and its Hegel dependency:
+Enable the `selftest` feature to build the randomized test runner:
 
 ```sh
 # Linux
@@ -128,9 +128,10 @@ cargo run --features selftest -- selftest -s seatbelt
 cargo run --features selftest -- selftest -s appcontainer
 ```
 
-Use `--cases N` to set the number of cases per scenario, `--seed N` to repeat a
-run, or `--reproduce BLOB SCENARIO` to replay a failure. `make ci` at the
-repository root also checks the npm packages and extensions.
+Use `--cases N` to set the number of cases per scenario and `--seed N` to repeat
+a run. A failed case prints its own seed: use `--reproduce N SCENARIO` to rerun
+just that case with the same build and shield. `make ci` at the repository root
+also checks the npm packages and extensions.
 
 ## License
 

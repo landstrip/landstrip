@@ -6,19 +6,20 @@ mod kvm;
 
 use self::kvm::{AddressSpaceModel, BitmapModel};
 use super::context::SandboxContext;
-use super::machine::{Failure, Machine, Progress, RunConfig, ScenarioMachine};
+use super::machine::{ScenarioMachine, draw_ascii};
 use crate::host::Shield;
-use hegel::TestCase;
+use anyhow::{Context, Result};
+use fastrand::Rng;
 
-pub fn run(
-    config: &RunConfig<'_>,
-    ctx: &SandboxContext,
-    progress: &dyn Fn(Progress),
-) -> Result<(), Failure> {
-    match ctx.shield {
-        Shield::Container => Machine::<ContainerBroker>::run(config, ctx, progress),
-        Shield::Machine | Shield::ContainerMachine | Shield::MachineContainer => {
-            Machine::<KvmBroker>::run(config, ctx, progress)
+pub(super) struct Broker;
+
+impl Broker {
+    pub(super) fn run_case(ctx: SandboxContext, rng: &mut Rng) -> Result<()> {
+        match ctx.shield {
+            Shield::Container => ContainerBroker::run_case(ctx, rng),
+            Shield::Machine | Shield::ContainerMachine | Shield::MachineContainer => {
+                KvmBroker::run_case(ctx, rng)
+            }
         }
     }
 }
@@ -26,41 +27,29 @@ pub fn run(
 struct ContainerBroker;
 
 impl ScenarioMachine for ContainerBroker {
-    const STEPS: i64 = 16;
+    const STEPS: u32 = 16;
 
-    fn new(_ctx: SandboxContext) -> Self {
-        Self
-    }
-}
-
-#[hegel::state_machine]
-#[allow(
-    clippy::needless_pass_by_value,
-    clippy::unused_self,
-    reason = "Hegel state machine rules take &mut self and TestCase by value"
-)]
-impl ContainerBroker {
-    #[rule]
-    fn procfs(&mut self, tc: TestCase) {
-        container::check_procfs_paths_and_open_how(&tc);
-        container::check_procfs_fd_labels(&tc);
+    fn new(_ctx: SandboxContext) -> Result<Self> {
+        Ok(Self)
     }
 
-    #[rule]
-    fn process(&mut self, tc: TestCase) {
-        container::check_remote_memory_reads(&tc);
-        container::check_scoped_path_resolution(&tc);
-    }
-
-    #[rule]
-    fn network(&mut self, tc: TestCase) {
-        container::check_network_mediation(&tc);
-        container::check_unix_socket_mediation(&tc);
-    }
-
-    #[rule]
-    fn supervise(&mut self, tc: TestCase) {
-        container::check_supervise_laws(tc);
+    fn step(&mut self, rng: &mut Rng) -> Result<()> {
+        match rng.u8(0..4) {
+            0 => {
+                container::check_procfs_paths_and_open_how(rng)
+                    .context("procfs paths and open_how")?;
+                container::check_procfs_fd_labels(rng).context("procfs fd labels")
+            }
+            1 => {
+                container::check_remote_memory_reads(rng).context("process memory reads")?;
+                container::check_scoped_path_resolution(rng).context("process path resolution")
+            }
+            2 => {
+                container::check_network_mediation(rng).context("network mediation")?;
+                container::check_unix_socket_mediation(rng).context("Unix socket mediation")
+            }
+            _ => container::check_supervise_laws(rng).context("supervise"),
+        }
     }
 }
 
@@ -70,77 +59,57 @@ struct KvmBroker {
 }
 
 impl ScenarioMachine for KvmBroker {
-    const STEPS: i64 = 24;
+    const STEPS: u32 = 24;
 
-    fn new(_ctx: SandboxContext) -> Self {
-        Self {
+    fn new(_ctx: SandboxContext) -> Result<Self> {
+        Ok(Self {
             bitmap: BitmapModel::new(),
             address_space: AddressSpaceModel::new(),
+        })
+    }
+
+    fn step(&mut self, rng: &mut Rng) -> Result<()> {
+        match rng.u8(0..17) {
+            0..=1 => self.bitmap.insert(rng).context("bitmap insert"),
+            2..=3 => self.bitmap.remove(rng).context("bitmap remove"),
+            4 => {
+                self.bitmap.migrate_base(rng).context("bitmap migrate")?;
+                self.bitmap
+                    .query_range(rng)
+                    .context("bitmap query after migration")
+            }
+            5..=6 => self.address_space.map_range(rng).context("VMA map"),
+            7..=8 => self.address_space.unmap_range(rng).context("VMA unmap"),
+            9..=10 => {
+                self.address_space.protect_range(rng);
+                self.address_space
+                    .query_alloc_and_coverage(rng)
+                    .context("VMA protect and query")?;
+                kvm::check_mapping_meta_relocation_and_alignment(rng)
+                    .context("VMA relocation and alignment")
+            }
+            11..=12 => {
+                kvm::check_guest_memory_isolation(rng).context("guest memory isolation")?;
+                kvm::check_guest_memory_vectors_and_cas(rng).context("guest memory vectors and CAS")
+            }
+            13..=14 => {
+                kvm::check_policy_and_dangling_symlinks(rng)
+                    .context("policy and dangling symlinks")?;
+                kvm::check_network_endpoints(rng).context("network endpoints")
+            }
+            _ => {
+                kvm::check_shebang_parsing(rng).context("payload shebang")?;
+                kvm::check_elf64_parsing(rng).context("payload ELF64")
+            }
         }
     }
-}
 
-#[hegel::state_machine]
-#[allow(
-    clippy::needless_pass_by_value,
-    clippy::unused_self,
-    reason = "Hegel state machine rules and invariants take &mut self and TestCase by value"
-)]
-impl KvmBroker {
-    #[rule]
-    fn bitmap_insert(&mut self, tc: TestCase) {
-        self.bitmap.insert(&tc);
-    }
-
-    #[rule]
-    fn bitmap_remove(&mut self, tc: TestCase) {
-        self.bitmap.remove(&tc);
-    }
-
-    #[rule(weight = 0.5)]
-    fn bitmap_migrate(&mut self, tc: TestCase) {
-        self.bitmap.migrate_base(&tc);
-        self.bitmap.query_range(&tc);
-    }
-
-    #[rule]
-    fn vma_map(&mut self, tc: TestCase) {
-        self.address_space.map_range(&tc);
-    }
-
-    #[rule]
-    fn vma_unmap(&mut self, tc: TestCase) {
-        self.address_space.unmap_range(&tc);
-    }
-
-    #[rule]
-    fn vma_protect_and_query(&mut self, tc: TestCase) {
-        self.address_space.protect_range(&tc);
-        self.address_space.query_alloc_and_coverage(&tc);
-        kvm::check_mapping_meta_relocation_and_alignment(&tc);
-    }
-
-    #[rule]
-    fn guest_memory(&mut self, tc: TestCase) {
-        kvm::check_guest_memory_isolation(&tc);
-        kvm::check_guest_memory_vectors_and_cas(&tc);
-    }
-
-    #[rule]
-    fn policy_and_network(&mut self, tc: TestCase) {
-        kvm::check_policy_and_dangling_symlinks(&tc);
-        kvm::check_network_endpoints(&tc);
-    }
-
-    #[rule]
-    fn payload(&mut self, tc: TestCase) {
-        kvm::check_shebang_parsing(&tc);
-        kvm::check_elf64_parsing(&tc);
-    }
-
-    #[invariant]
-    fn check_stateful_models(&self, _tc: TestCase) {
-        self.bitmap.verify_invariants();
-        self.address_space.verify_invariants();
+    fn verify(&self) -> Result<()> {
+        self.bitmap
+            .verify_invariants()
+            .context("bitmap invariants")?;
+        self.address_space
+            .verify_invariants()
+            .context("VMA invariants")
     }
 }

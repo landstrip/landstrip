@@ -4,7 +4,6 @@
 use super::probe::Probe;
 use crate::host::Shield;
 use anyhow::{Context, Result, ensure};
-use hegel::DefaultGenerator;
 use serde::Deserialize;
 use serde_json::Value;
 use std::io::{Read, Write};
@@ -13,7 +12,7 @@ use std::process::{Command, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, DefaultGenerator)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, strum::VariantArray)]
 pub enum PolicyDelivery {
     #[default]
     JsonSingle,

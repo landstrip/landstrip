@@ -2,9 +2,8 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::context::{PolicyDelivery, ResponderMode, RunResult, RunSpec, SandboxContext};
-use super::machine::Require;
 use super::probe::{Probe, ProbeOutcome};
-use hegel::DefaultGenerator;
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -108,9 +107,7 @@ impl Selector {
     }
 }
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, AsRefStr, EnumCount, VariantArray, DefaultGenerator,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, AsRefStr, EnumCount, VariantArray)]
 #[strum(serialize_all = "camelCase")]
 pub enum PolicyList {
     AllowRead,
@@ -122,7 +119,7 @@ pub enum PolicyList {
 }
 
 /// What `allowRead` starts from before the selectors are added.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, DefaultGenerator)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, strum::VariantArray)]
 pub enum ReadBase {
     /// `/` when `allowRead` is otherwise empty.
     #[default]
@@ -245,16 +242,17 @@ impl SandboxState {
     pub fn root(&self) -> &Path {
         self.scratch.path()
     }
-    pub fn new(ctx: SandboxContext) -> Self {
+
+    pub fn new(ctx: SandboxContext) -> Result<Self> {
         let mut state = Self {
             ctx,
-            scratch: SandboxContext::scratch("ls-").require("create sandbox directory"),
+            scratch: SandboxContext::scratch("ls-")?,
             nodes: BTreeMap::new(),
             policy: PolicyModel::standard_seeded(),
             next_inode: 100,
         };
-        state.seed_initial_tree();
-        state
+        state.seed_initial_tree()?;
+        Ok(state)
     }
     pub fn alloc_inode(&mut self) -> u64 {
         let ino = self.next_inode;
@@ -262,24 +260,21 @@ impl SandboxState {
         ino
     }
 
-    pub fn probe(&self, policies: &[Value], probe: impl Into<Probe>) -> ProbeOutcome {
-        let spec = RunSpec::worker(self.root(), policies, &probe.into(), &self.ctx)
-            .require("build worker request");
-        ProbeOutcome::try_from(&self.ctx.execute(&spec).require("execute sandbox"))
-            .require("probe outcome")
+    pub fn probe(&self, policies: &[Value], probe: impl Into<Probe>) -> Result<ProbeOutcome> {
+        let spec = RunSpec::worker(self.root(), policies, &probe.into(), &self.ctx)?;
+        ProbeOutcome::try_from(&self.ctx.execute(&spec)?).context("probe outcome")
     }
 
     /// Runs `probe` under `policy`; `~/` selectors resolve to the tree root.
-    pub fn run_policy(&self, policy: &PolicyModel, probe: impl Into<Probe>) -> RunResult {
+    pub fn run_policy(&self, policy: &PolicyModel, probe: impl Into<Probe>) -> Result<RunResult> {
         let policies = policy.to_policy_values(self.root());
         let home = self.root().to_string_lossy();
         let env = [("HOME", home.as_ref())];
-        let mut spec = RunSpec::worker(self.root(), &policies, &probe.into(), &self.ctx)
-            .require("build worker request");
+        let mut spec = RunSpec::worker(self.root(), &policies, &probe.into(), &self.ctx)?;
         spec.delivery = policy.delivery;
         spec.responder = policy.responder;
         spec.env_overrides = &env;
-        self.ctx.execute(&spec).require("execute sandbox")
+        self.ctx.execute(&spec)
     }
 
     pub fn abs_path(&self, rel: &str) -> PathBuf {
@@ -403,37 +398,29 @@ impl SandboxState {
         paths
     }
 
-    fn seed_initial_tree(&mut self) {
-        for dir in [
-            "open",
-            "writable",
-            "writable/sub",
-            "guarded",
-            "guarded/blocked",
-            "vault",
-            "links",
-        ] {
-            self.host_mkdir(dir);
-        }
-        self.host_write_file("open/readme.txt", b"public-readme\n", false);
-        self.host_write_file("writable/note.txt", b"initial-note\n", true);
-        self.host_write_file("writable/immutable.lock", b"pinned-lock\n", false);
-        self.host_write_file("guarded/allowed.txt", b"guarded-ok\n", false);
-        self.host_write_file("guarded/blocked/denied.txt", b"blocked-write\n", false);
-        self.host_write_file("vault/secret.txt", b"soft-secret\n", true);
-        self.host_write_file("vault/hard.key", b"hard-secret-key\n", false);
+    fn seed_initial_tree(&mut self) -> Result<()> {
+        self.host_mkdir("writable/sub")?;
+        self.host_mkdir("links")?;
+        self.host_write_file("open/readme.txt", b"public-readme\n", false)?;
+        self.host_write_file("writable/note.txt", b"initial-note\n", true)?;
+        self.host_write_file("writable/immutable.lock", b"pinned-lock\n", false)?;
+        self.host_write_file("guarded/allowed.txt", b"guarded-ok\n", false)?;
+        self.host_write_file("guarded/blocked/denied.txt", b"blocked-write\n", false)?;
+        self.host_write_file("vault/secret.txt", b"soft-secret\n", true)?;
+        self.host_write_file("vault/hard.key", b"hard-secret-key\n", false)?;
         #[cfg(unix)]
         {
-            self.host_symlink("../open/readme.txt", "links/to_open");
-            self.host_symlink("../vault/secret.txt", "links/to_secret");
-            self.host_symlink("../writable/note.txt", "links/to_writable");
-            self.host_symlink("missing_leaf", "links/dangling");
+            self.host_symlink("../open/readme.txt", "links/to_open")?;
+            self.host_symlink("../vault/secret.txt", "links/to_secret")?;
+            self.host_symlink("../writable/note.txt", "links/to_writable")?;
+            self.host_symlink("missing_leaf", "links/dangling")?;
         }
+        Ok(())
     }
 
-    pub fn host_mkdir(&mut self, rel: &str) {
-        let abs = self.abs_path(rel);
-        let _ = std::fs::create_dir_all(&abs);
+    pub fn host_mkdir(&mut self, rel: &str) -> Result<()> {
+        std::fs::create_dir_all(self.abs_path(rel))
+            .with_context(|| format!("create directory {rel}"))?;
         let mut prefix = String::new();
         for part in rel.split('/').filter(|p| !p.is_empty()) {
             if !prefix.is_empty() {
@@ -444,15 +431,25 @@ impl SandboxState {
                 .entry(prefix.clone())
                 .or_insert(NodeKind::Dir { mode: 0o755 });
         }
+        Ok(())
     }
 
-    pub fn host_write_file(&mut self, rel: &str, bytes: &[u8], with_xattr: bool) {
+    fn prepare_leaf(&mut self, rel: &str) -> Result<PathBuf> {
         if let Some((parent, _)) = rel.rsplit_once('/') {
-            self.host_mkdir(parent);
+            self.host_mkdir(parent)?;
         }
         let abs = self.abs_path(rel);
-        let _ = std::fs::remove_file(&abs);
-        let _ = std::fs::write(&abs, bytes);
+        if let Err(error) = std::fs::remove_file(&abs)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error).with_context(|| format!("replace {rel}"));
+        }
+        Ok(abs)
+    }
+
+    pub fn host_write_file(&mut self, rel: &str, bytes: &[u8], with_xattr: bool) -> Result<()> {
+        let abs = self.prepare_leaf(rel)?;
+        std::fs::write(&abs, bytes).with_context(|| format!("write {rel}"))?;
         let applied_xattr = with_xattr && set_test_xattr(&abs);
         let ino = self.alloc_inode();
         self.nodes.insert(
@@ -464,60 +461,52 @@ impl SandboxState {
                 has_xattr: applied_xattr,
             },
         );
+        Ok(())
     }
 
     #[cfg(unix)]
-    pub fn host_symlink(&mut self, target: &str, link_rel: &str) {
-        if let Some((parent, _)) = link_rel.rsplit_once('/') {
-            self.host_mkdir(parent);
-        }
-        let abs = self.abs_path(link_rel);
-        let _ = std::fs::remove_file(&abs);
-        if std::os::unix::fs::symlink(target, &abs).is_ok() {
-            self.nodes.insert(
-                link_rel.to_owned(),
-                NodeKind::Symlink {
-                    target: target.to_owned(),
-                },
-            );
-        }
+    pub fn host_symlink(&mut self, target: &str, link_rel: &str) -> Result<()> {
+        let abs = self.prepare_leaf(link_rel)?;
+        std::os::unix::fs::symlink(target, &abs).with_context(|| format!("symlink {link_rel}"))?;
+        self.nodes.insert(
+            link_rel.to_owned(),
+            NodeKind::Symlink {
+                target: target.to_owned(),
+            },
+        );
+        Ok(())
     }
 
-    pub fn verify_invariants(&self) {
+    pub fn verify_invariants(&self) -> Result<()> {
         for (rel, node) in &self.nodes {
             let abs = self.abs_path(rel);
-            let meta = std::fs::symlink_metadata(&abs).require(&format!(
-                "model node `{rel}` missing from disk at {}",
-                abs.display()
-            ));
+            let meta = std::fs::symlink_metadata(&abs)
+                .with_context(|| format!("model node `{rel}` missing at {}", abs.display()))?;
             match node {
                 NodeKind::Dir { .. } => {
-                    assert!(meta.is_dir(), "expected `{rel}` to be a directory on disk");
+                    ensure!(meta.is_dir(), "expected `{rel}` to be a directory on disk");
                 }
                 NodeKind::File { bytes, .. } => {
-                    assert!(meta.is_file(), "expected `{rel}` to be a regular file");
-                    let disk_bytes = std::fs::read(&abs).unwrap_or_default();
-                    assert_eq!(
-                        &disk_bytes, bytes,
+                    ensure!(meta.is_file(), "expected `{rel}` to be a regular file");
+                    ensure!(
+                        std::fs::read(&abs)? == *bytes,
                         "file `{rel}` disk content diverged from model"
                     );
                 }
                 #[cfg(unix)]
                 NodeKind::Symlink { target } => {
-                    assert!(
+                    ensure!(
                         meta.file_type().is_symlink(),
                         "expected `{rel}` to be a symlink"
                     );
-                    let disk_target = std::fs::read_link(&abs)
-                        .map(|p| p.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    assert_eq!(
-                        &disk_target, target,
+                    ensure!(
+                        std::fs::read_link(&abs)?.as_os_str() == std::ffi::OsStr::new(target),
                         "symlink `{rel}` target diverged from model"
                     );
                 }
             }
         }
+        Ok(())
     }
 }
 

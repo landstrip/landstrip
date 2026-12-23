@@ -20,7 +20,7 @@ required-features = ["appimage"]
 [features]
 default = []
 appimage = []
-selftest = ["dep:hegeltest", "dep:tempfile"]
+selftest = ["dep:fastrand", "dep:tempfile"]
 
 [build-dependencies]
 cfg_aliases = "0.2.1"
@@ -29,8 +29,8 @@ cfg_aliases = "0.2.1"
 anyhow = "1.0"
 argh = { version = "0.1.19", default-features = false, features = ["help"] }
 dirs = "7.0.0"
+fastrand = { version = "2.5", optional = true }
 globset = "0.4.21"
-hegeltest = { version = "0.54", optional = true }
 libc = "0.2"
 path-clean = "1.0"
 serde = { version = "1.0", features = ["derive"] }

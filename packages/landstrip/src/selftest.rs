@@ -22,29 +22,20 @@ mod probe;
 mod process;
 mod state;
 
-use self::cli_and_fds::CliAndFds;
-#[cfg(target_os = "linux")]
-use self::compat::Compat;
 use self::context::SandboxContext;
-use self::fs_policy::FsPolicy;
-use self::machine::{Failure, Machine, Progress, RunConfig};
-#[cfg(unix)]
-use self::network::Network;
-use self::policy::Policy;
+use self::machine::ScenarioMachine;
 use self::probe::Probe;
-#[cfg(target_os = "linux")]
-use self::process::Process;
 use crate::error::Error;
 use crate::host::{NativeSandbox, Sandbox, Shield};
 use crate::protocol::outcome::CommandOutcome;
 use argh::FromArgs;
-use std::hash::{BuildHasher, RandomState};
+use fastrand::Rng;
 use std::io::{self, IsTerminal, Write};
 use std::time::Instant;
 use strum::{Display, EnumString, VariantArray};
 
 macro_rules! scenarios {
-    ($($(#[cfg($guard:meta)])? $name:ident => ($cases:literal, $runner:path)),+ $(,)?) => {
+    ($($(#[cfg($guard:meta)])? $module:ident::$name:ident => $cases:literal),+ $(,)?) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, VariantArray)]
         #[strum(serialize_all = "kebab-case")]
         pub(crate) enum Scenario {
@@ -58,14 +49,9 @@ macro_rules! scenarios {
                 }
             }
 
-            fn run(
-                self,
-                config: &RunConfig<'_>,
-                ctx: &SandboxContext,
-                progress: &dyn Fn(Progress),
-            ) -> Result<(), Failure> {
+            fn run_case(self, ctx: SandboxContext, rng: &mut Rng) -> anyhow::Result<()> {
                 match self {
-                    $($(#[cfg($guard)])? Self::$name => $runner(config, ctx, progress),)+
+                    $($(#[cfg($guard)])? Self::$name => $module::$name::run_case(ctx, rng),)+
                 }
             }
         }
@@ -73,28 +59,17 @@ macro_rules! scenarios {
 }
 
 scenarios! {
-    Policy => (48, run_policy),
+    policy::Policy => 48,
     #[cfg(linux_supported)]
-    Broker => (40, broker::run),
-    CliAndFds => (24, Machine::<CliAndFds>::run),
-    FsPolicy => (80, Machine::<FsPolicy>::run),
+    broker::Broker => 40,
+    cli_and_fds::CliAndFds => 24,
+    fs_policy::FsPolicy => 80,
     #[cfg(unix)]
-    Network => (40, Machine::<Network>::run),
+    network::Network => 40,
     #[cfg(target_os = "linux")]
-    Process => (16, Machine::<Process>::run),
+    process::Process => 16,
     #[cfg(target_os = "linux")]
-    Compat => (1, Machine::<Compat>::run),
-}
-
-fn run_policy(
-    config: &RunConfig<'_>,
-    ctx: &SandboxContext,
-    progress: &dyn Fn(Progress),
-) -> Result<(), Failure> {
-    if config.reproduce.is_none() {
-        machine::verify_reproduce(ctx)?;
-    }
-    Machine::<Policy>::run(config, ctx, progress)
+    compat::Compat => 1,
 }
 
 /// Run sandbox tests.
@@ -123,9 +98,9 @@ pub(crate) struct SelftestArgs {
     #[argh(option, arg_name = "n")]
     cases: Option<std::num::NonZeroU32>,
 
-    /// replay one counterexample
-    #[argh(option, arg_name = "blob")]
-    reproduce: Option<String>,
+    /// replay one case using its reported case seed
+    #[argh(option, arg_name = "case-seed")]
+    reproduce: Option<u64>,
 
     /// scenarios (default: all)
     #[argh(positional, arg_name = "scenario")]
@@ -137,11 +112,6 @@ impl SelftestArgs {
         if self.reproduce.is_some() && (self.cases.is_some() || self.seed.is_some()) {
             return Err(Error::Usage {
                 message: "--reproduce conflicts with --cases and --seed".to_owned(),
-            });
-        }
-        if self.reproduce.as_deref().is_some_and(str::is_empty) {
-            return Err(Error::Usage {
-                message: "--reproduce blob cannot be empty".to_owned(),
             });
         }
         if self.reproduce.is_some() && self.scenarios.len() != 1 {
@@ -161,8 +131,9 @@ impl SelftestArgs {
         let exe = std::env::current_exe()?;
         let ctx = SandboxContext { exe, shield };
         let seed = self
-            .seed
-            .unwrap_or_else(|| RandomState::new().hash_one(Instant::now()));
+            .reproduce
+            .or(self.seed)
+            .unwrap_or_else(|| fastrand::u64(..));
         let scenarios = if self.scenarios.is_empty() {
             Scenario::VARIANTS
         } else {
@@ -181,49 +152,43 @@ impl SelftestArgs {
                 self.cases
                     .map_or_else(|| scenario.default_cases(), std::num::NonZeroU32::get)
             };
-            let config = RunConfig {
-                seed,
-                cases,
-                reproduce: self.reproduce.as_deref(),
-            };
             let started = Instant::now();
-            let progress = |progress| {
-                if !interactive {
-                    return;
+            let mut seeds = Rng::with_seed(seed);
+            let mut failure = None;
+            for case in 1..=cases {
+                if interactive {
+                    let elapsed = started.elapsed().as_secs_f64();
+                    write!(
+                        io::stderr(),
+                        "\r\x1b[K{scenario:<12} case {case}/{cases} {elapsed:.1}s"
+                    )?;
                 }
-                let elapsed = started.elapsed().as_secs_f64();
-                let line = match progress {
-                    Progress::Case(case) => format!("case {case}/{cases}"),
-                    Progress::Shrink(step) => format!("failed, shrinking step {step}"),
-                };
-                let _ = write!(io::stderr(), "\r\x1b[K{scenario:<12} {line} {elapsed:.1}s");
-            };
-            let result = scenario.run(&config, &ctx, &progress);
+                let case_seed = self.reproduce.unwrap_or_else(|| seeds.u64(..));
+                if let Err(error) = scenario.run_case(ctx.clone(), &mut Rng::with_seed(case_seed)) {
+                    failure = Some((case, case_seed, error));
+                    break;
+                }
+            }
             if interactive {
                 write!(io::stderr(), "\r\x1b[K")?;
             }
             let elapsed = started.elapsed().as_secs_f64();
-            let verdict = if result.is_ok() { "passed" } else { "failed" };
+            let (verdict, executed) = match &failure {
+                Some((case, ..)) => ("failed", *case),
+                None => ("passed", cases),
+            };
             writeln!(
                 out,
-                "{scenario:<12} {verdict} {cases:>3} cases {elapsed:>7.1}s"
+                "{scenario:<12} {verdict} {executed:>3} cases {elapsed:>7.1}s"
             )?;
-            if let Err(failure) = result {
+            if let Some((case, case_seed, error)) = failure {
                 passed = false;
                 let shield_args = shield.cli_args().collect::<Vec<_>>().join(" ");
-                write!(out, "{failure}")?;
-                if self.reproduce.is_none() {
-                    writeln!(
-                        out,
-                        "  replay: landstrip selftest {shield_args} --seed {seed} {scenario}"
-                    )?;
-                }
-                if let Some(blob) = failure.reproduce_blob() {
-                    writeln!(
-                        out,
-                        "  reproduce: landstrip selftest {shield_args} --reproduce {blob} {scenario}"
-                    )?;
-                }
+                writeln!(out, "  case {case}: {error:#}")?;
+                writeln!(
+                    out,
+                    "  reproduce: landstrip selftest {shield_args} --reproduce {case_seed} {scenario}"
+                )?;
             }
         }
         Ok(CommandOutcome::Exit(i32::from(!passed)))

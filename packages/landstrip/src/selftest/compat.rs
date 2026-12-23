@@ -6,45 +6,31 @@
 //! probe run unsandboxed, so nothing here states what the kernel should do.
 
 use super::context::{RunResult, RunSpec, SandboxContext};
-use super::machine::{Require, ScenarioMachine};
+use super::machine::sandbox;
 use super::probe::{Probe, ProbeReply, SysCheck, SysProbe};
 use super::state::SandboxState;
 #[cfg(linux_supported)]
 use crate::host::Shield;
-use hegel::TestCase;
+use anyhow::{Context, ensure};
+use fastrand::Rng;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::Duration;
 use strum::VariantArray;
 
-pub struct Compat {
-    state: SandboxState,
+sandbox! {
+    Compat, 1,
+    host_parity,
 }
 
-impl ScenarioMachine for Compat {
-    const STEPS: i64 = 1;
-
-    fn new(ctx: SandboxContext) -> Self {
-        Self {
-            state: SandboxState::new(ctx),
-        }
-    }
-}
-
-#[hegel::state_machine]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Hegel state machine rules and invariants take TestCase by value"
-)]
 impl Compat {
-    #[rule]
-    fn host_parity(&mut self, _tc: TestCase) {
+    fn host_parity(state: &mut SandboxState, _rng: &mut Rng) -> anyhow::Result<()> {
         const WORK: &str = "writable/compat";
-        self.state.host_mkdir(WORK);
-        let policy = vec![json!({
+        state.host_mkdir(WORK)?;
+        let policy = [json!({
             "filesystem": {
                 "allowRead": ["/"],
-                "allowWrite": [self.state.abs_path("writable")]
+                "allowWrite": [state.abs_path("writable")]
             },
             "network": { "allowNetwork": true }
         })];
@@ -53,10 +39,10 @@ impl Compat {
             tracing::debug!(%check, "compare host behavior");
             let probe = Probe::from(SysProbe::Check {
                 check,
-                dir: self.state.abs_path(WORK),
+                dir: state.abs_path(WORK),
             });
-            let host = Self::observe(&Self::on_host(&self.state, &probe));
-            let sandbox = Self::observe(&Self::in_sandbox(&self.state, &policy, &probe));
+            let host = Self::observe(&Self::on_host(state, &probe)?);
+            let sandbox = Self::observe(&Self::in_sandbox(state, &policy, &probe)?);
             if sandbox != host {
                 let difference = format!("{check}: {sandbox} in the sandbox, {host} on the host");
                 tracing::debug!(%difference, "host behavior differs");
@@ -65,17 +51,16 @@ impl Compat {
         }
         tracing::debug!("compare syscall sweep");
         let sweep = Probe::from(SysProbe::Sweep);
-        let host = Self::sweep(&Self::on_host(&self.state, &sweep));
-        let sandbox = Self::sweep(&Self::in_sandbox(&self.state, &policy, &sweep));
+        let host = Self::sweep(&Self::on_host(state, &sweep)?)?;
+        let sandbox = Self::sweep(&Self::in_sandbox(state, &policy, &sweep)?)?;
         for (name, host) in &host {
             let sandbox = sandbox.get(name).map_or("is not reported", String::as_str);
-            let agrees = match Self::ANSWERS.iter().find(|(answered, _)| answered == name) {
-                Some((_, answer)) => sandbox == *answer,
+            let agrees = match name.as_str() {
+                "clone3" => sandbox == "ENOSYS",
                 #[cfg(linux_supported)]
-                None if name == "rseq" && self.state.ctx.shield != Shield::Container => {
-                    sandbox == "ENOSYS"
-                }
-                None => Self::kind(sandbox) == Self::kind(host),
+                "rseq" if state.ctx.shield != Shield::Container => sandbox == "ENOSYS",
+                name if Self::REFUSED.contains(&name) => sandbox == "EPERM",
+                _ => Self::kind(sandbox) == Self::kind(host),
             };
             if !agrees {
                 let difference =
@@ -84,109 +69,102 @@ impl Compat {
                 differences.push(difference);
             }
         }
-        let _ = std::fs::remove_dir_all(self.state.abs_path(WORK));
-        self.state.nodes.remove(WORK);
-        assert!(
+        let _ = std::fs::remove_dir_all(state.abs_path(WORK));
+        state.nodes.remove(WORK);
+        ensure!(
             differences.is_empty(),
             "{} differences from the host:\n    {}",
             differences.len(),
             differences.join("\n    ")
         );
+        Ok(())
     }
 
-    #[invariant(always_run)]
-    fn verify_invariants(&self, _tc: TestCase) {
-        self.state.verify_invariants();
-    }
-}
-
-impl Compat {
     /// What the sandbox answers whatever the host does. The `EPERM` ones
     /// reach files, the network, kernel subsystems, or host process state
     /// without a brokered path or address, or leave the namespaces and
     /// protections the sandbox runs in. `clone3` (and `rseq` on the `machine`
     /// shield) are refused so that the C library falls back cleanly.
-    const ANSWERS: &[(&str, &str)] = &[
-        ("io_uring_setup", "EPERM"),
-        ("io_uring_enter", "EPERM"),
-        ("io_uring_register", "EPERM"),
-        ("io_setup", "EPERM"),
-        ("io_destroy", "EPERM"),
-        ("io_submit", "EPERM"),
-        ("io_cancel", "EPERM"),
-        ("io_getevents", "EPERM"),
-        ("io_pgetevents", "EPERM"),
-        ("unshare", "EPERM"),
-        ("setns", "EPERM"),
-        ("mount", "EPERM"),
-        ("umount2", "EPERM"),
-        ("pivot_root", "EPERM"),
-        ("chroot", "EPERM"),
-        ("move_mount", "EPERM"),
-        ("fsopen", "EPERM"),
-        ("fsconfig", "EPERM"),
-        ("fsmount", "EPERM"),
-        ("fspick", "EPERM"),
-        ("open_tree", "EPERM"),
-        ("open_tree_attr", "EPERM"),
-        ("mount_setattr", "EPERM"),
-        ("statmount", "EPERM"),
-        ("listmount", "EPERM"),
-        ("name_to_handle_at", "EPERM"),
-        ("open_by_handle_at", "EPERM"),
-        ("fanotify_init", "EPERM"),
-        ("fanotify_mark", "EPERM"),
-        ("quotactl", "EPERM"),
-        ("quotactl_fd", "EPERM"),
-        ("acct", "EPERM"),
-        ("swapon", "EPERM"),
-        ("swapoff", "EPERM"),
-        ("sethostname", "EPERM"),
-        ("setdomainname", "EPERM"),
-        ("syslog", "EPERM"),
-        ("init_module", "EPERM"),
-        ("finit_module", "EPERM"),
-        ("delete_module", "EPERM"),
-        ("kexec_load", "EPERM"),
-        ("kexec_file_load", "EPERM"),
-        ("ioperm", "EPERM"),
-        ("iopl", "EPERM"),
-        ("bpf", "EPERM"),
-        ("perf_event_open", "EPERM"),
-        ("userfaultfd", "EPERM"),
-        ("seccomp", "EPERM"),
-        ("landlock_create_ruleset", "EPERM"),
-        ("landlock_add_rule", "EPERM"),
-        ("landlock_restrict_self", "EPERM"),
-        ("pidfd_getfd", "EPERM"),
-        ("process_vm_readv", "EPERM"),
-        ("process_vm_writev", "EPERM"),
-        ("process_madvise", "EPERM"),
-        ("process_mrelease", "EPERM"),
-        ("add_key", "EPERM"),
-        ("request_key", "EPERM"),
-        ("keyctl", "EPERM"),
-        ("lsm_get_self_attr", "EPERM"),
-        ("lsm_set_self_attr", "EPERM"),
-        ("lsm_list_modules", "EPERM"),
-        ("clone3", "ENOSYS"),
+    const REFUSED: &[&str] = &[
+        "io_uring_setup",
+        "io_uring_enter",
+        "io_uring_register",
+        "io_setup",
+        "io_destroy",
+        "io_submit",
+        "io_cancel",
+        "io_getevents",
+        "io_pgetevents",
+        "unshare",
+        "setns",
+        "mount",
+        "umount2",
+        "pivot_root",
+        "chroot",
+        "move_mount",
+        "fsopen",
+        "fsconfig",
+        "fsmount",
+        "fspick",
+        "open_tree",
+        "open_tree_attr",
+        "mount_setattr",
+        "statmount",
+        "listmount",
+        "name_to_handle_at",
+        "open_by_handle_at",
+        "fanotify_init",
+        "fanotify_mark",
+        "quotactl",
+        "quotactl_fd",
+        "acct",
+        "swapon",
+        "swapoff",
+        "sethostname",
+        "setdomainname",
+        "syslog",
+        "init_module",
+        "finit_module",
+        "delete_module",
+        "kexec_load",
+        "kexec_file_load",
+        "ioperm",
+        "iopl",
+        "bpf",
+        "perf_event_open",
+        "userfaultfd",
+        "seccomp",
+        "landlock_create_ruleset",
+        "landlock_add_rule",
+        "landlock_restrict_self",
+        "pidfd_getfd",
+        "process_vm_readv",
+        "process_vm_writev",
+        "process_madvise",
+        "process_mrelease",
+        "add_key",
+        "request_key",
+        "keyctl",
+        "lsm_get_self_attr",
+        "lsm_set_self_attr",
+        "lsm_list_modules",
     ];
     const SWEEP_LIMIT: Duration = Duration::from_mins(2);
 
-    fn on_host(state: &SandboxState, probe: &Probe) -> RunResult {
-        let args = probe.argv().require("encode probe");
+    fn on_host(state: &SandboxState, probe: &Probe) -> anyhow::Result<RunResult> {
+        let args = probe.argv().context("encode probe")?;
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        state
-            .ctx
-            .run_subcommand(&args, None, &[])
-            .require("run subcommand")
+        state.ctx.run_subcommand(&args, None, &[])
     }
 
-    fn in_sandbox(state: &SandboxState, policy: &[Value], probe: &Probe) -> RunResult {
-        let mut spec = RunSpec::worker(state.root(), policy, probe, &state.ctx)
-            .require("build worker request");
+    fn in_sandbox(
+        state: &SandboxState,
+        policy: &[Value],
+        probe: &Probe,
+    ) -> anyhow::Result<RunResult> {
+        let mut spec = RunSpec::worker(state.root(), policy, probe, &state.ctx)?;
         spec.timeout = Self::SWEEP_LIMIT;
-        state.ctx.execute(&spec).require("execute sandbox")
+        state.ctx.execute(&spec)
     }
 
     /// What a probe saw, in words that read after its name.
@@ -218,12 +196,12 @@ impl Compat {
         }
     }
 
-    fn sweep(result: &RunResult) -> BTreeMap<String, String> {
+    fn sweep(result: &RunResult) -> anyhow::Result<BTreeMap<String, String>> {
         let outcomes = ProbeReply::try_from(result)
-            .require("system call sweep reply")
+            .context("system call sweep reply")?
             .into_output();
         serde_json::from_slice::<Vec<(String, String)>>(&outcomes)
             .map(BTreeMap::from_iter)
-            .require("decode the system call sweep")
+            .context("decode the system call sweep")
     }
 }
