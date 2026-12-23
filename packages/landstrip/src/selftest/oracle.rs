@@ -323,7 +323,7 @@ impl Lowering<'_> {
     }
     /// The paths a selector names in the tree, with relative selectors
     /// joined to every write root that is a directory.
-    fn spellings(&self, selector: &Selector, anchors: &[String]) -> Vec<String> {
+    fn spellings(&self, selector: &Selector, anchors: &[&str]) -> Vec<String> {
         match selector.base {
             SelectorBase::Root | SelectorBase::Home => vec![selector.rel.clone()],
             SelectorBase::Relative => anchors
@@ -336,12 +336,7 @@ impl Lowering<'_> {
 
     /// `denyWrite` selectors that are relative also apply under every
     /// write root that is a directory.
-    fn anchored(
-        &self,
-        selectors: &BTreeSet<Selector>,
-        anchors: &[String],
-        expand: bool,
-    ) -> RuleSet {
+    fn anchored(&self, selectors: &BTreeSet<Selector>, anchors: &[&str], expand: bool) -> RuleSet {
         let mut set = self.deny(selectors, expand);
         for selector in selectors {
             if selector.base != SelectorBase::Relative {
@@ -365,7 +360,7 @@ impl Lowering<'_> {
     fn denied_links(
         &self,
         selectors: &BTreeSet<Selector>,
-        anchors: &[String],
+        anchors: &[&str],
         tier: Decision,
         links: &mut BTreeMap<String, Decision>,
     ) {
@@ -430,6 +425,10 @@ struct AccessRules {
 }
 
 impl AccessRules {
+    fn denied_roots(&self) -> impl Iterator<Item = &Rule> {
+        self.deny.roots.iter().chain(&self.always.roots)
+    }
+
     fn carveouts(patterns: Vec<Rule>, deny: &RuleSet) -> Vec<Rule> {
         patterns
             .into_iter()
@@ -512,7 +511,6 @@ pub enum Mutation {
 pub struct FsOracle {
     read: AccessRules,
     read_scope: ReadScope,
-    read_denied_roots: Vec<Rule>,
     write: AccessRules,
     denied_links: BTreeMap<String, Decision>,
 }
@@ -520,21 +518,17 @@ pub struct FsOracle {
 impl FsOracle {
     pub fn new(policy: &PolicyModel, tree: &SandboxState) -> Self {
         let lowering = Lowering { tree };
-        let (read, read_scope, read_denied_roots) = Self::read_rules(&lowering, policy);
+        let (read, read_scope) = Self::read_rules(&lowering, policy);
         let (write, denied_links) = Self::write_rules(&lowering, policy);
         Self {
             read,
             read_scope,
-            read_denied_roots,
             write,
             denied_links,
         }
     }
 
-    fn read_rules(
-        lowering: &Lowering<'_>,
-        policy: &PolicyModel,
-    ) -> (AccessRules, ReadScope, Vec<Rule>) {
+    fn read_rules(lowering: &Lowering<'_>, policy: &PolicyModel) -> (AccessRules, ReadScope) {
         let allow = lowering.allow(
             &policy[PolicyList::AllowRead],
             policy.read_base.allows_root(&policy[PolicyList::AllowRead]),
@@ -551,10 +545,10 @@ impl FsOracle {
             .into_iter()
             .filter(|grant| !always.covers(grant.base()))
             .collect();
-        let carved: Vec<String> = grants
+        let carved: Vec<_> = grants
             .iter()
             .filter(|grant| !grant.base().is_empty() && deny.covers(grant.base()))
-            .map(|grant| grant.base().to_owned())
+            .map(Rule::base)
             .collect();
         deny.roots.retain(|rule| {
             if rule.base().is_empty() {
@@ -562,17 +556,22 @@ impl FsOracle {
                     .iter()
                     .any(|grant| grant.base().is_under(rule.base()))
             } else {
-                !carved.iter().any(|root| root == rule.base())
+                !carved.contains(&rule.base())
             }
         });
-        let denied_roots: Vec<Rule> = deny.roots.iter().chain(&always.roots).cloned().collect();
+        let rules = AccessRules {
+            always,
+            deny,
+            grants,
+            carveouts,
+        };
         let scope = if policy.read_base == ReadBase::Restricted {
             ReadScope::GrantedOnly
-        } else if denied_roots.is_empty()
+        } else if rules.denied_roots().next().is_none()
             || (policy.read_base.allows_root(&policy[PolicyList::AllowRead])
-                && !grants.iter().any(|grant| {
-                    denied_roots
-                        .iter()
+                && !rules.grants.iter().any(|grant| {
+                    rules
+                        .denied_roots()
                         .any(|deny| grant.base().is_strictly_under(deny.base()))
                 }))
         {
@@ -580,13 +579,7 @@ impl FsOracle {
         } else {
             ReadScope::OutsideDenied
         };
-        let rules = AccessRules {
-            always,
-            deny,
-            grants,
-            carveouts,
-        };
-        (rules, scope, denied_roots)
+        (rules, scope)
     }
 
     fn write_rules(
@@ -594,7 +587,7 @@ impl FsOracle {
         policy: &PolicyModel,
     ) -> (AccessRules, BTreeMap<String, Decision>) {
         let allow = lowering.allow(&policy[PolicyList::AllowWrite], false);
-        let mut anchors: Vec<String> = allow.rules().map(|rule| rule.base().to_owned()).collect();
+        let mut anchors: Vec<_> = allow.rules().map(Rule::base).collect();
         let always = lowering.anchored(&policy[PolicyList::DenyWriteAlways], &anchors, true);
         let mut links = BTreeMap::new();
         lowering.denied_links(
@@ -610,19 +603,18 @@ impl FsOracle {
             Decision::DenyMatch,
             &mut links,
         );
+        let mut deny = lowering.anchored(&policy[PolicyList::DenyWrite], &anchors, false);
         let grants: Vec<Rule> = allow
             .roots
             .into_iter()
             .filter(|grant| !always.covers(grant.base()))
             .collect();
-        let mut deny = lowering.anchored(&policy[PolicyList::DenyWrite], &anchors, false);
-        let carved: Vec<String> = grants
+        let carved: Vec<_> = grants
             .iter()
             .filter(|grant| deny.covers(grant.base()))
-            .map(|grant| grant.base().to_owned())
+            .map(Rule::base)
             .collect();
-        deny.roots
-            .retain(|rule| !carved.iter().any(|root| root == rule.base()));
+        deny.roots.retain(|rule| !carved.contains(&rule.base()));
         let rules = AccessRules {
             carveouts: AccessRules::carveouts(allow.patterns, &deny),
             always,
@@ -648,10 +640,7 @@ impl FsOracle {
         let granted = match self.read_scope {
             ReadScope::Everything => true,
             ReadScope::OutsideDenied => {
-                !self
-                    .read_denied_roots
-                    .iter()
-                    .any(|rule| rule.covers(canonical))
+                !self.read.denied_roots().any(|rule| rule.covers(canonical))
                     || self.read.granted(canonical)
             }
             ReadScope::GrantedOnly => self.read.granted(canonical),
@@ -687,8 +676,7 @@ impl FsOracle {
         match self.read_scope {
             ReadScope::Everything => true,
             ReadScope::OutsideDenied => {
-                !self.read_denied_roots.iter().any(|rule| rule.covers(link))
-                    || self.read.granted(link)
+                !self.read.denied_roots().any(|rule| rule.covers(link)) || self.read.granted(link)
             }
             ReadScope::GrantedOnly => self.read.granted(link),
         }

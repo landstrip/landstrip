@@ -64,7 +64,7 @@ impl SelectorShape {
     fn selector(self, list: PolicyList, rel: &str) -> Selector {
         let (parent, name) = rel.rsplit_once('/').unwrap_or(("", rel));
         let extension = name.rsplit_once('.').map(|(_, ext)| format!("*.{ext}"));
-        let leaf = extension.clone().unwrap_or_else(|| name.to_owned());
+        let leaf = extension.as_deref().unwrap_or(name);
         let mut chars = name.chars();
         let first = chars.next().unwrap_or('x');
         let rest = chars.as_str();
