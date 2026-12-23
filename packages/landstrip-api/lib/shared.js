@@ -364,10 +364,10 @@ function selectorParts(selector) {
 
 // Expand only glob roots; literal roots may not exist yet. Darwin also keeps lexical aliases.
 function resolveWriteRoots(writeRoots, baseDirectory) {
-  const roots = new Set();
+  const roots = new Map();
   const addRoot = (root) => {
-    if (process.platform === 'darwin') roots.add(root);
-    roots.add(canonicalizePath(root, baseDirectory));
+    if (process.platform === 'darwin') roots.set(root, undefined);
+    roots.set(canonicalizePath(root, baseDirectory), undefined);
   };
   for (const selector of writeRoots) {
     const { raw, isGlob } = selectorParts(selector);
@@ -441,27 +441,27 @@ function resolveWriteDenyPatterns(patterns, baseDirectory, writeRoots = [], opti
   if (!baseDirectory || resolved.length === 0 || writeRoots.length === 0) return resolved;
   const lexicalBase = resolve(baseDirectory);
   const baseRoot = canonicalizePath('.', lexicalBase);
-  let roots;
+  const anchors = options?.anchors ?? {};
   for (const pattern of patterns ?? []) {
     const { raw, isGlob } = selectorParts(pattern);
     if (isAbsolute(expandHomePath(raw))) continue;
-    roots ??= resolveWriteRoots(writeRoots, baseDirectory);
+    const roots = (anchors.roots ??= resolveWriteRoots(writeRoots, baseDirectory));
+    if (!roots.size) break;
     const relativePattern = anchorRootName
       ? normalizePathForComparison(relative(baseRoot, resolve(baseRoot, raw)))
       : undefined;
-    for (const root of roots) {
+    const matcher = anchorRootName && isGlob ? globToRegExp(relativePattern) : undefined;
+    for (const [root, canHaveChildren] of roots) {
       if (anchorRootName) {
         const rootName = normalizePathForComparison(basename(root));
-        if (
-          rootName &&
-          (isGlob ? globToRegExp(relativePattern).test(rootName) : relativePattern === rootName)
-        ) {
+        if (rootName && (matcher ? matcher.test(rootName) : relativePattern === rootName)) {
           resolved.push({ literal: canonicalizePath(root, baseDirectory) });
         }
       }
-      if (root !== baseRoot && root !== lexicalBase && rootCanHaveChildren(root)) {
-        resolved.push(resolvePathSelector(pattern, root));
-      }
+      if (root === baseRoot || root === lexicalBase) continue;
+      const directory = canHaveChildren ?? rootCanHaveChildren(root);
+      if (canHaveChildren === undefined) roots.set(root, directory);
+      if (directory) resolved.push(resolvePathSelector(pattern, root));
     }
   }
   return resolved;
@@ -482,14 +482,13 @@ function resolveFilesystemPolicy(filesystem, baseDirectory) {
   if (filesystem.allowWrite !== undefined) {
     resolved.allowWrite = resolveFilesystemPatterns(filesystem.allowWrite, baseDirectory);
   }
+  const anchors = {};
   if (filesystem.denyWrite !== undefined) {
     resolved.denyWrite = resolveWriteDenyPatterns(
       filesystem.denyWrite,
       baseDirectory,
       filesystem.allowWrite,
-      {
-        anchorRootName: false,
-      },
+      { anchorRootName: false, anchors },
     );
   }
   if (filesystem.denyWriteAlways !== undefined) {
@@ -497,6 +496,7 @@ function resolveFilesystemPolicy(filesystem, baseDirectory) {
       filesystem.denyWriteAlways,
       baseDirectory,
       filesystem.allowWrite,
+      { anchors },
     );
   }
   return resolved;
