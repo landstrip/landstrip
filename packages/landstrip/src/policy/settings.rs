@@ -95,7 +95,8 @@ impl PolicyFormat {
 pub(crate) struct Settings {
     pub(crate) filesystem: SandboxFilesystem,
     pub(crate) network: SandboxNetwork,
-    pub(crate) linux: SandboxLinux,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) resources: Option<ResourceLimits>,
     pub(crate) macos: SandboxDarwin,
     pub(crate) windows: SandboxWindows,
 }
@@ -171,13 +172,6 @@ pub(crate) struct SandboxNetwork {
     pub(crate) supervisor_sockets: Option<Vec<PathSelector>>,
     pub(crate) http_proxy_port: Option<u16>,
     pub(crate) socks_proxy_port: Option<u16>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct SandboxLinux {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) resources: Option<ResourceLimits>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]

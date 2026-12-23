@@ -488,12 +488,10 @@ function buildLandstripPolicy(options) {
   if (options.filesystem) {
     policy.filesystem = resolveFilesystemPolicy(options.filesystem, options.baseDirectory);
   }
-  if (options.linux) {
-    policy.linux = {};
-    if (options.linux.resources !== undefined) {
-      policy.linux.resources = { ...options.linux.resources };
-    }
+  if (options.resources !== undefined) {
+    policy.resources = parseResourceLimits(options.resources);
   }
+  if ('linux' in options) throw new Error('unknown policy field linux');
   if (options.macos) {
     policy.macos = {
       allowTrustd: Boolean(options.macos.allowTrustd),
@@ -556,6 +554,39 @@ function rejectUnknownSandboxFields(value, allowed, prefix = '') {
       throw new Error(`unknown sandbox field ${prefix}${key}`);
     }
   }
+}
+
+function parseResourceLimits(value) {
+  requireSandboxObject(value, 'resources');
+  rejectUnknownSandboxFields(value, ['memory', 'cpu', 'pids'], 'resources.');
+  const { memory, cpu, pids } = value;
+  const resources = {};
+  if (memory !== undefined) {
+    const match =
+      typeof memory === 'string' ? /^\+?0*([1-9][0-9]{0,19})([KMGT]?)$/.exec(memory) : null;
+    const bytes = match
+      ? BigInt(match[1]) << ({ K: 10n, M: 20n, G: 30n, T: 40n }[match[2]] ?? 0n)
+      : 0n;
+    if (!(Number.isSafeInteger(memory) && memory > 0) && !(bytes > 0n && bytes < 1n << 64n)) {
+      throw new Error(
+        'resources.memory must be a positive safe integer or a byte string (optional K, M, G or T suffix)',
+      );
+    }
+    resources.memory = memory;
+  }
+  if (cpu !== undefined) {
+    if (typeof cpu !== 'number' || !(cpu >= 0.001 && cpu <= 1_048_576)) {
+      throw new Error('resources.cpu must be a number between 0.001 and 1048576');
+    }
+    resources.cpu = cpu;
+  }
+  if (pids !== undefined) {
+    if (!Number.isSafeInteger(pids) || pids < 1) {
+      throw new Error('resources.pids must be a positive safe integer');
+    }
+    resources.pids = pids;
+  }
+  return resources;
 }
 
 function validateBooleanFields(value, fields, prefix = '') {

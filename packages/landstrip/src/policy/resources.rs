@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-//! Resource limits for the sandboxed process tree. A policy file is portable,
-//! so the values are validated on every host; only Linux enforces them.
+//! Per-run resource limits for managed process trees.
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -21,13 +20,12 @@ pub(crate) struct ResourceLimits {
 }
 
 impl ResourceLimits {
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) const fn is_empty(&self) -> bool {
         self.memory.is_none() && self.cpu.is_none() && self.pids.is_none()
     }
 }
 
-/// Memory the sandbox may use before the kernel reclaims or kills, in bytes.
+/// Memory cap for the process tree, in bytes.
 /// Policies give an integer or a string with a `K`, `M`, `G`, or `T` suffix
 /// (powers of 1024).
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]

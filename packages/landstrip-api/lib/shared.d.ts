@@ -5,10 +5,10 @@ import type {
   FeatureCapabilities,
   LandstripDarwinPolicy,
   LandstripFilesystemPolicy,
-  LandstripLinuxPolicy,
   LandstripNetworkPolicy,
   LandstripPathSelector,
   LandstripPolicy,
+  LandstripResourceLimits,
   LandstripWindowsPolicy,
   Shields,
   ShieldSelection,
@@ -117,7 +117,7 @@ export function allowsAllDomains(allowedDomains: readonly string[]): boolean;
 export interface BuildLandstripPolicyOptions {
   filesystem?: LandstripFilesystemPolicy | undefined;
   network?: LandstripNetworkPolicy | undefined;
-  linux?: LandstripLinuxPolicy | undefined;
+  resources?: LandstripResourceLimits | undefined;
   macos?: LandstripDarwinPolicy | undefined;
   windows?: LandstripWindowsPolicy | undefined;
   baseDirectory?: string | undefined;
@@ -136,8 +136,8 @@ export function resolveFilesystemPolicy(
 ): LandstripFilesystemPolicy;
 
 /**
- * Forwards macos.logTag; throws if it is empty, non-string, or contains a
- * double quote, backslash, ASCII control or DEL.
+ * Validates resource limits and macos.logTag. A log tag must be a non-empty
+ * string without a double quote, backslash, ASCII control or DEL.
  */
 export function buildLandstripPolicy(
   options: BuildLandstripPolicyOptions,

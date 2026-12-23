@@ -61,26 +61,18 @@ export interface LandstripWindowsPolicy {
 }
 
 export interface LandstripResourceLimits {
-  /** Bytes, or a string with a K, M, G or T suffix (powers of 1024). */
+  /** Memory in bytes or with a K, M, G or T suffix. */
   memory?: number | string;
-  /** CPUs' worth of time per second, at least 0.001. */
+  /** CPUs' worth of time per second, from 0.001 to 1,048,576. */
   cpu?: number;
-  /** Processes and threads at once. */
+  /** Concurrent processes (including threads on Linux). */
   pids?: number;
-}
-
-export interface LandstripLinuxPolicy {
-  /**
-   * Limits for the whole sandbox, enforced through a cgroup. A launch fails
-   * with ResourceLimitsUnavailable when the host offers none.
-   */
-  resources?: LandstripResourceLimits;
 }
 
 export interface LandstripPolicy {
   filesystem?: LandstripFilesystemPolicy;
   network?: LandstripNetworkPolicy;
-  linux?: LandstripLinuxPolicy;
+  resources?: LandstripResourceLimits;
   macos?: LandstripDarwinPolicy;
   windows?: LandstripWindowsPolicy;
 }
