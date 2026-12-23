@@ -1,0 +1,84 @@
+name: Publish project site
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-site
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ github.event.release.tag_name }}
+  SITE: packages/landstrip.github.io
+
+jobs:
+  build:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify the signed release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          api="repos/$GITHUB_REPOSITORY/git"
+          tag=$(gh api "$api/ref/tags/$VERSION" --jq .object.sha)
+          commit=$(gh api "$api/tags/$tag" --jq \
+            'select(.verification.verified and .tag == env.VERSION) | .object.sha')
+          test "$commit" = "$GITHUB_SHA"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Build the release site
+        run: |
+          test "$(node -p 'require("./package.json").version')" = "$VERSION"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mandoc
+          npm ci --ignore-scripts --workspace "$SITE"
+          npm run build --workspace "$SITE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: ${{ env.SITE }}/dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+          path: dist
+      - name: Check that the release is still current
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          test "$latest" = "$VERSION"
+      - name: Update landstrip.github.io
+        env:
+          GH_TOKEN: ${{ secrets.SITE_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${GH_TOKEN:?Set SITE_TOKEN for the site repository}"
+          gh auth setup-git --hostname github.com
+          git clone --depth 1 https://github.com/landstrip/landstrip.github.io.git site
+          cp dist/index.html dist/landstrip.1.html dist/landstrip.png site/
+          cd site
+          touch .nojekyll
+          git add .nojekyll index.html landstrip.1.html landstrip.png
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -s -m "site: Publish Landstrip $VERSION"
+            git push origin HEAD:refs/heads/main
+          fi

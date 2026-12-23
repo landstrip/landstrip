@@ -15,3 +15,18 @@ number and documentation links use the root package version. Eleventy renders
 The build checks local links, fragment identifiers and asset references in the
 generated HTML. A broken reference fails the build before publication. External
 links are not fetched.
+
+## Publishing
+
+When `make publish` makes a release public, `publish-site.yml` builds the site
+from the signed tag. Only the latest stable release updates the site. To retry
+an unsuccessful deployment, rerun the workflow rather than publishing again.
+
+1. In `landstrip/landstrip`, set the Actions secret `SITE_TOKEN` to a
+   fine-grained token with Contents read and write access only to
+   `landstrip/landstrip.github.io`.
+2. Once the first deployment creates `main` in the site repository, select
+   **Settings → Pages → Deploy from a branch**, `main`, `/(root)`.
+
+The site repository holds both HTML pages, the PNG and `.nojekyll`. Make changes
+in this workspace, not in the published files.
