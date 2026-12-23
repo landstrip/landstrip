@@ -690,22 +690,19 @@ impl SyscallArgs {
             0 => ATTR_V0_BYTES,
             value => value,
         };
-        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-        if page_size <= 0 {
-            return Err(Errno::EIO);
-        }
         let mut full_attr;
-        let attr: &mut [u8] = if length < ATTR_V0_BYTES || i64::from(length) > page_size {
-            size.as_mut_bytes()
-        } else {
-            let buffer = memory
-                .read(guest, u64::from(length))
-                .map_err(|_| Errno::EFAULT)?;
-            full_attr = buffer;
-            // Pin the length checked above even if the guest changes its copy.
-            full_attr[..4].copy_from_slice(size.as_bytes());
-            &mut full_attr
-        };
+        let attr: &mut [u8] =
+            if length < ATTR_V0_BYTES || length as usize > rustix::param::page_size() {
+                size.as_mut_bytes()
+            } else {
+                let buffer = memory
+                    .read(guest, u64::from(length))
+                    .map_err(|_| Errno::EFAULT)?;
+                full_attr = buffer;
+                // Pin the length checked above even if the guest changes its copy.
+                full_attr[..4].copy_from_slice(size.as_bytes());
+                &mut full_attr
+            };
         self.0[1] = attr.as_mut_ptr().expose_provenance() as u64;
         let result = self.forward(Sysno::sched_setattr);
         if result == Err(Errno::E2BIG) {

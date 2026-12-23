@@ -399,9 +399,7 @@ impl Open {
         if size < OpenHow::SIZE {
             return Err(BrokerError::InvalidAddress);
         }
-        let page_size = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
-            .map_err(|_| BrokerError::SystemCall { errno: Errno::EIO })?;
-        if size > page_size {
+        if size > rustix::param::page_size() {
             return Err(BrokerError::SystemCall {
                 errno: Errno::E2BIG,
             });
