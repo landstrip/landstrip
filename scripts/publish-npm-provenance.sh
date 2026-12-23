@@ -130,7 +130,7 @@ check_published() {
         process.exitCode = 2;
       }
     });
-  ' "$digest" "$name@$version"
+  ' "$digest" "$name@$version" || return 2
 }
 
 publish_package() {
@@ -188,6 +188,7 @@ if [[ "$mode" == publish ]]; then
   exit 0
 fi
 
+readonly npm_unpublished=75
 result=0
 for package_dir in "${package_dirs[@]}"; do
   name="${names[$package_dir]}"
@@ -198,7 +199,7 @@ for package_dir in "${package_dirs[@]}"; do
   if ((status == 0)); then
     printf '%s@%s is already published\n' "$name" "$version"
   else
-    result=1
+    result=$npm_unpublished
   fi
 done
 exit "$result"

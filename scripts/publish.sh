@@ -238,12 +238,12 @@ wait_for_npm_workflow() {
 
 complete_release() {
   local status=0 is_draft
+  local -r npm_unpublished=75
 
   is_draft="$($NODE -p 'require(process.argv[1]).isDraft' "$workdir/gh-release.json")"
-  NPM="$NPM" NODE="$NODE" scripts/publish-npm-provenance.sh verify "$version" "$workdir/release"
   NPM="$NPM" NODE="$NODE" scripts/publish-npm-provenance.sh check "$version" "$workdir/release" || status=$?
   if ((status != 0)); then
-    ((status == 1)) || exit "$status"
+    ((status == npm_unpublished)) || exit "$status"
     [[ "$is_draft" == true ]] || die "public release $version has unpublished npm packages"
     wait_for_npm_workflow
     NPM="$NPM" NODE="$NODE" scripts/publish-npm-provenance.sh check "$version" "$workdir/release"
