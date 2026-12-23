@@ -16,6 +16,23 @@ use std::io::{self, Write};
 
 pub(crate) const MAX_CALL_BYTES: usize = 1024 * 1024;
 
+#[cfg(any(linux_supported, all(unix, feature = "selftest")))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ReplyAction {
+    Allow,
+    Deny,
+}
+
+#[cfg(any(linux_supported, all(unix, feature = "selftest")))]
+#[derive(serde::Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Decision<'a> {
+    #[serde(borrow)]
+    pub(crate) id: std::borrow::Cow<'a, str>,
+    pub(crate) verdict: ReplyAction,
+}
+
 #[cfg(linux_supported)]
 pub(crate) const ASK_FILESYSTEM: &str = "io.github.landstrip.Monitor.AskFilesystem";
 #[cfg(linux_supported)]

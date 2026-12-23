@@ -23,7 +23,7 @@ pub(crate) fn write_reply(output: &mut impl Write, reply: &Reply) -> io::Result<
 }
 
 /// Encode typed parameters directly, without building a JSON value tree.
-fn success_frame(parameters: impl Serialize) -> serde_json::Result<Vec<u8>> {
+pub(crate) fn success_frame(parameters: impl Serialize) -> serde_json::Result<Vec<u8>> {
     #[derive(Serialize)]
     struct Success<T> {
         parameters: T,

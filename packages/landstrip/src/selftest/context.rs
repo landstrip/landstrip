@@ -3,6 +3,8 @@
 
 use super::probe::Probe;
 use crate::host::Shield;
+#[cfg(unix)]
+use crate::protocol::monitor::{Decision, ReplyAction};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::Value;
@@ -291,8 +293,8 @@ impl SandboxContext {
 
         let action = match spec.responder {
             ResponderMode::None => return Ok(None),
-            ResponderMode::GrantAllow => Some("allow"),
-            ResponderMode::GrantDeny => Some("deny"),
+            ResponderMode::GrantAllow => Some(ReplyAction::Allow),
+            ResponderMode::GrantDeny => Some(ReplyAction::Deny),
             ResponderMode::ObserveFd | ResponderMode::ObserveSocket => None,
         };
         let handle = if spec.responder == ResponderMode::ObserveSocket {
@@ -327,7 +329,7 @@ impl SandboxContext {
     #[cfg(unix)]
     fn drain_trap_stream(
         stream: &std::os::unix::net::UnixStream,
-        action: Option<&str>,
+        action: Option<ReplyAction>,
     ) -> Result<Vec<MonitorRecord>> {
         use std::io::{BufRead, BufReader};
         stream
@@ -355,16 +357,17 @@ impl SandboxContext {
             ensure!(frame.pop() == Some(0), "unterminated monitor frame");
             let current: MonitorRecord =
                 serde_json::from_slice(&frame).context("invalid monitor call")?;
-            if let Some(reply_action) = action
+            if let Some(verdict) = action
                 && let Some(id) = current.query_id()
             {
-                let reply = varlink::Reply::parameters(Some(serde_json::json!({
-                    "id": id, "verdict": reply_action,
-                })));
-                let mut writer = stream;
-                crate::protocol::write_reply(&mut writer, &reply)
+                let frame = crate::protocol::success_frame(Decision {
+                    id: id.into(),
+                    verdict,
+                })?;
+                reader
+                    .get_mut()
+                    .write_all(&frame)
                     .context("answer monitor question")?;
-                writer.flush()?;
             }
             records.push(current);
         }

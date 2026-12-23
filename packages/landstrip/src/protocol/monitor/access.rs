@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::{Call, Method};
+use super::{Call, Decision, Method, ReplyAction};
 use crate::policy::DenialReason;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -192,13 +192,6 @@ impl Call {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum ReplyAction {
-    Allow,
-    Deny,
-}
-
 pub(crate) fn parse_query_id(id: &str) -> io::Result<QueryId> {
     // Integer parsing alone accepts a leading plus sign and leading zeroes.
     if !matches!(id.as_bytes().first(), Some(b'1'..=b'9')) {
@@ -226,13 +219,6 @@ impl FromStr for Reply {
         struct Answer<'a> {
             #[serde(borrow)]
             parameters: Decision<'a>,
-        }
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Decision<'a> {
-            #[serde(borrow)]
-            id: Cow<'a, str>,
-            verdict: ReplyAction,
         }
         // Reject non-final replies and duplicate decision fields before they
         // can be interpreted as permission. A generic JSON value would lose
