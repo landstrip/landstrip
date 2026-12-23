@@ -19,7 +19,8 @@
         grid-template-columns: 2fr 3fr;
         gap: 6%;
       }
-      img { width: 100%; height: auto; }
+      img { display: block; width: 100%; height: auto; }
+      h1 img { max-width: 24rem; }
       h1, h2 { line-height: 1.15; }
       h1 { margin: 0; font-size: 2.25rem; }
       h2 { margin: 1.5em 0 0.5em; font-size: 1.2rem; }
@@ -48,7 +49,7 @@
       }
       @media (max-width: 46rem) {
         .home { display: block; }
-        img { display: block; max-width: 16rem; margin-bottom: 1.5rem; }
+        .home > img { max-width: 16rem; margin-bottom: 1.5rem; }
       }
     </style>
   </head>

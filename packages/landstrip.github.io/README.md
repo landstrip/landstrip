@@ -28,5 +28,5 @@ an unsuccessful deployment, rerun the workflow rather than publishing again.
 2. Once the first deployment creates `main` in the site repository, select
    **Settings → Pages → Deploy from a branch**, `main`, `/(root)`.
 
-The site repository holds both HTML pages, the PNG and `.nojekyll`. Make changes
-in this workspace, not in the published files.
+The site repository holds both HTML pages, both PNGs and `.nojekyll`. Make
+changes in this workspace, not in the published files.

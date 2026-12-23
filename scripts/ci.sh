@@ -121,6 +121,7 @@ site=packages/landstrip.github.io
 "$NPM" run build --workspace "$site" -- --output="$pack_dir/site"
 grep -Fq 'href="landstrip.1.html#POLICY"' "$pack_dir/site/index.html"
 cmp "$site/src/landstrip.png" "$pack_dir/site/landstrip.png"
+cmp "$site/logo.png" "$pack_dir/site/logo.png"
 
 export PATH="$repo_root/packages/landstrip/target/debug:$PATH"
 

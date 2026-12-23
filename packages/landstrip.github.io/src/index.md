@@ -3,7 +3,7 @@ layout: home.njk
 title: Landstrip
 ---
 
-# {{ title }}
+# <img src="logo.png" width="800" height="144" alt="{{ title }}">
 
 Landstrip runs and supervises a command on Linux, macOS or Windows. By default,
 it does not restrict file or network access.

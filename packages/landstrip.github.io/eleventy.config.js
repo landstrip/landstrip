@@ -10,6 +10,7 @@ export default function (config) {
   config.addGlobalData('version', project.version);
   config.addGlobalData('repo', 'https://github.com/landstrip/landstrip');
   config.addPassthroughCopy('src/landstrip.png');
+  config.addPassthroughCopy('logo.png');
 
   const source = '../landstrip/man/man1/landstrip.1';
   config.addWatchTarget(source);

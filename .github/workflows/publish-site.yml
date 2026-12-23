@@ -72,10 +72,10 @@ jobs:
           : "${GH_TOKEN:?Set SITE_TOKEN for the site repository}"
           gh auth setup-git --hostname github.com
           git clone --depth 1 https://github.com/landstrip/landstrip.github.io.git site
-          cp dist/index.html dist/landstrip.1.html dist/landstrip.png site/
+          cp dist/index.html dist/landstrip.1.html dist/landstrip.png dist/logo.png site/
           cd site
           touch .nojekyll
-          git add .nojekyll index.html landstrip.1.html landstrip.png
+          git add .nojekyll index.html landstrip.1.html landstrip.png logo.png
           if ! git diff --cached --quiet; then
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
