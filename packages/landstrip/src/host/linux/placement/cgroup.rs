@@ -96,6 +96,20 @@ impl Serialize for Controllers {
 }
 
 impl ResourceLimits {
+    pub(super) fn supported_by(mut self, available: Controllers) -> Self {
+        for controller in self.controllers().without(available).iter() {
+            tracing::warn!(
+                controller = controller.name(),
+                "unavailable cgroup controller"
+            );
+            match controller {
+                Controller::Cpu => self.cpu = None,
+                Controller::Memory => self.memory = None,
+                Controller::Pids => self.pids = None,
+            }
+        }
+        self
+    }
     /// The controllers the parent cgroup must enable to enforce these limits.
     pub(crate) fn controllers(&self) -> Controllers {
         [
@@ -311,22 +325,17 @@ impl Cgroup {
         iter::once(self).chain(parent).filter(Self::is_delegated)
     }
 
-    /// The nearest delegated cgroup, this one or its parent, that can hand
-    /// `wanted` controllers to a new child for `sandbox`.
+    /// Prefer the delegated cgroup offering the most requested controllers.
     pub(crate) fn delegation_point(self, wanted: Controllers, sandbox: Pid) -> Result<Self> {
         let name = self.name.clone();
         self.delegation_candidates()
-            .find(|candidate| {
-                candidate
-                    .offers(Some(sandbox))
-                    .is_ok_and(|offered| offered.contains(wanted))
+            .filter_map(|candidate| {
+                let offered = candidate.offers(Some(sandbox)).ok()?;
+                Some((candidate, wanted.without(offered).len()))
             })
-            .with_context(|| {
-                format!(
-                    "neither cgroup {} nor its parent is delegated with the needed controllers",
-                    name.display()
-                )
-            })
+            .min_by_key(|(_, missing)| *missing)
+            .map(|(candidate, _)| candidate)
+            .with_context(|| format!("no delegation at {} or its parent", name.display()))
     }
 
     /// Enable controllers for this cgroup's children, which must not
@@ -425,17 +434,26 @@ impl Cgroup {
             .with_context(|| format!("move {pid} into cgroup {}", self.name.display()))
     }
 
-    pub(crate) fn apply(&self, limits: &ResourceLimits) -> Result<()> {
+    pub(super) fn apply(&self, parent: &Self, limits: &ResourceLimits) {
         let settings = [
-            limits.memory.map(|m| ("memory.max", m.bytes().to_string())),
-            limits.pids.map(|p| ("pids.max", p.count().to_string())),
-            limits.cpu.map(|c| ("cpu.max", c.max_line())),
+            limits
+                .memory
+                .map(|m| (Controller::Memory, "memory.max", m.bytes().to_string())),
+            limits
+                .pids
+                .map(|p| (Controller::Pids, "pids.max", p.count().to_string())),
+            limits
+                .cpu
+                .map(|c| (Controller::Cpu, "cpu.max", c.max_line())),
         ];
-        for (file, value) in settings.into_iter().flatten() {
-            self.write(file, &value)
-                .with_context(|| format!("set {file} to {value} in {}", self.name.display()))?;
+        for (controller, file, value) in settings.into_iter().flatten() {
+            if let Err(error) = parent
+                .enable(Controllers(controller.bit()))
+                .and_then(|()| self.write(file, &value).map_err(Into::into))
+            {
+                tracing::warn!(%error, file, %value, "cannot set cgroup limit");
+            }
         }
-        Ok(())
     }
 
     /// Confirm the kernel enforces each limit here, as a cgroup a service

@@ -110,8 +110,10 @@ impl ServiceManager {
             "systemd placed the sandbox in {}, not {unit}",
             cgroup.name().display()
         );
-        if let Some(limits) = limits {
-            cgroup.verify(limits)?;
+        if let Some(limits) = limits
+            && let Err(error) = cgroup.verify(limits)
+        {
+            tracing::warn!(%error, "cannot verify systemd resource limits");
         }
         Ok(cgroup)
     }

@@ -209,7 +209,7 @@ impl Instance {
                 request.program,
                 request.shield,
                 Layout::Host,
-                Placement::new(&id, init, request.limits)?,
+                Placement::new(&id, init, request.limits),
             ),
             LaunchMode::PrivateContainer(program) => (
                 program,

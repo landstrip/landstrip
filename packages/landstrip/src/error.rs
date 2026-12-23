@@ -111,9 +111,6 @@ pub(crate) enum Error {
         "the host Job Object prevents creating the sandbox job; start the host outside the debugger or permit child-process breakaway"
     )]
     HostJobIncompatible { source: Cause },
-    #[cfg(linux_supported)]
-    #[error("cannot enforce the policy's resource limits")]
-    ResourceLimitsUnavailable { source: Cause },
     #[cfg_attr(not(any(linux_supported, target_os = "windows")), allow(dead_code))]
     #[error("integer exceeds the supported range")]
     IntegerTooLarge,
@@ -136,13 +133,6 @@ impl Error {
     #[cfg_attr(not(any(linux_supported, target_os = "windows")), allow(dead_code))]
     pub(crate) fn supervise(source: impl Into<Cause>) -> Self {
         Self::SuperviseFailed {
-            source: source.into(),
-        }
-    }
-
-    #[cfg(linux_supported)]
-    pub(crate) fn resource_limits(source: impl Into<Cause>) -> Self {
-        Self::ResourceLimitsUnavailable {
             source: source.into(),
         }
     }

@@ -9,9 +9,8 @@ pub(super) mod cgroup;
 mod systemd;
 
 use super::instance::InstanceName;
-use crate::error::Error;
 use crate::policy::resources::ResourceLimits;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use cgroup::{Cgroup, Controllers};
 use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
@@ -98,55 +97,27 @@ impl Placement {
         self.0.clone()
     }
 
-    /// Move init, which must not have forked yet, into the best tier the
-    /// host offers. Resource limits make a cgroup mandatory; without them, a
-    /// failed tier gives way to the next.
-    pub(super) fn new(
-        name: &InstanceName,
-        init: Pid,
-        limits: Option<&ResourceLimits>,
-    ) -> crate::error::Result<Self> {
-        let mut failures = Vec::new();
+    /// Place init before it forks. Apply each limit the host supports.
+    pub(super) fn new(name: &InstanceName, init: Pid, limits: Option<&ResourceLimits>) -> Self {
         let wanted = limits.map_or_else(Controllers::default, ResourceLimits::controllers);
-
-        match Self::scope(name, init, limits, wanted) {
-            Ok(cgroup) => {
-                tracing::debug!(cgroup = %cgroup.name().display(), "sandbox in systemd scope");
-                return Ok(Self(PlacementRecord::Systemd { cgroup }));
-            }
-            Err(error) => failures.push(error.context("systemd scope")),
+        let scope = ServiceManager::connect().and_then(|manager| {
+            let available = manager.controllers()?;
+            let supported = limits.map(|limits| limits.supported_by(available));
+            manager.start_scope(name, init, supported.as_ref())
+        });
+        match scope {
+            Ok(cgroup) => return Self(PlacementRecord::Systemd { cgroup }),
+            Err(error) => tracing::debug!(%error, "no systemd scope"),
         }
         match Self::leaf(name, init, limits, wanted) {
-            Ok(cgroup) => {
-                tracing::debug!(cgroup = %cgroup.name().display(), "sandbox in delegated cgroup");
-                return Ok(Self(PlacementRecord::Cgroup { cgroup }));
+            Ok(cgroup) => Self(PlacementRecord::Cgroup { cgroup }),
+            Err(error) => {
+                if limits.is_some() {
+                    tracing::warn!(%error, "no cgroup for resource limits");
+                }
+                Self::pid()
             }
-            Err(error) => failures.push(error.context("delegated cgroup")),
         }
-        let reasons = failures
-            .iter()
-            .map(|error| format!("{error:#}"))
-            .collect::<Vec<_>>()
-            .join("; ");
-        if limits.is_some() {
-            return Err(Error::resource_limits(reasons));
-        }
-        tracing::debug!(%reasons, "sandbox runs without a cgroup");
-        Ok(Self::pid())
-    }
-
-    fn scope(
-        name: &InstanceName,
-        init: Pid,
-        limits: Option<&ResourceLimits>,
-        wanted: Controllers,
-    ) -> Result<Cgroup> {
-        let manager = ServiceManager::connect()?;
-        ensure!(
-            manager.controllers()?.contains(wanted),
-            "the service manager lacks a controller the limits need"
-        );
-        manager.start_scope(name, init, limits)
     }
 
     fn leaf(
@@ -159,22 +130,16 @@ impl Placement {
         let leaf = parent.child(name.as_str())?;
         // Init leaves first, so that the launcher may be the parent's only
         // process when it enables controllers there.
-        let placed = leaf
-            .admit(init)
-            .and_then(|()| parent.enable(wanted))
-            .and_then(|()| limits.map_or(Ok(()), |limits| leaf.apply(limits)));
-        match placed {
-            Ok(()) => Ok(leaf),
-            // Only the steps for limits can fail after init has moved, and
-            // limits make the failure fatal, so removing the cgroup may
-            // kill init.
-            Err(error) => {
-                if let Err(cleanup) = leaf.dispose(DISPOSE_TIMEOUT) {
-                    tracing::debug!(error = %format_args!("{cleanup:#}"), "clean up cgroup");
-                }
-                Err(error)
+        if let Err(error) = leaf.admit(init) {
+            if let Err(cleanup) = leaf.dispose(DISPOSE_TIMEOUT) {
+                tracing::debug!(%cleanup, "clean up cgroup");
             }
+            return Err(error);
         }
+        if let Some(limits) = limits {
+            leaf.apply(&parent, limits);
+        }
+        Ok(leaf)
     }
 }
 

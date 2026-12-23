@@ -89,10 +89,6 @@ pub(super) enum Failure {
     HostJobIncompatible {
         diagnostic: Diagnostic,
     },
-    #[cfg_attr(not(linux_supported), allow(dead_code))]
-    ResourceLimitsUnavailable {
-        diagnostic: Diagnostic,
-    },
     IntegerTooLarge {},
     PlatformUnsupported {},
     InternalError {
@@ -148,10 +144,6 @@ impl From<&anyhow::Error> for Failure {
                 diagnostic: error.into(),
             },
             Some(Error::HostJobIncompatible { .. }) => Self::HostJobIncompatible {
-                diagnostic: error.into(),
-            },
-            #[cfg(linux_supported)]
-            Some(Error::ResourceLimitsUnavailable { .. }) => Self::ResourceLimitsUnavailable {
                 diagnostic: error.into(),
             },
             Some(Error::IntegerTooLarge) => Self::IntegerTooLarge {},

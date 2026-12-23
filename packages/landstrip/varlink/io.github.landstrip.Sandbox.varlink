@@ -88,9 +88,6 @@ error SandboxSetupFailed(diagnostic: Diagnostic)
 error SuperviseFailed(diagnostic: Diagnostic)
 error LaunchFailed(program: string, diagnostic: Diagnostic)
 error HostJobIncompatible(diagnostic: Diagnostic)
-# The policy sets linux.resources, but the host offers no cgroup that can
-# enforce them: neither a delegated cgroup nor the systemd service manager.
-error ResourceLimitsUnavailable(diagnostic: Diagnostic)
 error IntegerTooLarge()
 error PlatformUnsupported()
 error InternalError(diagnostic: Diagnostic)
