@@ -7,8 +7,13 @@ import {
   isRecord,
   mergeArray,
   parseSandboxConfig,
+  sandboxPlatform,
 } from '@landstrip/landstrip-api/shared';
-import type { SandboxConfig, SandboxConfigOverrides } from '@landstrip/landstrip-api/shared';
+import type {
+  SandboxConfig,
+  SandboxConfigOverrides,
+  ShieldSelection,
+} from '@landstrip/landstrip-api/shared';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
@@ -114,9 +119,10 @@ export class SandboxConfigStore {
       for (const [field, fieldValue] of Object.entries(value)) {
         if (fieldValue === undefined) continue;
         const existing = section[field];
-        section[field] = Array.isArray(fieldValue)
-          ? mergeArray(Array.isArray(existing) ? existing : [], fieldValue)
-          : fieldValue;
+        section[field] =
+          field !== 'shields' && Array.isArray(fieldValue)
+            ? mergeArray(Array.isArray(existing) ? existing : [], fieldValue)
+            : fieldValue;
       }
       next[key] = section;
     }
@@ -125,21 +131,24 @@ export class SandboxConfigStore {
     writeFileSync(configPath, JSON.stringify(next, null, 2) + '\n');
   }
 
-  // Toggle where enabled already lives, falling back to the global config.
+  get shieldsManagedByOptions(): boolean {
+    return this.optionOverrides[sandboxPlatform()]?.shields !== undefined;
+  }
+
   target(): { scope: 'project' | 'global'; path: string } {
     const { globalPath, projectPath } = this;
-    return SandboxConfigStore.read(projectPath).enabled !== undefined
+    return SandboxConfigStore.read(projectPath)[sandboxPlatform()]?.shields !== undefined
       ? { scope: 'project', path: projectPath }
       : { scope: 'global', path: globalPath };
   }
 
-  setEnabled(enabled: boolean): 'project' | 'global' {
-    if (this.optionOverrides.enabled !== undefined) {
-      throw new Error('Sandbox state is managed by plugin options');
+  setShields(shields: ShieldSelection): 'project' | 'global' {
+    if (this.shieldsManagedByOptions) {
+      throw new Error('Shields are managed by plugin options');
     }
 
     const target = this.target();
-    SandboxConfigStore.write(target.path, { enabled });
+    SandboxConfigStore.write(target.path, parseSandboxConfig({ [sandboxPlatform()]: { shields } }));
     return target.scope;
   }
 

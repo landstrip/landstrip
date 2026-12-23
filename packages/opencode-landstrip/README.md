@@ -1,32 +1,39 @@
 # opencode-landstrip
 
-OpenCode runs each command from `shell` or the shell API in a fresh Landstrip
-sandbox. For host tools, the plugin checks `read`, `write`, `edit`, and `patch`
-paths and the search directories for `glob` and `grep`.
+OpenCode runs commands from `shell` and the shell API through Landstrip. With
+shields selected, the plugin checks host tool paths for `read`, `write`, `edit`,
+`patch`, `glob`, and `grep`.
 
 ## Install the plugin
 
-On OpenCode 2.0.18 or later, choose one scope for the server and UI plugins:
+On Linux and macOS, use OpenCode 2.0.18 or later. On Windows, use an OpenCode
+build with the `experimentalBeforeLaunch` shell hook so commands are authorized
+before Landstrip wraps them. Choose one scope for the server and UI plugins:
 
 ```sh
 opencode plugin install opencode-landstrip          # current project
 opencode plugin install opencode-landstrip --global # all projects
 ```
 
-The plugin enables sandboxing by default. A setup error stops the command.
+The plugin selects a default shield. A setup error stops the command; OpenCode
+does not fall back to launching it directly.
 
-## Check or change sandbox status
+## Check or change shields
 
-Open `/landstrip` to review the policy. Press Enter to toggle sandboxing. Press
-Enter again to confirm host execution (`enabled: false`). Esc cancels the
-confirmation or closes the pane.
+Open `/landstrip` to review policy and check whether the selected shields, or
+native supervision when none are selected, are available on this host. Press
+**R** to refresh. Select shields with Left or Right and press Enter to apply.
+Confirm **none** with Enter for managed execution without shields. Esc cancels
+the confirmation or closes the pane.
 
-The toggle updates the project file if it sets `enabled`, otherwise the user
-file. If plugin options set `enabled`, edit it there.
+The selection updates the project file if it sets shields for this host;
+otherwise it updates the user file. If plugin options set shields, edit them
+there.
 
 ## Configure the policy
 
-Later sources extend lists and replace scalar values:
+Later sources replace shield selections and scalar values, and extend policy
+lists:
 
 1. Bundled [`sandbox.json`](sandbox.json)
 2. User file: `~/.config/opencode/sandbox.json`
@@ -40,18 +47,40 @@ The bundled policy allows project writes while protecting `.env`, `.env.*`,
 `*.pem`, `*.key`, and both sandbox files. Each command gets a fresh policy.
 Policy rules take precedence over tool approvals.
 
-### Choose a shield
+### Choose shields
 
-- **macOS:** The plugin selects `seatbelt` automatically.
-- **Linux:** `linux.shield` defaults to `container`. For `machine` or either
-  ordered pair, check `/dev/kvm` access with `landstrip doctor machine`.
-  `container,machine` confines VM setup. `machine,container` confines the broker
-  after it loads the guest. Both shields apply before the guest starts.
-- **Windows:** `windows.shield` defaults to `appcontainer` (`lpac` mode). For a
-  separate account, run `landstrip windows install` with elevation as the
-  requesting user. Set `windows.shield` to `restricted-user` and
+Set `shields` in the host's platform section. An empty array keeps execution
+managed without filesystem or network enforcement or permission prompts. The old
+`enabled` and `shield` fields are rejected.
+
+- **macOS:** `macos.shields` defaults to `["seatbelt"]`.
+- **Linux:** `linux.shields` defaults to `["container"]`. For `machine` or
+  either ordered pair, check `/dev/kvm` access with
+  `landstrip doctor -s machine`. `["container", "machine"]` confines VM setup.
+  `["machine", "container"]` confines the broker after it loads the guest. Both
+  apply before guest startup.
+- **Windows:** `windows.shields` defaults to `["appcontainer"]` (`lpac` mode).
+  For a separate account, run `landstrip windows install` with elevation as the
+  requesting user. Set `windows.shields` to `["restricted-user"]` and
   `windows.allowAdditiveGrants` to `true`. File grants add to the account's
   existing Windows `Users` group rights.
+
+### Limit resources
+
+Set limits in `sandbox.json` or plugin options for each managed shell command,
+with or without shields:
+
+```json
+{
+  "resources": { "memory": "2G", "cpu": 0.5, "pids": 64 }
+}
+```
+
+`resources.memory` is bytes (with an optional `K`, `M`, `G`, or `T` suffix).
+`cpu` sets CPU seconds per second. `pids` counts processes and, on Linux,
+threads. Linux uses cgroups and Windows uses a Job Object. macOS limits only the
+data segment of each process. Settings merge per limit. The command still runs
+if a limit is unavailable.
 
 ### Allow network access
 

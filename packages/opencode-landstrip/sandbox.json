@@ -1,5 +1,4 @@
 {
-  "enabled": true,
   "network": {
     "allowNetwork": false,
     "allowLocalBinding": false,
@@ -24,10 +23,10 @@
     "denyWriteAlways": []
   },
   "linux": {
-    "shield": "container"
+    "shields": ["container"]
   },
   "windows": {
-    "shield": "appcontainer",
+    "shields": ["appcontainer"],
     "appContainerMode": "lpac",
     "allowLoopback": false
   }

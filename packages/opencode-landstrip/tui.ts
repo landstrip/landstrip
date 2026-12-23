@@ -21,14 +21,19 @@ import {
 } from '@landstrip/landstrip-api/monitor';
 import {
   type SandboxConfig,
+  type HostReadiness,
+  type ShieldSelection,
   decisionReply,
   evaluateReadAccess,
   evaluateWriteAccess,
   isQuestion,
   matchesPathPattern,
+  probeHostReadiness,
   readGrantScopesFor,
   writeGrantScopesFor,
-  sandboxShield,
+  sandboxPlatform,
+  sandboxShieldChoices,
+  sandboxShields,
 } from '@landstrip/landstrip-api/shared';
 
 import {
@@ -132,17 +137,16 @@ const tui: TuiPlugin.Definition = {
   id: 'opencode-landstrip',
   async setup(context: TuiPlugin.Context) {
     const directory = context.location?.directory ?? process.cwd();
-    const optionOverrides = normalizeOptions(context.options);
-    const enabledManagedByOptions = optionOverrides.enabled !== undefined;
-    const configStore = new SandboxConfigStore(directory, optionOverrides);
-    const checkLandstrip = createLandstripCheck();
+    const configStore = new SandboxConfigStore(directory, normalizeOptions(context.options));
+    const shieldChoices = sandboxShieldChoices(sandboxPlatform());
+    const shieldsManagedByOptions = configStore.shieldsManagedByOptions;
+    const installation = createLandstripCheck()();
 
     function reportBrokenInstallation(): boolean {
-      const check = checkLandstrip();
-      if (check.ok) return false;
+      if (installation.ok) return false;
       context.ui.toast.show({
         title: 'Broken Landstrip installation',
-        message: check.reason,
+        message: installation.reason,
         variant: 'error',
         duration: 8000,
       });
@@ -353,7 +357,7 @@ const tui: TuiPlugin.Definition = {
     }
 
     function queryDecision(entry: QueueEntry, config: SandboxConfig): Verdict | 'ask' {
-      if (!config.enabled) return 'allow';
+      if (sandboxShields(config).length === 0) return 'allow';
       const allowances = sessionAllowances.get(entry.sourceSessionID);
       const baseDirectory = entry.directory;
       if (entry.kind === 'net-query') {
@@ -726,44 +730,62 @@ const tui: TuiPlugin.Definition = {
     });
 
     const [landstripOpen, setLandstripOpen] = createSignal(false);
-    const [confirmingDisable, setConfirmingDisable] = createSignal(false);
+    const [shieldChoice, setShieldChoice] = createSignal(0);
+    const [confirmingEmpty, setConfirmingEmpty] = createSignal(false);
     const [sandboxRevision, setSandboxRevision] = createSignal(0);
+    const [hostReadiness, setHostReadiness] = createSignal<{
+      selection: string;
+      result?: HostReadiness;
+    }>();
+    let probe: AbortController | undefined;
+    const refreshReadiness = (shields: ShieldSelection) => {
+      probe?.abort();
+      const controller = new AbortController();
+      probe = controller;
+      const selection = shields.join(' ');
+      setHostReadiness({ selection });
+      void probeHostReadiness(shields, controller.signal).then((result) => {
+        if (!controller.signal.aborted) setHostReadiness({ selection, result });
+      });
+    };
     let popLandstripMode: (() => void) | undefined;
 
     const closeLandstrip = () => {
+      probe?.abort();
+      probe = undefined;
       popLandstripMode?.();
       popLandstripMode = undefined;
-      setConfirmingDisable(false);
+      setConfirmingEmpty(false);
       setLandstripOpen(false);
     };
-    const toggleLandstrip = () => {
-      if (enabledManagedByOptions) {
+    const moveShieldChoice = (step: number) => {
+      if (shieldsManagedByOptions) return;
+      setConfirmingEmpty(false);
+      setShieldChoice((index) => (index + step + shieldChoices.length) % shieldChoices.length);
+    };
+    const applyShields = () => {
+      if (shieldsManagedByOptions) return;
+      const shields = shieldChoices[shieldChoice()]!;
+      if (shields.length === 0 && !confirmingEmpty()) {
+        setConfirmingEmpty(true);
+        return;
+      }
+      setConfirmingEmpty(false);
+      try {
+        const scope = configStore.setShields(shields);
+        setSandboxRevision((revision) => revision + 1);
+        refreshReadiness(shields);
         context.ui.toast.show({
           title: 'Landstrip',
-          message: 'Sandbox state is managed by plugin options',
-          variant: 'warning',
+          message: `Shields: ${shields.join(', ') || 'none'} (${scope} config)`,
+          variant: shields.length > 0 ? 'success' : 'warning',
         });
-        return;
+      } catch (error) {
+        context.ui.toast.show({ title: 'Landstrip', message: String(error), variant: 'error' });
       }
-
-      const config = configStore.load();
-      if (config.enabled && !confirmingDisable()) {
-        setConfirmingDisable(true);
-        return;
-      }
-      setConfirmingDisable(false);
-      const enabled = !config.enabled;
-      const scope = configStore.setEnabled(enabled);
-      setSandboxRevision((revision) => revision + 1);
-      if (enabled && reportBrokenInstallation()) return;
-      context.ui.toast.show({
-        title: 'Landstrip',
-        message: `Sandbox ${enabled ? 'enabled' : 'disabled'} (${scope} config)`,
-        variant: enabled ? 'success' : 'warning',
-      });
     };
     const cancelLandstrip = () => {
-      if (confirmingDisable()) setConfirmingDisable(false);
+      if (confirmingEmpty()) setConfirmingEmpty(false);
       else closeLandstrip();
     };
 
@@ -776,7 +798,16 @@ const tui: TuiPlugin.Definition = {
         enabled: () => landstripOpen(),
         priority: 1000,
         commands: [
-          { id: 'landstrip-toggle', bind: 'return', run: toggleLandstrip },
+          { id: 'landstrip-shields-prev', bind: 'left', run: () => moveShieldChoice(-1) },
+          { id: 'landstrip-shields-next', bind: 'right', run: () => moveShieldChoice(1) },
+          { id: 'landstrip-shields-apply', bind: 'return', run: applyShields },
+          {
+            id: 'landstrip-refresh-host',
+            bind: 'r',
+            run: () => {
+              if (!confirmingEmpty()) refreshReadiness(sandboxShields(configStore.load()));
+            },
+          },
           { id: 'landstrip-cancel', bind: 'escape', run: cancelLandstrip },
         ],
       }));
@@ -797,18 +828,22 @@ const tui: TuiPlugin.Definition = {
           if (!landstripOpen()) return null;
           sandboxRevision();
           const config = configStore.load();
-          const shield = sandboxShield(config);
+          const shields = sandboxShields(config);
           const target = configStore.target();
-          const check = config.enabled ? checkLandstrip() : undefined;
-          const broken = check?.ok === false;
+          const snapshot = hostReadiness();
+          const checked = snapshot?.selection === shields.join(' ');
+          const readiness = checked ? snapshot?.result : undefined;
+          const hostStatus = !checked
+            ? 'Not checked'
+            : !readiness
+              ? 'Checking…'
+              : readiness.status === 'ready'
+                ? 'Ready'
+                : readiness.status === 'unavailable'
+                  ? 'Unavailable'
+                  : 'Check failed';
           const values = (items: readonly string[]) => items.join(', ') || 'none';
-          const status = enabledManagedByOptions
-            ? config.enabled
-              ? 'Active (plugin options)'
-              : 'Disabled by plugin options'
-            : config.enabled
-              ? 'Active'
-              : 'Disabled by configuration';
+          const status = shields.length > 0 ? 'Shields selected' : 'Managed · no shields';
           return jsxs('box', {
             position: 'absolute',
             zIndex: 4000,
@@ -833,18 +868,24 @@ const tui: TuiPlugin.Definition = {
                 children: [
                   jsx('text', { fg: theme.primary, children: 'Landstrip' }),
                   jsx('text', {
-                    fg: broken ? theme.error : config.enabled ? theme.success : theme.warning,
-                    children: broken ? 'Broken installation' : status,
+                    fg: shields.length > 0 ? theme.primary : theme.warning,
+                    children: status,
                   }),
                 ],
               }),
-              broken ? row('Installation error', check.reason) : null,
-              row('Shields', shield.split(',').join(', ')),
+              row('Host readiness', hostStatus),
+              readiness && readiness.status !== 'ready'
+                ? row('Diagnostic', readiness.reason)
+                : null,
+              row('Shields', values(shields)),
+              shieldsManagedByOptions
+                ? null
+                : row('Select shields', values(shieldChoices[shieldChoice()]!)),
               row(
                 'Network',
-                config.network.allowNetwork
+                shields.length === 0 || config.network.allowNetwork
                   ? 'Unrestricted'
-                  : shield === 'appcontainer' && !config.windows?.allowLoopback
+                  : shields[0] === 'appcontainer' && !config.windows?.allowLoopback
                     ? 'Blocked'
                     : 'Proxied',
               ),
@@ -858,7 +899,7 @@ const tui: TuiPlugin.Definition = {
               row('Always Denied Writes', values(config.filesystem.denyWriteAlways)),
               row(
                 'Configuration Scope',
-                enabledManagedByOptions
+                shieldsManagedByOptions
                   ? 'Plugin options'
                   : target.scope === 'project'
                     ? 'Project'
@@ -867,15 +908,15 @@ const tui: TuiPlugin.Definition = {
               row('Configuration File', formatPath(target.path, directory)),
               jsx('box', { flexGrow: 1 }),
               jsx('text', {
-                fg: confirmingDisable() ? theme.error : theme.textMuted,
+                fg: confirmingEmpty() ? theme.warning : theme.textMuted,
                 marginLeft: 2,
                 marginRight: 2,
                 marginBottom: 1,
-                children: confirmingDisable()
-                  ? 'Disable the sandbox? Commands will run without OS isolation.  Enter confirm · Esc cancel'
-                  : enabledManagedByOptions
-                    ? 'Sandbox state is managed by plugin options · Esc close'
-                    : `Enter ${config.enabled ? 'disable' : 'enable'} · Esc close`,
+                children: confirmingEmpty()
+                  ? 'Run without shields? Landstrip still manages commands. Enter confirm · Esc cancel'
+                  : shieldsManagedByOptions
+                    ? 'Shields are managed by plugin options · R refresh host · Esc close'
+                    : '←/→ select shields · Enter apply · R refresh host · Esc close',
               }),
             ],
           });
@@ -885,6 +926,15 @@ const tui: TuiPlugin.Definition = {
 
     const showLandstrip = () => {
       if (landstripOpen()) return;
+      const shields = sandboxShields(configStore.load());
+      const current = shields.join(',');
+      setShieldChoice(
+        Math.max(
+          0,
+          shieldChoices.findIndex((choice) => choice.join(',') === current),
+        ),
+      );
+      refreshReadiness(shields);
       setLandstripOpen(true);
       popLandstripMode = context.keymap.mode.push('modal');
     };
@@ -910,9 +960,11 @@ const tui: TuiPlugin.Definition = {
       const config = configStore.load();
       const theme = resolveThemeColors(context.theme);
 
-      if (!config.enabled) return jsx('text', { fg: theme.textMuted, children: 'sandbox off' });
-      if (!checkLandstrip().ok) {
+      if (!installation.ok) {
         return jsx('text', { fg: theme.error, children: 'sandbox · broken installation' });
+      }
+      if (sandboxShields(config).length === 0) {
+        return jsx('text', { fg: theme.textMuted, children: 'landstrip · no shields' });
       }
 
       const open = config.network.allowNetwork;
@@ -946,7 +998,11 @@ const tui: TuiPlugin.Definition = {
         'opencode-landstrip',
         { initial: { onboarded: false } },
       );
-      if (!persisted.onboarded && configStore.load().enabled && !reportBrokenInstallation()) {
+      if (
+        !persisted.onboarded &&
+        sandboxShields(configStore.load()).length > 0 &&
+        !reportBrokenInstallation()
+      ) {
         void setPersisted((draft) => {
           draft.onboarded = true;
         }).catch(() => undefined);

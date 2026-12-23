@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
-import { basename } from 'node:path';
+import { basename, win32 } from 'node:path';
 import { parse as parseShell, quote as quoteShell } from 'shell-quote';
 
 import {
@@ -38,7 +38,7 @@ import {
   isDomainAllowed,
   isFilesystemDenial,
   isQuestion,
-  sandboxShield,
+  sandboxShields,
   isRecord,
   monitorEvents,
   parseCommandReply,
@@ -61,6 +61,19 @@ interface ShellArgs {
   description?: unknown;
 }
 
+interface WindowsShellLaunch {
+  readonly id: string;
+  readonly command: string;
+  readonly shell: string;
+  readonly timeout: number;
+  readonly local: boolean;
+  readonly sessionID: string | undefined;
+  readonly toolCall: { readonly sessionID: string; readonly callID: string } | undefined;
+  readonly env: Record<string, string | undefined>;
+  executable: string;
+  args: readonly string[];
+}
+
 type ShellMonitor =
   | { kind: 'tui'; path: string }
   | { kind: 'output' }
@@ -74,7 +87,7 @@ interface BashSandboxState {
   wrappedCommand: string;
   readonly sessionID: string | undefined;
   readonly policy: { dir: string; path: string };
-  readonly shield: ReturnType<typeof sandboxShield>;
+  readonly shields: ReturnType<typeof sandboxShields>;
   readonly proxy: ShellProxy | null;
   readonly monitor: ShellMonitor;
   readonly darwinLogTag?: string | undefined;
@@ -136,25 +149,6 @@ function windowsProxyPortRange(): ProxyPortRange {
     throw failure();
   }
   return { low, high };
-}
-
-function writePolicyFile(
-  config: SandboxConfig,
-  baseDirectory: string,
-  proxyPort: number | null,
-  darwinLogTag?: string,
-): { dir: string; path: string } {
-  return writeLandstripPolicyFile(
-    buildLandstripPolicy({
-      network: config.network,
-      filesystem: config.filesystem,
-      macos: darwinLogTag !== undefined ? { ...config.macos, logTag: darwinLogTag } : config.macos,
-      windows: config.windows,
-      baseDirectory,
-      httpProxyPort: proxyPort,
-    }),
-    'opencode-landstrip-',
-  );
 }
 
 function applyBashSandbox(
@@ -290,7 +284,7 @@ function buildWrappedCommand(
   shell: string,
   command: string,
   monitor: ShellMonitor,
-  shield: ReturnType<typeof sandboxShield>,
+  shields: ReturnType<typeof sandboxShields>,
 ): string {
   const monitorArgs =
     monitor.kind === 'output'
@@ -299,7 +293,7 @@ function buildWrappedCommand(
   const wrapped = quoteShell([
     landstripBinaryPath(),
     'run',
-    ...shield.split(',').flatMap((name) => ['--shield', name]),
+    ...shields.flatMap((name) => ['--shield', name]),
     ...monitorArgs,
     '-p',
     policyPath,
@@ -435,13 +429,8 @@ const plugin: Plugin.Plugin = {
       output(`opencode-landstrip: ${message}`);
     }
 
-    function activeConfig(): SandboxConfig | null {
+    function activeConfig(): SandboxConfig {
       const config = configStore.load();
-      if (!config.enabled) {
-        notifyOnce(`not-configured:${directory}`, 'Sandbox is disabled by configuration', 'info');
-        return null;
-      }
-
       const check = checkLandstrip();
       if (!check.ok) {
         const { reason } = check;
@@ -449,7 +438,7 @@ const plugin: Plugin.Plugin = {
         throw new Error(`Broken @landstrip/landstrip-api installation: ${reason}`);
       }
 
-      if (!enabledNotified) {
+      if (!enabledNotified && sandboxShields(config).length > 0) {
         enabledNotified = true;
         if (config.network.allowNetwork) {
           notifyOnce(
@@ -566,11 +555,13 @@ const plugin: Plugin.Plugin = {
       env?: Record<string, string | undefined>,
       overrideShell?: string,
       standalone = false,
+      launch?: WindowsShellLaunch,
     ): Promise<void> {
       if (typeof args.command !== 'string') return;
       const normalizedSessionID = sessionID?.trim() || undefined;
 
       const existing = activeBash.get(callID);
+      if (launch && existing) throw new Error('OpenCode shell has already been prepared');
       if (
         existing &&
         existing.sessionID === normalizedSessionID &&
@@ -579,13 +570,13 @@ const plugin: Plugin.Plugin = {
           args.command === existing.wrappedCommand)
       ) {
         if (overrideShell !== undefined) {
-          const { initialCommand, originalCommand, policy, monitor, shield } = existing;
+          const { initialCommand, originalCommand, policy, monitor, shields } = existing;
           const command = buildWrappedCommand(
             policy.path,
             overrideShell,
             originalCommand,
             monitor,
-            shield,
+            shields,
           );
           if (command !== existing.wrappedCommand) {
             // Keep the tool's initial wrapper as a lookup key for repeated hooks.
@@ -606,7 +597,7 @@ const plugin: Plugin.Plugin = {
       }
 
       let originalCommand = args.command;
-      if (isGeneratedWrappedCommand(originalCommand)) {
+      if (!launch && isGeneratedWrappedCommand(originalCommand)) {
         const original = extractOriginalCommand(originalCommand);
         if (original !== null) {
           originalCommand = original;
@@ -614,23 +605,28 @@ const plugin: Plugin.Plugin = {
         }
       }
 
+      const shields = sandboxShields(config);
+      const shielded = shields.length > 0;
+      const windowsShield = process.platform === 'win32' ? shields[0] : undefined;
       const { network } = config;
-      const { allowNetwork } = network;
-      const denial = commandDenial(originalCommand, config);
+      const denial = shielded ? commandDenial(originalCommand, config) : undefined;
       if (denial) throw configStore.errorWithPaths(denial);
 
-      const shield = sandboxShield(config);
       const darwinLogTag =
-        process.platform === 'darwin'
+        process.platform === 'darwin' && shielded
           ? createDarwinLogTag('opencode-landstrip', config.macos?.logTag)
           : undefined;
       let proxy: ShellProxy | null = null;
-      if (!allowNetwork && (shield !== 'appcontainer' || config.windows?.allowLoopback === true)) {
+      if (
+        shielded &&
+        !network.allowNetwork &&
+        (windowsShield !== 'appcontainer' || config.windows?.allowLoopback === true)
+      ) {
         const { token, authorization } = createProxyCredentials();
         const handle = await startFilterProxy({
           isDomainAllowed: (domain) => isDomainAllowed(domain, network),
           authorization,
-          ...(shield === 'restricted-user' ? { portRange: windowsProxyPortRange() } : {}),
+          ...(windowsShield === 'restricted-user' ? { portRange: windowsProxyPortRange() } : {}),
         });
         proxy = { ...handle, token };
       }
@@ -638,29 +634,74 @@ const plugin: Plugin.Plugin = {
       let monitor: ShellMonitor = { kind: 'output' };
 
       try {
-        const policyProxyPort = shield === 'appcontainer' ? null : (proxy?.port ?? null);
-        policy = writePolicyFile(config, directory, policyProxyPort, darwinLogTag);
+        const policyProxyPort = windowsShield === 'appcontainer' ? null : (proxy?.port ?? null);
+        policy = writeLandstripPolicyFile(
+          buildLandstripPolicy({
+            resources: config.resources,
+            ...(shielded && {
+              network: config.network,
+              filesystem: config.filesystem,
+              macos:
+                darwinLogTag !== undefined
+                  ? { ...config.macos, logTag: darwinLogTag }
+                  : config.macos,
+              windows: config.windows,
+              baseDirectory: directory,
+              httpProxyPort: policyProxyPort,
+            }),
+          }),
+          'opencode-landstrip-',
+        );
 
-        // The TUI owns interactive query handling. Fall back to an in-process
-        // broker when no TUI endpoint or session identity is available.
-        const tuiSocket =
-          process.platform === 'linux' && normalizedSessionID
-            ? await new SessionMonitor(directory, normalizedSessionID).find()
-            : undefined;
-        if (tuiSocket) {
-          monitor = { kind: 'tui', path: tuiSocket };
-        } else if (process.platform !== 'win32') {
-          monitor = await startMonitorServer(config.filesystem, directory);
+        if (shielded) {
+          // The TUI owns interactive query handling. Fall back to an in-process
+          // broker when no TUI endpoint or session identity is available.
+          const tuiSocket =
+            process.platform === 'linux' && normalizedSessionID
+              ? await new SessionMonitor(directory, normalizedSessionID).find()
+              : undefined;
+          if (tuiSocket) {
+            monitor = { kind: 'tui', path: tuiSocket };
+          } else if (process.platform !== 'win32') {
+            monitor = await startMonitorServer(config.filesystem, directory);
+          }
         }
         shellEventsAbort.signal.throwIfAborted();
 
-        const wrappedCommand = buildWrappedCommand(
-          policy.path,
-          overrideShell ?? process.env.SHELL ?? '/bin/sh',
-          originalCommand,
-          monitor,
-          shield,
-        );
+        const wrappedCommand = launch
+          ? originalCommand
+          : buildWrappedCommand(
+              policy.path,
+              overrideShell ?? process.env.SHELL ?? '/bin/sh',
+              originalCommand,
+              monitor,
+              shields,
+            );
+        if (launch) {
+          const shellName = win32.parse(launch.shell).name.toLowerCase();
+          const shellArgv =
+            shellName === 'cmd'
+              ? ['/d', '/s', '/c', originalCommand]
+              : shellName === 'powershell' || shellName === 'pwsh'
+                ? [
+                    '-NoLogo',
+                    '-NoProfile',
+                    '-NonInteractive',
+                    '-EncodedCommand',
+                    Buffer.from(originalCommand, 'utf16le').toString('base64'),
+                  ]
+                : launch.args;
+          launch.executable = landstripBinaryPath();
+          launch.args = [
+            'run',
+            ...shields.flatMap((name) => ['--shield', name]),
+            '-p',
+            policy.path,
+            '--',
+            launch.shell,
+            ...shellArgv,
+          ];
+        }
 
         const state: BashSandboxState = {
           originalCommand,
@@ -668,15 +709,24 @@ const plugin: Plugin.Plugin = {
           wrappedCommand,
           sessionID: normalizedSessionID,
           policy,
-          shield,
+          shields,
           proxy,
           monitor,
           darwinLogTag,
           finishOnShellExit: standalone,
+          ...(launch && {
+            shell: { id: launch.id, status: 'running' },
+            shellTimeout: launch.timeout,
+          }),
         };
         applyBashSandbox(args, state, env);
         activeBash.set(callID, state);
-        pendingByCommand.set(wrappedCommand, { callID, sessionID, sequence: ++commandSequence });
+        if (launch) {
+          callByShellID.set(launch.id, callID);
+          if (standalone) watchUntrackedShell(callID, state);
+        } else {
+          pendingByCommand.set(wrappedCommand, { callID, sessionID, sequence: ++commandSequence });
+        }
       } catch (error) {
         try {
           await releaseBashResources(policy?.dir, proxy, monitor, false);
@@ -706,7 +756,7 @@ const plugin: Plugin.Plugin = {
     context.permission.hook('evaluate', async (evaluation) => {
       if (evaluation.effect === 'deny') return;
       const config = activeConfig();
-      if (!config) return;
+      if (sandboxShields(config).length === 0) return;
 
       const action = evaluation.action;
       const resources = evaluation.resources ?? [];
@@ -728,16 +778,17 @@ const plugin: Plugin.Plugin = {
 
     context.tool.hook('execute.before', async (event) => {
       const config = activeConfig();
-      if (!config) return;
 
       const args = isRecord(event.input) ? event.input : {};
 
       if (event.tool === 'shell') {
-        if (typeof args.command === 'string') {
+        if (process.platform !== 'win32' && typeof args.command === 'string') {
           await prepareBashOnce(shellKey(event), event.sessionID, args, config);
         }
         return;
       }
+
+      if (sandboxShields(config).length === 0) return;
 
       const decision = evaluateToolPermissions(event.tool, args, config, directory);
       if (!decision) return;
@@ -747,29 +798,60 @@ const plugin: Plugin.Plugin = {
       throw configStore.errorWithPaths(decision.message);
     });
 
-    context.shell.hook('create.before', async (invocation) => {
-      const config = activeConfig();
-      if (!config) return;
+    if (process.platform === 'win32') {
+      if (
+        'experimentalBeforeLaunch' in context.shell &&
+        typeof context.shell.experimentalBeforeLaunch === 'function'
+      ) {
+        await context.shell.experimentalBeforeLaunch(async (launch: WindowsShellLaunch) => {
+          if (!launch.local) throw new Error('Landstrip cannot manage a remote OpenCode shell');
+          const { toolCall } = launch;
+          const callID = toolCall
+            ? shellKey({ sessionID: toolCall.sessionID, id: toolCall.callID })
+            : `shell-${launch.id}`;
+          await prepareBashOnce(
+            callID,
+            launch.sessionID,
+            { command: launch.command },
+            activeConfig(),
+            launch.env,
+            undefined,
+            toolCall === undefined,
+            launch,
+          );
+        });
+      } else {
+        // Refuse to run on older hosts rather than silently spawning unwrapped.
+        await context.shell.hook('create.before', () => {
+          throw new Error(
+            'This Windows plugin requires the OpenCode post-authorization launch hook',
+          );
+        });
+      }
+    } else {
+      context.shell.hook('create.before', async (invocation) => {
+        const config = activeConfig();
 
-      const pending = pendingByCommand.get(invocation.command);
-      const callID = pending?.callID || `shell-${randomBytes(6).toString('hex')}`;
-      const sessionID = pending?.sessionID;
+        const pending = pendingByCommand.get(invocation.command);
+        const callID = pending?.callID || `shell-${randomBytes(6).toString('hex')}`;
+        const sessionID = pending?.sessionID;
 
-      await prepareBashOnce(
-        callID,
-        sessionID,
-        invocation,
-        config,
-        invocation.env,
-        invocation.shell,
-        pending === undefined,
-      );
-      const state = activeBash.get(callID);
-      if (!state) return;
-      state.shellTimeout = invocation.timeout;
-      // Standalone shells have no tool after-hook if creation fails.
-      if (state.finishOnShellExit && !state.shell) watchUntrackedShell(callID, state);
-    });
+        await prepareBashOnce(
+          callID,
+          sessionID,
+          invocation,
+          config,
+          invocation.env,
+          invocation.shell,
+          pending === undefined,
+        );
+        const state = activeBash.get(callID);
+        if (!state) return;
+        state.shellTimeout = invocation.timeout;
+        // Standalone shells have no tool after-hook if creation fails.
+        if (state.finishOnShellExit && !state.shell) watchUntrackedShell(callID, state);
+      });
+    }
 
     function trackShell(
       callID: string,
@@ -803,7 +885,7 @@ const plugin: Plugin.Plugin = {
       })) {
         if (event.type === 'shell.created') {
           const { id, command, status } = event.data.info;
-          const callID = pendingByCommand.get(command)?.callID ?? callByShellID.get(id);
+          const callID = callByShellID.get(id) ?? pendingByCommand.get(command)?.callID;
           if (callID === undefined) continue;
           const state = activeBash.get(callID);
           if (!state || (state.wrappedCommand !== command && state.initialCommand !== command)) {
@@ -909,6 +991,7 @@ const plugin: Plugin.Plugin = {
       drainMonitor = true,
     ): Promise<void> {
       await cleanupBash(callID, drainMonitor);
+      if (state.shields.length === 0) return;
       const { monitor } = state;
       if (monitor.kind === 'tui') return;
       const summary = monitor.kind === 'server' ? monitor.summary : new MonitorSummary();

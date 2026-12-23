@@ -84,6 +84,6 @@ test('registers the Landstrip pane without intercepting commands', () => {
   assert.match(tuiSource, /render: \(\) => jsx\(LandstripPane/);
   assert.match(tuiSource, /position: 'absolute',[\s\S]*bottom: 0,[\s\S]*left: 0,[\s\S]*right: 0/);
   assert.match(tuiSource, /width: 22, children: label/);
-  assert.match(tuiSource, /Disable the sandbox\? Commands will run without OS isolation\./);
+  assert.match(tuiSource, /Run without shields\? Landstrip still manages commands\./);
   assert.doesNotMatch(serverSource, /'command\.execute\.before'/);
 });

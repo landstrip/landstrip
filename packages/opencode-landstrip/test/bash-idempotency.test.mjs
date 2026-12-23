@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { parse as parseShell } from 'shell-quote';
 import { serializeMonitorEvent } from '@landstrip/landstrip-api/shared';
+import { binaryPath } from '@landstrip/landstrip-api';
 import fc from 'fast-check';
 
 import { packageRoot, transpile } from './helper.mjs';
@@ -179,7 +180,6 @@ function shellModel(handlers, cwd, t) {
 test('structured traps are trusted only from the trap channel when --monitor is active', async (t) => {
   await withPlugin(
     {
-      enabled: true,
       filesystem: { allowRead: ['.'], allowWrite: ['.'], denyRead: [], denyWrite: [] },
       network: { allowNetwork: true },
     },
@@ -269,7 +269,6 @@ test('structured traps are trusted only from the trap channel when --monitor is 
 test('client model: shell invocations and permission decisions', async (t) => {
   await withPlugin(
     {
-      enabled: true,
       filesystem: {
         allowRead: ['.'],
         denyRead: [],
@@ -405,7 +404,6 @@ test('proxy authenticates requests and connects to allowed private destinations'
     assert.ok(address && typeof address !== 'string');
     await withPlugin(
       {
-        enabled: true,
         filesystem: { allowRead: ['.'], allowWrite: ['.'], denyRead: [], denyWrite: [] },
         network: { allowNetwork: false, allowedDomains: ['*'], deniedDomains: [] },
       },
@@ -504,7 +502,6 @@ test(
   async () => {
     await withPlugin(
       {
-        enabled: true,
         filesystem: { allowRead: ['.'], allowWrite: ['.'], denyRead: [], denyWrite: [] },
         network: { allowNetwork: true, allowedDomains: ['*'], deniedDomains: [] },
       },
@@ -564,7 +561,6 @@ test(
 test('headless sandbox denies protected file access without hanging', linuxOnly, async () => {
   await withPlugin(
     {
-      enabled: true,
       filesystem: {
         allowRead: ['.'],
         allowWrite: ['.'],
@@ -645,16 +641,40 @@ const patchPermissionCases = [
   [update('blocked.txt'), false, 'blocked.txt'],
   [add('../outside.txt'), false, '../outside.txt'],
 ];
-test('patch permissions: patch leaves execution alone when disabled', async () => {
+test('patch permissions: patch leaves execution alone with no shields', async () => {
   await withPlugin(
-    { enabled: false, filesystem: { denyWriteAlways: ['protected.txt'] } },
-    async ({ handlers }) => {
+    {
+      linux: { shields: [] },
+      macos: { shields: [] },
+      windows: { shields: [] },
+      filesystem: { denyWriteAlways: ['protected.txt'] },
+    },
+    async ({ handlers, tempDir }) => {
       await handlers.tool['execute.before']({
         id: 'disabled-patch',
         sessionID: 'test-session',
         tool: 'patch',
         input: { patchText: '*** Begin Patch\n*** Delete File: protected.txt\n*** End Patch' },
       });
+      if (process.platform !== 'win32') {
+        const command = 'printf native > protected.txt; printf managed';
+        const invocation = { command, shell: '/bin/sh', env: { HTTPS_PROXY: 'keep' } };
+        const concurrent = { ...invocation, env: {} };
+        await handlers.shell['create.before'](invocation);
+        await handlers.shell['create.before'](concurrent);
+        assert.notEqual(invocation.command, concurrent.command);
+        assert.deepEqual(invocation.env, { HTTPS_PROXY: 'keep' });
+        const [binary, ...args] = parseShell(invocation.command);
+        assert.equal(binary, binaryPath());
+        assert.deepEqual(args, ['run', '-p', args[2], '--', '/bin/sh', '-lc', command]);
+        assert.deepEqual(JSON.parse(await readFile(args[2], 'utf8')), {});
+        const { stdout } = await execFileAsync(binary, args, {
+          cwd: tempDir,
+          timeout: 10_000,
+        });
+        assert.ok(stdout.endsWith('managed'), stdout);
+        assert.equal(await readFile(join(tempDir, 'protected.txt'), 'utf8'), 'native');
+      }
     },
   );
 });
@@ -663,7 +683,6 @@ test('headless trap server answers queries without treating deferred query stanz
   if (process.platform === 'win32') return;
   await withPlugin(
     {
-      enabled: true,
       filesystem: { allowRead: ['.'], allowWrite: ['.'], denyRead: ['secret.txt'], denyWrite: [] },
       network: { allowNetwork: true },
     },
@@ -769,13 +788,12 @@ test('headless trap server answers queries without treating deferred query stanz
 });
 
 test(
-  'linux.shield container passes the positional shield and handles seccomp traps',
+  'linux.shields configures the container through --shield and handles seccomp traps',
   linuxOnly,
   async (t) => {
     await withPlugin(
       {
-        enabled: true,
-        linux: { shield: 'container' },
+        linux: { shields: ['container'] },
         filesystem: {
           allowRead: ['.'],
           allowWrite: ['.'],

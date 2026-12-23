@@ -22,7 +22,6 @@ test('mergeArray merges and deduplicates string arrays', () => {
 
 test('parseSandboxConfig parses valid config and partial config', () => {
   const full = {
-    enabled: true,
     shell: { readAccess: 'policy' },
     network: {
       allowNetwork: false,
@@ -41,7 +40,7 @@ test('parseSandboxConfig parses valid config and partial config', () => {
       denyWriteAlways: ['/workspace/.git'],
     },
     linux: {
-      shield: 'container',
+      shields: ['machine', 'container'],
     },
     macos: {
       allowTrustd: true,
@@ -50,7 +49,7 @@ test('parseSandboxConfig parses valid config and partial config', () => {
       allowPty: true,
     },
     windows: {
-      shield: 'restricted-user',
+      shields: ['restricted-user'],
       appContainerMode: 'lpac',
       allowLoopback: false,
     },
@@ -60,7 +59,7 @@ test('parseSandboxConfig parses valid config and partial config', () => {
   assert.deepEqual(parsed, full);
 
   const partial = {
-    enabled: false,
+    linux: { shields: [] },
     network: { allowNetwork: true },
   };
   assert.deepEqual(parseSandboxConfig(partial), partial);
@@ -104,7 +103,7 @@ test('parseSandboxConfig rejects unknown fields', () => {
 });
 
 test('parseSandboxConfig rejects invalid types and enums', () => {
-  assert.throws(() => parseSandboxConfig({ enabled: 'true' }), /enabled must be a boolean/);
+  assert.throws(() => parseSandboxConfig({ enabled: true }), /unknown sandbox field enabled/);
   assert.throws(
     () => parseSandboxConfig({ network: { allowNetwork: 'yes' } }),
     /network\.allowNetwork must be a boolean/,
@@ -122,8 +121,20 @@ test('parseSandboxConfig rejects invalid types and enums', () => {
     /shell\.readAccess must be host or policy/,
   );
   assert.throws(
-    () => parseSandboxConfig({ linux: { shield: 'auto' } }),
-    /linux\.shield must be container or machine/,
+    () => parseSandboxConfig({ linux: { shield: 'container' } }),
+    /unknown sandbox field linux\.shield/,
+  );
+  for (const shields of [
+    'container,machine',
+    ['container', 'container'],
+    ['container', 'seatbelt'],
+    null,
+  ]) {
+    assert.throws(() => parseSandboxConfig({ linux: { shields } }), /linux\.shields/);
+  }
+  assert.throws(
+    () => parseSandboxConfig({ windows: { shields: ['appcontainer', 'restricted-user'] } }),
+    /windows\.shields/,
   );
   assert.throws(
     () => parseSandboxConfig({ windows: { appContainerMode: 'invalid' } }),
@@ -133,7 +144,6 @@ test('parseSandboxConfig rejects invalid types and enums', () => {
 
 test('deepMergeSandboxConfig deep merges partial config into base config', () => {
   const base = {
-    enabled: true,
     shell: { readAccess: 'host' },
     network: {
       allowNetwork: false,
@@ -152,7 +162,7 @@ test('deepMergeSandboxConfig deep merges partial config into base config', () =>
       denyWriteAlways: ['/base/denyWriteAlways'],
     },
     linux: {
-      shield: 'container',
+      shields: ['container', 'machine'],
     },
     macos: {
       allowTrustd: false,
@@ -161,14 +171,13 @@ test('deepMergeSandboxConfig deep merges partial config into base config', () =>
       allowPty: false,
     },
     windows: {
-      shield: 'appcontainer',
+      shields: ['appcontainer'],
       appContainerMode: 'standard',
       allowLoopback: false,
     },
   };
 
   const overrides = {
-    enabled: false,
     shell: { readAccess: 'policy' },
     network: {
       allowNetwork: true,
@@ -179,7 +188,7 @@ test('deepMergeSandboxConfig deep merges partial config into base config', () =>
       denyWriteAlways: ['/base/overrideDenyWriteAlways'],
     },
     linux: {
-      shield: 'container',
+      shields: [],
     },
     macos: {
       allowTrustd: true,
@@ -192,7 +201,6 @@ test('deepMergeSandboxConfig deep merges partial config into base config', () =>
 
   const merged = deepMergeSandboxConfig(base, overrides);
 
-  assert.equal(merged.enabled, false);
   assert.equal(merged.shell?.readAccess, 'policy');
   assert.equal(merged.network.allowNetwork, true);
   assert.equal(merged.network.allowLocalBinding, true); // preserved
@@ -203,7 +211,7 @@ test('deepMergeSandboxConfig deep merges partial config into base config', () =>
     '/base/overrideDenyWriteAlways',
   ]); // merged
   assert.deepEqual(merged.filesystem.denyRead, ['/base/denyRead']); // preserved
-  assert.equal(merged.linux?.shield, 'container'); // overridden
+  assert.deepEqual(merged.linux?.shields, []); // replaced, not merged
   assert.deepEqual(merged.macos, {
     allowTrustd: true,
     allowMachLookup: ['com.example.one', 'com.example.two'],
