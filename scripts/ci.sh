@@ -90,8 +90,8 @@ binary_name=landstrip
   "$CARGO" clippy --all-targets
 
   # Stage a native, single-file development build for extension tests.
-  printf '==> cargo build\n'
-  "$CARGO" build
+  printf '==> cargo build --locked\n'
+  "$CARGO" build --locked
 
   printf '==> cargo fmt --check\n'
   $CARGO fmt --check
@@ -126,10 +126,7 @@ cmp "$site/logo.png" "$pack_dir/site/logo.png"
 export PATH="$repo_root/packages/landstrip/target/debug:$PATH"
 
 printf '==> extension checks\n'
-# test-extensions.sh --local-root rebuilds the host binary, npm-packs the
-# CLI, API, and platform packages, installs each extension workspace, and runs its
-# ci:fmt / ci:lint / ci:check / ci:test scripts.
-"$NPM" run ci:extensions:local
+"$NPM" run ci:extensions:local -- "${local_tarballs[@]}"
 
 if [[ -n "${CI_MSRV:-}" ]]; then
   version="$(sed -n 's/^[[:space:]]*rust-version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' packages/landstrip/Cargo.toml)"
