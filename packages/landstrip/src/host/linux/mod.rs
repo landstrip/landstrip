@@ -54,10 +54,12 @@ impl Sandbox for NativeSandbox {
     }
 
     fn doctor(&self) -> Result<DoctorReport> {
+        // Probe namespaces before the systemd client can start a runtime thread.
+        let probe = self.probe();
         Ok(DoctorReport::new(
             self.shield,
             PlacementReport::probe(),
-            self.probe(),
+            probe,
         ))
     }
 
