@@ -12,8 +12,8 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  opendirSync,
   readFileSync,
-  readdirSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -656,7 +656,6 @@ export function matchesPattern(
 
       // Only explicit worker denies need native glob lowering. Retain the
       // canonical roots per worker so trap queries never repeat the traversal.
-      if (!explicitDenyGlobRoots) return false;
       let roots = explicitDenyGlobRoots.get(absPattern);
       if (!roots) {
         const resolvedRoots: string[] = [];
@@ -664,12 +663,15 @@ export function matchesPattern(
         const base = absPattern.slice(0, absPattern.lastIndexOf('/', wildcard) + 1);
         const suffix = absPattern.slice(base.length);
         const segments = suffix.match(/(?:\[[^\]]*\]|[^/])+/g) ?? [];
-        const recursive = suffix.includes('**');
+        const recursive = segments.findIndex((segment) => segment.includes('**'));
         const visit = (directory: string, depth: number): void => {
           if (depth >= 40) throw new Error(`Glob traversal depth exceeded for "${pattern}"`);
+          const descend = recursive >= 0 && depth >= recursive;
+          const next =
+            !descend && depth + 1 < segments.length ? globToRegExp(segments[depth]!) : undefined;
           let entries;
           try {
-            entries = readdirSync(directory, { withFileTypes: true });
+            entries = opendirSync(directory);
           } catch (error) {
             if (
               isRecord(error) &&
@@ -679,22 +681,21 @@ export function matchesPattern(
             }
             throw error;
           }
-          for (const entry of entries) {
-            const candidate = normalizePathSeparators(join(directory, entry.name));
-            // Match the alias before canonicalizing: `/runtime/ali*` can lower
-            // to a root such as `/opt/worker` that does not match lexically.
-            if (entry.isSymbolicLink() && matcher.test(candidate)) {
-              resolvedRoots.push(normalizePathSeparators(canonicalizePath(candidate, cwd)));
+          try {
+            for (let entry; (entry = entries.readSync()) !== null;) {
+              if (entry.isSymbolicLink()) {
+                const candidate = normalizePathSeparators(join(directory, entry.name));
+                // Match the alias before canonicalizing: `/runtime/ali*` can lower
+                // to a root such as `/opt/worker` that does not match lexically.
+                if (matcher.test(candidate)) {
+                  resolvedRoots.push(normalizePathSeparators(canonicalizePath(candidate, cwd)));
+                }
+              } else if (entry.isDirectory() && (descend || next?.test(entry.name))) {
+                visit(join(directory, entry.name), depth + 1);
+              }
             }
-            // Like native expansion, never descend through a symlink. Without
-            // globstars, prune directories that cannot match the next segment.
-            if (
-              entry.isDirectory() &&
-              (recursive ||
-                (depth + 1 < segments.length && globToRegExp(segments[depth]!).test(entry.name)))
-            ) {
-              visit(candidate, depth + 1);
-            }
+          } finally {
+            entries.closeSync();
           }
         };
         visit(base, 0);
