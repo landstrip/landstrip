@@ -471,48 +471,42 @@ impl SyscallArgs {
         {
             return Some(result);
         }
-        match syscall {
-            Sysno::kill | Sysno::tkill | Sysno::tgkill => {
-                Some(Self::signal_syscall(syscall, registers))
-            }
-            Sysno::lseek | Sysno::shutdown => Some(raw.forward_fd(syscall)),
+        Some(dispatch_methods! {
+            syscall, raw(memory) => [kcmp, get_mempolicy, set_mempolicy, migrate_pages, move_pages];
+            Sysno::kill | Sysno::tkill | Sysno::tgkill => Self::signal_syscall(syscall, registers),
+            Sysno::lseek | Sysno::shutdown => raw.forward_fd(syscall),
             Sysno::fchdir => {
                 let _cwd = process.policy.write_cwd();
-                Some(raw.forward_fd(syscall))
+                raw.forward_fd(syscall)
             }
             #[cfg(target_arch = "x86_64")]
             Sysno::eventfd | Sysno::epoll_create | Sysno::inotify_init => {
-                Some(GuestFd::guard_created(raw.forward(syscall)))
+                GuestFd::guard_created(raw.forward(syscall))
             }
             Sysno::socket
             | Sysno::eventfd2
             | Sysno::epoll_create1
             | Sysno::inotify_init1
             | Sysno::timerfd_create
-            | Sysno::memfd_secret => Some(GuestFd::guard_created(raw.forward(syscall))),
-            Sysno::memfd_create => Some(Self::memfd_create(registers, memory)),
+            | Sysno::memfd_secret => GuestFd::guard_created(raw.forward(syscall)),
+            Sysno::memfd_create => Self::memfd_create(registers, memory),
             Sysno::pidfd_open => {
                 // The host resolves this PID in the broker's private PID namespace.
                 if GuestReg(raw.0[0]).as_i32() == 1 {
                     return Some(Err(Errno::EPERM));
                 }
-                Some(GuestFd::guard_created(raw.forward(syscall)))
+                GuestFd::guard_created(raw.forward(syscall))
             }
-            Sysno::kcmp => Some(raw.kcmp(memory)),
-            Sysno::get_mempolicy => Some(raw.get_mempolicy(memory)),
-            Sysno::set_mempolicy => Some(raw.set_mempolicy(memory)),
-            Sysno::migrate_pages => Some(raw.migrate_pages(memory)),
-            Sysno::move_pages => Some(raw.move_pages(memory)),
             #[cfg(target_arch = "x86_64")]
             Sysno::ustat => {
                 let [device, output, ..] = raw.0;
                 let output = memory.translated_address(output, 32);
-                Some(Self::invoke(syscall, &[device, output, 0, 0, 0, 0]))
+                Self::invoke(syscall, &[device, output, 0, 0, 0, 0])
             }
             #[cfg(target_arch = "x86_64")]
-            Sysno::sysfs => Some(raw.sysfs_syscall(memory)),
+            Sysno::sysfs => raw.sysfs_syscall(memory),
             #[cfg(target_arch = "x86_64")]
-            Sysno::getpgrp | Sysno::pause => Some(raw.forward(syscall)),
+            Sysno::getpgrp | Sysno::pause => raw.forward(syscall),
             Sysno::getppid
             | Sysno::setpgid
             | Sysno::getpgid
@@ -525,13 +519,13 @@ impl SyscallArgs {
             | Sysno::sched_yield
             | Sysno::sched_getscheduler
             | Sysno::sched_get_priority_min
-            | Sysno::sched_get_priority_max => Some(raw.forward(syscall)),
-            Sysno::futex => Some(Self::futex(registers, memory)),
+            | Sysno::sched_get_priority_max => raw.forward(syscall),
+            Sysno::futex => Self::futex(registers, memory),
             Sysno::futex_waitv | Sysno::futex_wake | Sysno::futex_wait | Sysno::futex_requeue => {
-                Some(Self::futex2(registers, memory, syscall))
+                Self::futex2(registers, memory, syscall)
             }
-            _ => None,
-        }
+            _ => return None,
+        })
     }
 
     fn fs_or_io_syscall(
@@ -659,23 +653,19 @@ impl SyscallArgs {
         memory: &GuestMemory,
         syscall: Sysno,
     ) -> Option<Result<u64, Errno>> {
-        Some(match syscall {
-            Sysno::getgroups => self.getgroups(memory),
-            Sysno::setgroups => self.setgroups(memory),
-            Sysno::clock_settime => self.clock_settime(memory),
+        Some(dispatch_methods! {
+            syscall, self(memory) => [
+                getgroups, setgroups, clock_settime, settimeofday, getrlimit, setrlimit, sched_setattr,
+            ];
             Sysno::adjtimex | Sysno::clock_adjtime => self.clock_adjustment(memory, syscall),
             #[cfg(target_arch = "x86_64")]
             Sysno::alarm => self.forward(syscall),
-            Sysno::settimeofday => self.settimeofday(memory),
             #[cfg(target_arch = "x86_64")]
             Sysno::pipe => self.forward_fd_pair(memory, syscall, 0),
             Sysno::pipe2 => self.forward_fd_pair(memory, syscall, 0),
             Sysno::prlimit64 => self.prlimit64(process, memory),
-            Sysno::getrlimit => self.getrlimit(memory),
-            Sysno::setrlimit => self.setrlimit(memory),
             Sysno::wait4 => self.wait4_syscall(&process.ptrace, memory),
             Sysno::waitid => self.waitid_syscall(&process.ptrace, memory),
-            Sysno::sched_setattr => self.sched_setattr(memory),
             #[cfg(target_arch = "x86_64")]
             Sysno::signalfd => self.signalfd(memory, syscall),
             Sysno::signalfd4 => self.signalfd(memory, syscall),

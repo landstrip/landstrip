@@ -42,30 +42,22 @@ impl MemoryCall<'_> {
         let process = self.process;
         let registers = self.registers;
         let memory = &process.machine.memory;
-        Some(match syscall {
-            Sysno::mmap => process.mmap(registers, memory),
-            Sysno::mremap => process.mremap(registers, memory),
-            Sysno::msync => process.msync(registers, memory),
-            Sysno::mincore => process.mincore(registers, memory),
-            Sysno::shmat => process.shmat(registers, memory),
-            Sysno::shmdt => process.shmdt(registers, memory),
+        Some(dispatch_methods! {
+            syscall, process(registers, memory) => [
+                mmap, mremap, msync, mincore, shmat, shmdt, mbind, set_mempolicy_home_node,
+                pkey_mprotect, munmap, mprotect, madvise,
+            ];
             Sysno::mlock | Sysno::mlock2 | Sysno::munlock => {
                 process.mlock_range(registers, memory, syscall)
             }
             Sysno::mlockall => process.mlockall(registers),
             Sysno::munlockall => SyscallArgs::invoke(syscall, &SyscallArgs::raw(registers)),
-            Sysno::mbind => process.mbind(registers, memory),
-            Sysno::set_mempolicy_home_node => process.set_mempolicy_home_node(registers, memory),
             Sysno::mseal => Process::mseal(registers),
             Sysno::remap_file_pages => Process::remap_file_pages(registers),
             Sysno::map_shadow_stack => Process::map_shadow_stack(registers),
             Sysno::pkey_alloc => Process::pkey_alloc(registers),
             Sysno::pkey_free => Process::pkey_free(),
-            Sysno::pkey_mprotect => process.pkey_mprotect(registers, memory),
             Sysno::brk => Ok(process.brk(registers.arguments()[0], memory)),
-            Sysno::munmap => process.munmap(registers, memory),
-            Sysno::mprotect => process.mprotect(registers, memory),
-            Sysno::madvise => process.madvise(registers, memory),
             _ => return None,
         })
     }

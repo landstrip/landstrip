@@ -7,6 +7,16 @@
 //! with guest addresses translated to host addresses in the guest memory
 //! mapping. Nothing is emulated: the host kernel keeps the real semantics.
 
+// Expand same-named handlers and exceptional arms into one exhaustive match.
+macro_rules! dispatch_methods {
+    ($syscall:ident, $receiver:ident $args:tt => [$($method:ident),+ $(,)?]; $($other:tt)*) => {{
+        #[deny(unreachable_patterns)]
+        match $syscall {
+            $(Sysno::$method => $receiver.$method $args,)+
+            $($other)*
+        }
+    }};
+}
 mod args;
 mod descriptor;
 mod dispatch;
