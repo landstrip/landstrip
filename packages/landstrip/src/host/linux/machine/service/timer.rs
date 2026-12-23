@@ -142,7 +142,10 @@ impl ClockCall {
             Self::ReadSeconds { output } => (
                 Sysno::time,
                 [
-                    memory.translated_address(output, size_of::<libc::time_t>() as u64),
+                    memory.translated_address(
+                        output,
+                        size_of::<linux_raw_sys::general::__kernel_old_time_t>() as u64,
+                    ),
                     0,
                     0,
                     0,

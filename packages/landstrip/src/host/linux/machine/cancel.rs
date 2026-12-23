@@ -34,7 +34,7 @@ use std::sync::Mutex;
 use syscalls::{Errno, Sysno};
 use zerocopy::IntoBytes;
 
-const KVM_RUN: u64 = nix::request_code_none!(kvm_bindings::KVMIO, 0x80);
+const KVM_RUN: nix::sys::ioctl::ioctl_num_type = nix::request_code_none!(kvm_bindings::KVMIO, 0x80);
 const FUTEX_OPCODE_MASK: u64 = (FUTEX_PRIVATE_FLAG - 1) as u64;
 // PTRACE_O_TRACESYSGOOD adds bit 7 to the syscall-stop signal.
 const SYSCALL_STOP_SIGNAL: i32 = libc::SIGTRAP | 0x80;
@@ -812,9 +812,9 @@ impl Supervisor {
 
     fn syscall_phase(tid: i32) -> Result<u32> {
         let mut info = [0u8; size_of::<ptrace_syscall_info>()];
+        let request = i64::from(PTRACE_GET_SYSCALL_INFO).try_into()?;
         // SAFETY: the writable buffer is sized for the kernel's syscall info.
-        let result =
-            unsafe { libc::ptrace(PTRACE_GET_SYSCALL_INFO, tid, info.len(), info.as_mut_ptr()) };
+        let result = unsafe { libc::ptrace(request, tid, info.len(), info.as_mut_ptr()) };
         if result < 0 {
             return Err(io::Error::last_os_error().into());
         }
@@ -826,7 +826,8 @@ impl Supervisor {
     fn interrupt_syscall(tid: i32, phase: u32, cancel: &Cancel) -> Result<bool> {
         let (mut registers, stop) = syscall::read_stop(tid)?;
         let broker = stop.pc == cancel.return_pc;
-        let kvm = stop.number == Sysno::ioctl as u64 && stop.arg1 == KVM_RUN;
+        let kvm =
+            stop.number == Sysno::ioctl as u64 && stop.arg1 == u64::from(u32::try_from(KVM_RUN)?);
         let futex_wake = (stop.number == Sysno::futex as u64
             && stop.arg1 & FUTEX_OPCODE_MASK == u64::from(FUTEX_WAKE))
             || stop.number == Sysno::futex_wake as u64;
