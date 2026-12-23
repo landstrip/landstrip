@@ -48,12 +48,14 @@ verify_appimage() {
 
 tag_commit="$(git rev-parse --verify "refs/tags/$version^{commit}")"
 
-package_dirs=(npm/* packages/landstrip-cli packages/landstrip-api)
-while IFS= read -r extension_dir; do
-  package_dirs+=("$extension_dir")
-done < <(scripts/test-extensions.sh --list)
+platforms=(npm/*)
+core=(packages/landstrip-cli packages/landstrip-api)
+extension_list="$(scripts/test-extensions.sh --list)"
+[[ -n "$extension_list" ]] || { printf 'no extension workspaces found\n' >&2; exit 1; }
+mapfile -t extensions <<<"$extension_list"
+package_dirs=("${platforms[@]}" "${core[@]}" "${extensions[@]}")
 
-archives=()
+declare -A names archives
 for package_dir in "${package_dirs[@]}"; do
   [[ -f "$package_dir/package.json" ]] || { printf 'missing %s/package.json\n' "$package_dir" >&2; exit 1; }
   name="$($NODE -p "require('./$package_dir/package.json').name")"
@@ -82,7 +84,8 @@ for package_dir in "${package_dirs[@]}"; do
   if [[ "$package_dir" == npm/linux-* ]]; then
     verify_appimage "${package_dir#npm/}" "$path"
   fi
-  archives+=("$path")
+  names[$package_dir]="$name"
+  archives[$package_dir]="$path"
 done
 
 # Do not silently ignore extra or missing release inputs.
@@ -101,8 +104,7 @@ done
 [[ "$mode" != verify ]] || exit 0
 
 check_published() {
-  local name="$1" file="$2" output error_file="$assets/npm-view-error"
-  local digest
+  local name="$1" file="$2" output digest error_file="$2.view-error"
   digest="$($NODE -e 'const fs=require("fs"),crypto=require("crypto");process.stdout.write("sha512-"+crypto.createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("base64"))' "$file")" || return 2
   if ! output="$($NPM view "$name@$version" dist --json --prefer-online --fetch-retries=0 2>"$error_file")"; then
     if grep -q E404 "$error_file"; then return 1; fi
@@ -131,46 +133,72 @@ check_published() {
   ' "$digest" "$name@$version"
 }
 
-result=0
-for path in "${archives[@]}"; do
-  name="$(tar -xOf "$path" package/package.json | "$NODE" -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).name')"
-  status=0
+publish_package() {
+  local name="${names[$1]}" path="${archives[$1]}" status=0 attempt
+  local publish_error="$path.publish-error"
+
   check_published "$name" "$path" || status=$?
-  if [[ "$mode" == publish ]]; then
-    if ((status == 0)); then
-      printf '%s@%s is already published\n' "$name" "$version"
-      continue
+  if ((status == 0)); then
+    printf '%s@%s is already published\n' "$name" "$version"
+    return 0
+  fi
+  ((status == 1)) || return "$status"
+
+  status=0
+  "$NPM" publish "$path" --access public --provenance 2>"$publish_error" || status=$?
+  command cat "$publish_error" >&2
+  if ((status != 0)); then
+    if ! grep -Fq 'npm error code E409' "$publish_error" ||
+       ! grep -Fq "Cannot publish over previously staged version \"$version\"." "$publish_error"; then
+      return "$status"
     fi
-    ((status == 1)) || exit "$status"
-    publish_error="$assets/npm-publish-error"
+    printf 'already staged; waiting for registry verification: %s@%s\n' "$name" "$version"
+  fi
+  for attempt in {1..60}; do
     status=0
-    "$NPM" publish "$path" --access public --provenance 2>"$publish_error" || status=$?
-    command cat "$publish_error" >&2
-    if ((status != 0)); then
-      if ! grep -Fq 'npm error code E409' "$publish_error" ||
-         ! grep -Fq "Cannot publish over previously staged version \"$version\"." "$publish_error"; then
-        exit "$status"
-      fi
-      printf 'already staged; waiting for registry verification: %s@%s\n' "$name" "$version"
-    fi
-    for attempt in {1..60}; do
-      status=0
-      check_published "$name" "$path" || status=$?
-      ((status == 1)) || break
-      ((attempt < 60)) || { printf 'npm package not available: %s@%s\n' "$name" "$version" >&2; exit 1; }
-      printf 'waiting for registry visibility: %s@%s (attempt %s/60)\n' "$name" "$version" "$attempt"
-      sleep 10
-    done
-    ((status == 0)) || exit "$status"
-  elif [[ "$mode" == preflight ]]; then
-    ((status == 0 || status == 1)) || exit "$status"
+    check_published "$name" "$path" || status=$?
+    ((status == 1)) || return "$status"
+    ((attempt < 60)) || break
+    printf 'waiting for registry visibility: %s@%s (attempt %s/60)\n' "$name" "$version" "$attempt"
+    sleep 10
+  done
+  printf 'npm package not available: %s@%s\n' "$name" "$version" >&2
+  return 1
+}
+
+publish_parallel() {
+  local dir pid result=0
+  local -a pids=()
+  for dir in "$@"; do
+    publish_package "$dir" &
+    pids+=("$!")
+  done
+  for pid in "${pids[@]}"; do
+    wait "$pid" || result=$?
+  done
+  return "$result"
+}
+
+if [[ "$mode" == publish ]]; then
+  publish_parallel "${platforms[@]}"
+  for package_dir in "${core[@]}"; do
+    publish_package "$package_dir"
+  done
+  publish_parallel "${extensions[@]}"
+  exit 0
+fi
+
+result=0
+for package_dir in "${package_dirs[@]}"; do
+  name="${names[$package_dir]}"
+  status=0
+  check_published "$name" "${archives[$package_dir]}" || status=$?
+  ((status == 0 || status == 1)) || exit "$status"
+  [[ "$mode" == check ]] || continue
+  if ((status == 0)); then
+    printf '%s@%s is already published\n' "$name" "$version"
   else
-    ((status == 0 || status == 1)) || exit "$status"
-    if ((status == 0)); then
-      printf '%s@%s is already published\n' "$name" "$version"
-    else
-      result=1
-    fi
+    result=1
   fi
 done
 exit "$result"
