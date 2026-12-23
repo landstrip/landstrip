@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ title }}</title>
+    <link rel="icon" href="landstrip.png">
+    <style>
+      body {
+        max-width: 56rem;
+        margin: clamp(2rem, 8vw, 6rem) auto;
+        padding: 0 1.25rem;
+        color: #202832;
+        background: #fff;
+        font: 1.0625rem/1.55 system-ui, sans-serif;
+      }
+      .home {
+        display: grid;
+        grid-template-columns: 2fr 3fr;
+        gap: 6%;
+      }
+      img { width: 100%; height: auto; }
+      h1, h2 { line-height: 1.15; }
+      h1 { margin: 0; font-size: 2.25rem; }
+      h2 { margin: 1.5em 0 0.5em; font-size: 1.2rem; }
+      ul { padding-left: 1.25em; margin: 0; }
+      a { color: #254a89; text-underline-offset: 0.16em; }
+      pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+      code { font-size: 0.9rem; }
+      .head { display: none; }
+      .manual-text { overflow-wrap: anywhere; }
+      .manual-text td { vertical-align: top; }
+      code.Nm, table.Nm b { white-space: nowrap; }
+      [id] { scroll-margin-top: 1rem; }
+      .manual-text dt, .manual-text table { margin-top: 0.75rem; }
+      .manual-text dd { margin-left: 1.25rem; }
+      .manual-text pre { margin: 1rem 0; font-size: 0.9rem; }
+      .permalink { color: inherit; text-decoration: none; }
+      .permalink:hover { text-decoration: underline; }
+      .foot { width: 100%; font-size: 0.875rem; color: #505b67; }
+      .foot-date { margin: 0 1rem; }
+      footer {
+        margin-top: 2.5rem;
+        padding-top: 1rem;
+        border-top: 1px solid #d5dbe2;
+        color: #505b67;
+        font-size: 0.875rem;
+      }
+      @media (max-width: 46rem) {
+        .home { display: block; }
+        img { display: block; max-width: 16rem; margin-bottom: 1.5rem; }
+      }
+    </style>
+  </head>
+  <body>
+    {{ content | safe }}
+  </body>
+</html>

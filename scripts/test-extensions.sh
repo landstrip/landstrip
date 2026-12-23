@@ -23,8 +23,12 @@ for (const workspace of workspaces) {
 
   const parent = workspace.slice(0, -2);
   for (const entry of fs.readdirSync(parent, { withFileTypes: true })) {
+    if (!entry.isDirectory() || ['landstrip-cli', 'landstrip-api'].includes(entry.name)) {
+      continue;
+    }
     const packageDir = `${parent}/${entry.name}`;
-    if (entry.isDirectory() && !["landstrip-cli", "landstrip-api"].includes(entry.name) && fs.existsSync(`${packageDir}/package.json`)) {
+    const manifest = `${packageDir}/package.json`;
+    if (fs.existsSync(manifest) && !JSON.parse(fs.readFileSync(manifest, 'utf8')).private) {
       console.log(packageDir);
     }
   }

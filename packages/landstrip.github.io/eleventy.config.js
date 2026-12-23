@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) Jarkko Sakkinen 2026
+
+import { execFileSync } from 'node:child_process';
+import project from '../../package.json' with { type: 'json' };
+import checkLinks from './check-links.js';
+
+export default function (config) {
+  config.addPlugin(checkLinks);
+  config.addGlobalData('version', project.version);
+  config.addGlobalData('repo', 'https://github.com/landstrip/landstrip');
+  config.addPassthroughCopy('src/landstrip.png');
+
+  const source = '../landstrip/man/man1/landstrip.1';
+  config.addWatchTarget(source);
+  config.addShortcode('manual', () => {
+    const args = ['-Thtml', '-Ofragment', '-Werror', source];
+    return execFileSync(process.env.MANDOC ?? 'mandoc', args, { encoding: 'utf8' });
+  });
+  return { dir: { input: 'src', output: 'dist' } };
+}
