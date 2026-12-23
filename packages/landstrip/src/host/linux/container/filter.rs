@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::super::sockaddr;
+use super::supervise::SyscallClass;
 use crate::error::Error as LandstripError;
 use crate::policy::AccessPolicy;
 use anyhow::Result;
@@ -235,8 +236,6 @@ impl FilterSet {
         Sysno::landlock_add_rule,
         Sysno::landlock_restrict_self,
         Sysno::pidfd_getfd,
-        Sysno::process_vm_readv,
-        Sysno::process_vm_writev,
         Sysno::process_madvise,
         Sysno::process_mrelease,
         Sysno::add_key,
@@ -275,19 +274,15 @@ impl FilterSet {
 
     pub(super) fn new(
         policy: &AccessPolicy,
-        notify_syscalls: impl IntoIterator<Item = i64>,
+        needs_filesystem: bool,
         machine: bool,
     ) -> Result<Self> {
         let restricted = !policy.network_access.is_unrestricted();
         let allow_local_binding = policy.network_access.allows_local_binding();
         let errno = Self::build_errno_filter(restricted, allow_local_binding)?;
         let enosys = Self::build_enosys_filter()?;
-        let memory = [libc::SYS_process_vm_readv, libc::SYS_process_vm_writev];
-        let notify = Self::build_notify_filter(
-            notify_syscalls
-                .into_iter()
-                .chain(memory.into_iter().filter(|_| machine)),
-        )?;
+        let notify =
+            Self::build_notify_filter(SyscallClass::notified(policy, needs_filesystem, machine))?;
         let eperm = Self::build_eperm_filter(if machine {
             EpermMode::Machine
         } else {
@@ -355,12 +350,12 @@ impl FilterSet {
     fn build_eperm_filter(mode: EpermMode) -> Result<BpfProgram> {
         let mut builder = FilterBuilder::new();
         for &syscall in Self::EPERM_SYSCALLS {
-            if matches!(mode, EpermMode::Machine)
-                && matches!(syscall, Sysno::process_vm_readv | Sysno::process_vm_writev)
-            {
-                continue;
-            }
             builder.add_unconditional(i64::from(syscall.id()));
+        }
+        if !matches!(mode, EpermMode::Machine) {
+            for &syscall in SyscallClass::BROKER_MEMORY {
+                builder.add_unconditional(syscall);
+            }
         }
         if let EpermMode::Private { inherited_stream } = mode {
             for &syscall in Self::STATIC_EPERM_SYSCALLS {

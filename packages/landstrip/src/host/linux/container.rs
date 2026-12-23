@@ -44,7 +44,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use subreaper::Subreaper;
-use supervise::{NamespaceId, Supervisor, SyscallClass};
+use supervise::{NamespaceId, Supervisor};
 
 enum NotifyStartup {
     Ready(OwnedFd, NamespaceId),
@@ -295,11 +295,7 @@ impl<'a> Layer<'a> {
             || policy.write_denials.carveouts.has_patterns()
             || !matches!(policy.read_access, ReadAccess::Unrestricted)
             || monitored;
-        let filters = FilterSet::new(
-            policy,
-            SyscallClass::notified(policy, needs_filesystem),
-            machine,
-        )?;
+        let filters = FilterSet::new(policy, needs_filesystem, machine)?;
         let (parent, socket) = NotifySocket::pair()?;
         Ok((
             ContainerHost {

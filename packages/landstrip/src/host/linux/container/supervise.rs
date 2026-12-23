@@ -205,74 +205,89 @@ pub(crate) enum SyscallClass {
     Mutation(&'static MutationSpec),
 }
 
+macro_rules! notification_groups {
+    ($($group:ident { $($(#[cfg($guard:meta)])? $nr:ident => $class:ident,)+ })+) => {
+        impl SyscallClass {
+            $(pub(super) const $group: &[i64] = &[
+                $($(#[cfg($guard)])? libc::$nr,)+
+            ];)+
+
+            #[deny(unreachable_patterns)]
+            pub(crate) fn classify(syscall: i64) -> Option<Self> {
+                match syscall {
+                    $($($(#[cfg($guard)])? libc::$nr => Some(Self::$class),)+)+
+                    _ => MUTATION_SYSCALLS.iter()
+                        .find(|spec| spec.nr == Some(syscall))
+                        .map(Self::Mutation),
+                }
+            }
+        }
+    };
+}
+
+notification_groups! {
+    ENDPOINTS {
+        SYS_bind => Bind,
+        SYS_connect => Connect,
+    }
+    RESTRICTED_NETWORK {
+        SYS_listen => Listen,
+    }
+    ACCESS {
+        SYS_faccessat => Access,
+        SYS_faccessat2 => Access,
+        #[cfg(target_arch = "x86_64")]
+        SYS_access => Access,
+    }
+    DATAGRAM_SEND {
+        SYS_sendto => Sendto,
+        SYS_sendmsg => Sendmsg,
+        SYS_sendmmsg => Sendmmsg,
+    }
+    FILESYSTEM {
+        SYS_openat => Open,
+        SYS_openat2 => Open,
+        SYS_inotify_add_watch => InotifyAddWatch,
+        #[cfg(target_arch = "x86_64")]
+        SYS_open => Open,
+    }
+    BROKER_MEMORY {
+        SYS_process_vm_readv => BrokerMemory,
+        SYS_process_vm_writev => BrokerMemory,
+    }
+}
+
 impl SyscallClass {
-    pub(super) const ACCESS: &[i64] = &[
-        libc::SYS_faccessat,
-        libc::SYS_faccessat2,
-        #[cfg(target_arch = "x86_64")]
-        libc::SYS_access,
-    ];
-
-    pub(super) const FILESYSTEM: &[i64] = &[
-        libc::SYS_openat,
-        libc::SYS_openat2,
-        libc::SYS_inotify_add_watch,
-        #[cfg(target_arch = "x86_64")]
-        libc::SYS_open,
-    ];
-
-    pub(super) const DATAGRAM_SEND: &[i64] =
-        &[libc::SYS_sendto, libc::SYS_sendmsg, libc::SYS_sendmmsg];
-
     pub(crate) fn notified(
         policy: &AccessPolicy,
         needs_filesystem: bool,
+        machine: bool,
     ) -> impl Iterator<Item = i64> {
-        let listen: &[i64] = if policy.network_access.is_unrestricted() {
+        let network = if policy.network_access.is_unrestricted() {
             &[]
         } else {
-            &[libc::SYS_listen]
+            Self::RESTRICTED_NETWORK
         };
         let filesystem = if needs_filesystem {
             Self::FILESYSTEM
         } else {
             &[]
         };
-        [libc::SYS_bind, libc::SYS_connect]
-            .into_iter()
-            .chain(listen.iter().copied())
-            .chain(Self::ACCESS.iter().copied())
-            .chain(Self::DATAGRAM_SEND.iter().copied())
-            .chain(filesystem.iter().copied())
+        let memory = if machine { Self::BROKER_MEMORY } else { &[] };
+        Self::ENDPOINTS
+            .iter()
+            .chain(network)
+            .chain(Self::ACCESS)
+            .chain(Self::DATAGRAM_SEND)
+            .chain(filesystem)
+            .copied()
             .chain(
                 MUTATION_SYSCALLS
                     .iter()
                     .filter(move |spec| needs_filesystem || !spec.landlock_backed)
                     .filter_map(|spec| spec.nr),
             )
-    }
-
-    pub(crate) fn classify(syscall: i64) -> Option<Self> {
-        match syscall {
-            libc::SYS_bind => Some(Self::Bind),
-            libc::SYS_connect => Some(Self::Connect),
-            libc::SYS_listen => Some(Self::Listen),
-            libc::SYS_sendto => Some(Self::Sendto),
-            libc::SYS_process_vm_readv | libc::SYS_process_vm_writev => Some(Self::BrokerMemory),
-            libc::SYS_sendmsg => Some(Self::Sendmsg),
-            libc::SYS_sendmmsg => Some(Self::Sendmmsg),
-            libc::SYS_openat | libc::SYS_openat2 => Some(Self::Open),
-            #[cfg(target_arch = "x86_64")]
-            libc::SYS_open => Some(Self::Open),
-            libc::SYS_inotify_add_watch => Some(Self::InotifyAddWatch),
-            libc::SYS_faccessat | libc::SYS_faccessat2 => Some(Self::Access),
-            #[cfg(target_arch = "x86_64")]
-            libc::SYS_access => Some(Self::Access),
-            _ => MUTATION_SYSCALLS
-                .iter()
-                .find(|spec| spec.nr == Some(syscall))
-                .map(Self::Mutation),
-        }
+            .chain(memory.iter().copied())
     }
 }
 

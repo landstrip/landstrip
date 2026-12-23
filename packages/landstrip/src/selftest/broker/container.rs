@@ -671,9 +671,7 @@ pub fn check_unix_socket_mediation(tc: &TestCase) {
     assert_eq!(NetBroker::msghdr_name(&[]), (usize::MAX, 0));
 }
 
-pub fn check_supervise_laws(tc: TestCase) {
-    let unrestricted = tc.draw(gs::booleans());
-    let needs_filesystem = tc.draw(gs::booleans());
+fn check_notifications(unrestricted: bool, needs_filesystem: bool) {
     let policy = Settings {
         network: SandboxNetwork {
             allow_network: unrestricted,
@@ -684,13 +682,40 @@ pub fn check_supervise_laws(tc: TestCase) {
     .resolve(Path::new("/"))
     .require("resolve base policy");
 
-    let syscalls: Vec<i64> = SyscallClass::notified(&policy, needs_filesystem).collect();
-    let unique: HashSet<i64> = syscalls.iter().copied().collect();
-    assert_eq!(syscalls.len(), unique.len());
-    for nr in syscalls {
-        assert!(SyscallClass::classify(nr).is_some());
+    for machine in [false, true] {
+        let mut notified = HashSet::new();
+        for nr in SyscallClass::notified(&policy, needs_filesystem, machine) {
+            assert!(notified.insert(nr), "duplicate notification for {nr}");
+            assert!(
+                SyscallClass::classify(nr).is_some(),
+                "unclassified syscall {nr}"
+            );
+        }
+        assert_eq!(notified.contains(&libc::SYS_listen), !unrestricted);
+        assert_eq!(notified.contains(&libc::SYS_openat), needs_filesystem);
+        assert_eq!(notified.contains(&libc::SYS_mkdirat), needs_filesystem);
+        assert!(notified.contains(&libc::SYS_fchmod));
+        assert!(notified.contains(&libc::SYS_faccessat));
+        #[cfg(target_arch = "x86_64")]
+        {
+            assert!(notified.contains(&libc::SYS_access));
+            assert_eq!(notified.contains(&libc::SYS_open), needs_filesystem);
+        }
+        for nr in [libc::SYS_process_vm_readv, libc::SYS_process_vm_writev] {
+            assert_eq!(notified.contains(&nr), machine);
+            assert!(matches!(
+                SyscallClass::classify(nr),
+                Some(SyscallClass::BrokerMemory)
+            ));
+        }
     }
-    assert_eq!(unique.contains(&libc::SYS_listen), !unrestricted);
+    assert!(SyscallClass::classify(-1).is_none());
+}
+
+pub fn check_supervise_laws(tc: TestCase) {
+    let unrestricted = tc.draw(gs::booleans());
+    let needs_filesystem = tc.draw(gs::booleans());
+    check_notifications(unrestricted, needs_filesystem);
 
     let exit_zero = tc.draw(gs::booleans());
     let use_signal = !exit_zero && tc.draw(gs::booleans());
