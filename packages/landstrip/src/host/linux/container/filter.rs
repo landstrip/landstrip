@@ -10,6 +10,7 @@ use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
     SeccompRule, TargetArch,
 };
+use socket2::{Domain, Protocol, Type};
 use std::collections::BTreeMap;
 use std::io;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
@@ -63,10 +64,6 @@ impl FilterBuilder {
         }
     }
 
-    pub(super) fn is_empty(&self) -> bool {
-        self.rules.is_empty()
-    }
-
     pub(super) fn add_unconditional(&mut self, syscall: i64) {
         self.rules.entry(syscall).or_default();
     }
@@ -99,120 +96,71 @@ impl FilterBuilder {
             .map_err(|source| LandstripError::sandbox_setup(source).into())
     }
 
-    fn add_inet_socket_filter(&mut self, socket: i64, allow_local_binding: bool) -> Result<()> {
-        let stream =
-            u64::try_from(libc::SOCK_STREAM).map_err(|_| LandstripError::IntegerTooLarge)?;
-        let dgram = u64::try_from(libc::SOCK_DGRAM).map_err(|_| LandstripError::IntegerTooLarge)?;
-        let tcp = u64::try_from(libc::IPPROTO_TCP).map_err(|_| LandstripError::IntegerTooLarge)?;
-        let udp = u64::try_from(libc::IPPROTO_UDP).map_err(|_| LandstripError::IntegerTooLarge)?;
-
-        for domain in [libc::AF_INET, libc::AF_INET6] {
-            let domain = u64::try_from(domain).map_err(|_| LandstripError::IntegerTooLarge)?;
-
-            for ty in 0..=SOCK_TYPE_MASK {
-                if ty == stream || (allow_local_binding && ty == dgram) {
-                    continue;
-                }
-
-                self.add_conditional_rule(
-                    socket,
-                    vec![
-                        Self::cond(0, SeccompCmpArgLen::Dword, SeccompCmpOp::Eq, domain)?,
-                        Self::cond(
-                            1,
-                            SeccompCmpArgLen::Dword,
-                            SeccompCmpOp::MaskedEq(SOCK_TYPE_MASK),
-                            ty,
-                        )?,
-                    ],
-                )?;
-            }
-
-            for proto in 1..tcp {
-                self.add_conditional_rule(
-                    socket,
-                    vec![
-                        Self::cond(0, SeccompCmpArgLen::Dword, SeccompCmpOp::Eq, domain)?,
-                        Self::cond(
-                            1,
-                            SeccompCmpArgLen::Dword,
-                            SeccompCmpOp::MaskedEq(SOCK_TYPE_MASK),
-                            stream,
-                        )?,
-                        Self::cond(2, SeccompCmpArgLen::Dword, SeccompCmpOp::Eq, proto)?,
-                    ],
-                )?;
-            }
-
-            self.add_conditional_rule(
-                socket,
-                vec![
-                    Self::cond(0, SeccompCmpArgLen::Dword, SeccompCmpOp::Eq, domain)?,
-                    Self::cond(
-                        1,
-                        SeccompCmpArgLen::Dword,
-                        SeccompCmpOp::MaskedEq(SOCK_TYPE_MASK),
-                        stream,
-                    )?,
-                    Self::cond(2, SeccompCmpArgLen::Dword, SeccompCmpOp::Gt, tcp)?,
-                ],
-            )?;
-
-            if allow_local_binding {
-                for proto in 1..udp {
-                    self.add_conditional_rule(
-                        socket,
-                        vec![
-                            Self::cond(0, SeccompCmpArgLen::Dword, SeccompCmpOp::Eq, domain)?,
-                            Self::cond(
-                                1,
-                                SeccompCmpArgLen::Dword,
-                                SeccompCmpOp::MaskedEq(SOCK_TYPE_MASK),
-                                dgram,
-                            )?,
-                            Self::cond(2, SeccompCmpArgLen::Dword, SeccompCmpOp::Eq, proto)?,
-                        ],
-                    )?;
-                }
-
-                self.add_conditional_rule(
-                    socket,
-                    vec![
-                        Self::cond(0, SeccompCmpArgLen::Dword, SeccompCmpOp::Eq, domain)?,
-                        Self::cond(
-                            1,
-                            SeccompCmpArgLen::Dword,
-                            SeccompCmpOp::MaskedEq(SOCK_TYPE_MASK),
-                            dgram,
-                        )?,
-                        Self::cond(2, SeccompCmpArgLen::Dword, SeccompCmpOp::Gt, udp)?,
-                    ],
-                )?;
-            }
-        }
-        Ok(())
+    fn socket_domain(domain: Domain) -> Result<SeccompCondition> {
+        Self::cond(
+            0,
+            SeccompCmpArgLen::Dword,
+            SeccompCmpOp::Eq,
+            i32::from(domain).cast_unsigned().into(),
+        )
     }
 
-    pub(super) fn add_socket_family_filter(
-        &mut self,
-        socket: i64,
-        allow_local_binding: bool,
-    ) -> Result<()> {
-        self.add_inet_socket_filter(socket, allow_local_binding)?;
+    fn socket_type(ty: Type) -> Result<SeccompCondition> {
+        Self::cond(
+            1,
+            SeccompCmpArgLen::Dword,
+            SeccompCmpOp::MaskedEq(SOCK_TYPE_MASK),
+            i32::from(ty).cast_unsigned().into(),
+        )
+    }
 
-        for domain in [libc::AF_PACKET, libc::AF_NETLINK] {
-            let domain = u64::try_from(domain).map_err(|_| LandstripError::IntegerTooLarge)?;
+    fn add_socket_protocol_filter(
+        &mut self,
+        domain: Domain,
+        ty: Type,
+        protocol: Protocol,
+    ) -> Result<()> {
+        let mut deny = |op, value: i32| {
             self.add_conditional_rule(
-                socket,
-                vec![Self::cond(
-                    0,
-                    SeccompCmpArgLen::Dword,
-                    SeccompCmpOp::Eq,
-                    domain,
-                )?],
+                libc::SYS_socket,
+                vec![
+                    Self::socket_domain(domain)?,
+                    Self::socket_type(ty)?,
+                    Self::cond(2, SeccompCmpArgLen::Dword, op, value.cast_unsigned().into())?,
+                ],
+            )
+        };
+        // Protocol zero selects the default for this socket type.
+        let protocol = i32::from(protocol);
+        for value in 1..protocol {
+            deny(SeccompCmpOp::Eq, value)?;
+        }
+        deny(SeccompCmpOp::Gt, protocol)
+    }
+
+    fn add_socket_family_filter(&mut self, allow_local_binding: bool) -> Result<()> {
+        for domain in [Domain::IPV4, Domain::IPV6] {
+            for ty in 0..=sockaddr::SOCK_TYPE_MASK {
+                let ty = Type::from(ty);
+                if ty == Type::STREAM || (allow_local_binding && ty == Type::DGRAM) {
+                    continue;
+                }
+                self.add_conditional_rule(
+                    libc::SYS_socket,
+                    vec![Self::socket_domain(domain)?, Self::socket_type(ty)?],
+                )?;
+            }
+            self.add_socket_protocol_filter(domain, Type::STREAM, Protocol::TCP)?;
+            if allow_local_binding {
+                self.add_socket_protocol_filter(domain, Type::DGRAM, Protocol::UDP)?;
+            }
+        }
+        for domain in [libc::AF_PACKET, libc::AF_NETLINK] {
+            self.add_conditional_rule(
+                libc::SYS_socket,
+                vec![Self::socket_domain(Domain::from(domain))?],
             )?;
         }
-
         Ok(())
     }
 }
@@ -394,13 +342,11 @@ impl FilterSet {
         needs_network: bool,
         allow_local_binding: bool,
     ) -> Result<Option<BpfProgram>> {
-        let mut builder = FilterBuilder::new();
-        if needs_network {
-            builder.add_socket_family_filter(libc::SYS_socket, allow_local_binding)?;
-        }
-        if builder.is_empty() {
+        if !needs_network {
             return Ok(None);
         }
+        let mut builder = FilterBuilder::new();
+        builder.add_socket_family_filter(allow_local_binding)?;
         let eafnosupport =
             u32::try_from(libc::EAFNOSUPPORT).map_err(|_| LandstripError::IntegerTooLarge)?;
         builder.build(SeccompAction::Errno(eafnosupport)).map(Some)
