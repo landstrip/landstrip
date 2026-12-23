@@ -1,8 +1,9 @@
 # opencode-landstrip
 
-OpenCode runs commands from `shell` and the shell API through Landstrip. With
-shields selected, the plugin checks host tool paths for `read`, `write`, `edit`,
-`patch`, `glob`, and `grep`.
+Landstrip manages process trees and resource limits for commands from OpenCode's
+`shell` tool and shell API. The plugin selects a shield by default to restrict
+file and network access. With a shield active, it also checks paths for `read`,
+`write`, `edit`, `patch`, `glob` and `grep` against the policy.
 
 ## Install the plugin
 
@@ -15,15 +16,13 @@ opencode plugin install opencode-landstrip          # current project
 opencode plugin install opencode-landstrip --global # all projects
 ```
 
-The plugin selects a default shield. A setup error stops the command; OpenCode
-does not fall back to launching it directly.
+OpenCode starts the command only after Landstrip setup succeeds.
 
 ## Check or change shields
 
-Open `/landstrip` to review policy and check whether the selected shields, or
-native supervision when none are selected, are available on this host. Press
-**R** to refresh. Select shields with Left or Right and press Enter to apply.
-Confirm **none** with Enter for managed execution without shields. Esc cancels
+Open `/landstrip` to review the policy and check host support for the current
+selection. Press **R** to refresh. Select shields with Left or Right and press
+Enter to apply. Confirm **none** with Enter for native supervision. Esc cancels
 the confirmation or closes the pane.
 
 The selection updates the project file if it sets shields for this host;
@@ -52,8 +51,9 @@ Policy rules take precedence over tool approvals.
 
 ### Choose shields
 
-Set `shields` in the host's platform section. An empty array keeps execution
-managed without filesystem or network enforcement or permission prompts.
+Set `shields` in the host's platform section. Use `[]` for native supervision:
+Landstrip manages the process tree and applies resource limits. Shields add file
+and network rules and enable permission prompts.
 
 - **macOS:** `macos.shields` defaults to `["seatbelt"]`.
 - **Linux:** `linux.shields` defaults to `["container"]`. For `machine` or
@@ -69,8 +69,7 @@ managed without filesystem or network enforcement or permission prompts.
 
 ### Limit resources
 
-Set limits in `sandbox.json` or plugin options for each managed shell command,
-with or without shields:
+Set limits in `sandbox.json` or plugin options for each shell command:
 
 ```json
 {
@@ -78,11 +77,13 @@ with or without shields:
 }
 ```
 
-`resources.memory` is bytes (with an optional `K`, `M`, `G`, or `T` suffix).
-`cpu` sets CPU seconds per second. `pids` counts processes and, on Linux,
-threads. Linux uses cgroups and Windows uses a Job Object. macOS limits only the
-data segment of each process. Settings merge per limit. The command still runs
-if a limit is unavailable.
+This policy requests 2 GiB of memory, half a CPU and up to 64 processes.
+`memory` accepts bytes or a `K`, `M`, `G` or `T` suffix. Linux counts threads
+toward `pids`. Configuration layers merge each limit separately.
+
+Linux uses cgroups and Windows uses a Job Object. macOS applies only the memory
+limit, to each process's data segment. Landstrip applies the limits the host
+supports and starts the command even if some limits are unavailable.
 
 ### Allow network access
 

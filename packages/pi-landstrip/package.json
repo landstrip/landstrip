@@ -1,7 +1,7 @@
 {
   "name": "pi-landstrip",
   "version": "0.26.3",
-  "description": "Sandboxed Bash and process-backed agents for Pi",
+  "description": "Landstrip command supervision and sandboxing for Pi shell commands and subagents",
   "keywords": [
     "landstrip",
     "pi-extension",

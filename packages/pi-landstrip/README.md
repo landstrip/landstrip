@@ -1,8 +1,9 @@
 # pi-landstrip
 
-Pi runs shell commands (`bash`, `!`, or `!!`) and subagent workers through
-Landstrip. With shields selected, Pi checks the primary agent's host file tools
-against the policy.
+Landstrip manages process trees and resource limits for Pi shell commands
+(`bash`, `!` and `!!`) and subagent workers. Pi selects a shield by default to
+restrict file and network access. With a shield active, Pi also checks the
+primary agent's file tools against the policy.
 
 ## Install the extension
 
@@ -12,16 +13,16 @@ Use Pi 0.82.0 or later and Node.js 22.19.0 or later.
 pi install npm:pi-landstrip
 ```
 
-Pi selects a default shield. A setup error stops the command; Pi does not fall
-back to launching it directly.
+Pi starts the command only after Landstrip setup succeeds.
 
 ## Check or change shields
 
-Open `/landstrip-sandbox`. **Overview** checks whether the selected shields, or
-native supervision when none are selected, are available on this host. Press
-**R** to refresh. Select shields with Left or Right and press Enter to apply.
-You can also use `/landstrip-sandbox shields machine container` on Linux. Use
-`shields none` for managed execution without shields or `shields inherit` to
+Open `/landstrip-sandbox`. **Overview** reports host support for the current
+selection. Press **R** to refresh. Select shields with Left or Right and press
+Enter to apply.
+
+On Linux, `/landstrip-sandbox shields machine container` selects both shields in
+that order. Use `shields none` for native supervision or `shields inherit` to
 remove the override in the current configuration scope.
 
 In `@build:0D:2W`, `build` is the primary agent. The sandbox has no configured
@@ -31,7 +32,7 @@ domains (`0D`) and two writable paths (`2W`). Session grants apply separately.
 - `*D`: The proxy accepts all domains subject to `network.deniedDomains`.
 - `OPEN`: Commands access the network directly.
 - `BLOCK`: Windows AppContainer isolates commands from the network and proxy.
-- `@build:OFF`: Shields are off. Landstrip still supervises commands.
+- `@build:OFF`: Native supervision is active. `OFF` refers to shields.
 
 ## Configure the policy
 
@@ -52,8 +53,9 @@ returns to the group list.
 
 ### Choose shields
 
-Set `shields` in the host's platform section. An empty array keeps execution
-managed without filesystem or network enforcement or permission prompts.
+Set `shields` in the host's platform section. Use `[]` for native supervision:
+Landstrip manages the process tree and applies resource limits. Shields add file
+and network rules and enable permission prompts.
 
 - **macOS:** `macos.shields` defaults to `["seatbelt"]`.
 - **Linux:** `linux.shields` defaults to `["container"]`. For `machine` or
@@ -69,8 +71,7 @@ managed without filesystem or network enforcement or permission prompts.
 
 ### Limit resources
 
-Set limits in `sandbox.json` for each managed run, including shell commands and
-subagents, with or without shields:
+Set limits in `sandbox.json` for each shell command and subagent:
 
 ```json
 {
@@ -78,11 +79,13 @@ subagents, with or without shields:
 }
 ```
 
-`resources.memory` is bytes (with an optional `K`, `M`, `G`, or `T` suffix).
-`cpu` sets CPU seconds per second. `pids` counts processes and, on Linux,
-threads. Linux uses cgroups and Windows uses a Job Object. macOS limits only the
-data segment of each process. Settings merge per limit. The command still runs
-if a limit is unavailable.
+This policy requests 2 GiB of memory, half a CPU and up to 64 processes.
+`memory` accepts bytes or a `K`, `M`, `G` or `T` suffix. Linux counts threads
+toward `pids`. Configuration layers merge each limit separately.
+
+Linux uses cgroups and Windows uses a Job Object. macOS applies only the memory
+limit, to each process's data segment. Landstrip applies the limits the host
+supports and starts the command even if some limits are unavailable.
 
 ### Set filesystem access
 

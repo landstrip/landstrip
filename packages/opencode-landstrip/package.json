@@ -1,7 +1,7 @@
 {
   "name": "opencode-landstrip",
   "version": "0.26.3",
-  "description": "OS-level AI command sandboxing for OpenCode with Landstrip",
+  "description": "Landstrip command supervision and sandboxing for OpenCode",
   "keywords": [
     "kvm",
     "landstrip",
