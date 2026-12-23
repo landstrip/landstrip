@@ -108,10 +108,11 @@ make package PLATFORMS=linux-x64
 ```
 
 Packaging requires a clean checkout and either Docker with BuildKit or Apple
-`container`. The Debian 12 build links `landstrip` and the KVM broker with mold
-and writes the AppImage to `../../artifacts/`. The host needs glibc 2.36 or
-later. Set `APPIMAGE_EXTRACT_AND_RUN=1` to extract and run the image without
-FUSE.
+`container`. The Debian 12 builder runs natively on the host CPU. For other
+architectures, it uses a GNU cross-compiler and runs smoke tests under QEMU.
+Both `landstrip` and the KVM broker link with mold. The AppImage in
+`../../artifacts/` requires glibc 2.36 or later. Set
+`APPIMAGE_EXTRACT_AND_RUN=1` to extract and run it without FUSE.
 
 ## Tests
 

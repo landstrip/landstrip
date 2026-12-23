@@ -1,24 +1,42 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 # Copyright (C) Landstrip Contributors
 
-FROM rust:1.95.0-slim-bookworm@sha256:d7482085ff5b415f84dba5647ae71606650bdef00db7aeb69f4b3d170c3e4082 AS builder
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    binutils gcc libc6-dev make mold squashfs-tools \
-    && rm -rf /var/lib/apt/lists/*
+FROM --platform=$BUILDPLATFORM rust:1.95.0-slim-bookworm@sha256:d7482085ff5b415f84dba5647ae71606650bdef00db7aeb69f4b3d170c3e4082 AS builder
+ARG BUILDARCH
+ARG TARGETARCH
+ARG RUST_TARGET
+RUN set -eu; \
+    set -- binutils gcc libc6-dev make mold squashfs-tools; \
+    if [ "$BUILDARCH" != "$TARGETARCH" ]; then \
+        case "$TARGETARCH" in \
+            amd64) cross_gcc=gcc-x86-64-linux-gnu ;; \
+            arm64) cross_gcc=gcc-aarch64-linux-gnu ;; \
+            *) exit 1 ;; \
+        esac; \
+        set -- "$@" "$cross_gcc" "libc6-dev-$TARGETARCH-cross" qemu-user; \
+        rustup target add "$RUST_TARGET"; \
+    fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends "$@"; \
+    if [ "$BUILDARCH" != "$TARGETARCH" ]; then \
+        ln -s /usr/bin/mold "/usr/${RUST_TARGET%%-*}-linux-gnu/bin/ld.mold"; \
+    fi; \
+    rm -rf /var/lib/apt/lists/*
 
 # Rust defaults to LLD on x86_64; disabling it is unstable on aarch64.
-ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C linker-features=-lld -C link-arg=-fuse-ld=mold" \
+ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=x86_64-linux-gnu-gcc \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+    CC_x86_64_unknown_linux_gnu=x86_64-linux-gnu-gcc \
+    CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C linker-features=-lld -C link-arg=-fuse-ld=mold" \
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold"
 
 COPY packages/ /src/packages/
 WORKDIR /src/packages/landstrip
-ARG RUST_TARGET
 ARG SOURCE_DATE_EPOCH
 RUN cargo build --locked --release --no-default-features --features appimage \
     --bins --target "$RUST_TARGET"
 COPY runtime /runtime
-ARG BUILDARCH
-ARG TARGETARCH
 RUN bash scripts/make-appimage.sh "$RUST_TARGET"
 
 FROM scratch

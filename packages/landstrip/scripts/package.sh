@@ -3,7 +3,7 @@
 # Copyright (C) Jarkko Sakkinen 2026
 #
 # Multi-platform release packaging.
-#   Linux — native GNU builds in target-platform containers
+#   Linux — host-native containers, GNU cross-compilers for other architectures
 #   Other triples — cargo (native) or cargo-zigbuild (cross)
 #
 # Platforms:
