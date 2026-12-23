@@ -611,11 +611,7 @@ const plugin: Plugin.Plugin = {
           ? createDarwinLogTag('opencode-landstrip', config.macos?.logTag)
           : undefined;
       let proxy: ShellProxy | null = null;
-      if (
-        shielded &&
-        !network.allowNetwork &&
-        (windowsShield !== 'appcontainer' || config.windows?.allowLoopback === true)
-      ) {
+      if (SandboxConfigStore.networkMode(config, shields) === 'proxied') {
         const { token, authorization } = createProxyCredentials();
         const handle = await startFilterProxy({
           isDomainAllowed: (domain) => isDomainAllowed(domain, network),

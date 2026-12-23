@@ -834,6 +834,7 @@ const tui: TuiPlugin.Definition = {
           const ignored = [...ignoredOptions];
           const config = configStore.load(ignored);
           const shields = sandboxShields(config);
+          const network = SandboxConfigStore.networkMode(config, shields);
           const target = configStore.target();
           const snapshot = hostReadiness();
           const checked = snapshot?.selection === shields.join(' ');
@@ -889,11 +890,7 @@ const tui: TuiPlugin.Definition = {
                 : row('Select shields', values(shieldChoices[shieldChoice()]!)),
               row(
                 'Network',
-                shields.length === 0 || config.network.allowNetwork
-                  ? 'Unrestricted'
-                  : shields[0] === 'appcontainer' && !config.windows?.allowLoopback
-                    ? 'Blocked'
-                    : 'Proxied',
+                network === 'open' ? 'Unrestricted' : network === 'blocked' ? 'Blocked' : 'Proxied',
               ),
               row('Allowed Domains', values(config.network.allowedDomains)),
               row('Denied Domains', values(config.network.deniedDomains)),
@@ -969,14 +966,15 @@ const tui: TuiPlugin.Definition = {
       if (!installation.ok) {
         return jsx('text', { fg: theme.error, children: 'sandbox · broken installation' });
       }
-      if (sandboxShields(config).length === 0) {
+      const shields = sandboxShields(config);
+      if (!shields.length) {
         return jsx('text', { fg: theme.textMuted, children: 'landstrip · no shields' });
       }
 
-      const open = config.network.allowNetwork;
+      const network = SandboxConfigStore.networkMode(config, shields);
       return jsx('text', {
-        fg: open ? theme.warning : theme.success,
-        children: `sandbox · ${open ? 'net open' : 'net proxied'}`,
+        fg: network === 'open' ? theme.warning : theme.success,
+        children: `sandbox · net ${network}`,
       });
     };
 
