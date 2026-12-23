@@ -7,62 +7,39 @@ config:
     padding: 4
 ---
 block-beta
-    columns 4
-    block:extensions
-        columns 1
-        extensionsTitle["Extensions"]
-        pi("Pi")
-        opencode("OpenCode")
-        space:3
-    end
-    block:interfaces
-        columns 1
-        interfacesTitle["Interfaces"]
-        cli("CLI")
-        varlink("Varlink")
-        nodeApi("Node.js API")
-        space:2
-    end
-    block:core
-        columns 1
-        coreTitle["Runtime"]
-        policy("Policy")
-        supervisor("Supervision")
-        limits("Limits")
-        space:2
-    end
-    block:shields
-        columns 1
-        shieldsTitle["Shields"]
-        container("container")
-        machine("machine")
-        seatbelt("seatbelt")
-        appcontainer("appcontainer")
-        restricted("restricted-user")
-    end
+    columns 6
+    extensionsTitle["Extensions"]:6
+    pi["Pi"]:3 opencode["OpenCode"]:3
+    interfacesTitle["Interfaces"]:6
+    cli["CLI"]:2 varlink["Varlink"]:2 nodeApi["Node.js API"]:2
+    coreTitle["Runtime"]:6
+    policy["Policy"]:2 supervisor["Supervision"]:2 resources["Resources"]:2
+    shieldsTitle["Shields"]:6
+    linux["Linux"]:2 macos["macOS"]:2 windows["Windows"]:2
+    linuxShields["container<br/>machine"]:2 macosShields["seatbelt"]:2
+    windowsShields["appcontainer<br/>restricted-user"]:2
 
-    classDef layer fill:#859bb514,stroke:#859bb580,rx:10,ry:10
-    classDef heading fill:none,stroke:none,font-weight:bold
-    classDef seafoam fill:#9acfc1,stroke:#427d73,color:#152744
-    classDef blue fill:#94b9e2,stroke:#456b99,color:#152744
-    classDef rose fill:#e1aaa9,stroke:#9b5658,color:#152744
-    classDef lavender fill:#bbb3dc,stroke:#706699,color:#152744
-    classDef inner rx:14px,ry:14px,padding-block:4px
-    classDef center display:block,min-width:10em,text-align:center
+    classDef heading font-weight:bold,font-size:18px
+    classDef sky fill:#28247D,color:#FFEDBF,stroke:none
+    classDef saucer fill:#9696CD,color:#101739,stroke:none
+    classDef dusk fill:#80528B,color:#FFEDBF,stroke:none
+    classDef smoke fill:#C6B6D6,color:#162745,stroke:none
+    classDef sunset fill:#FFB642,color:#162745,stroke:none
+    classDef moon fill:#FFEDBF,color:#162745,stroke:none
+    classDef lake fill:#304B99,color:#FFEDBF,stroke:none
+    classDef fish fill:#90CBD2,color:#162745,stroke:none,font-weight:bold
+    classDef splash fill:#D0EFEC,color:#162745,stroke:none
 
-    class extensions,interfaces,core,shields layer
     class extensionsTitle,interfacesTitle,coreTitle,shieldsTitle heading
-    class pi,opencode seafoam
-    class cli,varlink,nodeApi blue
-    class policy,supervisor,limits rose
-    class container,machine,seatbelt,appcontainer,restricted lavender
-    class extensionsTitle,interfacesTitle,coreTitle,shieldsTitle center
-    class pi,opencode,cli,varlink,nodeApi center
-    class policy,supervisor,limits center
-    class container,machine,seatbelt,appcontainer,restricted center
-    class pi,opencode,cli,varlink,nodeApi inner
-    class policy,supervisor,limits inner
-    class container,machine,seatbelt,appcontainer,restricted inner
+    class extensionsTitle sky
+    class pi,opencode saucer
+    class interfacesTitle dusk
+    class cli,varlink,nodeApi smoke
+    class coreTitle sunset
+    class policy,supervisor,resources moon
+    class shieldsTitle lake
+    class linux,macos,windows fish
+    class linuxShields,macosShields,windowsShields splash
 ```
 
 `landstrip` runs a command in a fresh sandbox on Linux, macOS, or Windows. A
