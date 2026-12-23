@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+// Copyright (c) 2026 Jarkko Sakkinen
+
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createConnection } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { VarlinkDecoder } from '../packages/landstrip-api/lib/monitor.js';
+import { parseDoctorReply } from '../packages/landstrip-api/lib/protocol.js';
+
+const [binary] = process.argv.slice(2);
+const timeout = 15_000;
+const windows = process.platform === 'win32';
+const linux = process.platform === 'linux';
+const env = { ...process.env, RUST_LOG: 'off' };
+const service = 'org.varlink.service';
+const diagnostics = 'io.github.landstrip.Diagnostics';
+const instances = 'io.github.landstrip.Instances';
+const info = { method: `${service}.GetInfo` };
+const doctor = { method: `${diagnostics}.Doctor` };
+const describe = {
+  method: `${service}.GetInterfaceDescription`,
+  parameters: { interface: diagnostics },
+};
+const missing = { method: 'org.example.Missing.Ping' };
+const unknown = { method: `${service}.Unknown` };
+const invalid = { ...doctor, parameters: { unexpected: true } };
+const frame = (value) => `${JSON.stringify(value)}\0`;
+
+async function connect(path) {
+  const deadline = performance.now() + timeout;
+  for (;;) {
+    const socket = createConnection(path);
+    socket.setTimeout(timeout, () => socket.destroy(new Error('Varlink exchange timed out')));
+    try {
+      await once(socket, 'connect');
+      return socket;
+    } catch (error) {
+      socket.destroy();
+      if (
+        performance.now() >= deadline ||
+        !['ENOENT', 'ECONNREFUSED', 'EBUSY'].includes(error.code)
+      ) {
+        throw error;
+      }
+      await delay(25);
+    }
+  }
+}
+
+async function checkIncompleteRequest(path) {
+  const socket = await connect(path);
+  // Keep the connection active without completing the request.
+  const trickle = setInterval(() => socket.write(' '), 250);
+  try {
+    socket.write(frame(info).slice(0, -1));
+    socket.resume();
+    const [hadError] = await once(socket, 'close', { signal: AbortSignal.timeout(timeout) });
+    assert.equal(hadError, false);
+    assert.equal(socket.bytesRead, 0, 'an incomplete frame must not get a reply');
+  } finally {
+    clearInterval(trickle);
+    socket.destroy();
+  }
+}
+
+async function check(path, expectedDoctor) {
+  const socket = await connect(path);
+  try {
+    const decoder = new VarlinkDecoder();
+    const request = frame(info);
+    const oneway = [doctor, missing, unknown, invalid].map((call) => ({ ...call, oneway: true }));
+    const calls = [...oneway, missing, unknown, invalid, { ...doctor, more: true }, describe];
+    if (linux) calls.push({ method: `${instances}.List` });
+    socket.write(request.slice(0, 12));
+    socket.write(request.slice(12) + calls.map(frame).join(''));
+    const checkReply = [
+      (reply) => {
+        assert.ok(reply.parameters.interfaces.includes(diagnostics));
+        assert.equal(reply.parameters.interfaces.includes(instances), linux);
+      },
+      ...['InterfaceNotFound', 'MethodNotFound', 'InvalidParameter'].map((error) => (reply) => {
+        assert.equal(reply.error, `${service}.${error}`);
+      }),
+      (reply) => {
+        assert.notEqual(reply.continues, true);
+        assert.deepEqual(reply.parameters, expectedDoctor);
+      },
+      (reply) => assert.match(reply.parameters.description, /method Doctor\(/),
+    ];
+    if (linux) {
+      checkReply.push((reply) => assert.ok(Array.isArray(reply.parameters.instances)));
+    }
+    let received = 0;
+    for await (const chunk of socket) {
+      for (const reply of decoder.frames(chunk)) {
+        assert.ok(received < checkReply.length, 'unexpected extra reply');
+        checkReply[received++](reply);
+      }
+      if (received === checkReply.length) return;
+    }
+    assert.fail(`service disconnected after ${received} of ${checkReply.length} replies`);
+  } finally {
+    socket.destroy();
+  }
+}
+
+const cli = spawnSync(binary, ['doctor'], { env, timeout });
+assert.ifError(cli.error);
+const expectedDoctor = parseDoctorReply(cli.stdout);
+assert.equal(cli.status, Number(!expectedDoctor.ok));
+const dir = await mkdtemp(join(tmpdir(), 'ls-vl-'));
+const name = `landstrip-ci-${process.pid}`;
+const path = windows ? `\\\\.\\pipe\\${name}` : join(dir, 's');
+const endpoint = windows ? `pipe:${name}` : `unix:${path}`;
+const child = spawn(binary, ['serve', '--listen', endpoint], { env, stdio: 'inherit' });
+const closed = once(child, 'close');
+try {
+  await Promise.race([
+    checkIncompleteRequest(path).then(() => check(path, expectedDoctor)),
+    closed.then(([code, signal]) => assert.fail(`service exited early (${code ?? signal})`)),
+  ]);
+} finally {
+  child.kill();
+  try {
+    await closed;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}

@@ -52,6 +52,9 @@ binary_name=landstrip
   printf '==> native supervision and resource smoke tests\n'
   "$NODE" "$repo_root/scripts/check-native-run.mjs" "./target/debug/$binary_name"
 
+  printf '==> Varlink service smoke test\n'
+  "$NODE" "$repo_root/scripts/check-varlink.mjs" "./target/debug/$binary_name"
+
   selftest() {
     printf '==> landstrip selftest'
     printf ' %s' "$@"
