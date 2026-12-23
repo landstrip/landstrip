@@ -34,6 +34,35 @@ use varlink::{Call, ConnectionHandler, VarlinkService};
 const MAX_REQUEST_BYTES: u64 = 64 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
+macro_rules! interface {
+    ($($(#[cfg($guard:meta)])? $name:ident),+ $(,)?) => {$(
+        $(#[cfg($guard)])?
+        impl varlink::Interface for $name {
+            fn get_name(&self) -> &'static str {
+                concat!("io.github.landstrip.", stringify!($name))
+            }
+
+            fn get_description(&self) -> &'static str {
+                include_str!(concat!("../../varlink/io.github.landstrip.", stringify!($name), ".varlink"))
+            }
+
+            fn call_upgraded(&self, _: &mut Call, _: &mut dyn BufRead) -> varlink::Result<Vec<u8>> {
+                Ok(Vec::new())
+            }
+
+            fn call(&self, call: &mut Call) -> varlink::Result<()> {
+                self.dispatch(call)
+            }
+        }
+    )+};
+}
+
+interface! {
+    Diagnostics,
+    #[cfg(linux_supported)]
+    Instances,
+}
+
 #[derive(Deserialize)]
 struct RequestFlags {
     oneway: Option<bool>,

@@ -9,15 +9,10 @@ use super::{parameter, write_frame};
 use crate::host::NativeSandbox;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
-use std::io::BufRead;
 use std::process::Command;
 use std::time::Duration;
 use varlink::{Call, CallTrait, Interface, Reply};
 
-const INTERFACE: &str = "io.github.landstrip.Diagnostics";
-const DOCTOR: &str = "io.github.landstrip.Diagnostics.Doctor";
-const DOCTOR_FAILED: &str = "io.github.landstrip.Diagnostics.DoctorFailed";
-const DESCRIPTION: &str = include_str!("../../../varlink/io.github.landstrip.Diagnostics.varlink");
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Deserialize)]
@@ -84,33 +79,15 @@ impl Diagnostics {
         );
         Ok(output)
     }
-}
 
-impl Interface for Diagnostics {
-    fn get_description(&self) -> &'static str {
-        DESCRIPTION
-    }
-
-    fn get_name(&self) -> &'static str {
-        INTERFACE
-    }
-
-    fn call_upgraded(
-        &self,
-        _call: &mut Call,
-        _bufreader: &mut dyn BufRead,
-    ) -> varlink::Result<Vec<u8>> {
-        Ok(Vec::new())
-    }
-
-    fn call(&self, call: &mut Call) -> varlink::Result<()> {
+    pub(super) fn dispatch(&self, call: &mut Call) -> varlink::Result<()> {
         if call.is_oneway() {
             return Ok(());
         }
         let Some(request) = call.get_request() else {
             return Ok(());
         };
-        if request.method != DOCTOR {
+        if request.method.strip_prefix(self.get_name()) != Some(".Doctor") {
             let method = request.method.to_string();
             return call.reply_method_not_found(method);
         }
@@ -121,7 +98,7 @@ impl Interface for Diagnostics {
             // Forward the validated frame without building a second JSON tree.
             Ok(frame) => write_frame(call, &frame),
             Err(error) => call.reply_struct(Reply::error(
-                DOCTOR_FAILED,
+                format!("{}.DoctorFailed", self.get_name()),
                 Some(serde_json::json!({ "message": format!("{error:#}") })),
             )),
         }

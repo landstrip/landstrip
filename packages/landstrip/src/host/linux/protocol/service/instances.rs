@@ -9,14 +9,7 @@ use crate::host::linux::instance::{InstanceRecord, LookupError, Registry, Usage}
 use crate::protocol::success_frame;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::io::BufRead;
 use varlink::{Call, CallTrait, Interface, Reply};
-
-const INTERFACE: &str = "io.github.landstrip.Instances";
-const DESCRIPTION: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/varlink/io.github.landstrip.Instances.varlink"
-));
 
 /// A call with its parameter.
 enum Request<'a> {
@@ -114,7 +107,7 @@ impl Instances {
         success_frame(reply).map_err(|error| LookupError::Failed(error.into()))
     }
 
-    fn error_reply(error: LookupError) -> Reply {
+    fn error_reply(&self, error: LookupError) -> Reply {
         let (error, parameters) = match error {
             LookupError::NoSuchInstance(id) => ("NoSuchInstance", Some(json!({ "id": id }))),
             LookupError::NotSandboxed => ("NotSandboxed", None),
@@ -125,28 +118,10 @@ impl Instances {
                 Some(json!({ "message": format!("{error:#}") })),
             ),
         };
-        Reply::error(format!("{INTERFACE}.{error}"), parameters)
-    }
-}
-
-impl Interface for Instances {
-    fn get_description(&self) -> &'static str {
-        DESCRIPTION
+        Reply::error(format!("{}.{error}", self.get_name()), parameters)
     }
 
-    fn get_name(&self) -> &'static str {
-        INTERFACE
-    }
-
-    fn call_upgraded(
-        &self,
-        _call: &mut Call,
-        _bufreader: &mut dyn BufRead,
-    ) -> varlink::Result<Vec<u8>> {
-        Ok(Vec::new())
-    }
-
-    fn call(&self, call: &mut Call) -> varlink::Result<()> {
+    pub(super) fn dispatch(&self, call: &mut Call) -> varlink::Result<()> {
         let Some(request) = call.get_request() else {
             return Ok(());
         };
@@ -177,7 +152,7 @@ impl Interface for Instances {
         };
         match result {
             Ok(frame) => write_frame(call, &frame),
-            Err(error) => call.reply_struct(Self::error_reply(error)),
+            Err(error) => call.reply_struct(self.error_reply(error)),
         }
     }
 }
