@@ -8,6 +8,7 @@ use crate::host::{NativeSandbox, Shield};
 #[cfg(target_os = "windows")]
 use crate::host::{RESTRICTED_USER_RUNNER, WindowsCommand};
 use crate::policy::AccessPolicy;
+use crate::policy::resources::ResourceLimits;
 use crate::policy::settings::{PolicyFormat, Settings};
 #[cfg(unix)]
 use crate::protocol::socket::Socket;
@@ -896,16 +897,16 @@ impl PolicyInput {
         self.load(cwd, tool)?.resolve(cwd)
     }
 
-    pub(super) fn load_for_native_run(
+    pub(super) fn native_limits(
         &self,
         cwd: &Path,
         tool: Option<&OsStr>,
-    ) -> Result<Settings, Error> {
+    ) -> Result<Option<ResourceLimits>, Error> {
         let settings = self.load(cwd, tool)?;
         if !cfg!(any(linux_supported, target_os = "macos", windows)) {
             return Err(Error::PlatformUnsupported);
         }
-        Ok(settings)
+        Ok(settings.resource_limits())
     }
 
     fn load(&self, cwd: &Path, tool: Option<&OsStr>) -> Result<Settings, Error> {

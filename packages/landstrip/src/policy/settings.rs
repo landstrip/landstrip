@@ -229,6 +229,10 @@ pub(crate) struct SandboxWindows {
 }
 
 impl Settings {
+    pub(crate) fn resource_limits(&self) -> Option<ResourceLimits> {
+        self.resources.filter(|limits| !limits.is_empty())
+    }
+
     pub(crate) fn load(
         policy_paths: &[PathBuf],
         format: PolicyFormat,

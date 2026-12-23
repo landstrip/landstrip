@@ -118,11 +118,9 @@ fn run(command: &mut RunCommand, sandbox: Option<host::NativeSandbox>) -> Result
         .map(std::os::fd::AsRawFd::as_raw_fd)
         .collect::<Vec<_>>();
     let Some(sandbox) = sandbox else {
-        let settings = command
+        let limits = command
             .policy
-            .load_for_native_run(&command.cwd, Some(&command.tool))?;
-        let limits = settings.resources.filter(|limits| !limits.is_empty());
-        drop(settings);
+            .native_limits(&command.cwd, Some(&command.tool))?;
         return host::NativeLaunch {
             cwd: &command.cwd,
             tool: &command.tool,
@@ -200,7 +198,7 @@ fn check_policy(
         let policy = request.policy.resolve(&request.cwd, tool)?;
         sandbox.check(&policy)?;
     } else {
-        request.policy.load_for_native_run(&request.cwd, tool)?;
+        request.policy.native_limits(&request.cwd, tool)?;
     }
     Ok(CommandOutcome::report(true, serde_json::json!({}))?)
 }
