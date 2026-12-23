@@ -8,6 +8,7 @@ mod errno;
 pub(crate) mod instance;
 pub(crate) mod machine;
 mod mediation;
+mod mutations;
 mod namespace;
 mod native;
 pub(crate) mod path_resolution;

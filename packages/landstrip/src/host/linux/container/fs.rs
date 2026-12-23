@@ -3,9 +3,10 @@
 
 use super::super::denial::Denial;
 use super::super::mediation::{Access, Mutation, Refusal, Request, Target};
+use super::super::mutations::MutationSpec;
 use super::super::path_resolution::SymlinkMode;
 use super::error::{BrokerError, SysResult};
-use super::grant::{Grant, MetadataOp, MetadataTarget, MutationGrant, OpenGrant, SYS_FCHMODAT2};
+use super::grant::{Grant, MetadataOp, MetadataTarget, MutationGrant, OpenGrant};
 use super::notify::NotificationResult;
 use super::process::{MissingTarget, ResolvedPath, TargetProcess};
 use super::procfs::OpenHow;
@@ -16,7 +17,7 @@ use crate::protocol::monitor::{FilesystemDenial, ProcessContext};
 use std::os::fd::{AsFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use syscalls::Errno;
+use syscalls::{Errno, Sysno};
 
 macro_rules! x86_64_syscall {
     ($nr:ident) => {{
@@ -54,167 +55,25 @@ impl SyscallArg for u64 {
     }
 }
 
-pub(crate) struct MutationSpec {
-    pub(super) nr: Option<i64>,
-    kind: MutationSyscall,
-    paths: &'static [(Option<usize>, usize)],
-    pub(super) landlock_backed: bool,
-}
-
-macro_rules! mutation_syscalls {
-    ($(landlock_backed: $backed:literal {
-        $($kind:ident => ($nr:expr, $mutation:ident, $paths:expr),)+
-    })+) => {
-        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, strum::IntoStaticStr)]
-        #[strum(serialize_all = "snake_case")]
-        enum MutationSyscall {
-            $($($kind,)+)+
-        }
-
-        impl MutationSyscall {
-            const fn mutation(self) -> Mutation {
-                match self {
-                    $($(Self::$kind => Mutation::$mutation,)+)+
-                }
-            }
-        }
-
-        pub(super) const MUTATION_SYSCALLS: &[MutationSpec] = &[
-            $($(MutationSpec {
-                nr: $nr,
-                kind: MutationSyscall::$kind,
-                paths: $paths,
-                landlock_backed: $backed,
-            },)+)+
-        ];
-    };
-}
-
-// Each path is (optional dirfd argument, pathname argument). An empty slice
-// selects the descriptor handler. Landlock coverage is independent of kind.
-mutation_syscalls! {
-    landlock_backed: true {
-        Renameat2 => (Some(libc::SYS_renameat2), Reparent, &[(Some(0), 1), (Some(2), 3)]),
-        Renameat => (Some(libc::SYS_renameat), Reparent, &[(Some(0), 1), (Some(2), 3)]),
-        Linkat => (Some(libc::SYS_linkat), Reparent, &[(Some(0), 1), (Some(2), 3)]),
-        Symlinkat => (Some(libc::SYS_symlinkat), Metadata, &[(Some(1), 2)]),
-        Unlinkat => (Some(libc::SYS_unlinkat), Removal, &[(Some(0), 1)]),
-        Mkdirat => (Some(libc::SYS_mkdirat), Mkdir, &[(Some(0), 1)]),
-        Mknodat => (Some(libc::SYS_mknodat), Metadata, &[(Some(0), 1)]),
-        Truncate => (Some(libc::SYS_truncate), Metadata, &[(None, 0)]),
-    }
-    landlock_backed: false {
-        Fchmod => (Some(libc::SYS_fchmod), Metadata, &[]),
-        Fchown => (Some(libc::SYS_fchown), Metadata, &[]),
-        Fchmodat => (Some(libc::SYS_fchmodat), Metadata, &[(Some(0), 1)]),
-        Fchmodat2 => (Some(SYS_FCHMODAT2), Metadata, &[(Some(0), 1)]),
-        Fchownat => (Some(libc::SYS_fchownat), Metadata, &[(Some(0), 1)]),
-        Utimensat => (Some(libc::SYS_utimensat), Metadata, &[(Some(0), 1)]),
-        Fsetxattr => (Some(libc::SYS_fsetxattr), Metadata, &[]),
-        Fremovexattr => (Some(libc::SYS_fremovexattr), Metadata, &[]),
-        Setxattr => (Some(libc::SYS_setxattr), Metadata, &[(None, 0)]),
-        Lsetxattr => (Some(libc::SYS_lsetxattr), Metadata, &[(None, 0)]),
-        Removexattr => (Some(libc::SYS_removexattr), Metadata, &[(None, 0)]),
-        Lremovexattr => (Some(libc::SYS_lremovexattr), Metadata, &[(None, 0)]),
-    }
-    landlock_backed: true {
-        Rename => (x86_64_syscall!(SYS_rename), Reparent, &[(None, 0), (None, 1)]),
-        Link => (x86_64_syscall!(SYS_link), Reparent, &[(None, 0), (None, 1)]),
-        Symlink => (x86_64_syscall!(SYS_symlink), Metadata, &[(None, 1)]),
-        Unlink => (x86_64_syscall!(SYS_unlink), Removal, &[(None, 0)]),
-        Rmdir => (x86_64_syscall!(SYS_rmdir), Removal, &[(None, 0)]),
-        Mkdir => (x86_64_syscall!(SYS_mkdir), Mkdir, &[(None, 0)]),
-        Mknod => (x86_64_syscall!(SYS_mknod), Metadata, &[(None, 0)]),
-        Creat => (x86_64_syscall!(SYS_creat), Metadata, &[(None, 0)]),
-    }
-    landlock_backed: false {
-        Chmod => (x86_64_syscall!(SYS_chmod), Metadata, &[(None, 0)]),
-        Chown => (x86_64_syscall!(SYS_chown), Metadata, &[(None, 0)]),
-        Lchown => (x86_64_syscall!(SYS_lchown), Metadata, &[(None, 0)]),
-    }
-}
-
-impl MutationSyscall {
-    fn symlink_mode(self, args: &[u64; 6]) -> SymlinkMode {
-        let without_nofollow = |index: usize| {
-            SymlinkMode::from_follow(args[index].to_i32() & libc::AT_SYMLINK_NOFOLLOW == 0)
-        };
-        match self {
-            Self::Unlink
-            | Self::Unlinkat
-            | Self::Rmdir
-            | Self::Lchown
-            | Self::Lsetxattr
-            | Self::Lremovexattr
-            | Self::Link => SymlinkMode::NoFollow,
-            Self::Fchownat => without_nofollow(4),
-            Self::Fchmodat2 | Self::Utimensat => without_nofollow(3),
-            Self::Linkat => {
-                SymlinkMode::from_follow(args[4].to_i32() & libc::AT_SYMLINK_FOLLOW != 0)
-            }
-            Self::Renameat2
-            | Self::Renameat
-            | Self::Symlinkat
-            | Self::Mkdirat
-            | Self::Mknodat
-            | Self::Truncate
-            | Self::Fchmodat
-            | Self::Fchmod
-            | Self::Fchown
-            | Self::Fsetxattr
-            | Self::Fremovexattr
-            | Self::Setxattr
-            | Self::Removexattr
-            | Self::Rename
-            | Self::Symlink
-            | Self::Mkdir
-            | Self::Mknod
-            | Self::Creat
-            | Self::Chmod
-            | Self::Chown => SymlinkMode::Follow,
-        }
-    }
-
-    /// How the path at `index` treats a trailing symlink, given the
-    /// syscall-wide `source` mode.
-    fn path_symlink_mode(self, index: usize, source: SymlinkMode) -> SymlinkMode {
-        let follows = match self {
-            Self::Rename
-            | Self::Renameat
-            | Self::Renameat2
-            | Self::Symlink
-            | Self::Symlinkat
-            | Self::Mkdir
-            | Self::Mkdirat
-            | Self::Mknod
-            | Self::Mknodat => false,
-            Self::Link | Self::Linkat => index == 0,
-            _ => true,
-        };
-        SymlinkMode::from_follow(source.follows() && follows)
-    }
-
+impl MutationSpec {
     /// What the path at `index` may name when it does not exist yet, where
     /// `source_is_directory` tells whether the first path names a directory.
-    fn missing_target(self, index: usize, source_is_directory: bool) -> MissingTarget {
-        let renames = matches!(self, Self::Rename | Self::Renameat | Self::Renameat2);
-        if self.is_mkdir() || (index == 1 && renames && source_is_directory) {
+    fn missing_target(&self, index: usize, source_is_directory: bool) -> MissingTarget {
+        let renames = match self.syscall {
+            #[cfg(target_arch = "x86_64")]
+            Sysno::rename => true,
+            Sysno::renameat | Sysno::renameat2 => true,
+            _ => false,
+        };
+        if self.mutation == Mutation::Mkdir || (index == 1 && renames && source_is_directory) {
             MissingTarget::Directory
         } else {
             MissingTarget::File
         }
     }
 
-    fn is_mkdir(self) -> bool {
-        self.mutation() == Mutation::Mkdir
-    }
-
-    fn is_removal(self) -> bool {
-        self.mutation() == Mutation::Removal
-    }
-
     fn grant(
-        self,
+        &self,
         request: &libc::seccomp_notif,
         process: &TargetProcess,
         paths: Vec<(ResolvedPath, PathBuf)>,
@@ -222,7 +81,8 @@ impl MutationSyscall {
         let mut paths = paths.into_iter();
         let (mut resolved, _) = paths.next().ok_or(BrokerError::InvalidAddress)?;
         let args = &request.data.args;
-        if self == Self::Creat {
+        #[cfg(target_arch = "x86_64")]
+        if self.syscall == Sysno::creat {
             return OpenGrant::new(
                 resolved,
                 libc::O_CREAT | libc::O_WRONLY | libc::O_TRUNC,
@@ -236,48 +96,61 @@ impl MutationSyscall {
             .take()
             .ok_or_else(|| BrokerError::syscall(Errno::ENOENT))?;
         let to = paths.next().and_then(|(target, _)| target.anchor);
-        let follow = self.symlink_mode(args);
-        let operation = match self {
-            MutationSyscall::Mkdirat => Ok(MutationGrant::Mkdir {
+        let follow = self.paths[0].follow.mode(args);
+        let syscall = match self.syscall {
+            #[cfg(target_arch = "x86_64")]
+            Sysno::rename => Sysno::renameat,
+            #[cfg(target_arch = "x86_64")]
+            Sysno::link => Sysno::linkat,
+            #[cfg(target_arch = "x86_64")]
+            Sysno::symlink => Sysno::symlinkat,
+            syscall => syscall,
+        };
+        let operation = match syscall {
+            Sysno::mkdirat => Ok(MutationGrant::Mkdir {
                 at,
                 mode: args[2].to_u32(),
             }),
-            MutationSyscall::Mkdir => Ok(MutationGrant::Mkdir {
+            #[cfg(target_arch = "x86_64")]
+            Sysno::mkdir => Ok(MutationGrant::Mkdir {
                 at,
                 mode: args[1].to_u32(),
             }),
-            MutationSyscall::Mknodat => Ok(MutationGrant::Mknod {
+            Sysno::mknodat => Ok(MutationGrant::Mknod {
                 at,
                 mode: args[2].to_u32(),
                 dev: args[3],
             }),
-            MutationSyscall::Mknod => Ok(MutationGrant::Mknod {
+            #[cfg(target_arch = "x86_64")]
+            Sysno::mknod => Ok(MutationGrant::Mknod {
                 at,
                 mode: args[1].to_u32(),
                 dev: args[2],
             }),
-            MutationSyscall::Unlinkat => Ok(MutationGrant::Unlink {
+            Sysno::unlinkat => Ok(MutationGrant::Unlink {
                 at,
                 flags: args[2].to_i32(),
             }),
-            MutationSyscall::Unlink => Ok(MutationGrant::Unlink { at, flags: 0 }),
-            MutationSyscall::Rmdir => Ok(MutationGrant::Unlink {
+            #[cfg(target_arch = "x86_64")]
+            Sysno::unlink => Ok(MutationGrant::Unlink { at, flags: 0 }),
+            #[cfg(target_arch = "x86_64")]
+            Sysno::rmdir => Ok(MutationGrant::Unlink {
                 at,
                 flags: libc::AT_REMOVEDIR,
             }),
-            MutationSyscall::Renameat2 => Ok(MutationGrant::Rename {
+            Sysno::renameat2 => Ok(MutationGrant::Rename {
                 from: at,
                 to: to.ok_or_else(|| BrokerError::syscall(Errno::ENOENT))?,
                 flags: args[4].to_u32(),
             }),
-            MutationSyscall::Renameat | MutationSyscall::Rename => Ok(MutationGrant::Rename {
+            Sysno::renameat => Ok(MutationGrant::Rename {
                 from: at,
                 to: to.ok_or_else(|| BrokerError::syscall(Errno::ENOENT))?,
                 flags: 0,
             }),
-            MutationSyscall::Linkat | MutationSyscall::Link => {
+            Sysno::linkat => {
                 let to = to.ok_or_else(|| BrokerError::syscall(Errno::ENOENT))?;
-                let flags = if self == Self::Linkat {
+                let flags = if self.syscall == Sysno::linkat {
                     args[4].to_i32()
                 } else {
                     0
@@ -288,11 +161,11 @@ impl MutationSyscall {
                     flags,
                 })
             }
-            MutationSyscall::Symlinkat | MutationSyscall::Symlink => {
+            Sysno::symlinkat => {
                 let target = process.read_target(args[0])?;
                 Ok(MutationGrant::Symlink { at, target })
             }
-            MutationSyscall::Truncate => at.into_target().map(|target| MutationGrant::Truncate {
+            Sysno::truncate => at.into_target().map(|target| MutationGrant::Truncate {
                 target,
                 length: args[1].cast_signed(),
             }),
@@ -306,36 +179,43 @@ impl MutationSyscall {
         Ok(Grant::Mutation(operation))
     }
 
-    fn metadata_op(self, process: &TargetProcess, args: &[u64; 6]) -> SysResult<MetadataOp> {
-        Ok(match self {
-            Self::Chmod | Self::Fchmod => MetadataOp::Chmod {
+    fn metadata_op(&self, process: &TargetProcess, args: &[u64; 6]) -> SysResult<MetadataOp> {
+        let syscall = match self.syscall {
+            #[cfg(target_arch = "x86_64")]
+            Sysno::chmod => Sysno::fchmod,
+            #[cfg(target_arch = "x86_64")]
+            Sysno::chown | Sysno::lchown => Sysno::fchown,
+            syscall => syscall,
+        };
+        Ok(match syscall {
+            Sysno::fchmod => MetadataOp::Chmod {
                 mode: args[1].to_u32(),
             },
-            Self::Fchmodat => MetadataOp::Chmod {
+            Sysno::fchmodat => MetadataOp::Chmod {
                 mode: args[2].to_u32(),
             },
-            Self::Fchmodat2 => MetadataOp::ChmodAt {
+            Sysno::fchmodat2 => MetadataOp::ChmodAt {
                 mode: args[2].to_u32(),
                 flags: args[3].to_i32(),
             },
-            Self::Chown | Self::Lchown | Self::Fchown => MetadataOp::Chown {
+            Sysno::fchown => MetadataOp::Chown {
                 uid: args[1].to_u32(),
                 gid: args[2].to_u32(),
             },
-            Self::Fchownat => MetadataOp::ChownAt {
+            Sysno::fchownat => MetadataOp::ChownAt {
                 uid: args[2].to_u32(),
                 gid: args[3].to_u32(),
                 flags: args[4].to_i32(),
             },
-            Self::Utimensat => MetadataOp::Utimes {
+            Sysno::utimensat => MetadataOp::Utimes {
                 times: process.read_times(args[2])?,
             },
-            Self::Setxattr | Self::Lsetxattr | Self::Fsetxattr => MetadataOp::SetXattr {
+            Sysno::setxattr | Sysno::lsetxattr | Sysno::fsetxattr => MetadataOp::SetXattr {
                 name: process.read_xattr_name(args[1])?,
                 value: process.read_bytes(args[2], args[3])?,
                 flags: args[4].to_i32(),
             },
-            Self::Removexattr | Self::Lremovexattr | Self::Fremovexattr => {
+            Sysno::removexattr | Sysno::lremovexattr | Sysno::fremovexattr => {
                 MetadataOp::RemoveXattr {
                     name: process.read_xattr_name(args[1])?,
                 }
@@ -344,10 +224,10 @@ impl MutationSyscall {
         })
     }
 
-    fn validate_flags(self, args: &[u64; 6]) -> SysResult<()> {
-        let flags = match self {
-            Self::Fchmodat2 | Self::Utimensat => args[3].to_i32(),
-            Self::Fchownat => args[4].to_i32(),
+    fn validate_flags(&self, args: &[u64; 6]) -> SysResult<()> {
+        let flags = match self.syscall {
+            Sysno::fchmodat2 | Sysno::utimensat => args[3].to_i32(),
+            Sysno::fchownat => args[4].to_i32(),
             _ => return Ok(()),
         };
         if flags & !(libc::AT_EMPTY_PATH | libc::AT_SYMLINK_NOFOLLOW) != 0 {
@@ -356,13 +236,13 @@ impl MutationSyscall {
         Ok(())
     }
 
-    fn empty_path_uses_fd(self, args: &[u64; 6], path: &Path) -> SysResult<bool> {
+    fn empty_path_uses_fd(&self, args: &[u64; 6], path: &Path) -> SysResult<bool> {
         if !path.as_os_str().is_empty() {
             return Ok(false);
         }
-        let flags = match self {
-            Self::Fchmodat2 => args[3].to_i32(),
-            Self::Fchownat => args[4].to_i32(),
+        let flags = match self.syscall {
+            Sysno::fchmodat2 => args[3].to_i32(),
+            Sysno::fchownat => args[4].to_i32(),
             _ => 0,
         };
         if flags & libc::AT_EMPTY_PATH != 0 {
@@ -833,9 +713,8 @@ impl FsBroker {
         request: &libc::seccomp_notif,
         denials: &mut Denials<'_>,
     ) -> SysResult<NotificationResult> {
-        spec.kind.validate_flags(&request.data.args)?;
-        if spec.paths.is_empty()
-            || (spec.kind == MutationSyscall::Utimensat && request.data.args[1] == 0)
+        spec.validate_flags(&request.data.args)?;
+        if spec.paths.is_empty() || (spec.syscall == Sysno::utimensat && request.data.args[1] == 0)
         {
             return Self::handle_fd_mutation(policy, spec, request, denials);
         }
@@ -843,23 +722,21 @@ impl FsBroker {
         let process = TargetProcess::from_raw(request.pid);
         let filesystem = process.filesystem()?;
         let mut paths: Vec<(ResolvedPath, PathBuf)> = Vec::with_capacity(spec.paths.len());
-        let source_mode = spec.kind.symlink_mode(&request.data.args);
-        for (index, (dirfd_arg, path_arg)) in spec.paths.iter().enumerate() {
-            let dirfd = match dirfd_arg {
-                Some(arg) => request.data.args[*arg].to_i32(),
-                None => libc::AT_FDCWD,
-            };
-            let path_ptr = usize::try_from(request.data.args[*path_arg])
+        for (index, path_spec) in spec.paths.iter().enumerate() {
+            let dirfd = path_spec
+                .dirfd
+                .map_or(libc::AT_FDCWD, |arg| request.data.args[arg].to_i32());
+            let path_ptr = usize::try_from(request.data.args[path_spec.path])
                 .map_err(|_| BrokerError::BadAddress)?;
             let path = process.read_path(path_ptr)?;
-            if spec.kind.empty_path_uses_fd(&request.data.args, &path)? {
+            if spec.empty_path_uses_fd(&request.data.args, &path)? {
                 return Self::handle_fd_mutation(policy, spec, request, denials);
             }
-            let follow = spec.kind.path_symlink_mode(index, source_mode);
+            let follow = path_spec.follow.mode(&request.data.args);
             let source_is_directory = paths.first().is_some_and(|(from, _)| from.is_directory());
-            let missing = spec.kind.missing_target(index, source_is_directory);
+            let missing = spec.missing_target(index, source_is_directory);
             let target = filesystem.resolve(dirfd, &path, follow, missing, 0)?;
-            if spec.kind.is_mkdir()
+            if spec.mutation == Mutation::Mkdir
                 && target
                     .anchor
                     .as_ref()
@@ -872,7 +749,7 @@ impl FsBroker {
             paths.push((target, path));
         }
 
-        if spec.kind.is_removal()
+        if spec.mutation == Mutation::Removal
             && paths.iter().all(|(target, _)| {
                 target
                     .anchor
@@ -886,7 +763,7 @@ impl FsBroker {
         }
 
         let targets: Vec<_> = paths.iter().map(|(target, _)| target.target()).collect();
-        let refusals = Request::Mutation(spec.kind.mutation(), &targets)
+        let refusals = Request::Mutation(spec.mutation, &targets)
             .decide(policy)
             .into_refusals()
             .into_iter()
@@ -896,14 +773,14 @@ impl FsBroker {
                     refusal,
                     target.label.clone(),
                     path.clone(),
-                    spec.kind.into(),
+                    spec.syscall.name(),
                     Vec::new(),
                     process.context(),
                 );
                 (denial, refusal.query)
             });
         let decision = denials.deny_chain(refusals, None)?;
-        let grant = spec.kind.grant(request, &process, paths)?;
+        let grant = spec.grant(request, &process, paths)?;
         Ok(match decision {
             NotificationResult::Query(mut query) => {
                 query.grant = Some(grant);
@@ -916,10 +793,10 @@ impl FsBroker {
     fn mutation_target_fd(
         process: &TargetProcess,
         child_fd: RawFd,
-        kind: MutationSyscall,
+        syscall: Sysno,
     ) -> SysResult<OwnedFd> {
-        let at_cwd = child_fd == libc::AT_FDCWD
-            && matches!(kind, MutationSyscall::Fchmodat2 | MutationSyscall::Fchownat);
+        let at_cwd =
+            child_fd == libc::AT_FDCWD && matches!(syscall, Sysno::fchmodat2 | Sysno::fchownat);
         if child_fd < 0 && !at_cwd {
             return Err(BrokerError::BadFileDescriptor);
         }
@@ -938,15 +815,15 @@ impl FsBroker {
     ) -> SysResult<NotificationResult> {
         let args = &request.data.args;
         let process = TargetProcess::from_raw(request.pid);
-        if spec.kind == MutationSyscall::Utimensat && args[3].to_i32() != 0 {
+        if spec.syscall == Sysno::utimensat && args[3].to_i32() != 0 {
             return Err(BrokerError::SystemCall {
                 errno: Errno::EINVAL,
             });
         }
 
-        let target = Self::mutation_target_fd(&process, args[0].to_i32(), spec.kind)?;
+        let target = Self::mutation_target_fd(&process, args[0].to_i32(), spec.syscall)?;
         let filesystem = process.filesystem()?;
-        let op = spec.kind.metadata_op(&process, args)?;
+        let op = spec.metadata_op(&process, args)?;
         let Some(requested_path) = filesystem.label_opt(target.as_fd())? else {
             return Ok(NotificationResult::grant(MutationGrant::Metadata {
                 target: MetadataTarget::Descriptor(target),
@@ -974,7 +851,7 @@ impl FsBroker {
             refusal,
             requested_path.clone(),
             requested_path,
-            spec.kind.into(),
+            spec.syscall.name(),
             Vec::new(),
             process.context(),
         );

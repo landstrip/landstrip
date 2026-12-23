@@ -2,11 +2,12 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::super::denial::{Approvals, Denial, QueryPermission, QuerySubject};
+use super::super::mutations::MutationSpec;
 use super::super::process::ProcessStatus;
 use super::super::supervision::{HostEvents, HostSupervisor};
 use super::dbus::DbusProxies;
 use super::error::{BrokerError, SysResult};
-use super::fs::{FsBroker, MUTATION_SYSCALLS, MutationSpec};
+use super::fs::FsBroker;
 use super::grant::Grant;
 use super::network::NetBroker;
 use super::notify::{NotificationChannel, NotificationResponse, NotificationResult, QueryDecision};
@@ -216,9 +217,7 @@ macro_rules! notification_groups {
             pub(crate) fn classify(syscall: i64) -> Option<Self> {
                 match syscall {
                     $($($(#[cfg($guard)])? libc::$nr => Some(Self::$class),)+)+
-                    _ => MUTATION_SYSCALLS.iter()
-                        .find(|spec| spec.nr == Some(syscall))
-                        .map(Self::Mutation),
+                    _ => MutationSpec::for_container(syscall).map(Self::Mutation),
                 }
             }
         }
@@ -281,12 +280,7 @@ impl SyscallClass {
             .chain(Self::DATAGRAM_SEND)
             .chain(filesystem)
             .copied()
-            .chain(
-                MUTATION_SYSCALLS
-                    .iter()
-                    .filter(move |spec| needs_filesystem || !spec.landlock_backed)
-                    .filter_map(|spec| spec.nr),
-            )
+            .chain(MutationSpec::notified(needs_filesystem))
             .chain(memory.iter().copied())
     }
 }
@@ -516,7 +510,7 @@ impl<'a> Supervisor<'a> {
                 FsBroker::handle_access(self.policy, request, &mut self.denials)
             }
             Some(SyscallClass::Mutation(spec))
-                if self.notify_filesystem || !spec.landlock_backed =>
+                if spec.notifies_container(self.notify_filesystem) =>
             {
                 FsBroker::handle_mutation(self.policy, spec, request, &mut self.denials)
             }

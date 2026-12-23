@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::super::super::mutations::{MutationSpec, PathSpec};
 use super::super::super::path_resolution::SymlinkMode;
 use super::super::ErrnoExt;
 use super::super::fds::{BrokerFd, GuestFd};
@@ -31,7 +32,6 @@ const UTIMBUF_BYTES: u64 = std::mem::size_of::<libc::utimbuf>() as u64;
 pub(super) trait SysnoExt: Copy {
     fn is_denied(self) -> bool;
     fn is_restartable(self, origin: &Regs) -> bool;
-    fn mutation(self) -> Option<(Mutation, &'static [PathSpec])>;
 }
 
 /// One brokered syscall and the arguments it was called with.
@@ -71,9 +71,7 @@ impl Call<'_> {
         let syscall = self.syscall;
         let args = SyscallArgs::raw(self.registers);
         let status = match syscall {
-            Sysno::ftruncate | Sysno::fchmod | Sysno::fchown | Sysno::fallocate => {
-                self.check_descriptor(Access::Write, &[])
-            }
+            Sysno::ftruncate | Sysno::fallocate => self.check_descriptor(Access::Write, &[]),
             Sysno::flistxattr => {
                 self.check_descriptor(Request::xattr_access(syscall), &[Arg::bytes(1, args[2])])
             }
@@ -93,8 +91,12 @@ impl Call<'_> {
             | Sysno::removexattr
             | Sysno::lremovexattr => self.xattr_path_syscall(&args),
             _ => {
-                let (mutation, paths) = syscall.mutation()?;
-                self.mutation_status(mutation, paths)
+                let spec = MutationSpec::for_machine(syscall)?;
+                if spec.paths.is_empty() {
+                    self.check_descriptor(Access::Write, &[])
+                } else {
+                    self.mutation_status(spec.mutation, spec.paths)
+                }
             }
         };
         Some(status)
@@ -653,51 +655,7 @@ impl Call<'_> {
     }
 }
 
-/// How a mutation resolves the entry a path argument names.
-#[derive(Clone, Copy)]
-enum Follow {
-    /// The entry itself, never a link it may be.
-    Never,
-    /// Through a link, as `utimes` and its relatives do.
-    Always,
-    /// Through a link unless the flags argument at `index` asks otherwise.
-    Unless(usize),
-    /// Through a link when the flags argument at `index` asks for it.
-    Flag(usize),
-}
-
-impl Follow {
-    fn mode(self, arguments: &[u64; 6]) -> SymlinkMode {
-        let set = |index: usize, flag: i32| GuestReg(arguments[index]).as_i32() & flag != 0;
-        match self {
-            Self::Never => SymlinkMode::NoFollow,
-            Self::Always => SymlinkMode::Follow,
-            Self::Unless(index) => SymlinkMode::from_follow(!set(index, libc::AT_SYMLINK_NOFOLLOW)),
-            Self::Flag(index) => SymlinkMode::from_follow(set(index, libc::AT_SYMLINK_FOLLOW)),
-        }
-    }
-}
-
-/// One path argument of a mutation.
-pub(super) struct PathSpec {
-    /// The argument that holds the directory descriptor the path is relative
-    /// to, absent when the syscall takes an absolute or working directory
-    /// relative path.
-    dirfd: Option<usize>,
-    /// The argument that holds the path.
-    path: usize,
-    follow: Follow,
-}
-
 impl PathSpec {
-    const fn new(dirfd: Option<usize>, path: usize, follow: Follow) -> Self {
-        Self {
-            dirfd,
-            path,
-            follow,
-        }
-    }
-
     fn pins(specs: &[Self], arguments: &[u64; 6]) -> bool {
         let follows = specs
             .first()
@@ -818,68 +776,6 @@ impl SysnoExt for Sysno {
             }
             _ => true,
         }
-    }
-
-    fn mutation(self) -> Option<(Mutation, &'static [PathSpec])> {
-        #[cfg(target_arch = "x86_64")]
-        const ONE: &[PathSpec] = &[PathSpec::new(None, 0, Follow::Never)];
-        const ONE_FOLLOW: &[PathSpec] = &[PathSpec::new(None, 0, Follow::Always)];
-        #[cfg(target_arch = "x86_64")]
-        const TWO_NEVER: &[PathSpec] = &[
-            PathSpec::new(None, 0, Follow::Never),
-            PathSpec::new(None, 1, Follow::Never),
-        ];
-        const TWO_AT_NEVER: &[PathSpec] = &[
-            PathSpec::new(Some(0), 1, Follow::Never),
-            PathSpec::new(Some(2), 3, Follow::Never),
-        ];
-        #[cfg(target_arch = "x86_64")]
-        const SYMLINK_PATH: &[PathSpec] = &[PathSpec::new(None, 1, Follow::Never)];
-        #[cfg(target_arch = "x86_64")]
-        const FUTIMESAT_PATH: &[PathSpec] = &[PathSpec::new(Some(0), 1, Follow::Always)];
-        const UTIMENSAT_PATH: &[PathSpec] = &[PathSpec::new(Some(0), 1, Follow::Unless(3))];
-        const FCHMODAT_PATH: &[PathSpec] = &[PathSpec::new(Some(0), 1, Follow::Always)];
-        const FCHMODAT2_PATH: &[PathSpec] = &[PathSpec::new(Some(0), 1, Follow::Unless(3))];
-        const FCHOWNAT_PATH: &[PathSpec] = &[PathSpec::new(Some(0), 1, Follow::Unless(4))];
-        const UNLINKAT_PATH: &[PathSpec] = &[PathSpec::new(Some(0), 1, Follow::Never)];
-        const MKDIRAT_PATH: &[PathSpec] = &[PathSpec::new(Some(0), 1, Follow::Never)];
-        const MKNODAT_PATH: &[PathSpec] = &[PathSpec::new(Some(0), 1, Follow::Never)];
-        const SYMLINKAT_PATH: &[PathSpec] = &[PathSpec::new(Some(1), 2, Follow::Never)];
-        const LINKAT_PATHS: &[PathSpec] = &[
-            PathSpec::new(Some(0), 1, Follow::Flag(4)),
-            PathSpec::new(Some(2), 3, Follow::Never),
-        ];
-        let pair: (Mutation, &'static [PathSpec]) = match self {
-            Sysno::truncate => (Mutation::Metadata, ONE_FOLLOW),
-            #[cfg(target_arch = "x86_64")]
-            Sysno::chmod | Sysno::chown | Sysno::utime | Sysno::utimes => {
-                (Mutation::Metadata, ONE_FOLLOW)
-            }
-            #[cfg(target_arch = "x86_64")]
-            Sysno::lchown | Sysno::mknod => (Mutation::Metadata, ONE),
-            #[cfg(target_arch = "x86_64")]
-            Sysno::mkdir => (Mutation::Mkdir, ONE),
-            #[cfg(target_arch = "x86_64")]
-            Sysno::unlink | Sysno::rmdir => (Mutation::Removal, ONE),
-            #[cfg(target_arch = "x86_64")]
-            Sysno::symlink => (Mutation::Metadata, SYMLINK_PATH),
-            #[cfg(target_arch = "x86_64")]
-            Sysno::futimesat => (Mutation::Metadata, FUTIMESAT_PATH),
-            Sysno::utimensat => (Mutation::Metadata, UTIMENSAT_PATH),
-            Sysno::fchmodat => (Mutation::Metadata, FCHMODAT_PATH),
-            Sysno::fchmodat2 => (Mutation::Metadata, FCHMODAT2_PATH),
-            Sysno::fchownat => (Mutation::Metadata, FCHOWNAT_PATH),
-            Sysno::unlinkat => (Mutation::Removal, UNLINKAT_PATH),
-            Sysno::mkdirat => (Mutation::Mkdir, MKDIRAT_PATH),
-            Sysno::mknodat => (Mutation::Metadata, MKNODAT_PATH),
-            Sysno::symlinkat => (Mutation::Metadata, SYMLINKAT_PATH),
-            #[cfg(target_arch = "x86_64")]
-            Sysno::rename | Sysno::link => (Mutation::Reparent, TWO_NEVER),
-            Sysno::renameat | Sysno::renameat2 => (Mutation::Reparent, TWO_AT_NEVER),
-            Sysno::linkat => (Mutation::Reparent, LINKAT_PATHS),
-            _ => return None,
-        };
-        Some(pair)
     }
 }
 
