@@ -18,38 +18,17 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use syscalls::Errno;
 
-#[cfg(target_arch = "x86_64")]
-mod legacy_syscall {
-    pub const OPEN: Option<i64> = Some(libc::SYS_open);
-    pub const ACCESS: Option<i64> = Some(libc::SYS_access);
-    pub const RENAME: Option<i64> = Some(libc::SYS_rename);
-    pub const LINK: Option<i64> = Some(libc::SYS_link);
-    pub const SYMLINK: Option<i64> = Some(libc::SYS_symlink);
-    pub const UNLINK: Option<i64> = Some(libc::SYS_unlink);
-    pub const RMDIR: Option<i64> = Some(libc::SYS_rmdir);
-    pub const MKDIR: Option<i64> = Some(libc::SYS_mkdir);
-    pub const MKNOD: Option<i64> = Some(libc::SYS_mknod);
-    pub const CREAT: Option<i64> = Some(libc::SYS_creat);
-    pub const CHMOD: Option<i64> = Some(libc::SYS_chmod);
-    pub const CHOWN: Option<i64> = Some(libc::SYS_chown);
-    pub const LCHOWN: Option<i64> = Some(libc::SYS_lchown);
-}
-
-#[cfg(not(target_arch = "x86_64"))]
-mod legacy_syscall {
-    pub const OPEN: Option<i64> = None;
-    pub const ACCESS: Option<i64> = None;
-    pub const RENAME: Option<i64> = None;
-    pub const LINK: Option<i64> = None;
-    pub const SYMLINK: Option<i64> = None;
-    pub const UNLINK: Option<i64> = None;
-    pub const RMDIR: Option<i64> = None;
-    pub const MKDIR: Option<i64> = None;
-    pub const MKNOD: Option<i64> = None;
-    pub const CREAT: Option<i64> = None;
-    pub const CHMOD: Option<i64> = None;
-    pub const CHOWN: Option<i64> = None;
-    pub const LCHOWN: Option<i64> = None;
+macro_rules! x86_64_syscall {
+    ($nr:ident) => {{
+        #[cfg(target_arch = "x86_64")]
+        {
+            Some(libc::$nr)
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            None::<i64>
+        }
+    }};
 }
 
 trait SyscallArg {
@@ -75,40 +54,84 @@ impl SyscallArg for u64 {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, strum::IntoStaticStr)]
-#[strum(serialize_all = "snake_case")]
-pub(super) enum MutationSyscall {
-    Renameat2,
-    Renameat,
-    Linkat,
-    Symlinkat,
-    Unlinkat,
-    Mkdirat,
-    Mknodat,
-    Truncate,
-    Fchmod,
-    Fchmodat,
-    Fchmodat2,
-    Fchown,
-    Fchownat,
-    Utimensat,
-    Fsetxattr,
-    Setxattr,
-    Lsetxattr,
-    Fremovexattr,
-    Removexattr,
-    Lremovexattr,
-    Rename,
-    Link,
-    Symlink,
-    Unlink,
-    Rmdir,
-    Mkdir,
-    Mknod,
-    Creat,
-    Chmod,
-    Chown,
-    Lchown,
+pub(crate) struct MutationSpec {
+    pub(super) nr: Option<i64>,
+    kind: MutationSyscall,
+    paths: &'static [(Option<usize>, usize)],
+    pub(super) landlock_backed: bool,
+}
+
+macro_rules! mutation_syscalls {
+    ($(landlock_backed: $backed:literal {
+        $($kind:ident => ($nr:expr, $mutation:ident, $paths:expr),)+
+    })+) => {
+        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, strum::IntoStaticStr)]
+        #[strum(serialize_all = "snake_case")]
+        enum MutationSyscall {
+            $($($kind,)+)+
+        }
+
+        impl MutationSyscall {
+            const fn mutation(self) -> Mutation {
+                match self {
+                    $($(Self::$kind => Mutation::$mutation,)+)+
+                }
+            }
+        }
+
+        pub(super) const MUTATION_SYSCALLS: &[MutationSpec] = &[
+            $($(MutationSpec {
+                nr: $nr,
+                kind: MutationSyscall::$kind,
+                paths: $paths,
+                landlock_backed: $backed,
+            },)+)+
+        ];
+    };
+}
+
+// Each path is (optional dirfd argument, pathname argument). An empty slice
+// selects the descriptor handler. Landlock coverage is independent of kind.
+mutation_syscalls! {
+    landlock_backed: true {
+        Renameat2 => (Some(libc::SYS_renameat2), Reparent, &[(Some(0), 1), (Some(2), 3)]),
+        Renameat => (Some(libc::SYS_renameat), Reparent, &[(Some(0), 1), (Some(2), 3)]),
+        Linkat => (Some(libc::SYS_linkat), Reparent, &[(Some(0), 1), (Some(2), 3)]),
+        Symlinkat => (Some(libc::SYS_symlinkat), Metadata, &[(Some(1), 2)]),
+        Unlinkat => (Some(libc::SYS_unlinkat), Removal, &[(Some(0), 1)]),
+        Mkdirat => (Some(libc::SYS_mkdirat), Mkdir, &[(Some(0), 1)]),
+        Mknodat => (Some(libc::SYS_mknodat), Metadata, &[(Some(0), 1)]),
+        Truncate => (Some(libc::SYS_truncate), Metadata, &[(None, 0)]),
+    }
+    landlock_backed: false {
+        Fchmod => (Some(libc::SYS_fchmod), Metadata, &[]),
+        Fchown => (Some(libc::SYS_fchown), Metadata, &[]),
+        Fchmodat => (Some(libc::SYS_fchmodat), Metadata, &[(Some(0), 1)]),
+        Fchmodat2 => (Some(SYS_FCHMODAT2), Metadata, &[(Some(0), 1)]),
+        Fchownat => (Some(libc::SYS_fchownat), Metadata, &[(Some(0), 1)]),
+        Utimensat => (Some(libc::SYS_utimensat), Metadata, &[(Some(0), 1)]),
+        Fsetxattr => (Some(libc::SYS_fsetxattr), Metadata, &[]),
+        Fremovexattr => (Some(libc::SYS_fremovexattr), Metadata, &[]),
+        Setxattr => (Some(libc::SYS_setxattr), Metadata, &[(None, 0)]),
+        Lsetxattr => (Some(libc::SYS_lsetxattr), Metadata, &[(None, 0)]),
+        Removexattr => (Some(libc::SYS_removexattr), Metadata, &[(None, 0)]),
+        Lremovexattr => (Some(libc::SYS_lremovexattr), Metadata, &[(None, 0)]),
+    }
+    landlock_backed: true {
+        Rename => (x86_64_syscall!(SYS_rename), Reparent, &[(None, 0), (None, 1)]),
+        Link => (x86_64_syscall!(SYS_link), Reparent, &[(None, 0), (None, 1)]),
+        Symlink => (x86_64_syscall!(SYS_symlink), Metadata, &[(None, 1)]),
+        Unlink => (x86_64_syscall!(SYS_unlink), Removal, &[(None, 0)]),
+        Rmdir => (x86_64_syscall!(SYS_rmdir), Removal, &[(None, 0)]),
+        Mkdir => (x86_64_syscall!(SYS_mkdir), Mkdir, &[(None, 0)]),
+        Mknod => (x86_64_syscall!(SYS_mknod), Metadata, &[(None, 0)]),
+        Creat => (x86_64_syscall!(SYS_creat), Metadata, &[(None, 0)]),
+    }
+    landlock_backed: false {
+        Chmod => (x86_64_syscall!(SYS_chmod), Metadata, &[(None, 0)]),
+        Chown => (x86_64_syscall!(SYS_chown), Metadata, &[(None, 0)]),
+        Lchown => (x86_64_syscall!(SYS_lchown), Metadata, &[(None, 0)]),
+    }
 }
 
 impl MutationSyscall {
@@ -182,23 +205,12 @@ impl MutationSyscall {
         }
     }
 
-    pub(super) fn is_mkdir(self) -> bool {
-        matches!(self, Self::Mkdir | Self::Mkdirat)
+    fn is_mkdir(self) -> bool {
+        self.mutation() == Mutation::Mkdir
     }
 
-    pub(super) fn is_removal(self) -> bool {
-        matches!(self, Self::Unlink | Self::Unlinkat | Self::Rmdir)
-    }
-
-    const fn mutation(self) -> Mutation {
-        match self {
-            Self::Mkdir | Self::Mkdirat => Mutation::Mkdir,
-            Self::Unlink | Self::Unlinkat | Self::Rmdir => Mutation::Removal,
-            Self::Link | Self::Linkat | Self::Rename | Self::Renameat | Self::Renameat2 => {
-                Mutation::Reparent
-            }
-            _ => Mutation::Metadata,
-        }
+    fn is_removal(self) -> bool {
+        self.mutation() == Mutation::Removal
     }
 
     fn grant(
@@ -361,202 +373,6 @@ impl MutationSyscall {
     }
 }
 
-pub(super) struct Syscall {
-    pub(super) nr: Option<i64>,
-    pub(super) kind: MutationSyscall,
-    pub(super) paths: &'static [(Option<usize>, usize)],
-    pub(super) landlock_backed: bool,
-}
-
-pub(super) const MUTATION_SYSCALLS: &[Syscall] = &[
-    Syscall {
-        nr: Some(libc::SYS_renameat2),
-        kind: MutationSyscall::Renameat2,
-        paths: &[(Some(0), 1), (Some(2), 3)],
-        landlock_backed: true,
-    },
-    Syscall {
-        nr: Some(libc::SYS_renameat),
-        kind: MutationSyscall::Renameat,
-        paths: &[(Some(0), 1), (Some(2), 3)],
-        landlock_backed: true,
-    },
-    Syscall {
-        nr: Some(libc::SYS_linkat),
-        kind: MutationSyscall::Linkat,
-        paths: &[(Some(0), 1), (Some(2), 3)],
-        landlock_backed: true,
-    },
-    Syscall {
-        nr: Some(libc::SYS_symlinkat),
-        kind: MutationSyscall::Symlinkat,
-        paths: &[(Some(1), 2)],
-        landlock_backed: true,
-    },
-    Syscall {
-        nr: Some(libc::SYS_unlinkat),
-        kind: MutationSyscall::Unlinkat,
-        paths: &[(Some(0), 1)],
-        landlock_backed: true,
-    },
-    Syscall {
-        nr: Some(libc::SYS_mkdirat),
-        kind: MutationSyscall::Mkdirat,
-        paths: &[(Some(0), 1)],
-        landlock_backed: true,
-    },
-    Syscall {
-        nr: Some(libc::SYS_mknodat),
-        kind: MutationSyscall::Mknodat,
-        paths: &[(Some(0), 1)],
-        landlock_backed: true,
-    },
-    Syscall {
-        nr: Some(libc::SYS_truncate),
-        kind: MutationSyscall::Truncate,
-        paths: &[(None, 0)],
-        landlock_backed: true,
-    },
-    Syscall {
-        nr: Some(libc::SYS_fchmod),
-        kind: MutationSyscall::Fchmod,
-        paths: &[],
-        landlock_backed: false,
-    },
-    Syscall {
-        nr: Some(libc::SYS_fchown),
-        kind: MutationSyscall::Fchown,
-        paths: &[],
-        landlock_backed: false,
-    },
-    Syscall {
-        nr: Some(libc::SYS_fchmodat),
-        kind: MutationSyscall::Fchmodat,
-        paths: &[(Some(0), 1)],
-        landlock_backed: false,
-    },
-    Syscall {
-        nr: Some(SYS_FCHMODAT2),
-        kind: MutationSyscall::Fchmodat2,
-        paths: &[(Some(0), 1)],
-        landlock_backed: false,
-    },
-    Syscall {
-        nr: Some(libc::SYS_fchownat),
-        kind: MutationSyscall::Fchownat,
-        paths: &[(Some(0), 1)],
-        landlock_backed: false,
-    },
-    Syscall {
-        nr: Some(libc::SYS_utimensat),
-        kind: MutationSyscall::Utimensat,
-        paths: &[(Some(0), 1)],
-        landlock_backed: false,
-    },
-    Syscall {
-        nr: Some(libc::SYS_fsetxattr),
-        kind: MutationSyscall::Fsetxattr,
-        paths: &[],
-        landlock_backed: false,
-    },
-    Syscall {
-        nr: Some(libc::SYS_fremovexattr),
-        kind: MutationSyscall::Fremovexattr,
-        paths: &[],
-        landlock_backed: false,
-    },
-    Syscall {
-        nr: Some(libc::SYS_setxattr),
-        kind: MutationSyscall::Setxattr,
-        paths: &[(None, 0)],
-        landlock_backed: false,
-    },
-    Syscall {
-        nr: Some(libc::SYS_lsetxattr),
-        kind: MutationSyscall::Lsetxattr,
-        paths: &[(None, 0)],
-        landlock_backed: false,
-    },
-    Syscall {
-        nr: Some(libc::SYS_removexattr),
-        kind: MutationSyscall::Removexattr,
-        paths: &[(None, 0)],
-        landlock_backed: false,
-    },
-    Syscall {
-        nr: Some(libc::SYS_lremovexattr),
-        kind: MutationSyscall::Lremovexattr,
-        paths: &[(None, 0)],
-        landlock_backed: false,
-    },
-    Syscall {
-        nr: legacy_syscall::RENAME,
-        kind: MutationSyscall::Rename,
-        paths: &[(None, 0), (None, 1)],
-        landlock_backed: true,
-    },
-    Syscall {
-        nr: legacy_syscall::LINK,
-        kind: MutationSyscall::Link,
-        paths: &[(None, 0), (None, 1)],
-        landlock_backed: true,
-    },
-    Syscall {
-        nr: legacy_syscall::SYMLINK,
-        kind: MutationSyscall::Symlink,
-        paths: &[(None, 1)],
-        landlock_backed: true,
-    },
-    Syscall {
-        nr: legacy_syscall::UNLINK,
-        kind: MutationSyscall::Unlink,
-        paths: &[(None, 0)],
-        landlock_backed: true,
-    },
-    Syscall {
-        nr: legacy_syscall::RMDIR,
-        kind: MutationSyscall::Rmdir,
-        paths: &[(None, 0)],
-        landlock_backed: true,
-    },
-    Syscall {
-        nr: legacy_syscall::MKDIR,
-        kind: MutationSyscall::Mkdir,
-        paths: &[(None, 0)],
-        landlock_backed: true,
-    },
-    Syscall {
-        nr: legacy_syscall::MKNOD,
-        kind: MutationSyscall::Mknod,
-        paths: &[(None, 0)],
-        landlock_backed: true,
-    },
-    Syscall {
-        nr: legacy_syscall::CREAT,
-        kind: MutationSyscall::Creat,
-        paths: &[(None, 0)],
-        landlock_backed: true,
-    },
-    Syscall {
-        nr: legacy_syscall::CHMOD,
-        kind: MutationSyscall::Chmod,
-        paths: &[(None, 0)],
-        landlock_backed: false,
-    },
-    Syscall {
-        nr: legacy_syscall::CHOWN,
-        kind: MutationSyscall::Chown,
-        paths: &[(None, 0)],
-        landlock_backed: false,
-    },
-    Syscall {
-        nr: legacy_syscall::LCHOWN,
-        kind: MutationSyscall::Lchown,
-        paths: &[(None, 0)],
-        landlock_backed: false,
-    },
-];
-
 struct Open {
     flags: i32,
     mode: u32,
@@ -614,7 +430,7 @@ impl TryFrom<&libc::seccomp_notif> for OpenRequest {
     fn try_from(request: &libc::seccomp_notif) -> SysResult<Self> {
         let nr = i64::from(request.data.nr);
         let openat2 = nr == libc::SYS_openat2;
-        let legacy_open = matches!(legacy_syscall::OPEN, Some(open) if open == nr);
+        let legacy_open = x86_64_syscall!(SYS_open) == Some(nr);
         let dirfd = if legacy_open {
             libc::AT_FDCWD
         } else {
@@ -714,7 +530,7 @@ enum AccessSyscall {
 
 impl AccessSyscall {
     fn from_nr(nr: i64) -> Option<Self> {
-        if legacy_syscall::ACCESS.is_some_and(|access| nr == access) {
+        if x86_64_syscall!(SYS_access) == Some(nr) {
             Some(Self::Access)
         } else if nr == libc::SYS_faccessat {
             Some(Self::Faccessat)
@@ -1015,13 +831,10 @@ impl FsBroker {
 
     pub(super) fn handle_mutation(
         policy: &AccessPolicy,
+        spec: &MutationSpec,
         request: &libc::seccomp_notif,
         denials: &mut Denials<'_>,
     ) -> SysResult<NotificationResult> {
-        let syscall = i64::from(request.data.nr);
-        let Some(spec) = MUTATION_SYSCALLS.iter().find(|s| s.nr == Some(syscall)) else {
-            return Ok(NotificationResult::Continue);
-        };
         spec.kind.validate_flags(&request.data.args)?;
         if spec.paths.is_empty()
             || (spec.kind == MutationSyscall::Utimensat && request.data.args[1] == 0)
@@ -1121,7 +934,7 @@ impl FsBroker {
 
     fn handle_fd_mutation(
         policy: &AccessPolicy,
-        spec: &Syscall,
+        spec: &MutationSpec,
         request: &libc::seccomp_notif,
         denials: &mut Denials<'_>,
     ) -> SysResult<NotificationResult> {

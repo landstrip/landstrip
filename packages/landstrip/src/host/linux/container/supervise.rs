@@ -6,7 +6,7 @@ use super::super::process::ProcessStatus;
 use super::super::supervision::{HostEvents, HostSupervisor};
 use super::dbus::DbusProxies;
 use super::error::{BrokerError, SysResult};
-use super::fs::{FsBroker, MUTATION_SYSCALLS};
+use super::fs::{FsBroker, MUTATION_SYSCALLS, MutationSpec};
 use super::grant::Grant;
 use super::network::NetBroker;
 use super::notify::{NotificationChannel, NotificationResponse, NotificationResult, QueryDecision};
@@ -191,7 +191,6 @@ impl NamespaceId {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum SyscallClass {
     Bind,
     Connect,
@@ -203,7 +202,7 @@ pub(crate) enum SyscallClass {
     Open,
     InotifyAddWatch,
     Access,
-    Mutation { landlock_backed: bool },
+    Mutation(&'static MutationSpec),
 }
 
 impl SyscallClass {
@@ -272,9 +271,7 @@ impl SyscallClass {
             _ => MUTATION_SYSCALLS
                 .iter()
                 .find(|spec| spec.nr == Some(syscall))
-                .map(|spec| Self::Mutation {
-                    landlock_backed: spec.landlock_backed,
-                }),
+                .map(Self::Mutation),
         }
     }
 }
@@ -503,13 +500,13 @@ impl<'a> Supervisor<'a> {
             Some(SyscallClass::Access) => {
                 FsBroker::handle_access(self.policy, request, &mut self.denials)
             }
-            Some(SyscallClass::Mutation { landlock_backed })
-                if self.notify_filesystem || !landlock_backed =>
+            Some(SyscallClass::Mutation(spec))
+                if self.notify_filesystem || !spec.landlock_backed =>
             {
-                FsBroker::handle_mutation(self.policy, request, &mut self.denials)
+                FsBroker::handle_mutation(self.policy, spec, request, &mut self.denials)
             }
             Some(
-                SyscallClass::Open | SyscallClass::InotifyAddWatch | SyscallClass::Mutation { .. },
+                SyscallClass::Open | SyscallClass::InotifyAddWatch | SyscallClass::Mutation(_),
             )
             | None => Ok(NotificationResult::Continue),
         };
