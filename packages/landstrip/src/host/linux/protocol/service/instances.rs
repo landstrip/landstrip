@@ -4,8 +4,9 @@
 //! `io.github.landstrip.Instances`: the running sandboxes of the calling
 //! user.
 
-use super::{Attachments, parameter};
+use super::{Attachments, parameter, write_frame};
 use crate::host::linux::instance::{InstanceRecord, LookupError, Registry, Usage};
+use crate::protocol::success_frame;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::io::BufRead;
@@ -99,13 +100,13 @@ impl Instances {
         }
     }
 
-    fn list(&self) -> Result<Value, LookupError> {
+    fn list(&self) -> Result<Vec<u8>, LookupError> {
         Self::encode(&ListReply {
             instances: self.registry.list()?,
         })
     }
 
-    fn info(&self, id: &str) -> Result<Value, LookupError> {
+    fn info(&self, id: &str) -> Result<Vec<u8>, LookupError> {
         let running = self.registry.find(id)?;
         Self::encode(&InfoReply {
             instance: running.record(),
@@ -113,7 +114,7 @@ impl Instances {
         })
     }
 
-    fn identify(&self, index: i64) -> Result<Value, LookupError> {
+    fn identify(&self, index: i64) -> Result<Vec<u8>, LookupError> {
         let pidfd = self
             .attachments
             .take(index)
@@ -124,23 +125,21 @@ impl Instances {
         })
     }
 
-    fn kill(&self, id: &str) -> Result<Value, LookupError> {
-        self.registry.find(id)?.kill()?;
-        Ok(json!({}))
+    fn kill(&self, id: &str) -> Result<(), LookupError> {
+        self.registry.find(id)?.kill()
     }
 
-    fn encode(reply: &impl Serialize) -> Result<Value, LookupError> {
-        serde_json::to_value(reply).map_err(|error| LookupError::Failed(error.into()))
+    fn encode(reply: &impl Serialize) -> Result<Vec<u8>, LookupError> {
+        success_frame(reply).map_err(|error| LookupError::Failed(error.into()))
     }
 
-    fn reply(result: Result<Value, LookupError>) -> Reply {
-        let (error, parameters) = match result {
-            Ok(parameters) => return Reply::parameters(Some(parameters)),
-            Err(LookupError::NoSuchInstance(id)) => ("NoSuchInstance", Some(json!({ "id": id }))),
-            Err(LookupError::NotSandboxed) => ("NotSandboxed", None),
-            Err(LookupError::NotProcess) => ("InvalidPidfd", None),
-            Err(LookupError::Exited) => ("ProcessExited", None),
-            Err(LookupError::Failed(error)) => (
+    fn error_reply(error: LookupError) -> Reply {
+        let (error, parameters) = match error {
+            LookupError::NoSuchInstance(id) => ("NoSuchInstance", Some(json!({ "id": id }))),
+            LookupError::NotSandboxed => ("NotSandboxed", None),
+            LookupError::NotProcess => ("InvalidPidfd", None),
+            LookupError::Exited => ("ProcessExited", None),
+            LookupError::Failed(error) => (
                 "LookupFailed",
                 Some(json!({ "message": format!("{error:#}") })),
             ),
@@ -174,16 +173,27 @@ impl Interface for Instances {
             let method = request.method.to_string();
             return call.reply_method_not_found(method);
         };
-        let result = match method.bind(request.parameters.as_ref()) {
+        let request = method.bind(request.parameters.as_ref());
+        if call.is_oneway() {
+            // Only Kill has a side effect; read-only methods have no reply to build.
+            if let Ok(Request::Kill(id)) = request {
+                let _ = self.kill(id);
+            }
+            return Ok(());
+        }
+        let result = match request {
             Ok(Request::List) => self.list(),
             Ok(Request::Info(id)) => self.info(id),
             Ok(Request::Identify(index)) => self.identify(index),
-            Ok(Request::Kill(id)) => self.kill(id),
+            Ok(Request::Kill(id)) => match self.kill(id) {
+                Ok(()) => return call.reply_struct(Reply::parameters(Some(json!({})))),
+                Err(error) => Err(error),
+            },
             Err(name) => return call.reply_invalid_parameter(name.to_owned()),
         };
-        if call.is_oneway() {
-            return Ok(());
+        match result {
+            Ok(frame) => write_frame(call, &frame),
+            Err(error) => call.reply_struct(Self::error_reply(error)),
         }
-        call.reply_struct(Self::reply(result))
     }
 }

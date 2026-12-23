@@ -143,17 +143,10 @@ pub(crate) enum CommandOutcome {
 
 impl CommandOutcome {
     pub(crate) fn report(ok: bool, report: impl Serialize) -> serde_json::Result<Self> {
-        // Encode the complete Varlink success reply before writing anything.
-        // A resolved policy can be large; avoid a second tree of JSON values.
-        #[derive(Serialize)]
-        struct Success<T> {
-            parameters: T,
-        }
-        let mut frame = serde_json::to_vec(&Success { parameters: report })?;
-        frame.push(0);
+        // Encode the whole reply before writing anything.
         Ok(Self::Report {
             exit_code: i32::from(!ok),
-            frame,
+            frame: super::success_frame(report)?,
         })
     }
 
