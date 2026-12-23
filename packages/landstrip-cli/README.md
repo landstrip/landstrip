@@ -68,8 +68,8 @@ Windows. Landstrip connects before launch. The monitor receives sandbox failures
 and, for Linux policy runs, denial reports and permission requests.
 
 The npm launcher forwards standard input, output, and error. To pass extra Unix
-descriptors with `--inherit` or `--monitor fd:N`, invoke the native executable
-directly. Print its path with:
+descriptors with `--inherit FD` (once per descriptor) or `--monitor fd:N`,
+invoke the native executable directly. Print its path with:
 
 ```sh
 node -p "require('@landstrip/landstrip').binaryPath()"

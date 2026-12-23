@@ -184,9 +184,9 @@ struct RunArgs {
     monitor: Option<String>,
 
     #[cfg(unix)]
-    /// grant access to descriptors (fd,fd,...)
-    #[argh(option, arg_name = "fd,...", from_str_fn(parse_fds))]
-    inherit: Vec<Vec<RawFd>>,
+    /// grant access to one descriptor (repeat per descriptor)
+    #[argh(option, arg_name = "fd", from_str_fn(parse_fd))]
+    inherit: Vec<RawFd>,
 
     #[argh(positional, greedy)]
     program: Vec<String>,
@@ -627,7 +627,7 @@ impl RunArgs {
             .map_err(|message| Error::Usage { message })?;
         #[cfg(unix)]
         let inherited_fds = {
-            let mut fds: Vec<_> = self.inherit.into_iter().flatten().collect();
+            let mut fds = self.inherit;
             fds.sort_unstable();
             if fds.windows(2).any(|pair| pair[0] == pair[1]) {
                 return Err(Error::Usage {
@@ -804,10 +804,6 @@ impl SocketTarget {
     }
 }
 
-#[cfg(unix)]
-fn parse_fds(value: &str) -> Result<Vec<RawFd>, String> {
-    value.split(',').map(parse_fd).collect()
-}
 #[cfg(unix)]
 fn parse_fd(value: &str) -> Result<RawFd, String> {
     let fd = value

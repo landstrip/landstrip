@@ -212,14 +212,8 @@ impl SandboxContext {
         if let Some(cwd) = spec.cwd {
             cmd.arg("--cwd").arg(cwd);
         }
-        if !spec.inherited_fds.is_empty() {
-            let list = spec
-                .inherited_fds
-                .iter()
-                .map(i32::to_string)
-                .collect::<Vec<_>>()
-                .join(",");
-            cmd.args(["--inherit", &list]);
+        for fd in spec.inherited_fds {
+            cmd.arg("--inherit").arg(fd.to_string());
         }
         #[cfg(windows)]
         if self.shield == Shield::RestrictedUser {

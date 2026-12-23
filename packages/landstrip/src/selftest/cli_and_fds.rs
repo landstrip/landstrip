@@ -317,7 +317,6 @@ impl CliAndFds {
         let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
         let can_use_high_fd = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } == 0
             && limit.rlim_max > 5002;
-        let inherit_arg = if can_use_high_fd { "4,6,5000" } else { "4,6" };
 
         let mut cmd = std::process::Command::new(&self.state.ctx.exe);
         cmd.args([
@@ -326,19 +325,24 @@ impl CliAndFds {
             "--monitor",
             "fd:3",
             "--inherit",
-            inherit_arg,
-            "-p",
-        ])
-        .arg(&pol_path)
-        .arg("--")
-        .arg(&self.state.ctx.exe)
-        .args(
-            Probe::from(FsProbe::OpenFds { write: true })
-                .argv()
-                .require("encode probe"),
-        )
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+            "4",
+            "--inherit",
+            "6",
+        ]);
+        if can_use_high_fd {
+            cmd.args(["--inherit", "5000"]);
+        }
+        cmd.arg("-p")
+            .arg(&pol_path)
+            .arg("--")
+            .arg(&self.state.ctx.exe)
+            .args(
+                Probe::from(FsProbe::OpenFds { write: true })
+                    .argv()
+                    .require("encode probe"),
+            )
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
 
         unsafe {
             cmd.pre_exec(move || {
