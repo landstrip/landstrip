@@ -50,9 +50,9 @@ dependencies when using shields. See [landstrip(1)] for setup.
 
 Set `resources: { memory: '2G', cpu: 0.5, pids: 64 }` in the policy builder
 options. Pi and OpenCode merge these limits individually across configuration
-layers. Linux and Windows apply supported limits with or without shields.
-macOS limits only the data segment of each process. Unsupported limits do not
-prevent launch.
+layers. Linux and Windows apply supported limits with or without shields. macOS
+limits only the data segment of each process. Unsupported limits do not prevent
+launch.
 
 ## Read a command reply
 

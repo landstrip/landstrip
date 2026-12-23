@@ -22,9 +22,9 @@ resolve file or network rules. Linux checks cgroup controller availability at
 launch. `run` starts the program and returns its exit status.
 
 Omit `--shield` to run a managed command without file or network restrictions
-from Landstrip, for example `npx landstrip run -- cksum policy.json`.
-Landstrip applies `resources.memory`, `resources.cpu`, and `resources.pids`
-where supported. Unavailable limits do not prevent launch.
+from Landstrip, for example `npx landstrip run -- cksum policy.json`. Landstrip
+applies `resources.memory`, `resources.cpu`, and `resources.pids` where
+supported. Unavailable limits do not prevent launch.
 
 Use the [example policy] for Linux or macOS:
 

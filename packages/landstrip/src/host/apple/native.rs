@@ -7,7 +7,7 @@ use crate::protocol::monitor::Call;
 use crate::protocol::outcome::DoctorReport;
 use anyhow::{Result, ensure};
 use nix::errno::Errno;
-use nix::sys::signal::{SigSet, Signal, kill, killpg};
+use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, kill, killpg, sigaction};
 use nix::sys::wait::{WaitStatus, waitpid};
 use nix::unistd::{ForkResult, Pid, fork, setsid};
 use std::ffi::OsStr;
@@ -16,6 +16,8 @@ use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
+
+extern "C" fn handle_sigchld(_: libc::c_int) {}
 
 impl NativeLaunch<'_> {
     pub(crate) fn doctor() -> DoctorReport {
@@ -54,23 +56,34 @@ impl NativeLaunch<'_> {
             .thread_swap_mask(nix::sys::signal::SigmaskHow::SIG_BLOCK)
             .map_err(io::Error::from)
             .map_err(Error::supervise)?;
-        let outcome = match unsafe { fork() } {
-            Ok(ForkResult::Parent { child }) => ProcessGroup(child).supervise(signals),
-            Ok(ForkResult::Child) => {
-                let error = self.exec_tool(old_mask);
-                Call::from(&error).emit_with_fd(self.monitor);
-                unsafe { libc::_exit(1) }
-            }
-            Err(error) => Err(error),
-        };
-        let reset = old_mask.thread_set_mask();
+        let outcome = (|| {
+            // Darwin discards SIGCHLD with the default disposition, even while blocked.
+            let action = SigAction::new(
+                SigHandler::Handler(handle_sigchld),
+                SaFlags::empty(),
+                SigSet::empty(),
+            );
+            let old_action = unsafe { sigaction(Signal::SIGCHLD, &action) }?;
+            let outcome = match unsafe { fork() } {
+                Ok(ForkResult::Parent { child }) => ProcessGroup(child).supervise(signals),
+                Ok(ForkResult::Child) => {
+                    let error = self.exec_tool(old_mask, &old_action);
+                    Call::from(&error).emit_with_fd(self.monitor);
+                    unsafe { libc::_exit(1) }
+                }
+                Err(error) => Err(error),
+            };
+            let reset_action = unsafe { sigaction(Signal::SIGCHLD, &old_action) };
+            outcome.and_then(|status| reset_action.map(|_| status))
+        })();
+        let reset_mask = old_mask.thread_set_mask();
         outcome
-            .and_then(|status| reset.map(|()| status))
+            .and_then(|status| reset_mask.map(|()| status))
             .map_err(io::Error::from)
             .map_err(|error| Error::supervise(error).into())
     }
 
-    fn exec_tool(&self, old_mask: SigSet) -> anyhow::Error {
+    fn exec_tool(&self, old_mask: SigSet, old_action: &SigAction) -> anyhow::Error {
         let result = (|| {
             setsid()?;
             if let Some(limits) = self.limits {
@@ -80,10 +93,14 @@ impl NativeLaunch<'_> {
                 self.monitor.map(AsRawFd::as_raw_fd).as_slice(),
                 self.inherited_fds,
             )?;
-            old_mask.thread_set_mask()?;
             Ok::<_, anyhow::Error>(())
         })();
-        if let Err(error) = result {
+        let reset_action = unsafe { sigaction(Signal::SIGCHLD, old_action) };
+        let reset_mask = old_mask.thread_set_mask();
+        if let Err(error) = result
+            .and(reset_action.map_err(Into::into))
+            .and(reset_mask.map_err(Into::into))
+        {
             return Error::sandbox_setup(error.into_boxed_dyn_error()).into();
         }
         let error = Command::new(self.tool)
