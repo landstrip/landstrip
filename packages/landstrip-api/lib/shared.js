@@ -388,11 +388,13 @@ function resolveWriteRoots(writeRoots, baseDirectory) {
     const matcher = globToRegExp(normalizePathForComparison(lexical));
     let matched = false;
     // Stream one directory per level instead of retaining every sibling path.
-    function visit(current, depth) {
+    function visit(current, depth, isDirectory) {
       if (depth >= 40) throw new Error('Write-root glob traversal exceeds maximum depth (40)');
       try {
+        const matches = matcher.test(normalizePathForComparison(current));
+        if (!matches && (!isDirectory || depth >= maxDepth)) return;
         const metadata = lstatSync(current);
-        if (matcher.test(normalizePathForComparison(current))) {
+        if (matches) {
           addRoot(current);
           matched = true;
         }
@@ -400,7 +402,7 @@ function resolveWriteRoots(writeRoots, baseDirectory) {
           const directory = opendirSync(current);
           try {
             for (let entry; (entry = directory.readSync()) !== null;) {
-              visit(join(current, entry.name), depth + 1);
+              visit(join(current, entry.name), depth + 1, entry.isDirectory());
             }
           } finally {
             directory.closeSync();
@@ -410,7 +412,7 @@ function resolveWriteRoots(writeRoots, baseDirectory) {
         if (!opaqueErrors.has(error.code)) throw error;
       }
     }
-    visit(start, 0);
+    visit(start, 0, true);
     if (!matched && typeof selector === 'string') {
       try {
         lstatSync(lexical);
