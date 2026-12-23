@@ -504,8 +504,10 @@ class SessionGrants {
     };
   }
 
-  domainOverrides(allowances?: ExecutionAllowances): string[] {
-    return [...new Set([...this.domains, ...(allowances?.domains ?? [])])];
+  domainOverrides({ domains }: ExecutionAllowances): readonly string[] {
+    if (!domains.length) return this.domains;
+    if (!this.domains.length) return domains;
+    return this.domains.concat(domains);
   }
 
   effectiveUnixSockets(base: readonly string[]): string[] {
@@ -550,8 +552,8 @@ class SessionGrants {
     return this.targets.has(key);
   }
 
-  grantDomain(choice: GrantChoice, domain: string, allowances?: ExecutionAllowances): void {
-    SessionGrants.addUnique(choice === 'once' ? allowances?.domains : this.domains, domain);
+  grantDomain(choice: GrantChoice, domain: string, allowances: ExecutionAllowances): void {
+    SessionGrants.addUnique(choice === 'once' ? allowances.domains : this.domains, domain);
   }
 
   grantTarget(choice: GrantChoice, key: string, allowances: ExecutionAllowances): void {
@@ -1453,12 +1455,13 @@ function createLandstripIntegrationWithPrompts(
   async function ensureDomainAllowed(
     ctx: ExtensionContext,
     domain: string,
-    allowances?: ExecutionAllowances,
+    allowances: ExecutionAllowances,
     signal?: AbortSignal,
   ): Promise<boolean> {
     const current = (): boolean | undefined => {
-      const config = loadConfig(ctx);
-      const decision = evaluateDomainAccess(domain, config.network, {
+      const { network } = loadConfig(ctx);
+      if (network.allowNetwork) return !domainMatchesAny(domain, network.deniedDomains);
+      const decision = evaluateDomainAccess(domain, network, {
         allowedDomainsOverrides: sessionGrants.domainOverrides(allowances),
       });
       if (decision === 'deny') return false;
@@ -1473,7 +1476,7 @@ function createLandstripIntegrationWithPrompts(
         const store = new SandboxConfigStore(ctx.cwd);
         const choice = await new PermissionPanel({
           title: 'Network permission',
-          label: allowances?.permissionPromptLabel,
+          label: allowances.permissionPromptLabel,
           requests: [{ permission: 'domain', resource: domain }],
           once: 'run',
           limit: store,
@@ -1565,8 +1568,6 @@ function createLandstripIntegrationWithPrompts(
   ): Promise<{ port: number; stop: () => Promise<void> }> {
     return startFilterProxy({
       isDomainAllowed: async (domain, clientSignal?: AbortSignal) => {
-        const config = loadConfig(ctx);
-        if (domainMatchesAny(domain, config.network.deniedDomains)) return false;
         // Earlier 0.24 releases only pass the domain.
         const requestSignal =
           signal && clientSignal
