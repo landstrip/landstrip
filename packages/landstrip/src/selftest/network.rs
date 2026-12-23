@@ -150,7 +150,7 @@ impl Network {
     fn unix_and_abstract_socket(&mut self, _tc: TestCase) {
         use std::os::unix::net::UnixListener;
 
-        let sock_dir = self.state.root.join("writable/s");
+        let sock_dir = self.state.root().join("writable/s");
         let _ = std::fs::create_dir_all(&sock_dir);
         let sock_path = sock_dir.join("a.sock");
         let _ = std::fs::remove_file(&sock_path);
@@ -166,7 +166,8 @@ impl Network {
         let connect = Probe::from(NetProbe::UnixConnect {
             path: sock_path.clone(),
         });
-        let mut deny_spec = RunSpec::worker(&self.state.root, &deny_pol, &connect, &self.state.ctx);
+        let mut deny_spec =
+            RunSpec::worker(self.state.root(), &deny_pol, &connect, &self.state.ctx);
         deny_spec.responder = ResponderMode::ObserveFd;
         assert_eq!(
             ProbeOutcome::try_from(&self.state.ctx.execute(&deny_spec))
@@ -230,7 +231,7 @@ impl Network {
     fn supervisor_and_dbus(&mut self, _tc: TestCase) {
         use std::os::unix::net::UnixListener;
 
-        let rt_dir = self.state.root.join("rt");
+        let rt_dir = self.state.root().join("rt");
         let systemd_dir = rt_dir.join("systemd");
         let app_dir = rt_dir.join("app");
         let _ = std::fs::create_dir_all(&systemd_dir);
@@ -254,7 +255,7 @@ impl Network {
             });
             let env_vars = [("XDG_RUNTIME_DIR", rt_s.as_str())];
             let spec = RunSpec {
-                workdir: &self.state.root,
+                workdir: self.state.root(),
                 cwd: None,
                 policies: &pol,
                 delivery: PolicyDelivery::JsonSingle,
@@ -298,7 +299,7 @@ impl Network {
         let sendto = Probe::from(NetProbe::UnixSendTo {
             path: dgram_path.clone(),
         });
-        let mut dgram_deny = RunSpec::worker(&state.root, deny_pol, &sendto, &state.ctx);
+        let mut dgram_deny = RunSpec::worker(state.root(), deny_pol, &sendto, &state.ctx);
         dgram_deny.responder = ResponderMode::ObserveFd;
         assert_eq!(
             ProbeOutcome::try_from(&state.ctx.execute(&dgram_deny)).require("deny unix sendto"),
@@ -334,11 +335,7 @@ impl Network {
         use std::os::linux::net::SocketAddrExt;
         use std::os::unix::net::{SocketAddr, UnixListener};
 
-        let abs_name = format!(
-            "ls-abs-{}-{}",
-            std::process::id(),
-            SandboxContext::next_id()
-        );
+        let abs_name = format!("ls-abs-{}", std::process::id());
         let addr = SocketAddr::from_abstract_name(abs_name.as_bytes()).require("abstract addr");
         let _abs_listener = UnixListener::bind_addr(&addr).require("bind abstract");
         let unrestricted_unix = vec![json!({
@@ -369,7 +366,7 @@ impl Network {
         );
 
         let conn_other = Probe::from(NetProbe::TcpConnect { addr: other_addr });
-        let mut deny_conn_spec = RunSpec::worker(&state.root, &deny_pol, &conn_other, &state.ctx);
+        let mut deny_conn_spec = RunSpec::worker(state.root(), &deny_pol, &conn_other, &state.ctx);
         deny_conn_spec.responder = ResponderMode::ObserveFd;
         let deny_conn_res = state.ctx.execute(&deny_conn_spec);
         assert_eq!(
@@ -388,7 +385,7 @@ impl Network {
         #[cfg(target_os = "linux")]
         {
             let fastopen = Probe::from(NetProbe::TcpFastOpen { addr: other_addr });
-            let mut spec = RunSpec::worker(&state.root, &deny_pol, &fastopen, &state.ctx);
+            let mut spec = RunSpec::worker(state.root(), &deny_pol, &fastopen, &state.ctx);
             spec.responder = ResponderMode::ObserveFd;
             let res = state.ctx.execute(&spec);
             assert_eq!(
@@ -470,7 +467,7 @@ impl Network {
                 "org.freedesktop.DBus.ListActivatableNames".to_owned(),
             ];
             let spec = RunSpec {
-                workdir: &state.root,
+                workdir: state.root(),
                 cwd: None,
                 policies: &pol,
                 delivery: PolicyDelivery::JsonSingle,

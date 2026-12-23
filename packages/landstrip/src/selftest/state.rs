@@ -8,10 +8,7 @@ use hegel::DefaultGenerator;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use strum::{AsRefStr, EnumCount, VariantArray};
-
-static STATE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NodeKind {
@@ -238,28 +235,20 @@ impl PolicyModel {
 #[derive(Debug)]
 pub struct SandboxState {
     pub ctx: SandboxContext,
-    pub root: PathBuf,
+    scratch: tempfile::TempDir,
     pub nodes: BTreeMap<String, NodeKind>,
     pub policy: PolicyModel,
     pub next_inode: u64,
 }
 
-impl Drop for SandboxState {
-    fn drop(&mut self) {
-        let _ = robust_remove(&self.root);
-    }
-}
-
 impl SandboxState {
+    pub fn root(&self) -> &Path {
+        self.scratch.path()
+    }
     pub fn new(ctx: SandboxContext) -> Self {
-        let id = STATE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let raw_root = ctx.scratch_root.join(format!("s{id}"));
-        let _ = robust_remove(&raw_root);
-        let _ = std::fs::create_dir_all(&raw_root);
-        let root = std::fs::canonicalize(&raw_root).unwrap_or(raw_root);
         let mut state = Self {
             ctx,
-            root,
+            scratch: SandboxContext::scratch("ls-").require("create sandbox directory"),
             nodes: BTreeMap::new(),
             policy: PolicyModel::standard_seeded(),
             next_inode: 100,
@@ -274,16 +263,16 @@ impl SandboxState {
     }
 
     pub fn probe(&self, policies: &[Value], probe: impl Into<Probe>) -> ProbeOutcome {
-        let spec = RunSpec::worker(&self.root, policies, &probe.into(), &self.ctx);
+        let spec = RunSpec::worker(self.root(), policies, &probe.into(), &self.ctx);
         ProbeOutcome::try_from(&self.ctx.execute(&spec)).require("probe outcome")
     }
 
     /// Runs `probe` under `policy`; `~/` selectors resolve to the tree root.
     pub fn run_policy(&self, policy: &PolicyModel, probe: impl Into<Probe>) -> RunResult {
-        let policies = policy.to_policy_values(&self.root);
-        let home = self.root.to_string_lossy();
+        let policies = policy.to_policy_values(self.root());
+        let home = self.root().to_string_lossy();
         let env = [("HOME", home.as_ref())];
-        let mut spec = RunSpec::worker(&self.root, &policies, &probe.into(), &self.ctx);
+        let mut spec = RunSpec::worker(self.root(), &policies, &probe.into(), &self.ctx);
         spec.delivery = policy.delivery;
         spec.responder = policy.responder;
         spec.env_overrides = &env;
@@ -292,9 +281,9 @@ impl SandboxState {
 
     pub fn abs_path(&self, rel: &str) -> PathBuf {
         if rel.is_empty() || rel == "." {
-            self.root.clone()
+            self.root().to_path_buf()
         } else {
-            self.root.join(rel)
+            self.root().join(rel)
         }
     }
 
@@ -307,7 +296,7 @@ impl SandboxState {
         rel: &str,
         follow_last: bool,
     ) -> (ResolvedTarget<'_>, Vec<String>) {
-        let root = self.root.to_string_lossy();
+        let root = self.root().to_string_lossy();
         let mut pending: Vec<_> = rel.rsplit('/').filter(|part| !part.is_empty()).collect();
         let mut current = String::with_capacity(rel.len());
         let mut symlinks = Vec::new();
@@ -551,32 +540,3 @@ pub fn set_test_xattr(path: &Path) -> bool {
 pub fn set_test_xattr(_path: &Path) -> bool {
     false
 }
-
-pub fn robust_remove(path: &Path) -> std::io::Result<()> {
-    if std::fs::remove_dir_all(path).is_ok() {
-        return Ok(());
-    }
-    relax_modes(path);
-    match std::fs::remove_dir_all(path) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err),
-    }
-}
-
-#[cfg(unix)]
-fn relax_modes(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
-    if let Ok(entries) = std::fs::read_dir(path) {
-        for entry in entries.flatten() {
-            let child = entry.path();
-            if child.is_dir() && !child.is_symlink() {
-                relax_modes(&child);
-            }
-        }
-    }
-}
-
-#[cfg(not(unix))]
-fn relax_modes(_path: &Path) {}

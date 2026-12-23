@@ -222,7 +222,6 @@ impl SelftestArgs {
                 }
             }
         }
-        let _ = state::robust_remove(&SandboxContext::scratch_root());
         Ok(CommandOutcome::Exit(i32::from(!passed)))
     }
 }

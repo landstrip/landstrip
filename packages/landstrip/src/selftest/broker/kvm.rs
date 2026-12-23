@@ -21,7 +21,6 @@ use crate::host::linux::sockaddr::UnixTarget;
 use crate::policy::settings::{PathSelector, SandboxFilesystem, SandboxNetwork, Settings};
 use crate::selftest::context::SandboxContext;
 use crate::selftest::machine::Require;
-use crate::selftest::state::robust_remove;
 use goblin::elf::header::{ET_DYN, ET_EXEC};
 use goblin::elf::program_header::program_header64::SIZEOF_PHDR;
 use goblin::elf::program_header::{PT_INTERP, PT_LOAD};
@@ -41,23 +40,6 @@ const WINDOW_PAGES: usize = 64;
 const HEAP_FLOOR_PAGE: usize = 16;
 const WINDOW_BASE: u64 = RESERVED_END;
 const STACK_RESERVED_BYTES: u64 = USER_ADDRESS_BYTES - MAPPING_CEILING;
-
-struct ScratchDir(PathBuf);
-
-impl ScratchDir {
-    fn new() -> Self {
-        let dir =
-            SandboxContext::scratch_root().join(format!("kvmpol-{}", SandboxContext::next_id()));
-        fs::create_dir_all(&dir).require("create kvm policy scratch dir");
-        Self(dir)
-    }
-}
-
-impl Drop for ScratchDir {
-    fn drop(&mut self) {
-        let _ = robust_remove(&self.0);
-    }
-}
 
 pub struct BitmapModel {
     sut: BrokerBitmap,
@@ -626,8 +608,8 @@ pub fn check_policy_and_dangling_symlinks(tc: &TestCase) {
     let expected_valid = (raw_bits & !ResolveFlags::all().bits() == 0) && (raw_bits & both != both);
     assert_eq!(retained.is_valid(), expected_valid);
 
-    let dir = ScratchDir::new();
-    let root = fs::canonicalize(&dir.0).require("canonicalize root");
+    let dir = SandboxContext::scratch("kvmpol").require("create kvm policy scratch dir");
+    let root = dir.path().to_path_buf();
     let allowed_dir = root.join("allowed");
     let secret_dir = allowed_dir.join("secret");
     fs::create_dir_all(&secret_dir).require("create secret dir");

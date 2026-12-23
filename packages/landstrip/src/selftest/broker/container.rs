@@ -19,7 +19,6 @@ use crate::protocol::monitor::{
 use crate::protocol::socket::Socket;
 use crate::selftest::context::{MonitorRecord, SandboxContext};
 use crate::selftest::machine::Require;
-use crate::selftest::state::robust_remove;
 use hegel::{TestCase, generators as gs};
 use nix::sys::signal::Signal;
 use nix::sys::wait::WaitStatus;
@@ -33,24 +32,6 @@ use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use syscalls::Errno;
-
-struct ScratchRoot(PathBuf);
-
-impl ScratchRoot {
-    fn new(prefix: &str) -> Self {
-        let raw =
-            SandboxContext::scratch_root().join(format!("{prefix}-{}", SandboxContext::next_id()));
-        fs::create_dir_all(&raw).require("create container scratch");
-        let canonical = fs::canonicalize(&raw).require("canonicalize container scratch");
-        Self(canonical)
-    }
-}
-
-impl Drop for ScratchRoot {
-    fn drop(&mut self) {
-        let _ = robust_remove(&self.0);
-    }
-}
 
 fn raw_sockaddr_v4(ip: [u8; 4], port: u16, extra_len: usize) -> Vec<u8> {
     let mut buf = vec![0_u8; mem::size_of::<libc::sockaddr_in>() + extra_len];
@@ -301,12 +282,12 @@ pub fn check_procfs_paths_and_open_how(tc: &TestCase) {
 }
 
 pub fn check_procfs_fd_labels(tc: &TestCase) {
-    let root = ScratchRoot::new("procfs");
-    let outside = ScratchRoot::new("procfs-ext");
+    let root = SandboxContext::scratch("procfs").require("create scratch directory");
+    let outside = SandboxContext::scratch("procfs-ext").require("create scratch directory");
     let dir_seg = tc.draw(gs::from_regex(r"[a-z]{2,6}"));
     let file_seg = tc.draw(gs::from_regex(r"[a-z]{2,6}\.txt"));
 
-    let sub_dir = root.0.join(&dir_seg);
+    let sub_dir = root.path().join(&dir_seg);
     fs::create_dir_all(&sub_dir).require("create subdir");
     let linked = sub_dir.join(&file_seg);
     fs::write(&linked, b"payload").require("write linked");
@@ -315,7 +296,7 @@ pub fn check_procfs_fd_labels(tc: &TestCase) {
     let expected_linked = Path::new("/").join(&dir_seg).join(&file_seg);
     assert_eq!(
         ProcFd::new(fd.as_fd())
-            .label_under_root_opt(&root.0)
+            .label_under_root_opt(root.path())
             .require("linked label"),
         Some(expected_linked.clone())
     );
@@ -326,14 +307,14 @@ pub fn check_procfs_fd_labels(tc: &TestCase) {
     fs::remove_file(&linked).require("unlink original");
     assert_eq!(
         ProcFd::new(fd.as_fd())
-            .label_under_root_opt(&root.0)
+            .label_under_root_opt(root.path())
             .require("relinked label"),
         Some(Path::new("/").join(&dir_seg).join(&relinked_name))
     );
 
     fs::remove_file(&relinked).require("unlink surviving");
     let after_full_unlink = ProcFd::new(fd.as_fd())
-        .label_under_root_opt(&root.0)
+        .label_under_root_opt(root.path())
         .require("unlinked label");
     assert!(
         after_full_unlink == Some(expected_linked)
@@ -343,16 +324,16 @@ pub fn check_procfs_fd_labels(tc: &TestCase) {
     let (pipe_r, _pipe_w) = nix::unistd::pipe().require("create pipe");
     assert_eq!(
         ProcFd::new(pipe_r.as_fd())
-            .label_under_root_opt(&root.0)
+            .label_under_root_opt(root.path())
             .require("anonymous pipe"),
         None
     );
 
-    let ext_file = outside.0.join("ext.txt");
+    let ext_file = outside.path().join("ext.txt");
     fs::write(&ext_file, b"x").require("write ext");
     let ext_fd = ProcFd::open_path(&ext_file, libc::O_RDONLY | libc::O_CLOEXEC).require("open ext");
     assert_eq!(
-        ProcFd::new(ext_fd.as_fd()).label_under_root_opt(&root.0),
+        ProcFd::new(ext_fd.as_fd()).label_under_root_opt(root.path()),
         Err(BrokerError::syscall(Errno::EXDEV))
     );
 }
@@ -400,18 +381,18 @@ pub fn check_remote_memory_reads(tc: &TestCase) {
 }
 
 pub fn check_scoped_path_resolution(tc: &TestCase) {
-    let scratch = ScratchRoot::new("proc");
+    let scratch = SandboxContext::scratch("proc").require("create scratch directory");
     let me = TargetProcess::new(Pid::this());
     let root_fd = ProcFd::open_path(
-        &scratch.0,
+        scratch.path(),
         libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
     )
     .require("open scratch root");
-    let tfs = TargetFilesystem::for_root(&me, root_fd, scratch.0.clone());
+    let tfs = TargetFilesystem::for_root(&me, root_fd, scratch.path().to_path_buf());
 
     let leaf_name = tc.draw(gs::from_regex(r"[a-z]{2,8}"));
     let missing_name = format!("missing_{leaf_name}");
-    let dir_a = scratch.0.join("a");
+    let dir_a = scratch.path().join("a");
     let dir_b = dir_a.join("b");
     fs::create_dir_all(&dir_b).require("create a/b");
     fs::write(dir_a.join(&leaf_name), b"ok").require("write file_a");

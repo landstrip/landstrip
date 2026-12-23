@@ -102,7 +102,7 @@ impl Process {
     #[rule]
     fn daemon_and_orphan_lifetime(&mut self, tc: TestCase) {
         let case = tc.draw(gs::default::<LifetimeCase>());
-        let pol_file = self.state.root.join("writable/lifetime_pol.json");
+        let pol_file = self.state.root().join("writable/lifetime_pol.json");
         let pol_json = json!({
             "filesystem": { "allowRead": ["/"], "allowWrite": ["/dev/null"] },
             "network": { "allowNetwork": true }
@@ -128,7 +128,7 @@ impl Process {
             LifetimeCase::OrphanStorm => {
                 let orphan_pol = vec![pol_json];
                 let orphan_res = self.state.ctx.execute(&RunSpec::worker(
-                    &self.state.root,
+                    self.state.root(),
                     &orphan_pol,
                     &ExitProbe::OrphanStorm.into(),
                     &self.state.ctx,
@@ -207,7 +207,7 @@ impl Process {
             }
             FaultCase::UnhandledSegv => {
                 let segv_res = self.state.ctx.execute(&RunSpec::worker(
-                    &self.state.root,
+                    self.state.root(),
                     &pol,
                     &ExitProbe::UnhandledSegv.into(),
                     &self.state.ctx,

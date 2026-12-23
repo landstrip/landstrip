@@ -498,6 +498,7 @@ dependencies = [
  "socket2",
  "strum",
  "syscalls",
+ "tempfile",
  "thiserror",
  "tracing",
  "tracing-subscriber",

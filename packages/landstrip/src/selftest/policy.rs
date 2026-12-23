@@ -3,7 +3,6 @@
 
 use super::context::SandboxContext;
 use super::machine::{Require, ScenarioMachine};
-use super::state::robust_remove;
 use crate::error::{Error, PolicyViolation};
 use crate::paths::{GlobPattern, NormalizePatterns, NormalizeRoots, OverridesDeny, PathExt};
 #[cfg(linux_supported)]
@@ -43,23 +42,6 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 const MAX_GLOB_PATTERN_BYTES: usize = 4096;
-
-struct ScratchDir(PathBuf);
-
-impl ScratchDir {
-    fn new(prefix: &str) -> Self {
-        let dir =
-            SandboxContext::scratch_root().join(format!("{prefix}-{}", SandboxContext::next_id()));
-        fs::create_dir_all(&dir).require("create policy scratch dir");
-        Self(dir)
-    }
-}
-
-impl Drop for ScratchDir {
-    fn drop(&mut self) {
-        let _ = robust_remove(&self.0);
-    }
-}
 
 fn draw_selector(tc: &TestCase) -> PathSelector {
     let raw = tc.draw(gs::from_regex(
@@ -126,9 +108,9 @@ fn draw_settings(tc: &TestCase) -> Settings {
 }
 
 fn verify_first_document_dedup() {
-    let scratch = ScratchDir::new("dedup");
-    let empty = scratch.0.join("empty.json");
-    let policy = scratch.0.join("policy.json");
+    let scratch = tempfile::TempDir::with_prefix("dedup").require("create scratch directory");
+    let empty = scratch.path().join("empty.json");
+    let policy = scratch.path().join("policy.json");
     fs::write(&empty, "{}").require("write empty policy");
     fs::write(
         &policy,
@@ -151,10 +133,10 @@ fn verify_first_document_dedup() {
         std::slice::from_ref(&policy),
         PolicyFormat::Json,
         None,
-        &scratch.0,
+        scratch.path(),
     )
     .require("load single policy");
-    let after_empty = Settings::load(&[empty, policy], PolicyFormat::Json, None, &scratch.0)
+    let after_empty = Settings::load(&[empty, policy], PolicyFormat::Json, None, scratch.path())
         .require("load empty + policy");
 
     assert_eq!(single, after_empty);
@@ -563,10 +545,10 @@ fn check_supervisor_socket_mediation(tc: &TestCase) {
 
 #[cfg(not(target_os = "windows"))]
 fn check_always_dominance_and_symlink_tiers(tc: &TestCase) {
-    let scratch = ScratchDir::new("dom");
-    let work = scratch.0.join("work");
+    let scratch = tempfile::TempDir::with_prefix("dom").require("create scratch directory");
+    let work = scratch.path().join("work");
     let secret_dir = work.join("secrets");
-    let real_vault = scratch.0.join("real_vault");
+    let real_vault = scratch.path().join("real_vault");
     fs::create_dir_all(&secret_dir).require("create secrets");
     fs::create_dir_all(&real_vault).require("create vault");
 
@@ -786,16 +768,16 @@ impl Policy {
 
         let base = draw_settings(&tc);
         let overlay = draw_settings(&tc);
-        let scratch = ScratchDir::new("cfg");
-        let first = scratch.0.join("base.json");
-        let second = scratch.0.join("overlay.json");
+        let scratch = tempfile::TempDir::with_prefix("cfg").require("create scratch directory");
+        let first = scratch.path().join("base.json");
+        let second = scratch.path().join("overlay.json");
         fs::write(&first, serde_json::to_vec(&base).require("encode base")).require("write base");
         fs::write(
             &second,
             serde_json::to_vec(&overlay).require("encode overlay"),
         )
         .require("write overlay");
-        let loaded = Settings::load(&[first, second], PolicyFormat::Json, None, &scratch.0)
+        let loaded = Settings::load(&[first, second], PolicyFormat::Json, None, scratch.path())
             .require("load merged settings");
         assert_eq!(loaded.network.allow_network, overlay.network.allow_network);
         let mut dedup_expected = Vec::new();
@@ -873,12 +855,13 @@ impl Policy {
 
         #[cfg(unix)]
         {
-            let scratch = ScratchDir::new("paths");
+            let scratch =
+                tempfile::TempDir::with_prefix("paths").require("create scratch directory");
             let real_dir = scratch
-                .0
+                .path()
                 .join(tc.draw(gs::from_regex(r"real_[a-z0-9]{1,6}")));
             fs::create_dir_all(&real_dir).require("create real dir");
-            let link_dir = scratch.0.join("alias");
+            let link_dir = scratch.path().join("alias");
             std::os::unix::fs::symlink(&real_dir, &link_dir).require("create symlink");
             let canonical_real = fs::canonicalize(&real_dir).require("canonicalize real dir");
             let miss = tc.draw(gs::from_regex(r"miss_[a-z0-9]{1,6}"));
@@ -1030,7 +1013,7 @@ impl Policy {
 
     #[rule]
     fn resolver_validation_anchoring_and_exec_state(&mut self, tc: TestCase) {
-        let scratch = ScratchDir::new("res");
+        let scratch = tempfile::TempDir::with_prefix("res").require("create scratch directory");
         let p1 = tc.draw(gs::integers::<u16>().min_value(1));
         let p2 = tc.draw(gs::integers::<u16>().min_value(1));
         let local_bind = tc.draw(gs::booleans());
@@ -1049,7 +1032,9 @@ impl Policy {
             },
             ..Settings::default()
         };
-        let policy = settings.resolve(&scratch.0).require("resolve valid policy");
+        let policy = settings
+            .resolve(scratch.path())
+            .require("resolve valid policy");
         let mut expected_ports = vec![p1, p2];
         expected_ports.sort_unstable();
         expected_ports.dedup();
@@ -1066,9 +1051,9 @@ impl Policy {
             }
         );
 
-        let base_dir = scratch.0.join("base");
-        let extra_dir = scratch.0.join("extra_root");
-        let file_root = scratch.0.join("single_file.txt");
+        let base_dir = scratch.path().join("base");
+        let extra_dir = scratch.path().join("extra_root");
+        let file_root = scratch.path().join("single_file.txt");
         fs::create_dir_all(&base_dir).require("create base");
         fs::create_dir_all(&extra_dir).require("create extra");
         fs::write(&file_root, b"x").require("create file root");

@@ -180,7 +180,7 @@ impl Compat {
     }
 
     fn in_sandbox(state: &SandboxState, policy: &[Value], probe: &Probe) -> RunResult {
-        let mut spec = RunSpec::worker(&state.root, policy, probe, &state.ctx);
+        let mut spec = RunSpec::worker(state.root(), policy, probe, &state.ctx);
         spec.timeout = Self::SWEEP_LIMIT;
         state.ctx.execute(&spec)
     }

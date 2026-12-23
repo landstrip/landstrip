@@ -10,10 +10,7 @@ use serde_json::Value;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-
-static INVOCATION_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, DefaultGenerator)]
 pub enum PolicyDelivery {
@@ -37,23 +34,16 @@ pub enum ResponderMode {
 #[derive(Debug, Clone)]
 pub struct SandboxContext {
     pub exe: PathBuf,
-    pub scratch_root: PathBuf,
     pub shield: Shield,
 }
 
 impl SandboxContext {
     pub(super) fn with_shield(shield: Shield) -> Self {
-        let scratch_root = Self::scratch_root();
-        let _ = std::fs::create_dir_all(&scratch_root);
         #[cfg(target_os = "linux")]
         let exe = PathBuf::from("/proc/self/exe");
         #[cfg(not(target_os = "linux"))]
         let exe = std::env::current_exe().unwrap_or_default();
-        Self {
-            exe,
-            scratch_root,
-            shield,
-        }
+        Self { exe, shield }
     }
 }
 
@@ -200,12 +190,9 @@ impl<'a> RunSpec<'a> {
 }
 
 impl SandboxContext {
-    pub fn scratch_root() -> PathBuf {
-        std::env::temp_dir().join(format!("ls-{}", std::process::id()))
-    }
-
-    pub fn next_id() -> u64 {
-        INVOCATION_SEQ.fetch_add(1, Ordering::Relaxed)
+    pub(super) fn scratch(prefix: &str) -> anyhow::Result<tempfile::TempDir> {
+        let parent = std::env::temp_dir().canonicalize()?;
+        Ok(tempfile::TempDir::with_prefix_in(prefix, parent)?)
     }
 
     pub fn run_subcommand(
@@ -233,9 +220,9 @@ impl SandboxContext {
     }
 
     pub fn execute(&self, spec: &RunSpec<'_>) -> RunResult {
-        let seq = Self::next_id();
-        let stage = spec.workdir.join(format!(".invoke-{seq}"));
-        let _ = std::fs::create_dir_all(&stage);
+        let scratch = tempfile::TempDir::with_prefix_in("i-", spec.workdir)
+            .require("create invocation directory");
+        let stage = scratch.path();
         let mut cmd = Command::new(&self.exe);
         cmd.arg("run").args(self.shield.cli_args());
         for &(key, val) in spec.env_overrides {
@@ -254,11 +241,10 @@ impl SandboxContext {
                 .require("write restricted-user test policy");
             cmd.arg("-p").arg(path);
         }
-        let stdin_payload =
-            Self::configure_policies(&mut cmd, &stage, spec.policies, spec.delivery);
+        let stdin_payload = Self::configure_policies(&mut cmd, stage, spec.policies, spec.delivery);
         let trap_handle = Self::configure_trap(
             &mut cmd,
-            &stage,
+            stage,
             spec.responder,
             spec.rename_on_query.clone(),
         );
@@ -269,9 +255,7 @@ impl SandboxContext {
         } else {
             Stdio::null()
         });
-        let result = Self::collect_child(cmd, stdin_payload, trap_handle, spec.timeout);
-        let _ = std::fs::remove_dir_all(&stage);
-        result
+        Self::collect_child(cmd, stdin_payload, trap_handle, spec.timeout)
     }
 
     fn configure_policies(

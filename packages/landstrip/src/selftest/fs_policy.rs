@@ -623,7 +623,7 @@ impl FsPolicy {
             path: self.state.abs_path("vault/grant_target.txt"),
         });
         let mut soft_spec = RunSpec {
-            workdir: &self.state.root,
+            workdir: self.state.root(),
             cwd: None,
             policies: &pol,
             delivery: PolicyDelivery::JsonSingle,
@@ -680,16 +680,15 @@ impl FsPolicy {
             ProbeOutcome::try_from(&unlink_res).require("unlink grant outcome"),
             ProbeOutcome::from(allow_grant)
         );
-        if allow_grant {
-            self.state.nodes.remove("vault/grant_target.txt");
-        }
-
         let read_hard = Probe::from(FsProbe::Read {
             path: self.state.abs_path("vault/hard.key"),
         });
         soft_spec.args = read_hard.argv().require("encode probe");
         soft_spec.responder = ResponderMode::GrantAllow;
         let hard_res = self.state.ctx.execute(&soft_spec);
+        if allow_grant {
+            self.state.nodes.remove("vault/grant_target.txt");
+        }
         assert_eq!(
             ProbeOutcome::try_from(&hard_res).require("hard deny outcome"),
             ProbeOutcome::Denied,
@@ -1046,7 +1045,7 @@ impl FsPolicy {
         let pol = vec![json!({
             "filesystem": {
                 "allowRead": ["/"],
-                "allowWrite": [format!("{}/cache/**/*.pem", state.root.display())],
+                "allowWrite": [format!("{}/cache/**/*.pem", state.root().display())],
                 "denyWrite": ["**/*.pem"]
             },
             "network": { "allowNetwork": true }

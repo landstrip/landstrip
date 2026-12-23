@@ -218,7 +218,7 @@ impl CliAndFds {
         };
         match case {
             ValidationCase::MalformedJson => {
-                let bad_json = self.state.root.join("malformed.json");
+                let bad_json = self.state.root().join("malformed.json");
                 let _ = std::fs::write(&bad_json, b"{invalid");
                 let parse_res = run_noop(&bad_json);
                 assert!(!parse_res.success());
@@ -227,7 +227,7 @@ impl CliAndFds {
                 );
             }
             ValidationCase::MissingPolicyFile => {
-                let missing_res = run_noop(&self.state.root.join("no-such-policy.json"));
+                let missing_res = run_noop(&self.state.root().join("no-such-policy.json"));
                 assert!(!missing_res.success());
                 assert!(
                     missing_res.has_failure("io.github.landstrip.Sandbox.PolicyIoFailed", None)
@@ -236,7 +236,7 @@ impl CliAndFds {
             ValidationCase::ZeroHttpProxyPort => {
                 let bad_port = vec![json!({ "network": { "httpProxyPort": 0 } })];
                 let mut spec =
-                    RunSpec::worker(&self.state.root, &bad_port, &Probe::Noop, &self.state.ctx);
+                    RunSpec::worker(self.state.root(), &bad_port, &Probe::Noop, &self.state.ctx);
                 spec.responder = ResponderMode::ObserveFd;
                 let port_res = self.state.ctx.execute(&spec);
                 assert!(!port_res.success());
@@ -251,7 +251,7 @@ impl CliAndFds {
                 let bad_tag = tc.draw(gs::sampled_from(Self::BAD_LOG_TAGS));
                 let tag_pol = vec![json!({ "macos": { "logTag": bad_tag } })];
                 let tag_spec =
-                    RunSpec::worker(&self.state.root, &tag_pol, &Probe::Noop, &self.state.ctx);
+                    RunSpec::worker(self.state.root(), &tag_pol, &Probe::Noop, &self.state.ctx);
                 let tag_res = self.state.ctx.execute(&tag_spec);
                 assert!(!tag_res.success());
                 assert!(tag_res.has_failure(
@@ -264,13 +264,13 @@ impl CliAndFds {
 
     #[rule]
     fn launch_failure_trap(&mut self, _tc: TestCase) {
-        let missing = self.state.root.join("missing-executable-tool");
+        let missing = self.state.root().join("missing-executable-tool");
         let pol = vec![json!({
             "filesystem": { "allowRead": ["/"] },
             "network": { "allowNetwork": true }
         })];
         let spec = RunSpec {
-            workdir: &self.state.root,
+            workdir: self.state.root(),
             cwd: None,
             policies: &pol,
             delivery: PolicyDelivery::JsonSingle,
@@ -300,7 +300,7 @@ impl CliAndFds {
         use std::os::fd::{AsRawFd, OwnedFd};
         use std::os::unix::process::CommandExt;
 
-        let sink_path = self.state.root.join("writable/inherited_sink.txt");
+        let sink_path = self.state.root().join("writable/inherited_sink.txt");
         let sink = std::fs::OpenOptions::new()
             .create(true)
             .write(true)
@@ -309,7 +309,7 @@ impl CliAndFds {
             .require("open sink");
         let owned_sink: OwnedFd = sink.into();
 
-        let pol_path = self.state.root.join("writable/fd_policy.json");
+        let pol_path = self.state.root().join("writable/fd_policy.json");
         let pol_json = json!({
             "filesystem": {
                 "allowRead": ["/"],
@@ -400,12 +400,12 @@ impl CliAndFds {
     fn executable_policy_cwd(&mut self, tc: TestCase) {
         use std::os::unix::fs::PermissionsExt;
 
-        let caller = self.state.root.join("exec_pol_caller");
-        let target = self.state.root.join("exec_pol_target");
+        let caller = self.state.root().join("exec_pol_caller");
+        let target = self.state.root().join("exec_pol_target");
         let _ = std::fs::create_dir_all(caller.join("bin"));
         let _ = std::fs::create_dir_all(target.join("bin"));
-        let secret = self.state.root.join("exec_pol_secret");
-        let public = self.state.root.join("exec_pol_public");
+        let secret = self.state.root().join("exec_pol_secret");
+        let public = self.state.root().join("exec_pol_public");
         let _ = std::fs::write(&secret, b"hidden\n");
         let _ = std::fs::write(&public, b"visible\n");
 
@@ -605,7 +605,7 @@ impl CliAndFds {
         use std::os::unix::fs::PermissionsExt;
         use xattr::FileExt;
 
-        let path = state.root.join("deleted-executable");
+        let path = state.root().join("deleted-executable");
         std::fs::write(&path, script).require("write deleted executable");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
             .require("make deleted executable runnable");
@@ -624,7 +624,7 @@ impl CliAndFds {
         );
         let policies = [json!({ "filesystem": { "allowRead": ["/"] } })];
         let spec = RunSpec {
-            workdir: &state.root,
+            workdir: state.root(),
             cwd: None,
             policies: &policies,
             delivery: PolicyDelivery::JsonSingle,
