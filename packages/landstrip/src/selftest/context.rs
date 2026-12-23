@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::machine::Require;
 use super::probe::Probe;
 use crate::host::Shield;
+use anyhow::{Context, Result, ensure};
 use hegel::DefaultGenerator;
 use serde::Deserialize;
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, DefaultGenerator)]
@@ -38,12 +39,9 @@ pub struct SandboxContext {
 }
 
 impl SandboxContext {
-    pub(super) fn with_shield(shield: Shield) -> Self {
-        #[cfg(target_os = "linux")]
-        let exe = PathBuf::from("/proc/self/exe");
-        #[cfg(not(target_os = "linux"))]
-        let exe = std::env::current_exe().unwrap_or_default();
-        Self { exe, shield }
+    pub(super) fn scratch(prefix: &str) -> Result<tempfile::TempDir> {
+        let parent = std::env::temp_dir().canonicalize()?;
+        Ok(tempfile::TempDir::with_prefix_in(prefix, parent)?)
     }
 }
 
@@ -106,21 +104,16 @@ impl MonitorRecord {
 
 #[derive(Debug)]
 pub struct RunResult {
-    pub code: i32,
-    pub signal: Option<i32>,
+    pub status: std::process::ExitStatus,
     pub stdout: Vec<u8>,
     pub stderr: String,
     pub traps: Vec<MonitorRecord>,
 }
 
 impl RunResult {
-    pub fn success(&self) -> bool {
-        self.code == 0 && self.signal.is_none()
-    }
-
     #[cfg(unix)]
-    pub fn stdout_str(&self) -> String {
-        String::from_utf8_lossy(&self.stdout).into_owned()
+    pub fn stdout_str(&self) -> std::borrow::Cow<'_, str> {
+        String::from_utf8_lossy(&self.stdout)
     }
 
     pub fn has_failure(&self, name: &str, violation: Option<&str>) -> bool {
@@ -158,7 +151,6 @@ pub struct RunSpec<'a> {
     pub policies: &'a [Value],
     pub delivery: PolicyDelivery,
     pub responder: ResponderMode,
-    pub rename_on_query: Option<(PathBuf, PathBuf)>,
     pub inherited_fds: &'a [i32],
     pub env_overrides: &'a [(&'a str, &'a str)],
     pub tool: &'a Path,
@@ -172,35 +164,29 @@ impl<'a> RunSpec<'a> {
         policies: &'a [Value],
         probe: &Probe,
         ctx: &'a SandboxContext,
-    ) -> Self {
-        Self {
+    ) -> Result<Self> {
+        Ok(Self {
             workdir,
             cwd: None,
             policies,
             delivery: PolicyDelivery::JsonSingle,
             responder: ResponderMode::None,
-            rename_on_query: None,
             inherited_fds: &[],
             env_overrides: &[],
             tool: &ctx.exe,
-            args: probe.argv().require("encode probe"),
+            args: probe.argv().context("encode probe")?,
             timeout: Duration::from_secs(15),
-        }
+        })
     }
 }
 
 impl SandboxContext {
-    pub(super) fn scratch(prefix: &str) -> anyhow::Result<tempfile::TempDir> {
-        let parent = std::env::temp_dir().canonicalize()?;
-        Ok(tempfile::TempDir::with_prefix_in(prefix, parent)?)
-    }
-
     pub fn run_subcommand(
         &self,
         subcmd: &[&str],
         cwd: Option<&Path>,
         env_overrides: &[(&str, &str)],
-    ) -> RunResult {
+    ) -> Result<RunResult> {
         let mut cmd = Command::new(&self.exe);
         if let [name @ ("run" | "check" | "doctor"), args @ ..] = subcmd {
             cmd.arg(name).args(self.shield.cli_args()).args(args);
@@ -219,9 +205,8 @@ impl SandboxContext {
         Self::collect_child(cmd, None, None, Duration::from_secs(15))
     }
 
-    pub fn execute(&self, spec: &RunSpec<'_>) -> RunResult {
-        let scratch = tempfile::TempDir::with_prefix_in("i-", spec.workdir)
-            .require("create invocation directory");
+    pub fn execute(&self, spec: &RunSpec<'_>) -> Result<RunResult> {
+        let scratch = tempfile::TempDir::with_prefix_in("i-", spec.workdir)?;
         let stage = scratch.path();
         let mut cmd = Command::new(&self.exe);
         cmd.arg("run").args(self.shield.cli_args());
@@ -238,16 +223,15 @@ impl SandboxContext {
         if self.shield == Shield::RestrictedUser {
             let path = stage.join("restricted-user.json");
             std::fs::write(&path, br#"{"windows":{"allowAdditiveGrants":true}}"#)
-                .require("write restricted-user test policy");
+                .context("write restricted-user test policy")?;
             cmd.arg("-p").arg(path);
         }
-        let stdin_payload = Self::configure_policies(&mut cmd, stage, spec.policies, spec.delivery);
-        let trap_handle = Self::configure_trap(
-            &mut cmd,
-            stage,
-            spec.responder,
-            spec.rename_on_query.clone(),
-        );
+        let stdin_payload =
+            Self::configure_policies(&mut cmd, stage, spec.policies, spec.delivery)?;
+        #[cfg(unix)]
+        let trap_handle = Self::configure_trap(&mut cmd, stage, spec)?;
+        #[cfg(not(unix))]
+        let trap_handle = None;
         cmd.arg("--").arg(spec.tool).args(&spec.args);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         cmd.stdin(if stdin_payload.is_some() {
@@ -255,7 +239,9 @@ impl SandboxContext {
         } else {
             Stdio::null()
         });
-        Self::collect_child(cmd, stdin_payload, trap_handle, spec.timeout)
+        let result = Self::collect_child(cmd, stdin_payload, trap_handle, spec.timeout)?;
+        scratch.close()?;
+        Ok(result)
     }
 
     fn configure_policies(
@@ -263,188 +249,126 @@ impl SandboxContext {
         stage: &Path,
         policies: &[Value],
         delivery: PolicyDelivery,
-    ) -> Option<Vec<u8>> {
+    ) -> Result<Option<Vec<u8>>> {
+        let empty = serde_json::json!({});
+        let first = policies.first().unwrap_or(&empty);
         match delivery {
-            PolicyDelivery::JsonSingle => {
-                let merged = Self::first_or_empty(policies);
-                let file = stage.join("policy.json");
-                let _ = std::fs::write(&file, merged.to_string());
-                cmd.arg("-p").arg(file);
-                None
+            PolicyDelivery::JsonSingle | PolicyDelivery::MergedJson => {
+                let documents = if delivery == PolicyDelivery::MergedJson && !policies.is_empty() {
+                    policies
+                } else {
+                    std::slice::from_ref(first)
+                };
+                for (idx, document) in documents.iter().enumerate() {
+                    let file = stage.join(format!("policy-{idx}.json"));
+                    std::fs::write(&file, serde_json::to_vec(document)?)?;
+                    cmd.arg("-p").arg(file);
+                }
             }
             PolicyDelivery::YamlSingle => {
-                let merged = Self::first_or_empty(policies);
-                let yaml = serde_norway::to_string(&merged).unwrap_or_else(|_| "{}".to_owned());
                 let file = stage.join("policy.yaml");
-                let _ = std::fs::write(&file, yaml);
+                std::fs::write(&file, serde_norway::to_string(first)?)?;
                 cmd.args(["--policy-format", "yaml", "-p"]).arg(file);
-                None
-            }
-            PolicyDelivery::MergedJson => {
-                if policies.is_empty() {
-                    let file = stage.join("policy-0.json");
-                    let _ = std::fs::write(&file, "{}");
-                    cmd.arg("-p").arg(file);
-                } else {
-                    for (idx, pol) in policies.iter().enumerate() {
-                        let file = stage.join(format!("policy-{idx}.json"));
-                        let _ = std::fs::write(&file, pol.to_string());
-                        cmd.arg("-p").arg(file);
-                    }
-                }
-                None
             }
             PolicyDelivery::StdinJson => {
-                let merged = Self::first_or_empty(policies);
                 cmd.args(["--policy-format", "json", "-p", "-"]);
-                Some(merged.to_string().into_bytes())
+                return Ok(Some(serde_json::to_vec(first)?));
             }
         }
-    }
-
-    fn first_or_empty(policies: &[Value]) -> Value {
-        policies
-            .first()
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!({}))
+        Ok(None)
     }
 
     #[cfg(unix)]
     fn configure_trap(
         cmd: &mut Command,
         stage: &Path,
-        responder: ResponderMode,
-        mut rename_on_query: Option<(PathBuf, PathBuf)>,
-    ) -> Option<TrapCollector> {
+        spec: &RunSpec<'_>,
+    ) -> Result<Option<TrapCollector>> {
+        use nix::poll::{PollFd, PollFlags, poll};
         use std::ffi::OsString;
-        use std::os::fd::{AsRawFd, OwnedFd};
+        use std::os::fd::{AsFd, AsRawFd};
         use std::os::unix::net::{UnixListener, UnixStream};
         use std::os::unix::process::CommandExt;
 
-        match responder {
-            ResponderMode::None => None,
-            ResponderMode::ObserveFd
-            | ResponderMode::ObserveSocket
-            | ResponderMode::GrantAllow
-            | ResponderMode::GrantDeny => {
-                let action = match responder {
-                    ResponderMode::GrantAllow => Some("allow"),
-                    ResponderMode::GrantDeny => Some("deny"),
-                    _ => None,
-                };
-                if responder == ResponderMode::ObserveSocket {
-                    let sock_path = stage.join("monitor.sock");
-                    let listener = UnixListener::bind(&sock_path).ok()?;
-                    let _ = listener.set_nonblocking(false);
-                    let mut endpoint = OsString::from("unix:");
-                    endpoint.push(&sock_path);
-                    cmd.arg("--monitor").arg(endpoint);
-                    let handle = std::thread::spawn(move || {
-                        let mut records = Vec::new();
-                        let mut pfd = libc::pollfd {
-                            fd: listener.as_raw_fd(),
-                            events: libc::POLLIN,
-                            revents: 0,
-                        };
-                        if unsafe { libc::poll(&raw mut pfd, 1, 5000) } > 0
-                            && let Ok((mut stream, _)) = listener.accept()
-                        {
-                            let _ = stream.shutdown(std::net::Shutdown::Write);
-                            let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-                            Self::drain_trap_stream(
-                                &mut stream,
-                                action,
-                                &mut rename_on_query,
-                                &mut records,
-                            );
-                        }
-                        records
-                    });
-                    Some(TrapCollector::Thread(handle))
-                } else {
-                    let (mut host_end, child_end) = UnixStream::pair().ok()?;
-                    let _ = host_end.set_read_timeout(Some(Duration::from_secs(10)));
-                    if action.is_none() {
-                        let _ = host_end.shutdown(std::net::Shutdown::Write);
+        let action = match spec.responder {
+            ResponderMode::None => return Ok(None),
+            ResponderMode::GrantAllow => Some("allow"),
+            ResponderMode::GrantDeny => Some("deny"),
+            ResponderMode::ObserveFd | ResponderMode::ObserveSocket => None,
+        };
+        let handle = if spec.responder == ResponderMode::ObserveSocket {
+            let path = stage.join("monitor.sock");
+            let listener = UnixListener::bind(&path).context("bind monitor socket")?;
+            let mut endpoint = OsString::from("unix:");
+            endpoint.push(path);
+            cmd.arg("--monitor").arg(endpoint);
+            thread::Builder::new().spawn(move || {
+                let mut fds = [PollFd::new(listener.as_fd(), PollFlags::POLLIN)];
+                ensure!(poll(&mut fds, 5000_u16)? > 0, "monitor connect timed out");
+                let (stream, _) = listener.accept()?;
+                Self::drain_trap_stream(&stream, action)
+            })?
+        } else {
+            let (host, child) = UnixStream::pair()?;
+            cmd.args(["--monitor", "fd:3"]);
+            unsafe {
+                cmd.pre_exec(move || {
+                    if libc::dup2(child.as_raw_fd(), 3) < 0 || libc::fcntl(3, libc::F_SETFD, 0) < 0
+                    {
+                        return Err(std::io::Error::last_os_error());
                     }
-                    let owned: OwnedFd = child_end.into();
-                    cmd.args(["--monitor", "fd:3"]);
-                    unsafe {
-                        cmd.pre_exec(move || {
-                            if libc::dup2(owned.as_raw_fd(), 3) < 0
-                                || libc::fcntl(3, libc::F_SETFD, 0) < 0
-                            {
-                                return Err(std::io::Error::last_os_error());
-                            }
-                            Ok(())
-                        });
-                    }
-                    let handle = std::thread::spawn(move || {
-                        let mut records = Vec::new();
-                        Self::drain_trap_stream(
-                            &mut host_end,
-                            action,
-                            &mut rename_on_query,
-                            &mut records,
-                        );
-                        records
-                    });
-                    Some(TrapCollector::Thread(handle))
-                }
+                    Ok(())
+                });
             }
-        }
+            thread::Builder::new().spawn(move || Self::drain_trap_stream(&host, action))?
+        };
+        Ok(Some(handle))
     }
 
     #[cfg(unix)]
     fn drain_trap_stream(
-        stream: &mut std::os::unix::net::UnixStream,
+        stream: &std::os::unix::net::UnixStream,
         action: Option<&str>,
-        rename_on_query: &mut Option<(PathBuf, PathBuf)>,
-        records: &mut Vec<MonitorRecord>,
-    ) {
+    ) -> Result<Vec<MonitorRecord>> {
         use std::io::{BufRead, BufReader};
-        let Ok(cloned) = stream.try_clone() else {
-            return;
-        };
-        let mut reader = BufReader::new(cloned);
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .context("monitor read timeout")?;
+        if action.is_none() {
+            stream
+                .shutdown(std::net::Shutdown::Write)
+                .context("close monitor reply channel")?;
+        }
+        let mut reader = BufReader::new(stream);
+        let mut records = Vec::new();
+        let mut frame = Vec::new();
         loop {
-            let mut frame = Vec::new();
+            frame.clear();
             if reader
                 .by_ref()
                 .take(crate::protocol::monitor::MAX_CALL_BYTES as u64)
                 .read_until(0, &mut frame)
-                .is_err()
-                || frame.last() != Some(&0)
+                .context("read monitor frame")?
+                == 0
             {
-                break;
+                return Ok(records);
             }
-            frame.pop();
+            ensure!(frame.pop() == Some(0), "unterminated monitor frame");
             let current: MonitorRecord =
-                serde_json::from_slice(&frame).require("invalid monitor call");
+                serde_json::from_slice(&frame).context("invalid monitor call")?;
             if let Some(reply_action) = action
                 && let Some(id) = current.query_id()
             {
-                if let Some((from, to)) = rename_on_query.take() {
-                    std::fs::rename(from, to).require("rename queried path");
-                }
                 let reply = varlink::Reply::parameters(Some(serde_json::json!({
                     "id": id, "verdict": reply_action,
                 })));
-                crate::protocol::write_reply(stream, &reply).require("answer monitor question");
-                stream.flush().require("flush monitor reply");
+                let mut writer = stream;
+                crate::protocol::write_reply(&mut writer, &reply)
+                    .context("answer monitor question")?;
+                writer.flush()?;
             }
             records.push(current);
         }
-    }
-
-    #[cfg(not(unix))]
-    fn configure_trap(
-        _cmd: &mut Command,
-        _stage: &Path,
-        _responder: ResponderMode,
-        _rename_on_query: Option<(PathBuf, PathBuf)>,
-    ) -> Option<TrapCollector> {
-        None
     }
 
     fn collect_child(
@@ -452,102 +376,77 @@ impl SandboxContext {
         stdin_payload: Option<Vec<u8>>,
         trap_collector: Option<TrapCollector>,
         timeout: Duration,
-    ) -> RunResult {
+    ) -> Result<RunResult> {
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
         }
-        let Ok(mut child) = cmd.spawn() else {
-            return RunResult {
-                code: -1,
-                signal: None,
-                stdout: Vec::new(),
-                stderr: "failed to spawn landstrip".to_owned(),
-                traps: Vec::new(),
-            };
-        };
+        let mut child = cmd.spawn().context("spawn landstrip")?;
         drop(cmd);
-        let stdout = Self::drain_pipe(child.stdout.take());
-        let stderr = Self::drain_pipe(child.stderr.take());
-        if let Some(payload) = stdin_payload
-            && let Some(mut stdin) = child.stdin.take()
-        {
-            let _ = stdin.write_all(&payload);
+        let output = (|| -> Result<_> {
+            let stdout = Self::drain_pipe(child.stdout.take().context("child stdout")?)?;
+            let stderr = Self::drain_pipe(child.stderr.take().context("child stderr")?)?;
+            if let Some(payload) = stdin_payload {
+                child
+                    .stdin
+                    .take()
+                    .context("child stdin")?
+                    .write_all(&payload)?;
+            }
+            let deadline = Instant::now() + timeout;
+            loop {
+                if let Some(status) = child.try_wait()? {
+                    return Ok((status, stdout, stderr));
+                }
+                ensure!(
+                    Instant::now() < deadline,
+                    "landstrip timed out after {timeout:?}"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+        })();
+        if output.is_err() {
+            #[cfg(target_os = "linux")]
+            if let Ok(pid) = i32::try_from(child.id()) {
+                unsafe {
+                    libc::kill(-pid, libc::SIGKILL);
+                }
+            }
+            let _ = child.kill();
+            child.wait().context("reap landstrip")?;
         }
-        let deadline = Instant::now() + timeout;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) => {}
-                Err(_) => {
-                    return RunResult {
-                        code: -1,
-                        signal: None,
-                        stdout: Vec::new(),
-                        stderr: "try_wait failed".to_owned(),
-                        traps: Vec::new(),
-                    };
-                }
-            }
-            if Instant::now() >= deadline {
-                #[cfg(target_os = "linux")]
-                if let Ok(pid) = i32::try_from(child.id()) {
-                    unsafe {
-                        let _ = libc::kill(-pid, libc::SIGKILL);
-                    }
-                }
-                let _ = child.kill();
-                let _ = child.wait();
-                return RunResult {
-                    code: -2,
-                    signal: None,
-                    stdout: Vec::new(),
-                    stderr: "landstrip timed out".to_owned(),
-                    traps: Vec::new(),
-                };
-            }
-            std::thread::sleep(Duration::from_millis(10));
+        let (status, stdout, stderr) = output?;
+        let stdout = stdout
+            .join()
+            .map_err(|_| anyhow::anyhow!("stdout reader failed"))??;
+        let stderr = stderr
+            .join()
+            .map_err(|_| anyhow::anyhow!("stderr reader failed"))??;
+        let traps = match trap_collector {
+            Some(handle) => handle
+                .join()
+                .map_err(|_| anyhow::anyhow!("monitor reader failed"))??,
+            None => Vec::new(),
         };
-        let stdout = stdout.join().unwrap_or_default();
-        let stderr = stderr.join().unwrap_or_default();
-        let traps = trap_collector.map_or_else(Vec::new, TrapCollector::finish);
-        #[cfg(unix)]
-        let signal = std::os::unix::process::ExitStatusExt::signal(&status);
-        #[cfg(not(unix))]
-        let signal = None;
-        RunResult {
-            code: status.code().unwrap_or(-1),
-            signal,
+        Ok(RunResult {
+            status,
             stdout,
-            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            stderr: String::from_utf8(stderr)
+                .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()),
             traps,
-        }
+        })
     }
 
-    fn drain_pipe(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
-        std::thread::spawn(move || {
+    fn drain_pipe(
+        mut pipe: impl Read + Send + 'static,
+    ) -> std::io::Result<JoinHandle<std::io::Result<Vec<u8>>>> {
+        thread::Builder::new().spawn(move || {
             let mut buf = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut buf);
-            }
-            buf
+            pipe.read_to_end(&mut buf)?;
+            Ok(buf)
         })
     }
 }
 
-enum TrapCollector {
-    #[cfg(unix)]
-    Thread(std::thread::JoinHandle<Vec<MonitorRecord>>),
-}
-
-impl TrapCollector {
-    fn finish(self) -> Vec<MonitorRecord> {
-        match self {
-            #[cfg(unix)]
-            Self::Thread(handle) => handle
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-        }
-    }
-}
+type TrapCollector = JoinHandle<Result<Vec<MonitorRecord>>>;

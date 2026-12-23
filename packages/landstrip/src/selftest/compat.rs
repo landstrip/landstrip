@@ -176,13 +176,17 @@ impl Compat {
     fn on_host(state: &SandboxState, probe: &Probe) -> RunResult {
         let args = probe.argv().require("encode probe");
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        state.ctx.run_subcommand(&args, None, &[])
+        state
+            .ctx
+            .run_subcommand(&args, None, &[])
+            .require("run subcommand")
     }
 
     fn in_sandbox(state: &SandboxState, policy: &[Value], probe: &Probe) -> RunResult {
-        let mut spec = RunSpec::worker(state.root(), policy, probe, &state.ctx);
+        let mut spec = RunSpec::worker(state.root(), policy, probe, &state.ctx)
+            .require("build worker request");
         spec.timeout = Self::SWEEP_LIMIT;
-        state.ctx.execute(&spec)
+        state.ctx.execute(&spec).require("execute sandbox")
     }
 
     /// What a probe saw, in words that read after its name.
@@ -195,9 +199,8 @@ impl Compat {
             Ok(ProbeReply::Denied { errno }) => format!("is denied (errno {errno:?})"),
             Ok(ProbeReply::Broken { reason }) => format!("fails ({reason})"),
             Err(_) => format!(
-                "ends without a reply (exit {}, signal {:?}, stderr {:?})",
-                result.code,
-                result.signal,
+                "ends without a reply ({}, stderr {:?})",
+                result.status,
                 result.stderr.trim()
             ),
         }

@@ -138,14 +138,10 @@ impl From<bool> for ProbeOutcome {
 }
 
 impl TryFrom<&RunResult> for ProbeOutcome {
-    type Error = String;
+    type Error = anyhow::Error;
 
     fn try_from(result: &RunResult) -> Result<Self, Self::Error> {
-        match ProbeReply::try_from(result)? {
-            ProbeReply::Allowed { .. } => Ok(Self::Allowed),
-            ProbeReply::Denied { .. } => Ok(Self::Denied),
-            ProbeReply::Broken { reason } => Err(format!("probe broken: {reason}")),
-        }
+        ProbeReply::try_from(result)?.outcome()
     }
 }
 
@@ -158,6 +154,14 @@ pub enum ProbeReply {
 }
 
 impl ProbeReply {
+    pub fn outcome(&self) -> anyhow::Result<ProbeOutcome> {
+        match self {
+            Self::Allowed { .. } => Ok(ProbeOutcome::Allowed),
+            Self::Denied { .. } => Ok(ProbeOutcome::Denied),
+            Self::Broken { reason } => anyhow::bail!("probe broken: {reason}"),
+        }
+    }
+
     /// What an allowed probe produced; empty for any other reply.
     pub fn into_output(self) -> Vec<u8> {
         match self {
@@ -192,12 +196,13 @@ impl From<ProbeResult<Vec<u8>>> for ProbeReply {
 }
 
 impl TryFrom<&[u8]> for ProbeReply {
-    type Error = String;
+    type Error = anyhow::Error;
 
     fn try_from(stdout: &[u8]) -> Result<Self, Self::Error> {
-        serde_json::from_slice(stdout).map_err(|error| {
+        use anyhow::Context;
+        serde_json::from_slice(stdout).with_context(|| {
             format!(
-                "worker sent no reply ({error}): stdout={}",
+                "invalid worker reply: stdout={}",
                 String::from_utf8_lossy(stdout)
             )
         })
@@ -205,17 +210,14 @@ impl TryFrom<&[u8]> for ProbeReply {
 }
 
 impl TryFrom<&RunResult> for ProbeReply {
-    type Error = String;
+    type Error = anyhow::Error;
 
     /// A missing reply means the worker never finished, e.g. it panicked
     /// or was killed, so the exit status and stderr are reported instead.
     fn try_from(result: &RunResult) -> Result<Self, Self::Error> {
-        Self::try_from(result.stdout.as_slice()).map_err(|error| {
-            format!(
-                "{error} code={} signal={:?} stderr={}",
-                result.code, result.signal, result.stderr
-            )
-        })
+        use anyhow::Context;
+        Self::try_from(result.stdout.as_slice())
+            .with_context(|| format!("worker {} stderr={}", result.status, result.stderr))
     }
 }
 

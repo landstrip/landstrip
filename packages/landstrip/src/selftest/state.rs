@@ -263,8 +263,10 @@ impl SandboxState {
     }
 
     pub fn probe(&self, policies: &[Value], probe: impl Into<Probe>) -> ProbeOutcome {
-        let spec = RunSpec::worker(self.root(), policies, &probe.into(), &self.ctx);
-        ProbeOutcome::try_from(&self.ctx.execute(&spec)).require("probe outcome")
+        let spec = RunSpec::worker(self.root(), policies, &probe.into(), &self.ctx)
+            .require("build worker request");
+        ProbeOutcome::try_from(&self.ctx.execute(&spec).require("execute sandbox"))
+            .require("probe outcome")
     }
 
     /// Runs `probe` under `policy`; `~/` selectors resolve to the tree root.
@@ -272,11 +274,12 @@ impl SandboxState {
         let policies = policy.to_policy_values(self.root());
         let home = self.root().to_string_lossy();
         let env = [("HOME", home.as_ref())];
-        let mut spec = RunSpec::worker(self.root(), &policies, &probe.into(), &self.ctx);
+        let mut spec = RunSpec::worker(self.root(), &policies, &probe.into(), &self.ctx)
+            .require("build worker request");
         spec.delivery = policy.delivery;
         spec.responder = policy.responder;
         spec.env_overrides = &env;
-        self.ctx.execute(&spec)
+        self.ctx.execute(&spec).require("execute sandbox")
     }
 
     pub fn abs_path(&self, rel: &str) -> PathBuf {

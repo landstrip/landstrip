@@ -7,6 +7,7 @@ use super::probe::{DaemonMode, ExitProbe, Probe, ProbeOutcome, ProcProbe};
 use super::state::SandboxState;
 use hegel::{DefaultGenerator, TestCase, generators as gs};
 use serde_json::json;
+use std::os::unix::process::ExitStatusExt;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, DefaultGenerator)]
@@ -99,7 +100,11 @@ impl Process {
             let probe = Probe::from(probe);
             let argv = probe.argv().require("encode probe");
             let argv: Vec<_> = argv.iter().map(String::as_str).collect();
-            let result = self.state.ctx.run_subcommand(&argv, None, &[]);
+            let result = self
+                .state
+                .ctx
+                .run_subcommand(&argv, None, &[])
+                .require("run subcommand");
             assert_eq!(
                 ProbeOutcome::try_from(&result).require("outside sentinel"),
                 ProbeOutcome::Allowed,
@@ -136,15 +141,22 @@ impl Process {
             }
             LifetimeCase::OrphanStorm => {
                 let orphan_pol = vec![pol_json];
-                let orphan_res = self.state.ctx.execute(&RunSpec::worker(
-                    self.state.root(),
-                    &orphan_pol,
-                    &ExitProbe::OrphanStorm.into(),
-                    &self.state.ctx,
-                ));
+                let orphan_res = self
+                    .state
+                    .ctx
+                    .execute(
+                        &RunSpec::worker(
+                            self.state.root(),
+                            &orphan_pol,
+                            &ExitProbe::OrphanStorm.into(),
+                            &self.state.ctx,
+                        )
+                        .require("build worker request"),
+                    )
+                    .require("execute sandbox");
                 assert_eq!(
-                    orphan_res.code,
-                    ExitProbe::ORPHAN_EXIT,
+                    orphan_res.status.code(),
+                    Some(ExitProbe::ORPHAN_EXIT),
                     "orphan storm foreground exit mismatch: {}",
                     orphan_res.stderr
                 );
@@ -215,17 +227,24 @@ impl Process {
                 );
             }
             FaultCase::UnhandledSegv => {
-                let segv_res = self.state.ctx.execute(&RunSpec::worker(
-                    self.state.root(),
-                    &pol,
-                    &ExitProbe::UnhandledSegv.into(),
-                    &self.state.ctx,
-                ));
+                let segv_res = self
+                    .state
+                    .ctx
+                    .execute(
+                        &RunSpec::worker(
+                            self.state.root(),
+                            &pol,
+                            &ExitProbe::UnhandledSegv.into(),
+                            &self.state.ctx,
+                        )
+                        .require("build worker request"),
+                    )
+                    .require("execute sandbox");
                 assert!(
-                    segv_res.code == 139 || segv_res.signal == Some(libc::SIGSEGV),
-                    "expected unhandled guest SIGSEGV to exit 139, got code={} signal={:?} reply={}",
-                    segv_res.code,
-                    segv_res.signal,
+                    segv_res.status.code() == Some(139)
+                        || segv_res.status.signal() == Some(libc::SIGSEGV),
+                    "expected unhandled guest SIGSEGV to exit 139, got {} reply={}",
+                    segv_res.status,
                     segv_res.stdout_str()
                 );
             }

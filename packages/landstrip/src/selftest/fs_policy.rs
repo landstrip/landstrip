@@ -632,14 +632,17 @@ impl FsPolicy {
             } else {
                 ResponderMode::GrantDeny
             },
-            rename_on_query: None,
             inherited_fds: &[],
             env_overrides: &[],
             tool: &self.state.ctx.exe,
             args: read_soft.argv().require("encode probe"),
             timeout: Duration::from_secs(15),
         };
-        let soft_res = self.state.ctx.execute(&soft_spec);
+        let soft_res = self
+            .state
+            .ctx
+            .execute(&soft_spec)
+            .require("execute sandbox");
         assert!(
             soft_res.has_query(),
             "expected interactive query monitor on soft denyRead"
@@ -671,7 +674,11 @@ impl FsPolicy {
         soft_spec.args = Probe::from(FsProbe::Unlink { path: grant_target })
             .argv()
             .require("encode probe");
-        let unlink_res = self.state.ctx.execute(&soft_spec);
+        let unlink_res = self
+            .state
+            .ctx
+            .execute(&soft_spec)
+            .require("execute sandbox");
         assert!(
             unlink_res.has_query(),
             "expected interactive query monitor on removing a soft denyRead name"
@@ -685,7 +692,11 @@ impl FsPolicy {
         });
         soft_spec.args = read_hard.argv().require("encode probe");
         soft_spec.responder = ResponderMode::GrantAllow;
-        let hard_res = self.state.ctx.execute(&soft_spec);
+        let hard_res = self
+            .state
+            .ctx
+            .execute(&soft_spec)
+            .require("execute sandbox");
         if allow_grant {
             self.state.nodes.remove("vault/grant_target.txt");
         }
@@ -1263,7 +1274,7 @@ impl FsPolicy {
             exit_code: 0,
         });
         soft_spec.args = repeat_read.argv().require("encode probe");
-        let repeat_res = state.ctx.execute(soft_spec);
+        let repeat_res = state.ctx.execute(soft_spec).require("execute sandbox");
         let query_count = repeat_res
             .traps
             .iter()
@@ -1294,7 +1305,6 @@ impl FsPolicy {
             policies: &allow_miss_pol,
             delivery: soft_spec.delivery,
             responder: ResponderMode::GrantDeny,
-            rename_on_query: None,
             inherited_fds: soft_spec.inherited_fds,
             env_overrides: soft_spec.env_overrides,
             tool: soft_spec.tool,
@@ -1307,7 +1317,7 @@ impl FsPolicy {
             .require("encode probe"),
             timeout: soft_spec.timeout,
         };
-        let miss_ok = state.ctx.execute(&miss_spec);
+        let miss_ok = state.ctx.execute(&miss_spec).require("execute sandbox");
         assert!(
             !miss_ok.traps.iter().any(|record| record.reports(&unlisted)),
             "AllowMiss query denied on a successful command must not flush state=info: {:?}",
@@ -1320,7 +1330,7 @@ impl FsPolicy {
         })
         .argv()
         .require("encode probe");
-        let miss_fail = state.ctx.execute(&miss_spec);
+        let miss_fail = state.ctx.execute(&miss_spec).require("execute sandbox");
         assert!(
             miss_fail
                 .traps

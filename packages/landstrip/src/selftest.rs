@@ -155,7 +155,11 @@ impl SelftestArgs {
     pub(crate) fn run(&self, sandbox: NativeSandbox) -> anyhow::Result<CommandOutcome> {
         sandbox.probe()?;
         let shield = sandbox.shield;
-        let ctx = SandboxContext::with_shield(shield);
+        #[cfg(target_os = "linux")]
+        let exe = "/proc/self/exe".into();
+        #[cfg(not(target_os = "linux"))]
+        let exe = std::env::current_exe()?;
+        let ctx = SandboxContext { exe, shield };
         let seed = self
             .seed
             .unwrap_or_else(|| RandomState::new().hash_one(Instant::now()));

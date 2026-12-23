@@ -53,8 +53,16 @@ impl ScenarioMachine for CliAndFds {
 impl CliAndFds {
     #[rule]
     fn doctor_contract(&mut self, _tc: TestCase) {
-        let res = self.state.ctx.run_subcommand(&["doctor"], None, &[]);
-        assert!(res.success(), "landstrip doctor failed: {}", res.stderr);
+        let res = self
+            .state
+            .ctx
+            .run_subcommand(&["doctor"], None, &[])
+            .require("run subcommand");
+        assert!(
+            res.status.success(),
+            "landstrip doctor failed: {}",
+            res.stderr
+        );
         let doc = Self::reply_parameters(&res.stdout);
         assert_eq!(doc.get("ok").and_then(Value::as_bool), Some(true));
         let shields: Vec<_> = self
@@ -185,8 +193,16 @@ impl CliAndFds {
     #[rule]
     fn invalid_cli_usage(&mut self, tc: TestCase) {
         let args = tc.draw(gs::sampled_from(Self::BAD_CLI_CASES));
-        let res = self.state.ctx.run_subcommand(args, None, &[]);
-        assert_eq!(res.code, 2, "expected exit 2 for usage error `{args:?}`");
+        let res = self
+            .state
+            .ctx
+            .run_subcommand(args, None, &[])
+            .require("run subcommand");
+        assert_eq!(
+            res.status.code(),
+            Some(2),
+            "expected exit 2 for usage error `{args:?}`"
+        );
         assert!(
             !res.stderr.is_empty(),
             "missing usage diagnostic for {args:?}"
@@ -214,21 +230,24 @@ impl CliAndFds {
             let policy = policy.to_string_lossy();
             let mut args = vec!["run", "-p", &policy, "--", &exe];
             args.extend(noop.iter().map(String::as_str));
-            self.state.ctx.run_subcommand(&args, None, &[])
+            self.state
+                .ctx
+                .run_subcommand(&args, None, &[])
+                .require("run subcommand")
         };
         match case {
             ValidationCase::MalformedJson => {
                 let bad_json = self.state.root().join("malformed.json");
                 let _ = std::fs::write(&bad_json, b"{invalid");
                 let parse_res = run_noop(&bad_json);
-                assert!(!parse_res.success());
+                assert!(!parse_res.status.success());
                 assert!(
                     parse_res.has_failure("io.github.landstrip.Sandbox.PolicyParseFailed", None)
                 );
             }
             ValidationCase::MissingPolicyFile => {
                 let missing_res = run_noop(&self.state.root().join("no-such-policy.json"));
-                assert!(!missing_res.success());
+                assert!(!missing_res.status.success());
                 assert!(
                     missing_res.has_failure("io.github.landstrip.Sandbox.PolicyIoFailed", None)
                 );
@@ -236,10 +255,11 @@ impl CliAndFds {
             ValidationCase::ZeroHttpProxyPort => {
                 let bad_port = vec![json!({ "network": { "httpProxyPort": 0 } })];
                 let mut spec =
-                    RunSpec::worker(self.state.root(), &bad_port, &Probe::Noop, &self.state.ctx);
+                    RunSpec::worker(self.state.root(), &bad_port, &Probe::Noop, &self.state.ctx)
+                        .require("build worker request");
                 spec.responder = ResponderMode::ObserveFd;
-                let port_res = self.state.ctx.execute(&spec);
-                assert!(!port_res.success());
+                let port_res = self.state.ctx.execute(&spec).require("execute sandbox");
+                assert!(!port_res.status.success());
                 assert!(port_res.has_failure(
                     "io.github.landstrip.Sandbox.InvalidPolicy",
                     Some("invalidPort")
@@ -251,9 +271,10 @@ impl CliAndFds {
                 let bad_tag = tc.draw(gs::sampled_from(Self::BAD_LOG_TAGS));
                 let tag_pol = vec![json!({ "macos": { "logTag": bad_tag } })];
                 let tag_spec =
-                    RunSpec::worker(self.state.root(), &tag_pol, &Probe::Noop, &self.state.ctx);
-                let tag_res = self.state.ctx.execute(&tag_spec);
-                assert!(!tag_res.success());
+                    RunSpec::worker(self.state.root(), &tag_pol, &Probe::Noop, &self.state.ctx)
+                        .require("build worker request");
+                let tag_res = self.state.ctx.execute(&tag_spec).require("execute sandbox");
+                assert!(!tag_res.status.success());
                 assert!(tag_res.has_failure(
                     "io.github.landstrip.Sandbox.InvalidPolicy",
                     Some("invalidLogTag")
@@ -275,15 +296,14 @@ impl CliAndFds {
             policies: &pol,
             delivery: PolicyDelivery::JsonSingle,
             responder: ResponderMode::ObserveSocket,
-            rename_on_query: None,
             inherited_fds: &[],
             env_overrides: &[],
             tool: &missing,
             args: Vec::new(),
             timeout: Duration::from_secs(10),
         };
-        let res = self.state.ctx.execute(&spec);
-        assert!(!res.success());
+        let res = self.state.ctx.execute(&spec).require("execute sandbox");
+        assert!(!res.status.success());
         assert!(
             res.has_failure("io.github.landstrip.Sandbox.LaunchFailed", None),
             "expected LAUNCH_FAILED monitor on missing tool: stderr={} traps={:?}",
@@ -438,42 +458,58 @@ impl CliAndFds {
 
         let target_s = target.to_string_lossy().into_owned();
         let (tool, path_env) = tc.draw(gs::sampled_from(Self::EXEC_POLICY_CASES));
-        let run_res = self.state.ctx.run_subcommand(
-            &["run", "--cwd", &target_s, "--", tool],
-            Some(&caller),
-            &[("PATH", path_env)],
-        );
+        let run_res = self
+            .state
+            .ctx
+            .run_subcommand(
+                &["run", "--cwd", &target_s, "--", tool],
+                Some(&caller),
+                &[("PATH", path_env)],
+            )
+            .require("run subcommand");
         assert!(
-            run_res.success() && run_res.stdout_str() == "cwd-ok\n",
+            run_res.status.success() && run_res.stdout_str() == "cwd-ok\n",
             "executable policy run failed for {tool} PATH={path_env}: {}",
             run_res.stderr
         );
-        let check_res = self.state.ctx.run_subcommand(
-            &["check", "--cwd", &target_s, "--tool", tool],
-            Some(&caller),
-            &[("PATH", path_env)],
-        );
-        assert!(check_res.success());
+        let check_res = self
+            .state
+            .ctx
+            .run_subcommand(
+                &["check", "--cwd", &target_s, "--tool", tool],
+                Some(&caller),
+                &[("PATH", path_env)],
+            )
+            .require("run subcommand");
+        assert!(check_res.status.success());
         assert_eq!(Self::reply_parameters(&check_res.stdout), json!({}));
 
-        let resolve_res = self.state.ctx.run_subcommand(
-            &["resolve", "--cwd", &target_s, "--tool", tool],
-            Some(&caller),
-            &[("PATH", path_env)],
-        );
-        assert!(resolve_res.success());
+        let resolve_res = self
+            .state
+            .ctx
+            .run_subcommand(
+                &["resolve", "--cwd", &target_s, "--tool", tool],
+                Some(&caller),
+                &[("PATH", path_env)],
+            )
+            .require("run subcommand");
+        assert!(resolve_res.status.success());
         let resolved = Self::reply_parameters(&resolve_res.stdout);
         let outcome = CommandOutcome::report(true, &resolved).require("resolve outcome");
         let mut bytes = Vec::new();
         outcome.write_to(&mut bytes).require("encode resolve reply");
         assert_eq!(Self::reply_parameters(&bytes), resolved);
         let caller_policy = caller.join("policy.json").to_string_lossy().into_owned();
-        let explicit_res = self.state.ctx.run_subcommand(
-            &["resolve", "--cwd", &target_s, "--policy", &caller_policy],
-            Some(&caller),
-            &[("PATH", path_env)],
-        );
-        assert!(explicit_res.success());
+        let explicit_res = self
+            .state
+            .ctx
+            .run_subcommand(
+                &["resolve", "--cwd", &target_s, "--policy", &caller_policy],
+                Some(&caller),
+                &[("PATH", path_env)],
+            )
+            .require("run subcommand");
+        assert!(explicit_res.status.success());
         assert_eq!(
             resolved.get("policy"),
             Self::reply_parameters(&explicit_res.stdout).get("policy"),
@@ -629,7 +665,6 @@ impl CliAndFds {
             policies: &policies,
             delivery: PolicyDelivery::JsonSingle,
             responder: ResponderMode::None,
-            rename_on_query: None,
             inherited_fds: &inherited,
             env_overrides: &[],
             tool: &tool,
@@ -638,17 +673,17 @@ impl CliAndFds {
         };
         file.set_xattr("user.landstrip.policy", policy.to_string().as_bytes())
             .require("attach policy to deleted executable");
-        let result = state.ctx.execute(&spec);
+        let result = state.ctx.execute(&spec).require("execute sandbox");
         assert!(
-            result.success() && result.stdout_str() == "cwd-ok\n",
+            result.status.success() && result.stdout_str() == "cwd-ok\n",
             "deleted executable lost its policy: {}",
             result.stderr
         );
         for invalid in ["{invalid", r#"{"unknownFieldShouldFail":true}"#] {
             file.set_xattr("user.landstrip.policy", invalid.as_bytes())
                 .require("attach invalid policy to deleted executable");
-            let result = state.ctx.execute(&spec);
-            assert!(!result.success());
+            let result = state.ctx.execute(&spec).require("execute sandbox");
+            assert!(!result.status.success());
             assert!(
                 result.has_failure("io.github.landstrip.Sandbox.PolicyParseFailed", None),
                 "invalid deleted-executable policy was not rejected: {}",

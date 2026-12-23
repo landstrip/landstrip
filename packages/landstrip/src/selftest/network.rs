@@ -157,11 +157,18 @@ impl Network {
             path: sock_path.clone(),
         });
         let mut deny_spec =
-            RunSpec::worker(self.state.root(), &deny_pol, &connect, &self.state.ctx);
+            RunSpec::worker(self.state.root(), &deny_pol, &connect, &self.state.ctx)
+                .require("build worker request");
         deny_spec.responder = ResponderMode::ObserveFd;
         assert_eq!(
-            ProbeOutcome::try_from(&self.state.ctx.execute(&deny_spec))
-                .require("deny unix connect"),
+            ProbeOutcome::try_from(
+                &self
+                    .state
+                    .ctx
+                    .execute(&deny_spec)
+                    .require("execute sandbox")
+            )
+            .require("deny unix connect"),
             ProbeOutcome::Denied,
             "Unix connect must fail without allowUnixSockets"
         );
@@ -252,14 +259,13 @@ impl Network {
                 policies: &pol,
                 delivery: PolicyDelivery::JsonSingle,
                 responder: ResponderMode::GrantAllow,
-                rename_on_query: None,
                 inherited_fds: &[],
                 env_overrides: &env_vars,
                 tool: &self.state.ctx.exe,
                 args: connect.argv().require("encode probe"),
                 timeout: Duration::from_secs(10),
             };
-            let res = self.state.ctx.execute(&spec);
+            let res = self.state.ctx.execute(&spec).require("execute sandbox");
             assert_eq!(
                 ProbeOutcome::try_from(&res).require("systemd private connect"),
                 ProbeOutcome::Denied,
@@ -291,10 +297,12 @@ impl Network {
         let sendto = Probe::from(NetProbe::UnixSendTo {
             path: dgram_path.clone(),
         });
-        let mut dgram_deny = RunSpec::worker(state.root(), deny_pol, &sendto, &state.ctx);
+        let mut dgram_deny = RunSpec::worker(state.root(), deny_pol, &sendto, &state.ctx)
+            .require("build worker request");
         dgram_deny.responder = ResponderMode::ObserveFd;
         assert_eq!(
-            ProbeOutcome::try_from(&state.ctx.execute(&dgram_deny)).require("deny unix sendto"),
+            ProbeOutcome::try_from(&state.ctx.execute(&dgram_deny).require("execute sandbox"))
+                .require("deny unix sendto"),
             ProbeOutcome::Denied,
             "Unix datagram sendto must fail without allowUnixSockets"
         );
@@ -358,9 +366,13 @@ impl Network {
         );
 
         let conn_other = Probe::from(NetProbe::TcpConnect { addr: other_addr });
-        let mut deny_conn_spec = RunSpec::worker(state.root(), &deny_pol, &conn_other, &state.ctx);
+        let mut deny_conn_spec = RunSpec::worker(state.root(), &deny_pol, &conn_other, &state.ctx)
+            .require("build worker request");
         deny_conn_spec.responder = ResponderMode::ObserveFd;
-        let deny_conn_res = state.ctx.execute(&deny_conn_spec);
+        let deny_conn_res = state
+            .ctx
+            .execute(&deny_conn_spec)
+            .require("execute sandbox");
         assert_eq!(
             ProbeOutcome::try_from(&deny_conn_res).require("deny tcp connect"),
             ProbeOutcome::Denied,
@@ -377,9 +389,10 @@ impl Network {
         #[cfg(target_os = "linux")]
         {
             let fastopen = Probe::from(NetProbe::TcpFastOpen { addr: other_addr });
-            let mut spec = RunSpec::worker(state.root(), &deny_pol, &fastopen, &state.ctx);
+            let mut spec = RunSpec::worker(state.root(), &deny_pol, &fastopen, &state.ctx)
+                .require("build worker request");
             spec.responder = ResponderMode::ObserveFd;
-            let res = state.ctx.execute(&spec);
+            let res = state.ctx.execute(&spec).require("execute sandbox");
             assert_eq!(
                 ProbeOutcome::try_from(&res).require("tcp fastopen"),
                 ProbeOutcome::Denied,
@@ -464,16 +477,15 @@ impl Network {
                 policies: &pol,
                 delivery: PolicyDelivery::JsonSingle,
                 responder: ResponderMode::GrantDeny,
-                rename_on_query: None,
                 inherited_fds: &[],
                 env_overrides: &env_vars,
                 tool: &gdbus,
                 args: list_args,
                 timeout: Duration::from_secs(10),
             };
-            let res = state.ctx.execute(&spec);
+            let res = state.ctx.execute(&spec).require("execute sandbox");
             assert!(
-                res.success(),
+                res.status.success(),
                 "proxied D-Bus ListActivatableNames failed: {}",
                 res.stderr
             );
