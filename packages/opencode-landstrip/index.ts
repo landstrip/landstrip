@@ -410,7 +410,7 @@ const plugin: Plugin.Plugin = {
     const preparingBash = new Map<string, Promise<void>>();
     const cleaningBash = new Map<string, Promise<void>>();
     const callByShellID = new Map<string, string>();
-    const exitedShells = new Map<string, { sequence: number; expiresAt: number }>();
+    const exitedShells = new Map<string, number>();
     const shellEventsAbort = new AbortController();
     let shellEventsEnded = false;
     const notified = new Set<string>();
@@ -468,18 +468,12 @@ const plugin: Plugin.Plugin = {
       return config;
     }
 
-    function pruneExitedShells(now = performance.now()): void {
+    function pruneExitedShells(): void {
       // An early exit can only belong to a command already pending when it arrived.
       const oldest = pendingByCommand.values().next().value;
-      for (const [id, exit] of exitedShells) {
-        if (
-          oldest &&
-          exit.sequence >= oldest.sequence &&
-          exit.expiresAt > now &&
-          exitedShells.size <= MAX_EARLY_SHELL_EXITS
-        ) {
+      for (const [id, sequence] of exitedShells) {
+        if (oldest && sequence >= oldest.sequence && exitedShells.size <= MAX_EARLY_SHELL_EXITS)
           break;
-        }
         exitedShells.delete(id);
       }
     }
@@ -868,10 +862,7 @@ const plugin: Plugin.Plugin = {
       const finished =
         exited ||
         (state.shell?.id === id && state.shell.status === 'exited') ||
-        (earlyExit !== undefined &&
-          pending !== undefined &&
-          earlyExit.sequence >= pending.sequence &&
-          earlyExit.expiresAt > performance.now());
+        (earlyExit !== undefined && pending !== undefined && earlyExit >= pending.sequence);
       exitedShells.delete(id);
       state.shell = { id, status: finished ? 'exited' : 'running' };
       forgetPendingCommand(state, callID);
@@ -900,15 +891,9 @@ const plugin: Plugin.Plugin = {
         const { id } = event.data;
         const callID = callByShellID.get(id);
         if (callID === undefined) {
-          const now = performance.now();
-          const previous = exitedShells.get(id);
-          if (pendingByCommand.size > 0 && (!previous || previous.expiresAt <= now)) {
-            exitedShells.delete(id);
-            exitedShells.set(id, {
-              sequence: commandSequence,
-              expiresAt: now + SHELL_CREATION_EVENT_TIMEOUT_MS,
-            });
-            pruneExitedShells(now);
+          if (pendingByCommand.size > 0 && !exitedShells.has(id)) {
+            exitedShells.set(id, commandSequence);
+            pruneExitedShells();
           }
           continue;
         }
