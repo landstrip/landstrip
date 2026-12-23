@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# A monitor receives these calls from `landstrip run SHIELD --monitor ENDPOINT`.
+# A monitor receives these calls from `landstrip run -s NAME --monitor ENDPOINT`.
 # Calls are NUL-terminated UTF-8 JSON, up to 1 MiB including the NUL. Each
 # Report and Fail call sets oneway. Ask calls take one final reply each, in
 # call order, up to 4096 bytes including the NUL. An error reply to Ask ends

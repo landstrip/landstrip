@@ -241,7 +241,9 @@ impl Process {
         use std::process::{Command, Stdio};
 
         let mut child = Command::new(&ctx.exe)
-            .args(["run", ctx.shield.as_ref(), "-p"])
+            .arg("run")
+            .args(ctx.shield.cli_args())
+            .arg("-p")
             .arg(pol_file)
             .arg("--")
             .arg(&ctx.exe)

@@ -52,16 +52,16 @@ Check the host and the policy, then write a checksum inside the sandbox:
 
 ```sh
 # Linux
-npx landstrip doctor container
-npx landstrip check container -p policy.json
-npx landstrip run container -p policy.json -- sh -c 'cksum policy.json > sum'
+npx landstrip doctor -s container
+npx landstrip check -s container -p policy.json
+npx landstrip run -s container -p policy.json -- sh -c 'cksum policy.json > sum'
 ```
 
 ```sh
 # macOS
-npx landstrip doctor seatbelt
-npx landstrip check seatbelt -p policy.json
-npx landstrip run seatbelt -p policy.json -- sh -c 'cksum policy.json > sum'
+npx landstrip doctor -s seatbelt
+npx landstrip check -s seatbelt -p policy.json
+npx landstrip run -s seatbelt -p policy.json -- sh -c 'cksum policy.json > sum'
 ```
 
 `run` passes the standard streams to the program and returns its exit status.
@@ -70,7 +70,7 @@ See [landstrip(1)] for path matching, policy merging, and exit codes.
 ### Windows
 
 ```powershell
-npx landstrip doctor appcontainer
+npx landstrip doctor -s appcontainer
 ```
 
 List the executable and its dependencies in `filesystem.allowRead`. Use literal
@@ -83,10 +83,11 @@ as the requesting user. Policy grants extend the account's existing rights. Set
 ## Linux isolation
 
 `container` requires Landlock ABI 6 or later. `machine` requires read and write
-access to `/dev/kvm`. To combine them, pass both names as one argument:
+access to `/dev/kvm`. To combine them, repeat `--shield` (or `-s`) in layering
+order:
 
-- `container,machine` applies Landlock and seccomp before VM creation.
-- `machine,container` applies them to the broker after it loads the guest.
+- `-s container -s machine` applies Landlock and seccomp before VM creation.
+- `-s machine -s container` applies them to the broker after it loads the guest.
 
 Both shields take effect before the first guest instruction. The broker handles
 guest system calls on the host in either order.

@@ -47,15 +47,9 @@ pub(super) fn guard(shield: Shield, target: ProcProbe) -> ProbeResult {
         .argv()
         .map_err(|error| ProbeError::broken(&error.to_string()))?;
     let mut child = Command::new(&exe)
-        .args([
-            "run",
-            shield.as_ref(),
-            "--policy-format",
-            "json",
-            "-p",
-            "-",
-            "--",
-        ])
+        .arg("run")
+        .args(shield.cli_args())
+        .args(["--policy-format", "json", "-p", "-", "--"])
         .arg(&exe)
         .args(args)
         .stdin(Stdio::piped())

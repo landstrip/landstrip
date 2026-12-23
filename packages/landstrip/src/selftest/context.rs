@@ -184,7 +184,7 @@ impl SandboxContext {
     ) -> RunResult {
         let mut cmd = Command::new(&self.exe);
         if let [name @ ("run" | "check" | "doctor"), args @ ..] = subcmd {
-            cmd.arg(name).arg(self.shield.as_ref()).args(args);
+            cmd.arg(name).args(self.shield.cli_args()).args(args);
         } else {
             cmd.args(subcmd);
         }
@@ -205,7 +205,7 @@ impl SandboxContext {
         let stage = spec.workdir.join(format!(".invoke-{seq}"));
         let _ = std::fs::create_dir_all(&stage);
         let mut cmd = Command::new(&self.exe);
-        cmd.args(["run", self.shield.as_ref()]);
+        cmd.arg("run").args(self.shield.cli_args());
         for &(key, val) in spec.env_overrides {
             cmd.env(key, val);
         }

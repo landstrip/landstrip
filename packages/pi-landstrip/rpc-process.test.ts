@@ -53,6 +53,7 @@ it.runIf(['linux', 'darwin', 'win32'].includes(process.platform))(
       command: binaryPath(),
       args: [
         'run',
+        '--shield',
         process.platform === 'win32'
           ? 'appcontainer'
           : process.platform === 'darwin'

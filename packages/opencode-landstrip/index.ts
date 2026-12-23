@@ -299,7 +299,7 @@ function buildWrappedCommand(
   const wrapped = quoteShell([
     landstripBinaryPath(),
     'run',
-    shield,
+    ...shield.split(',').flatMap((name) => ['--shield', name]),
     ...monitorArgs,
     '-p',
     policyPath,
@@ -339,8 +339,8 @@ function splitShellQuotedArgs(command: string): string[] {
 
 function extractOriginalCommand(wrappedCommand: string): string | null {
   const args = splitShellQuotedArgs(wrappedCommand);
-  const pIdx = args.indexOf('-p');
-  const flagIdx = args.findIndex((arg, i) => i > pIdx && (arg === '-lc' || arg === '-c'));
+  const separator = args.indexOf('--');
+  const flagIdx = args.findIndex((arg, i) => i > separator && (arg === '-lc' || arg === '-c'));
   if (flagIdx === -1) return null;
   return args.slice(flagIdx + 1).join(' ');
 }

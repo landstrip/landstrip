@@ -273,7 +273,8 @@ export function buildLandstripRunArgs(
     monitorPipe?: MonitorPipe;
   },
 ): string[] {
-  const runArgs = ['run', options.shield, '-p', policyPath];
+  const runArgs = ['run', ...options.shield.split(',').flatMap((name) => ['--shield', name])];
+  runArgs.push('-p', policyPath);
   if (options.inheritFd !== undefined) runArgs.push('--inherit', String(options.inheritFd));
   if (options.monitorFd !== undefined) runArgs.push('--monitor', `fd:${options.monitorFd}`);
   if (options.monitorPipe !== undefined) runArgs.push('--monitor', options.monitorPipe.endpoint);

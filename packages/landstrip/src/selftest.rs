@@ -35,7 +35,7 @@ use self::probe::Probe;
 #[cfg(target_os = "linux")]
 use self::process::Process;
 use crate::error::Error;
-use crate::host::{NativeSandbox, Sandbox};
+use crate::host::{NativeSandbox, Sandbox, Shield};
 use crate::protocol::outcome::CommandOutcome;
 use argh::FromArgs;
 use std::hash::{BuildHasher, RandomState};
@@ -102,16 +102,18 @@ fn run_policy(
 #[argh(
     subcommand,
     name = "selftest",
-    usage = "<shield> [options] [<scenario>...]",
+    usage = "--shield <shield> [options] [<scenario>...]",
     help_triggers("-h", "--help", "help")
 )]
 pub(crate) struct SelftestArgs {
+    /// select a shield (repeat in layering order)
     #[argh(
-        positional,
+        option,
+        short = 's',
         arg_name = "shield",
-        description = "container, machine or both in comma-separated activation order (Linux); seatbelt (macOS); appcontainer or restricted-user (Windows)"
+        from_str_fn(Shield::parse_layer)
     )]
-    sandbox: NativeSandbox,
+    shield: Vec<Shield>,
 
     /// generation seed
     #[argh(option)]
@@ -131,7 +133,7 @@ pub(crate) struct SelftestArgs {
 }
 
 impl SelftestArgs {
-    pub(crate) fn validate(&self) -> Result<(), Error> {
+    pub(crate) fn validate(&self) -> Result<NativeSandbox, Error> {
         if self.reproduce.is_some() && (self.cases.is_some() || self.seed.is_some()) {
             return Err(Error::Usage {
                 message: "--reproduce conflicts with --cases and --seed".to_owned(),
@@ -147,12 +149,12 @@ impl SelftestArgs {
                 message: "--reproduce requires exactly one scenario".to_owned(),
             });
         }
-        Ok(())
+        NativeSandbox::from_layers(&self.shield)
     }
 
-    pub(crate) fn run(&self) -> anyhow::Result<CommandOutcome> {
-        self.sandbox.probe()?;
-        let shield = self.sandbox.shield;
+    pub(crate) fn run(&self, sandbox: NativeSandbox) -> anyhow::Result<CommandOutcome> {
+        sandbox.probe()?;
+        let shield = sandbox.shield;
         let ctx = SandboxContext::with_shield(shield);
         let seed = self
             .seed
@@ -204,17 +206,18 @@ impl SelftestArgs {
             )?;
             if let Err(failure) = result {
                 passed = false;
+                let shield_args = shield.cli_args().collect::<Vec<_>>().join(" ");
                 write!(out, "{failure}")?;
                 if self.reproduce.is_none() {
                     writeln!(
                         out,
-                        "  replay: landstrip selftest {shield} --seed {seed} {scenario}"
+                        "  replay: landstrip selftest {shield_args} --seed {seed} {scenario}"
                     )?;
                 }
                 if let Some(blob) = failure.reproduce_blob() {
                     writeln!(
                         out,
-                        "  reproduce: landstrip selftest {shield} --reproduce {blob} {scenario}"
+                        "  reproduce: landstrip selftest {shield_args} --reproduce {blob} {scenario}"
                     )?;
                 }
             }

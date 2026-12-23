@@ -522,8 +522,9 @@ test(
           await handlers.tool['execute.before'](event);
           const wrapped = event.input.command;
           assert.notEqual(wrapped, command, messages.join('\n'));
-          assert.deepEqual(parseShell(wrapped).slice(5, 9), [
+          assert.deepEqual(parseShell(wrapped).slice(5, 10), [
             'run',
+            '--shield',
             'container',
             '--monitor',
             'fd:3',
@@ -586,8 +587,9 @@ test('headless sandbox denies protected file access without hanging', linuxOnly,
 
       try {
         await handlers.tool['execute.before'](event);
-        assert.deepEqual(parseShell(event.input.command).slice(5, 9), [
+        assert.deepEqual(parseShell(event.input.command).slice(5, 10), [
           'run',
+          '--shield',
           'container',
           '--monitor',
           'fd:3',
@@ -815,8 +817,9 @@ test(
 
         await handlers.tool['execute.before'](event);
         t.mock.method(console, 'error', (message) => errors.push(message));
-        assert.deepEqual(parseShell(event.input.command).slice(5, 9), [
+        assert.deepEqual(parseShell(event.input.command).slice(5, 10), [
           'run',
+          '--shield',
           'container',
           '--monitor',
           'fd:3',

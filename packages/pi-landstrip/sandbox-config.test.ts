@@ -135,6 +135,7 @@ describe('sandbox config in pi-landstrip', () => {
       }),
     ).toEqual([
       'run',
+      '--shield',
       'machine',
       '-p',
       '/tmp/policy.json',
@@ -154,6 +155,7 @@ describe('sandbox config in pi-landstrip', () => {
       }),
     ).toEqual([
       'run',
+      '--shield',
       'container',
       '-p',
       '/tmp/policy.json',
@@ -174,6 +176,7 @@ describe('sandbox config in pi-landstrip', () => {
       }),
     ).toEqual([
       'run',
+      '--shield',
       'seatbelt',
       '-p',
       '/tmp/policy.json',

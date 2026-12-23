@@ -57,7 +57,14 @@ impl CliAndFds {
         assert!(res.success(), "landstrip doctor failed: {}", res.stderr);
         let doc = Self::reply_parameters(&res.stdout);
         assert_eq!(doc.get("ok").and_then(Value::as_bool), Some(true));
-        let shields: Vec<_> = self.state.ctx.shield.as_ref().split(',').collect();
+        let shields: Vec<_> = self
+            .state
+            .ctx
+            .shield
+            .layers()
+            .iter()
+            .map(AsRef::as_ref)
+            .collect();
         assert_eq!(doc["shields"], json!(shields));
         let tiers = doc
             .pointer("/supported/filesystemTiers")
@@ -319,9 +326,7 @@ impl CliAndFds {
             && limit.rlim_max > 5002;
 
         let mut cmd = std::process::Command::new(&self.state.ctx.exe);
-        cmd.args([
-            "run",
-            self.state.ctx.shield.as_ref(),
+        cmd.arg("run").args(self.state.ctx.shield.cli_args()).args([
             "--monitor",
             "fd:3",
             "--inherit",

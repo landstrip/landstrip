@@ -16,13 +16,13 @@ Check the debug build on your host:
 
 ```sh
 # Linux
-target/debug/landstrip doctor container
+target/debug/landstrip doctor -s container
 
 # macOS
-target/debug/landstrip doctor seatbelt
+target/debug/landstrip doctor -s seatbelt
 
 # Windows
-target/debug/landstrip.exe doctor appcontainer
+target/debug/landstrip.exe doctor -s appcontainer
 ```
 
 ## Source layout
@@ -68,19 +68,19 @@ the running executable.
 
 - `container` uses Landlock ABI 6 or later (upstream Linux 6.12) and seccomp.
 - `machine` requires read and write access to `/dev/kvm` on x86-64 or AArch64.
-- `container,machine` applies Landlock and seccomp before VM creation.
-  `machine,container` applies them after the broker loads the guest.
+- `-s container -s machine` applies Landlock and seccomp before VM creation.
+  `-s machine -s container` applies them after the broker loads the guest.
 
 All four selections use user, PID, and mount namespaces. `doctor` reports the
 available cgroup controllers for `linux.resources`.
 
 ### Private application tree
 
-Use `run container` with a runtime and an application directory to launch a
+Use `run -s container` with a runtime and an application directory to launch a
 headless ELF program in a fresh root:
 
 ```sh
-landstrip run container --runtime /opt/runtime --app /opt/demo \
+landstrip run -s container --runtime /opt/runtime --app /opt/demo \
   -- /app/bin/demo
 ```
 
@@ -106,13 +106,13 @@ Enable the `selftest` feature to build the test runner and its Hegel dependency:
 
 ```sh
 # Linux
-cargo run --features selftest -- selftest container
+cargo run --features selftest -- selftest -s container
 
 # macOS
-cargo run --features selftest -- selftest seatbelt
+cargo run --features selftest -- selftest -s seatbelt
 
 # Windows
-cargo run --features selftest -- selftest appcontainer
+cargo run --features selftest -- selftest -s appcontainer
 ```
 
 Use `--cases N` to set the number of cases per scenario, `--seed N` to repeat a

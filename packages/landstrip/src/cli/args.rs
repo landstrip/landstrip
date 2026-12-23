@@ -4,7 +4,7 @@
 #[cfg(target_os = "windows")]
 use super::monitor_pipe::MonitorPipe;
 use crate::error::Error;
-use crate::host::NativeSandbox;
+use crate::host::{NativeSandbox, Shield};
 #[cfg(target_os = "windows")]
 use crate::host::{RESTRICTED_USER_RUNNER, WindowsCommand};
 use crate::policy::AccessPolicy;
@@ -52,7 +52,7 @@ pub(super) enum Command {
     #[cfg(windows)]
     Serve(NativeSandbox, String),
     #[cfg(feature = "selftest")]
-    Selftest(SelftestArgs),
+    Selftest(NativeSandbox, SelftestArgs),
     #[cfg(feature = "selftest")]
     SelftestWorker(WorkerArgs),
     #[cfg(target_os = "windows")]
@@ -140,16 +140,18 @@ enum CliCommand {
 #[argh(
     subcommand,
     name = "run",
-    usage = "<shield> [options] [--] <program> [<args>...]",
+    usage = "--shield <shield>... [options] [--] <program> [<args>...]",
     help_triggers("-h", "--help", "help")
 )]
 struct RunArgs {
+    /// select a shield (repeat in layering order)
     #[argh(
-        positional,
+        option,
+        short = 's',
         arg_name = "shield",
-        description = "container, machine or both in comma-separated activation order (Linux); seatbelt (macOS); appcontainer or restricted-user (Windows)"
+        from_str_fn(Shield::parse_layer)
     )]
-    sandbox: NativeSandbox,
+    shield: Vec<Shield>,
 
     /// policy file (repeat to merge, - for stdin)
     #[argh(option, short = 'p', arg_name = "file", from_str_fn(parse_policy_path))]
@@ -197,16 +199,18 @@ struct RunArgs {
 #[argh(
     subcommand,
     name = "check",
-    usage = "<shield> [options]",
+    usage = "--shield <shield> [--shield <shield>] [options]",
     help_triggers("-h", "--help", "help")
 )]
 struct CheckArgs {
+    /// select a shield (repeat in layering order)
     #[argh(
-        positional,
+        option,
+        short = 's',
         arg_name = "shield",
-        description = "container, machine or both in comma-separated activation order (Linux); seatbelt (macOS); appcontainer or restricted-user (Windows)"
+        from_str_fn(Shield::parse_layer)
     )]
-    sandbox: NativeSandbox,
+    shield: Vec<Shield>,
 
     /// policy file (repeat to merge, - for stdin)
     #[argh(option, short = 'p', arg_name = "file", from_str_fn(parse_policy_path))]
@@ -256,16 +260,18 @@ struct ResolveArgs {
 #[argh(
     subcommand,
     name = "doctor",
-    usage = "<shield>",
+    usage = "--shield <shield> [--shield <shield>]",
     help_triggers("-h", "--help", "help")
 )]
 struct DoctorArgs {
+    /// select a shield (repeat in layering order)
     #[argh(
-        positional,
+        option,
+        short = 's',
         arg_name = "shield",
-        description = "container, machine or both in comma-separated activation order (Linux); seatbelt (macOS); appcontainer or restricted-user (Windows)"
+        from_str_fn(Shield::parse_layer)
     )]
-    sandbox: NativeSandbox,
+    shield: Vec<Shield>,
 }
 
 #[cfg(any(linux_supported, target_os = "macos", windows))]
@@ -274,16 +280,18 @@ struct DoctorArgs {
 #[argh(
     subcommand,
     name = "serve",
-    usage = "<shield> --listen <endpoint>",
+    usage = "--shield <shield> [--shield <shield>] --listen <endpoint>",
     help_triggers("-h", "--help", "help")
 )]
 struct ServeArgs {
+    /// select a shield (repeat in layering order)
     #[argh(
-        positional,
+        option,
+        short = 's',
         arg_name = "shield",
-        description = "container, machine or both in comma-separated activation order (Linux); seatbelt (macOS); appcontainer or restricted-user (Windows)"
+        from_str_fn(Shield::parse_layer)
     )]
-    sandbox: NativeSandbox,
+    shield: Vec<Shield>,
 
     #[cfg(unix)]
     /// listen at `unix:/absolute/path`
@@ -449,8 +457,8 @@ impl<'a> Argv<'a> {
     fn strings(&mut self) -> Result<Vec<Cow<'a, str>>, Error> {
         enum Position {
             Command,
-            Shield,
-            Program,
+            Run,
+            Other,
         }
         let mut tokens = Vec::with_capacity(self.0.len());
         let token = |(index, arg): (usize, &mut &'a OsStr)| {
@@ -469,11 +477,6 @@ impl<'a> Argv<'a> {
             let arg = token((index, raw));
             match arg.as_ref() {
                 "--" => {
-                    if matches!(position, Position::Shield) {
-                        return Err(Error::Usage {
-                            message: "run requires a shield before --".to_owned(),
-                        });
-                    }
                     tokens.push(arg);
                     break;
                 }
@@ -492,13 +495,13 @@ impl<'a> Argv<'a> {
                 }
                 _ => {
                     match position {
-                        Position::Command if arg == "run" => position = Position::Shield,
-                        Position::Command => {}
-                        Position::Shield => position = Position::Program,
-                        Position::Program => {
+                        Position::Command if arg == "run" => position = Position::Run,
+                        Position::Command if arg != "help" => position = Position::Other,
+                        Position::Run => {
                             tokens.push(arg);
                             break;
                         }
+                        _ => {}
                     }
                     tokens.push(arg);
                 }
@@ -510,8 +513,14 @@ impl<'a> Argv<'a> {
 
     fn attached_value(flag: &OsStr) -> Option<(&str, &OsStr)> {
         let bytes = flag.as_encoded_bytes();
-        let (key, value) = if let Some(path) = bytes.strip_prefix(b"-p").filter(|p| !p.is_empty()) {
-            ("-p", path.strip_prefix(b"=").unwrap_or(path))
+        let short = ["-p", "-s"].into_iter().find_map(|key| {
+            let value = bytes
+                .strip_prefix(key.as_bytes())
+                .filter(|v| !v.is_empty())?;
+            Some((key, value.strip_prefix(b"=").unwrap_or(value)))
+        });
+        let (key, value) = if let Some(pair) = short {
+            pair
         } else if bytes.starts_with(b"--") {
             let end = bytes.iter().position(|&b| b == b'=')?;
             let key = std::str::from_utf8(&bytes[..end]).ok()?;
@@ -522,7 +531,7 @@ impl<'a> Argv<'a> {
         } else {
             return None;
         };
-        // SAFETY: value is a suffix of flag split immediately after ASCII 'p' or '='.
+        // SAFETY: value is a suffix of flag split immediately after ASCII 'p', 's', or '='.
         Some((key, unsafe { OsStr::from_encoded_bytes_unchecked(value) }))
     }
 
@@ -564,9 +573,12 @@ impl CliCommand {
             })
         };
         Ok(match self {
-            Self::Run(args) => Command::Run(args.sandbox, args.into_command(input)?),
+            Self::Run(args) => Command::Run(
+                NativeSandbox::from_layers(&args.shield)?,
+                args.into_command(input)?,
+            ),
             Self::Check(args) => Command::Check(
-                args.sandbox,
+                NativeSandbox::from_layers(&args.shield)?,
                 request(args.policy, args.policy_format, args.cwd, args.tool)?,
             ),
             Self::Resolve(args) => Command::Resolve(request(
@@ -575,20 +587,19 @@ impl CliCommand {
                 args.cwd,
                 args.tool,
             )?),
-            Self::Doctor(args) => Command::Doctor(args.sandbox),
+            Self::Doctor(args) => Command::Doctor(NativeSandbox::from_layers(&args.shield)?),
             #[cfg(windows)]
-            Self::Serve(args) => Command::Serve(args.sandbox, args.listen),
+            Self::Serve(args) => {
+                Command::Serve(NativeSandbox::from_layers(&args.shield)?, args.listen)
+            }
             #[cfg(any(linux_supported, target_os = "macos"))]
             Self::Serve(args) => Command::Serve(
-                args.sandbox,
+                NativeSandbox::from_layers(&args.shield)?,
                 parse_listen_endpoint(&input.native(args.listen))
                     .map_err(|message| Error::Usage { message })?,
             ),
             #[cfg(feature = "selftest")]
-            Self::Selftest(args) => {
-                args.validate()?;
-                Command::Selftest(args)
-            }
+            Self::Selftest(args) => Command::Selftest(args.validate()?, args),
             #[cfg(target_os = "windows")]
             Self::Windows(args) => Command::Windows(args.into()),
         })

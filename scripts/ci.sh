@@ -49,23 +49,30 @@ binary_name=landstrip
   printf '==> cargo build --features %s\n' "$features"
   "$CARGO" build --features "$features"
 
-  if [[ "$host_platform" == darwin-* ]]; then
-    shields=(seatbelt)
-  elif [[ "$host_platform" == linux-* ]]; then
-    shields=(container)
-    if "target/debug/$binary_name" doctor machine >/dev/null 2>&1; then
-      shields+=(machine 'container,machine' 'machine,container')
-    fi
-  elif [[ "$host_platform" == win32-* ]]; then
-    shields=(appcontainer)
-    if "target/debug/$binary_name" doctor restricted-user >/dev/null 2>&1; then
-      shields+=(restricted-user)
-    fi
-  fi
-  for shield in "${shields[@]}"; do
-    printf '==> landstrip selftest %s\n' "$shield"
-    "target/debug/$binary_name" selftest "$shield"
-  done
+  selftest() {
+    printf '==> landstrip selftest'
+    printf ' %s' "$@"
+    printf '\n'
+    "target/debug/$binary_name" selftest "$@"
+  }
+
+  case "$host_platform" in
+    darwin-*) selftest --shield seatbelt ;;
+    linux-*)
+      selftest --shield container
+      if "target/debug/$binary_name" doctor --shield machine >/dev/null 2>&1; then
+        selftest --shield machine
+        selftest --shield container --shield machine
+        selftest --shield machine --shield container
+      fi
+      ;;
+    win32-*)
+      selftest --shield appcontainer
+      if "target/debug/$binary_name" doctor --shield restricted-user >/dev/null 2>&1; then
+        selftest --shield restricted-user
+      fi
+      ;;
+  esac
 
   printf '==> cargo clippy --features %s\n' "$features"
   "$CARGO" clippy --all-targets --features "$features"

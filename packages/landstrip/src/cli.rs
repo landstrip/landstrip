@@ -87,7 +87,7 @@ fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
             protocol::service::serve(endpoint, *sandbox).map(|()| CommandOutcome::Exit(0))
         }
         #[cfg(feature = "selftest")]
-        Command::Selftest(args) => args.run(),
+        Command::Selftest(sandbox, args) => args.run(*sandbox),
         #[cfg(feature = "selftest")]
         Command::SelftestWorker(args) => Ok(args.run()),
         #[cfg(target_os = "windows")]

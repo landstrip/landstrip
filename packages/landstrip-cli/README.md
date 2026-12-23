@@ -22,26 +22,27 @@ Use the [example policy] for Linux or macOS:
 
 ```sh
 # Linux
-npx landstrip doctor container
-npx landstrip check container -p policy.json
-npx landstrip run container -p policy.json -- cksum policy.json
+npx landstrip doctor -s container
+npx landstrip check -s container -p policy.json
+npx landstrip run -s container -p policy.json -- cksum policy.json
 
 # macOS
-npx landstrip doctor seatbelt
-npx landstrip check seatbelt -p policy.json
-npx landstrip run seatbelt -p policy.json -- cksum policy.json
+npx landstrip doctor -s seatbelt
+npx landstrip check -s seatbelt -p policy.json
+npx landstrip run -s seatbelt -p policy.json -- cksum policy.json
 ```
 
-Linux also supports `machine` for KVM. Use `container,machine` to confine VM
-setup or `machine,container` to confine the broker after it loads the guest.
+Select one shield per `--shield` (or `-s`) option. Linux also supports `machine`
+for KVM. Use `-s container -s machine` to confine VM setup or
+`-s machine -s container` to confine the broker after it loads the guest.
 
 On Windows, grant read access to the executable and its dependencies in
 `filesystem.allowRead`. For example, with a policy for `tool.exe`:
 
 ```powershell
-npx landstrip doctor appcontainer
-npx landstrip check appcontainer -p policy.json
-npx landstrip run appcontainer -p policy.json -- .\tool.exe
+npx landstrip doctor -s appcontainer
+npx landstrip check -s appcontainer -p policy.json
+npx landstrip run -s appcontainer -p policy.json -- .\tool.exe
 ```
 
 For a separate Windows account, run `npx landstrip windows install` with
@@ -84,10 +85,10 @@ node -p "require('@landstrip/landstrip').binaryPath()"
 npx landstrip serve container --listen "unix:$XDG_RUNTIME_DIR/landstrip.sock"
 
 # macOS
-npx landstrip serve seatbelt --listen "unix:${TMPDIR%/}/landstrip.sock"
+npx landstrip serve -s seatbelt --listen "unix:${TMPDIR%/}/landstrip.sock"
 
 # Windows
-npx landstrip serve appcontainer --listen pipe:landstrip
+npx landstrip serve -s appcontainer --listen pipe:landstrip
 ```
 
 On Unix, choose a new socket path in a private directory. Landstrip creates the

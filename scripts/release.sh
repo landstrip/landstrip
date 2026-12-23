@@ -259,18 +259,18 @@ npm run ci:extensions:local
   [[ "$(uname -s)" == Linux ]] && features+=,appimage
   cargo build --locked --features "$features"
   if [[ "$(node -p process.platform)" == win32 ]]; then
-    target/debug/landstrip selftest appcontainer
-    if target/debug/landstrip doctor restricted-user >/dev/null 2>&1; then
-      target/debug/landstrip selftest restricted-user
+    target/debug/landstrip selftest --shield appcontainer
+    if target/debug/landstrip doctor --shield restricted-user >/dev/null 2>&1; then
+      target/debug/landstrip selftest --shield restricted-user
     fi
   elif [[ "$(uname -s)" == Darwin ]]; then
-    target/debug/landstrip selftest seatbelt
+    target/debug/landstrip selftest --shield seatbelt
   else
-    target/debug/landstrip selftest container
-    if target/debug/landstrip doctor machine >/dev/null 2>&1; then
-      for shield in machine container,machine machine,container; do
-        target/debug/landstrip selftest "$shield"
-      done
+    target/debug/landstrip selftest --shield container
+    if target/debug/landstrip doctor --shield machine >/dev/null 2>&1; then
+      target/debug/landstrip selftest --shield machine
+      target/debug/landstrip selftest --shield container --shield machine
+      target/debug/landstrip selftest --shield machine --shield container
     fi
   fi
   cargo clippy --all-targets --locked -- -D warnings

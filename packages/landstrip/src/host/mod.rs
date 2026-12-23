@@ -35,8 +35,7 @@ use std::ffi::{OsStr, OsString};
 #[cfg(unix)]
 use std::os::fd::RawFd;
 use std::path::Path;
-use std::str::FromStr;
-use strum::VariantNames;
+use strum::VariantArray;
 
 #[derive(
     Clone,
@@ -49,7 +48,7 @@ use strum::VariantNames;
     strum::AsRefStr,
     strum::Display,
     strum::EnumString,
-    VariantNames,
+    VariantArray,
 )]
 #[strum(serialize_all = "kebab-case")]
 #[serde(rename_all = "camelCase")]
@@ -75,13 +74,47 @@ pub(crate) enum Shield {
     RestrictedUser,
 }
 
+impl Shield {
+    pub(crate) fn layers(&self) -> &[Self] {
+        match self {
+            #[cfg(linux_supported)]
+            Self::ContainerMachine => &[Self::Container, Self::Machine],
+            #[cfg(linux_supported)]
+            Self::MachineContainer => &[Self::Machine, Self::Container],
+            _ => std::slice::from_ref(self),
+        }
+    }
+
+    pub(crate) fn parse_layer(value: &str) -> Result<Self, String> {
+        if let Ok(shield) = value.parse::<Self>()
+            && shield.layers().len() == 1
+        {
+            return Ok(shield);
+        }
+        let names = Self::VARIANTS
+            .iter()
+            .filter(|shield| shield.layers().len() == 1)
+            .map(AsRef::as_ref)
+            .collect::<Vec<_>>()
+            .join(" or ");
+        Err(format!("expected one shield: {names}"))
+    }
+
+    #[cfg(feature = "selftest")]
+    pub(crate) fn cli_args(&self) -> impl Iterator<Item = &str> {
+        self.layers()
+            .iter()
+            .flat_map(|shield| ["--shield", shield.as_ref()])
+    }
+}
+
 /// The selected shields in activation order, as reported on the wire.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ShieldOrder(pub(crate) Shield);
 
 impl serde::Serialize for ShieldOrder {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.0.as_ref().split(','))
+        serializer.collect_seq(self.0.layers().iter().map(AsRef::as_ref))
     }
 }
 
@@ -127,13 +160,30 @@ pub(crate) struct NativeSandbox {
     pub(crate) shield: Shield,
 }
 
-impl FromStr for NativeSandbox {
-    type Err = String;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let shield = value
-            .parse()
-            .map_err(|_| format!("expected one of: {}", Shield::VARIANTS.join(" or ")))?;
+impl NativeSandbox {
+    pub(crate) fn from_layers(layers: &[Shield]) -> crate::error::Result<Self> {
+        let shield = match layers {
+            [shield] if shield.layers().len() == 1 => *shield,
+            #[cfg(linux_supported)]
+            [Shield::Container, Shield::Machine] => Shield::ContainerMachine,
+            #[cfg(linux_supported)]
+            [Shield::Machine, Shield::Container] => Shield::MachineContainer,
+            [] => {
+                return Err(Error::Usage {
+                    message: "at least one --shield is required".to_owned(),
+                });
+            }
+            _ => {
+                let expected = if cfg!(linux_supported) {
+                    "one or two distinct shields"
+                } else {
+                    "exactly one shield"
+                };
+                return Err(Error::Usage {
+                    message: format!("--shield expects {expected}"),
+                });
+            }
+        };
         Ok(Self { shield })
     }
 }
