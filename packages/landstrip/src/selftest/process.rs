@@ -24,6 +24,15 @@ enum FaultCase {
     UnhandledSegv,
 }
 
+pub(super) struct TestChild(pub std::process::Child);
+
+impl Drop for TestChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 pub struct Process {
     state: SandboxState,
 }
@@ -240,7 +249,7 @@ impl Process {
         use std::os::fd::AsRawFd;
         use std::process::{Command, Stdio};
 
-        let mut child = Command::new(&ctx.exe)
+        let child = Command::new(&ctx.exe)
             .arg("run")
             .args(ctx.shield.cli_args())
             .arg("-p")
@@ -258,6 +267,8 @@ impl Process {
             .spawn()
             .require("spawn daemon mode");
 
+        let mut guard = TestChild(child);
+        let child = &mut guard.0;
         let mut stdout = child.stdout.take().require("child stdout");
         let mut poll_fd = libc::pollfd {
             fd: stdout.as_raw_fd(),

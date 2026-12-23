@@ -19,17 +19,6 @@ pub struct Network {
     state: SandboxState,
 }
 
-#[cfg(target_os = "linux")]
-struct TestBus(std::process::Child);
-
-#[cfg(target_os = "linux")]
-impl Drop for TestBus {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 impl ScenarioMachine for Network {
     const STEPS: i64 = 6;
 
@@ -433,7 +422,7 @@ impl Network {
         else {
             return;
         };
-        let _bus = TestBus(daemon);
+        let _bus = super::process::TestChild(daemon);
         for _ in 0..50 {
             if bus_path.exists() {
                 break;
