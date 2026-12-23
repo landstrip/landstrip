@@ -102,7 +102,11 @@ impl ProcessGroup {
         if observed == Err(Errno::ECHILD) {
             return Err(Errno::ECHILD);
         }
-        let cleanup = self.send(Signal::SIGKILL);
+        let cleanup = match self.send(Signal::SIGKILL) {
+            // Darwin can report EPERM for a group containing only its zombie leader.
+            Err(Errno::EPERM) if observed.is_ok() && self.has_only_leader() => Ok(()),
+            result => result,
+        };
         let status = loop {
             match waitpid(self.0, None) {
                 Err(Errno::EINTR) => {}
@@ -116,6 +120,17 @@ impl ProcessGroup {
             WaitStatus::Signaled(_, signal, _) => Ok(128 + signal as i32),
             _ => Err(Errno::EIO),
         }
+    }
+
+    fn has_only_leader(&self) -> bool {
+        // Two slots distinguish a singleton from a truncated list.
+        let mut members: [libc::pid_t; 2] = [0; 2];
+        let Ok(bytes) = libc::c_int::try_from(size_of_val(&members)) else {
+            return false;
+        };
+        let count =
+            unsafe { libc::proc_listpgrppids(self.0.as_raw(), members.as_mut_ptr().cast(), bytes) };
+        count == 1 && members[0] == self.0.as_raw()
     }
 
     fn await_exit(&self, signals: SigSet) -> nix::Result<()> {
