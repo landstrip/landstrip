@@ -1,7 +1,7 @@
 
 [package]
 authors = ["Jarkko Sakkinen <jarkko.sakkinen@iki.fi>"]
-description = "Sandbox for coding agents with parametrized state"
+description = "Command supervision with resource limits and optional sandboxing"
 edition = "2024"
 license = "LGPL-2.1-or-later"
 homepage = "https://github.com/landstrip/landstrip"

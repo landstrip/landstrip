@@ -1,8 +1,11 @@
 # landstrip
 
-The native `landstrip` executable manages commands with optional file and
-network isolation. [landstrip(1)] documents the command line, policy fields,
-monitor protocol, and Varlink service.
+Landstrip runs commands on Linux, macOS and Windows. It manages each command's
+process tree, applies the resource limits you set, and uses optional shields to
+restrict file and network access.
+
+[landstrip(1)] documents the CLI, policy fields, monitor protocol and Varlink
+service.
 
 ## Build
 
@@ -58,7 +61,7 @@ Set `DESTDIR` to stage a package. Use the same settings for `make uninstall`.
 
 The [interface definitions](varlink) describe the wire format for clients in any
 language. `Sandbox` defines command replies and errors. `Monitor` defines
-per-run messages. Neither interface requires a running service.
+per-run messages. Both interfaces work directly with the CLI.
 
 `serve` provides `Diagnostics` on all platforms and `Instances` on Linux. Call
 `org.varlink.service.GetInterfaceDescription` to read a service interface from
@@ -80,12 +83,11 @@ cargo run --example sandbox_interface > "$interface.tmp" &&
 - `-s container -s machine` applies Landlock and seccomp before VM creation.
   `-s machine -s container` applies them after the broker loads the guest.
 
-All four shield selections use user, PID, and mount namespaces. A run with no
-shields uses these namespaces for lifecycle management without Landlock,
-seccomp, or KVM. Linux tries systemd, then delegated cgroups, then PID-only
-supervision. Each available cgroup controller applies its `resources.memory`,
-`resources.cpu`, or `resources.pids` limit. Missing controllers do not prevent
-launch.
+Landstrip uses user, PID and mount namespaces to manage every Linux process
+tree. For resource limits it tries a systemd scope, then a delegated cgroup,
+then PID-only supervision. Each available cgroup controller applies its
+`resources.memory`, `resources.cpu` or `resources.pids` limit. Run
+`landstrip doctor` to see which controllers the host provides.
 
 ### Private application tree
 

@@ -1,5 +1,9 @@
 # <img src="packages/landstrip.github.io/logo.png" alt="Landstrip" width="384">
 
+Landstrip runs commands on Linux, macOS and Windows. It manages each command's
+process tree, applies the [resource limits](#resource-limits) you set, and uses
+optional [shields](#usage) to restrict file and network access.
+
 ```mermaid
 ---
 config:
@@ -42,10 +46,6 @@ block-beta
     class linuxShields,macosShields,windowsShields splash
 ```
 
-`landstrip` runs a command in a fresh sandbox on Linux, macOS, or Windows. A
-**shield** selects the operating system mechanism that enforces a JSON or YAML
-policy. The policy controls file access and network connections.
-
 Landstrip is experimental. Use an additional isolation boundary for untrusted
 code. The policy format and interfaces may change between 0.x releases.
 
@@ -60,8 +60,17 @@ npm installs the native executable for x64 or arm64. See the
 
 ## Usage
 
-Omit `--shield` to use native process supervision without file or network rules.
-Use `doctor` to check the host and `check` to validate the policy.
+The CLI uses **native supervision** by default. It manages the command and its
+child processes, then returns the command's exit status.
+
+```sh
+npx landstrip run -- node --version
+```
+
+A **policy** sets resource limits and file and network rules. A **shield**
+enforces the file and network rules using the host's isolation mechanisms.
+Select a shield with `--shield` (`-s`) and load a policy with `--policy` (`-p`).
+The CLI reads JSON by default. For YAML, add `--policy-format yaml`.
 
 | Platform | Shield            | Execution environment                    |
 | -------- | ----------------- | ---------------------------------------- |
@@ -135,10 +144,26 @@ order:
 Both shields take effect before the first guest instruction. The broker handles
 guest system calls on the host in either order.
 
-Set `resources.memory`, `resources.cpu`, and `resources.pids` with or without
-shields. Linux uses cgroup controllers; `doctor` lists the available ones.
-Windows uses a Job Object. macOS limits each process's data segment only. The
-command still runs if the host cannot apply a limit.
+## Resource limits
+
+Set limits per run in the policy. They apply to native supervision and to runs
+with shields. For example, save this as `limits.json`:
+
+```json
+{
+  "resources": { "memory": "2G", "cpu": 0.5, "pids": 64 }
+}
+```
+
+```sh
+npx landstrip run -p limits.json -- node --version
+```
+
+This policy requests 2 GiB of memory, half a CPU and up to 64 processes. Linux
+counts threads toward `pids`. Run `landstrip doctor` to see which cgroup
+controllers are available. Windows uses a Job Object. macOS applies only the
+memory limit, to each process's data segment. Landstrip applies the limits the
+host supports and starts the command even if some limits are unavailable.
 
 ## Monitoring and diagnostics
 

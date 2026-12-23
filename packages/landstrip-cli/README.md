@@ -1,7 +1,7 @@
 # @landstrip/landstrip
 
-The `landstrip` launcher runs the native executable for your platform. It
-requires Node.js 18 or later on Linux, macOS, or Windows (x64 or arm64).
+The npm launcher starts the native Landstrip CLI on Linux, macOS and Windows
+(x64 or arm64). It requires Node.js 18 or later.
 
 ## Installation
 
@@ -15,18 +15,24 @@ AppImages require glibc 2.36 or later. Choose a FUSE mount (the default) or set
 
 ## Run a command
 
-`doctor` checks native process supervision if no shield is selected. With
-`--shield`, it checks the selected shield. `check` validates policy for the
-selected mode without starting a program. Without shields, `check` does not
-resolve file or network rules. Linux checks cgroup controller availability at
-launch. `run` starts the program and returns its exit status.
+By default, `run` manages the command's process tree and returns its exit
+status. This is **native supervision**:
 
-Omit `--shield` to run a managed command without file or network restrictions
-from Landstrip, for example `npx landstrip run -- cksum policy.json`. Landstrip
-applies `resources.memory`, `resources.cpu`, and `resources.pids` where
-supported. Unavailable limits do not prevent launch.
+```sh
+npx landstrip run -- node --version
+```
 
-Use the [example policy] for Linux or macOS:
+Use `--policy` (`-p`) to set [resource limits] for a run. Landstrip applies the
+limits the host supports. Add `--shield` (`-s`) to enforce the policy's file and
+network rules.
+
+- `doctor` checks host support for native supervision or the selected shields.
+- `check` validates resource limits. With shields, it also resolves paths and
+  checks the policy against host capabilities. Linux checks cgroup controller
+  availability at launch.
+- `run` starts the command.
+
+Try the [example policy] on Linux or macOS:
 
 ```sh
 # Linux
@@ -102,8 +108,9 @@ npx landstrip serve -s appcontainer --listen pipe:landstrip
 Use a private directory for Unix sockets. On Windows, `pipe:landstrip` creates
 `\\.\pipe\landstrip` for the current user. Press Ctrl+C to stop the service.
 
-`Doctor` checks the shields selected with `-s`, or native supervision if none
-are selected. See [landstrip(1)] for request limits and Linux instance methods.
+`Doctor` reports host support for native supervision by default. Start `serve`
+with `-s` to report shield capabilities instead. See [landstrip(1)] for request
+limits and Linux instance methods.
 
 ## License
 
@@ -111,5 +118,6 @@ The launcher uses [Apache-2.0](LICENSE) and the native executable uses
 [LGPL-2.1-or-later](../landstrip/LICENSE).
 
 [example policy]: ../../README.md#linux-and-macos
+[resource limits]: ../../README.md#resource-limits
 [Node.js API]: ../landstrip-api/README.md
 [landstrip(1)]: ../landstrip/man/man1/landstrip.1

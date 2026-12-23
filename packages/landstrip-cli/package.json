@@ -1,7 +1,7 @@
 {
   "name": "@landstrip/landstrip",
   "version": "0.26.3",
-  "description": "Landstrip sandbox command-line executable",
+  "description": "Landstrip CLI for command supervision, resource limits and optional sandboxing",
   "homepage": "https://github.com/landstrip/landstrip#readme",
   "bugs": {
     "url": "https://github.com/landstrip/landstrip/issues"

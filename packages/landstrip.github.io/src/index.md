@@ -5,8 +5,9 @@ title: Landstrip
 
 # <img src="logo.png" width="800" height="144" alt="{{ title }}">
 
-Landstrip runs and supervises a command on Linux, macOS or Windows. By default,
-it does not restrict file or network access.
+Landstrip runs commands on Linux, macOS and Windows. It manages each command's
+process tree, applies the [resource limits][resources] you set, and uses
+optional [shields][shields] to restrict file and network access.
 
 Landstrip is experimental. Use an additional isolation boundary for untrusted
 code.
@@ -19,8 +20,8 @@ npm install --save-dev @landstrip/landstrip
 
 ## Sandboxing
 
-To enable sandboxing, select a [shield][shields] with `--shield`. A JSON or YAML
-policy controls file and network access.
+Use `--shield` to select a shield for your platform. Load a JSON
+[policy][policy] with `--policy`. For YAML, add `--policy-format yaml`.
 
 - Linux: `container`, `machine`, or both
 - macOS: `seatbelt`
@@ -34,6 +35,7 @@ policy controls file and network access.
 - [Source code][source] and [release {{ version }}][release]
 
 [shields]: landstrip.1.html#SHIELDS
+[resources]: landstrip.1.html#Resource_limits
 [usage]: {{repo}}/tree/{{version}}#usage
 [manual]: landstrip.1.html
 [policy]: landstrip.1.html#POLICY
