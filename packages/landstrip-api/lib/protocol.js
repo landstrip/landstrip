@@ -20,15 +20,18 @@ const filesystemTiers = new Set([
 const placementTiers = new Set(['systemd', 'cgroup', 'pid']);
 const controllers = new Set(['cpu', 'memory', 'pids']);
 
-function shieldChoices(platform) {
+function allowedShields(platform) {
   const allowed = selections.get(platform);
   if (!allowed) throw new TypeError(`Unknown sandbox platform: ${platform}`);
-  return allowed.map((shields) => [...shields]);
+  return allowed;
+}
+
+function shieldChoices(platform) {
+  return allowedShields(platform).map((shields) => [...shields]);
 }
 
 function checkShields(platform, shields) {
-  const allowed = selections.get(platform);
-  if (!allowed) throw new TypeError(`Unknown sandbox platform: ${platform}`);
+  const allowed = allowedShields(platform);
   if (
     !Array.isArray(shields) ||
     !allowed.some(
@@ -43,6 +46,10 @@ function checkShields(platform, shields) {
 function validateShields(platform, shields) {
   checkShields(platform, shields);
   return [...shields];
+}
+
+function resolveShields(platform, shields) {
+  return shields === undefined ? [...allowedShields(platform)[0]] : validateShields(platform, shields);
 }
 
 class VarlinkError extends Error {
@@ -139,5 +146,6 @@ module.exports = {
   parseCommandReply,
   parseDoctorReply,
   shieldChoices,
+  resolveShields,
   validateShields,
 };

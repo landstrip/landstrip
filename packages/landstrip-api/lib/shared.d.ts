@@ -181,6 +181,7 @@ export function parseSandboxConfig(
   onUnknownField?: (field: string) => void,
 ): SandboxConfigFile;
 
+/** An omitted selection uses the platform's default shield; [] selects native supervision. */
 export function sandboxShields<P extends SandboxPlatform>(
   config: Pick<SandboxConfigFile, SandboxPlatform>,
   platform: P,

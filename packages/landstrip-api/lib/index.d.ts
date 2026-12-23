@@ -90,7 +90,7 @@ export type Shields<P extends SandboxPlatform = SandboxPlatform> = {
   windows: readonly ['appcontainer'] | readonly ['restricted-user'];
 }[P];
 
-/** Shield names in activation order, including managed runs with no shields. */
+/** An empty list selects native supervision; otherwise shields run in order. */
 export type ShieldSelection<P extends SandboxPlatform = SandboxPlatform> =
   | readonly []
   | Shields<P>;

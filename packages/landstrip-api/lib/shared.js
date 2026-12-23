@@ -24,6 +24,7 @@ const {
   VarlinkError,
   parseCommandReply,
   parseDoctorReply,
+  resolveShields,
   shieldChoices: sandboxShieldChoices,
   validateShields,
 } = require('./protocol.js');
@@ -834,17 +835,23 @@ function parseSandboxConfig(value, onUnknownField) {
 }
 
 function sandboxPlatform(platform = process.platform) {
-  const os = platform === 'darwin' ? 'macos' : platform === 'win32' ? 'windows' : platform;
-  if (os !== 'linux' && os !== 'macos' && os !== 'windows') {
-    throw new TypeError(`Unknown sandbox platform: ${platform}`);
+  switch (platform) {
+    case 'darwin':
+      return 'macos';
+    case 'win32':
+      return 'windows';
+    case 'linux':
+    case 'macos':
+    case 'windows':
+      return platform;
+    default:
+      throw new TypeError(`Unknown sandbox platform: ${platform}`);
   }
-  return os;
 }
 
 function sandboxShields(config, platform) {
   const os = sandboxPlatform(platform);
-  const shields = config[os]?.shields;
-  return shields === undefined ? sandboxShieldChoices(os)[0] : validateShields(os, shields);
+  return resolveShields(os, config[os]?.shields);
 }
 
 function deepMergeSandboxConfig(base, overrides) {
@@ -888,10 +895,7 @@ function deepMergeSandboxConfig(base, overrides) {
   }
   if (base.linux !== undefined || linux !== undefined) {
     result.linux = {
-      shields: sandboxShields(
-        { linux: { shields: linux?.shields ?? base.linux?.shields } },
-        'linux',
-      ),
+      shields: resolveShields('linux', linux?.shields ?? base.linux?.shields),
     };
   }
   if (base.macos !== undefined || macos !== undefined) {
@@ -911,10 +915,7 @@ function deepMergeSandboxConfig(base, overrides) {
 
   if (base.windows !== undefined || windows !== undefined) {
     result.windows = {
-      shields: sandboxShields(
-        { windows: { shields: windows?.shields ?? base.windows?.shields } },
-        'windows',
-      ),
+      shields: resolveShields('windows', windows?.shields ?? base.windows?.shields),
       appContainerMode: windows?.appContainerMode ?? base.windows?.appContainerMode ?? 'standard',
       allowLoopback: windows?.allowLoopback ?? base.windows?.allowLoopback ?? false,
     };
