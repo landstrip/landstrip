@@ -50,7 +50,8 @@ clean: ## Remove build artifacts
 		CARGO_ZIGBUILD="$(CARGO_ZIGBUILD)" NODE="$(NODE)"
 
 ci: ## Run the local CI script
-	CARGO="$(CARGO)" NODE="$(NODE)" NPM="$(NPM)" ./scripts/ci.sh
+	CARGO="$(CARGO)" MANDOC="$(MANDOC)" NODE="$(NODE)" NPM="$(NPM)" \
+		./scripts/ci.sh
 
 publish: ## Publish the release, waiting for npm provenance and verifying the result
 	CARGO="$(CARGO)" GH="$(GH)" NODE="$(NODE)" NPM="$(NPM)" \

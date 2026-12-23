@@ -20,7 +20,7 @@ require_command() {
   command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"
 }
 
-for command in "$CARGO" "$NODE" "$NPM" bun git; do
+for command in "$CARGO" "${MANDOC:-mandoc}" "$NODE" "$NPM" bun git; do
   require_command "$command"
 done
 
@@ -115,6 +115,12 @@ for package_dir in "npm/$host_platform" packages/landstrip-cli packages/landstri
 done
 "$NPM" install --package-lock=false --ignore-scripts --no-save "${local_tarballs[@]}"
 $NODE packages/landstrip-cli/bin/landstrip.js --version >/dev/null
+
+printf '==> build project site\n'
+site=packages/landstrip.github.io
+"$NPM" run build --workspace "$site" -- --output="$pack_dir/site"
+grep -Fq 'href="landstrip.1.html#POLICY"' "$pack_dir/site/index.html"
+cmp "$site/src/landstrip.png" "$pack_dir/site/landstrip.png"
 
 export PATH="$repo_root/packages/landstrip/target/debug:$PATH"
 
