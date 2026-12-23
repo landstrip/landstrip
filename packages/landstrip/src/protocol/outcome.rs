@@ -30,16 +30,7 @@ impl DoctorReport {
         probe: anyhow::Result<()>,
     ) -> Self {
         let supported = FeatureCapabilities {
-            filesystem_tiers: &[
-                FilesystemTier::AllowWrite,
-                FilesystemTier::DenyWrite,
-                FilesystemTier::AllowRead,
-                FilesystemTier::DenyRead,
-                #[cfg(unix)]
-                FilesystemTier::DenyReadAlways,
-                #[cfg(unix)]
-                FilesystemTier::DenyWriteAlways,
-            ],
+            filesystem_tiers: <FilesystemTier as strum::VariantArray>::VARIANTS,
             network_mediation: true,
             unix_socket_filtering: cfg!(unix),
             process_isolation: cfg!(linux_supported),
@@ -80,7 +71,7 @@ struct FeatureCapabilities {
     process_isolation: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, strum::VariantArray)]
 #[serde(rename_all = "camelCase")]
 enum FilesystemTier {
     AllowWrite,
