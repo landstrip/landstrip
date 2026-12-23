@@ -137,7 +137,11 @@ const tui: TuiPlugin.Definition = {
   id: 'opencode-landstrip',
   async setup(context: TuiPlugin.Context) {
     const directory = context.location?.directory ?? process.cwd();
-    const configStore = new SandboxConfigStore(directory, normalizeOptions(context.options));
+    const ignoredOptions: string[] = [];
+    const options = normalizeOptions(context.options, (field) =>
+      ignoredOptions.push(`Plugin options: ${JSON.stringify(field)}`),
+    );
+    const configStore = new SandboxConfigStore(directory, options);
     const shieldChoices = sandboxShieldChoices(sandboxPlatform());
     const shieldsManagedByOptions = configStore.shieldsManagedByOptions;
     const installation = createLandstripCheck()();
@@ -827,7 +831,8 @@ const tui: TuiPlugin.Definition = {
         get children() {
           if (!landstripOpen()) return null;
           sandboxRevision();
-          const config = configStore.load();
+          const ignored = [...ignoredOptions];
+          const config = configStore.load(ignored);
           const shields = sandboxShields(config);
           const target = configStore.target();
           const snapshot = hostReadiness();
@@ -877,6 +882,7 @@ const tui: TuiPlugin.Definition = {
               readiness && readiness.status !== 'ready'
                 ? row('Diagnostic', readiness.reason)
                 : null,
+              ...ignored.map((field) => row('Ignored field', field)),
               row('Shields', values(shields)),
               shieldsManagedByOptions
                 ? null

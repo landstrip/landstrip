@@ -42,6 +42,9 @@ lists:
 2. User file: `~/.pi/agent/sandbox.json`
 3. Trusted project file: `.pi/sandbox.json`
 
+Unknown fields are ignored. Run `/landstrip-sandbox doctor` to see their names
+and source files. Invalid values for recognized fields still stop execution.
+
 Open `/landstrip-sandbox policy` to trace a rule to its source. Select a group
 with Up or Down and press Enter. Press `/` to filter by type, value, or source,
 then Enter to apply. Page Up and Page Down scroll. Esc clears the filter or
@@ -50,8 +53,7 @@ returns to the group list.
 ### Choose shields
 
 Set `shields` in the host's platform section. An empty array keeps execution
-managed without filesystem or network enforcement or permission prompts. The old
-`enabled` and `shield` fields are rejected.
+managed without filesystem or network enforcement or permission prompts.
 
 - **macOS:** `macos.shields` defaults to `["seatbelt"]`.
 - **Linux:** `linux.shields` defaults to `["container"]`. For `machine` or

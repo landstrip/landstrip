@@ -33,11 +33,14 @@ import { gte, parse } from 'semver';
 
 const packageDir = dirname(fileURLToPath(import.meta.url));
 
-export function normalizeOptions(options: unknown): SandboxConfigOverrides {
+export function normalizeOptions(
+  options: unknown,
+  onUnknownField?: (field: string) => void,
+): SandboxConfigOverrides {
   if (!isRecord(options)) return {};
-  if (options.config === undefined) return parseSandboxConfig(options);
+  if (options.config === undefined) return parseSandboxConfig(options, onUnknownField);
   if (!isRecord(options.config)) throw new Error('config must be an object');
-  return parseSandboxConfig(options.config);
+  return parseSandboxConfig(options.config, onUnknownField);
 }
 
 export class SandboxConfigStore {
@@ -64,11 +67,16 @@ export class SandboxConfigStore {
       : new SandboxConfigStore(directory, this.optionOverrides);
   }
 
-  private static read(configPath: string): SandboxConfigOverrides {
-    if (!existsSync(configPath)) return {};
-
+  private static read(configPath: string, ignored?: string[]) {
     try {
-      return parseSandboxConfig(JSON.parse(readFileSync(configPath, 'utf-8')));
+      const raw: SandboxConfigOverrides = existsSync(configPath)
+        ? JSON.parse(readFileSync(configPath, 'utf-8'))
+        : {};
+      const config = parseSandboxConfig(
+        raw,
+        ignored ? (field) => ignored.push(`${configPath}: ${JSON.stringify(field)}`) : undefined,
+      );
+      return { raw, config };
     } catch (error) {
       throw new Error(
         `Could not load ${configPath}: ${error instanceof Error ? error.message : String(error)}`,
@@ -77,7 +85,7 @@ export class SandboxConfigStore {
     }
   }
 
-  load(): SandboxConfig {
+  load(ignored?: string[]): SandboxConfig {
     const { globalPath, projectPath } = this;
     // Cache only the bundled source. Each load owns its mutable policy arrays.
     const template = (SandboxConfigStore.template ??= readFileSync(
@@ -97,17 +105,17 @@ export class SandboxConfigStore {
 
     const templateConfig: SandboxConfig = JSON.parse(template);
     templateConfig.filesystem.denyWrite.push(globalPath);
-    const globalOverrides = SandboxConfigStore.read(globalPath);
+    const globalOverrides = SandboxConfigStore.read(globalPath, ignored).config;
     const baseConfig = deepMergeSandboxConfig(templateConfig, globalOverrides);
 
     return deepMergeSandboxConfig(
-      deepMergeSandboxConfig(baseConfig, SandboxConfigStore.read(projectPath)),
+      deepMergeSandboxConfig(baseConfig, SandboxConfigStore.read(projectPath, ignored).config),
       this.optionOverrides,
     );
   }
 
   private static write(configPath: string, update: SandboxConfigOverrides): void {
-    const next: Record<string, unknown> = { ...SandboxConfigStore.read(configPath) };
+    const next: Record<string, unknown> = { ...SandboxConfigStore.read(configPath).raw };
     for (const [key, value] of Object.entries(parseSandboxConfig(update))) {
       if (!isRecord(value)) {
         next[key] = value;
@@ -137,7 +145,7 @@ export class SandboxConfigStore {
 
   target(): { scope: 'project' | 'global'; path: string } {
     const { globalPath, projectPath } = this;
-    return SandboxConfigStore.read(projectPath)[sandboxPlatform()]?.shields !== undefined
+    return SandboxConfigStore.read(projectPath).config[sandboxPlatform()]?.shields !== undefined
       ? { scope: 'project', path: projectPath }
       : { scope: 'global', path: globalPath };
   }

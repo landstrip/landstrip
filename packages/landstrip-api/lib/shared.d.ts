@@ -176,7 +176,10 @@ export function mergeArray<T = string>(
  * Parses sandbox settings, validating resource limits and macos.logTag with
  * the same rules as buildLandstripPolicy (null is invalid).
  */
-export function parseSandboxConfig(value: unknown): SandboxConfigFile;
+export function parseSandboxConfig(
+  value: unknown,
+  onUnknownField?: (field: string) => void,
+): SandboxConfigFile;
 
 export function sandboxShields<P extends SandboxPlatform>(
   config: Pick<SandboxConfigFile, SandboxPlatform>,

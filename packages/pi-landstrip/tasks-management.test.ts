@@ -390,6 +390,7 @@ describe('Landstrip Split Views (/landstrip-sandbox and /landstrip-subagents)', 
       writeFileSync(
         join(root, 'sandbox.json'),
         JSON.stringify({
+          unknownSetting: true,
           filesystem: {
             denyRead: ['/secret-read'],
             denyReadAlways: ['/hard-secret-read'],
@@ -442,6 +443,7 @@ describe('Landstrip Split Views (/landstrip-sandbox and /landstrip-subagents)', 
 
       expect(getLandstripSandboxArgumentCompletions('').map((item) => item.value)).toEqual([
         'status',
+        'doctor',
         'policy',
         'shields',
         'help',
@@ -450,6 +452,11 @@ describe('Landstrip Split Views (/landstrip-sandbox and /landstrip-subagents)', 
         getLandstripSubagentsArgumentCompletions('', runtime).map((item) => item.value),
       ).toEqual(['tasks', 'logs', 'subagents', 'agents', 'settings', 'help']);
 
+      await sandboxCommand.handler('doctor', ctx);
+      expect(ctx.ui.notify).toHaveBeenCalledWith(
+        expect.stringContaining(`${join(root, 'sandbox.json')}: "unknownSetting"`),
+        'warning',
+      );
       await sandboxCommand.handler('', ctx);
       expect(capturedComponent).toBeDefined();
 

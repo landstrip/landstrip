@@ -40,6 +40,9 @@ lists:
 3. Project file: `.opencode/sandbox.json`
 4. Plugin options
 
+Unknown fields are ignored. Open `/landstrip` to see their names and sources
+alongside host readiness. Invalid values for recognized fields stop execution.
+
 An absolute `XDG_CONFIG_HOME` replaces `~/.config`. The plugin creates the user
 file from the bundled policy on first use.
 
@@ -50,8 +53,7 @@ Policy rules take precedence over tool approvals.
 ### Choose shields
 
 Set `shields` in the host's platform section. An empty array keeps execution
-managed without filesystem or network enforcement or permission prompts. The old
-`enabled` and `shield` fields are rejected.
+managed without filesystem or network enforcement or permission prompts.
 
 - **macOS:** `macos.shields` defaults to `["seatbelt"]`.
 - **Linux:** `linux.shields` defaults to `["container"]`. For `machine` or

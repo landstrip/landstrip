@@ -156,7 +156,7 @@ const statusSubcommand: Subcommand = {
   name: 'status',
   summary: 'Inspect sandbox & agent runtime status',
   pane: (argv) => (argv.rest ? undefined : 'overview'),
-  run: async (_argv, { ctx, runtime, integration }) => {
+  run: async (argv, { ctx, runtime, integration }) => {
     const overview = integration.sandboxCallbacks?.overview?.(ctx.cwd, isProjectTrusted(ctx));
     const shields = overview ? overview.shields.join(', ') || 'OFF' : 'unknown';
     const readiness = overview ? await probeHostReadiness(overview.shields) : undefined;
@@ -169,14 +169,16 @@ const statusSubcommand: Subcommand = {
     const tasks = runtime.getTasks();
     const running = tasks.filter((task) => task.state === 'running').length;
     const queued = tasks.filter((task) => task.state === 'queued').length;
+    const ignored = argv.name === 'doctor' ? (overview?.ignoredFields ?? []) : [];
     ctx.ui.notify(
       [
         `Shields: ${shields}`,
         `Host: ${host}`,
         `Primary agent: ${primary ? `@${primary}` : 'none'}`,
         `Tasks: ${running} running, ${queued} queued, ${tasks.length} total`,
+        ...ignored.map((field) => `Ignored field: ${field}`),
       ].join(' · '),
-      readiness?.status === 'ready' || !readiness ? 'info' : 'warning',
+      ignored.length || (readiness && readiness.status !== 'ready') ? 'warning' : 'info',
     );
   },
 };
@@ -343,6 +345,11 @@ const logsSubcommand: Subcommand = {
 
 const SANDBOX_SUBCOMMANDS: readonly Subcommand[] = [
   statusSubcommand,
+  {
+    name: 'doctor',
+    summary: 'Check host readiness and report ignored sandbox settings',
+    run: statusSubcommand.run,
+  },
   policySubcommand,
   shieldsSubcommand,
   {

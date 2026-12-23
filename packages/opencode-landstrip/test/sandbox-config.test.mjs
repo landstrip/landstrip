@@ -71,39 +71,45 @@ test('parseSandboxConfig rejects non-objects', () => {
   assert.throws(() => parseSandboxConfig(42), /must be an object/);
 });
 
-test('parseSandboxConfig rejects unknown fields', () => {
-  assert.throws(
-    () => parseSandboxConfig({ unknownField: true }),
-    /unknown sandbox field unknownField/,
+test('parseSandboxConfig ignores unknown fields and reports their paths on request', () => {
+  const input = {
+    unknownField: true,
+    shell: { unknown: true, readAccess: 'policy' },
+    network: { unknown: true, allowNetwork: false },
+    filesystem: { unknown: true, denyRead: ['/private'] },
+    resources: { unknown: true, pids: 10 },
+    linux: { unknown: true, shields: [] },
+    macos: { unknown: true },
+    windows: { unknown: true },
+  };
+  const expected = {
+    shell: { readAccess: 'policy' },
+    network: { allowNetwork: false },
+    filesystem: { denyRead: ['/private'] },
+    resources: { pids: 10 },
+    linux: { shields: [] },
+    macos: {},
+    windows: {},
+  };
+  assert.deepEqual(parseSandboxConfig(input), expected);
+  const ignored = [];
+  assert.deepEqual(
+    parseSandboxConfig(input, (field) => ignored.push(field)),
+    expected,
   );
-  assert.throws(
-    () => parseSandboxConfig({ shell: { unknown: true } }),
-    /unknown sandbox field shell\.unknown/,
-  );
-  assert.throws(
-    () => parseSandboxConfig({ network: { unknown: true } }),
-    /unknown sandbox field network\.unknown/,
-  );
-  assert.throws(
-    () => parseSandboxConfig({ filesystem: { unknown: true } }),
-    /unknown sandbox field filesystem\.unknown/,
-  );
-  assert.throws(
-    () => parseSandboxConfig({ linux: { unknown: true } }),
-    /unknown sandbox field linux\.unknown/,
-  );
-  assert.throws(
-    () => parseSandboxConfig({ macos: { unknown: true } }),
-    /unknown sandbox field macos\.unknown/,
-  );
-  assert.throws(
-    () => parseSandboxConfig({ windows: { unknown: true } }),
-    /unknown sandbox field windows\.unknown/,
-  );
+  assert.deepEqual(ignored, [
+    'unknownField',
+    'shell.unknown',
+    'network.unknown',
+    'filesystem.unknown',
+    'resources.unknown',
+    'linux.unknown',
+    'macos.unknown',
+    'windows.unknown',
+  ]);
 });
 
 test('parseSandboxConfig rejects invalid types and enums', () => {
-  assert.throws(() => parseSandboxConfig({ enabled: true }), /unknown sandbox field enabled/);
   assert.throws(
     () => parseSandboxConfig({ network: { allowNetwork: 'yes' } }),
     /network\.allowNetwork must be a boolean/,
@@ -119,10 +125,6 @@ test('parseSandboxConfig rejects invalid types and enums', () => {
   assert.throws(
     () => parseSandboxConfig({ shell: { readAccess: 'invalid' } }),
     /shell\.readAccess must be host or policy/,
-  );
-  assert.throws(
-    () => parseSandboxConfig({ linux: { shield: 'container' } }),
-    /unknown sandbox field linux\.shield/,
   );
   for (const shields of [
     'container,machine',

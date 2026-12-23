@@ -544,7 +544,7 @@ function buildLandstripPolicy(options) {
     policy.filesystem = resolveFilesystemPolicy(options.filesystem, options.baseDirectory);
   }
   if (options.resources !== undefined) {
-    policy.resources = parseResourceLimits(options.resources);
+    policy.resources = parseResourceLimits(options.resources, { strict: true });
   }
   if ('linux' in options) throw new Error('unknown policy field linux');
   if (options.macos) {
@@ -603,18 +603,13 @@ function requireSandboxObject(value, label) {
   }
 }
 
-function rejectUnknownSandboxFields(value, allowed, prefix = '') {
-  for (const key of Object.keys(value)) {
-    if (!allowed.includes(key)) {
-      throw new Error(`unknown sandbox field ${prefix}${key}`);
-    }
-  }
-}
-
-function parseResourceLimits(value) {
+function parseResourceLimits(value, { strict = false } = {}) {
   requireSandboxObject(value, 'resources');
-  rejectUnknownSandboxFields(value, ['memory', 'cpu', 'pids'], 'resources.');
-  const { memory, cpu, pids } = value;
+  const { memory, cpu, pids, ...unknown } = value;
+  if (strict) {
+    const [field] = Object.keys(unknown);
+    if (field !== undefined) throw new Error(`unknown sandbox field resources.${field}`);
+  }
   const resources = {};
   if (memory !== undefined) {
     const match =
@@ -686,23 +681,13 @@ function mergeArray(base, override) {
   return result;
 }
 
-function parseSandboxConfig(value) {
+function parseSandboxConfig(value, onUnknownField) {
   requireSandboxObject(value, 'sandbox config');
-  rejectUnknownSandboxFields(value, [
-    'shell',
-    'network',
-    'filesystem',
-    'resources',
-    'linux',
-    'macos',
-    'windows',
-  ]);
 
   const config = {};
 
   if (value.shell !== undefined) {
     requireSandboxObject(value.shell, 'shell');
-    rejectUnknownSandboxFields(value.shell, ['readAccess'], 'shell.');
     if (
       value.shell.readAccess !== undefined &&
       value.shell.readAccess !== 'host' &&
@@ -710,23 +695,12 @@ function parseSandboxConfig(value) {
     ) {
       throw new Error('shell.readAccess must be host or policy');
     }
-    config.shell = { ...value.shell };
+    const { readAccess } = value.shell;
+    config.shell = readAccess === undefined ? {} : { readAccess };
   }
 
   if (value.network !== undefined) {
     requireSandboxObject(value.network, 'network');
-    rejectUnknownSandboxFields(
-      value.network,
-      [
-        'allowNetwork',
-        'allowLocalBinding',
-        'allowAllUnixSockets',
-        'allowUnixSockets',
-        'allowedDomains',
-        'deniedDomains',
-      ],
-      'network.',
-    );
     validateBooleanFields(
       value.network,
       ['allowNetwork', 'allowLocalBinding', 'allowAllUnixSockets'],
@@ -760,11 +734,6 @@ function parseSandboxConfig(value) {
 
   if (value.filesystem !== undefined) {
     requireSandboxObject(value.filesystem, 'filesystem');
-    rejectUnknownSandboxFields(
-      value.filesystem,
-      ['denyRead', 'denyReadAlways', 'allowRead', 'allowWrite', 'denyWrite', 'denyWriteAlways'],
-      'filesystem.',
-    );
     validateStringArrayFields(
       value.filesystem,
       ['denyRead', 'denyReadAlways', 'allowRead', 'allowWrite', 'denyWrite', 'denyWriteAlways'],
@@ -796,17 +765,11 @@ function parseSandboxConfig(value) {
   }
   if (value.linux !== undefined) {
     requireSandboxObject(value.linux, 'linux');
-    rejectUnknownSandboxFields(value.linux, ['shields'], 'linux.');
     const { shields } = value.linux;
     config.linux = shields === undefined ? {} : { shields: validateShields('linux', shields) };
   }
   if (value.macos !== undefined) {
     requireSandboxObject(value.macos, 'macos');
-    rejectUnknownSandboxFields(
-      value.macos,
-      ['shields', 'allowTrustd', 'allowMachLookup', 'allowAppleEvents', 'allowPty', 'logTag'],
-      'macos.',
-    );
     validateBooleanFields(value.macos, ['allowTrustd', 'allowAppleEvents', 'allowPty'], 'macos.');
     validateStringArrayFields(value.macos, ['allowMachLookup'], 'macos.');
     config.macos = {};
@@ -833,11 +796,6 @@ function parseSandboxConfig(value) {
 
   if (value.windows !== undefined) {
     requireSandboxObject(value.windows, 'windows');
-    rejectUnknownSandboxFields(
-      value.windows,
-      ['shields', 'appContainerMode', 'allowLoopback', 'allowAdditiveGrants'],
-      'windows.',
-    );
     const { shields } = value.windows;
     if (
       value.windows.appContainerMode !== undefined &&
@@ -859,6 +817,17 @@ function parseSandboxConfig(value) {
     }
   }
 
+  if (onUnknownField) {
+    for (const section of Object.keys(value)) {
+      if (!Object.hasOwn(config, section)) {
+        onUnknownField(section);
+        continue;
+      }
+      for (const field of Object.keys(value[section])) {
+        if (!Object.hasOwn(config[section], field)) onUnknownField(`${section}.${field}`);
+      }
+    }
+  }
   return config;
 }
 

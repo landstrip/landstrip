@@ -342,10 +342,16 @@ class SandboxConfigStore {
     this.projectPath = projectPath;
   }
 
-  private static readOrEmpty(configPath: string): SandboxConfigFile {
-    if (!existsSync(configPath)) return {};
+  private static readOrEmpty(configPath: string, ignored?: string[]) {
     try {
-      return parseSandboxConfig(JSON.parse(readFileSync(configPath, 'utf-8')));
+      const raw: SandboxConfigFile = existsSync(configPath)
+        ? JSON.parse(readFileSync(configPath, 'utf-8'))
+        : {};
+      const config = parseSandboxConfig(
+        raw,
+        ignored ? (field) => ignored.push(`${configPath}: ${JSON.stringify(field)}`) : undefined,
+      );
+      return { raw, config };
     } catch (error) {
       throw new Error(`${configPath}: ${formatError(error)}`);
     }
@@ -378,12 +384,14 @@ class SandboxConfigStore {
     return this.snapshot(includeProject).config;
   }
 
-  snapshot(includeProject: boolean) {
+  snapshot(includeProject: boolean, ignored?: string[]) {
     const bundled = JSON.parse(
       readFileSync(join(packageDir, 'sandbox.json'), 'utf-8'),
     ) as SandboxConfig;
-    const globalOverrides = SandboxConfigStore.readOrEmpty(this.globalPath);
-    const projectOverrides = includeProject ? SandboxConfigStore.readOrEmpty(this.projectPath) : {};
+    const globalOverrides = SandboxConfigStore.readOrEmpty(this.globalPath, ignored).config;
+    const projectOverrides = includeProject
+      ? SandboxConfigStore.readOrEmpty(this.projectPath, ignored).config
+      : {};
     const config: LoadedSandboxConfig = {
       ...deepMerge(deepMerge(bundled, globalOverrides), projectOverrides),
       explicitDenyRead: mergeArray(
@@ -404,17 +412,16 @@ class SandboxConfigStore {
   async setShields(scope: SandboxConfigScope, shields: ShieldSelection | undefined): Promise<void> {
     const path = scope === 'project' ? this.projectPath : this.globalPath;
     await withFileMutationQueue(path, async () => {
-      const config = SandboxConfigStore.readOrEmpty(path);
+      const config = SandboxConfigStore.readOrEmpty(path).raw;
       const platform = sandboxPlatform();
       const section = config[platform];
       if (shields === undefined) {
         if (section) delete section.shields;
         SandboxConfigStore.write(path, config);
       } else {
-        SandboxConfigStore.write(
-          path,
-          parseSandboxConfig({ ...config, [platform]: { ...section, shields } }),
-        );
+        const next = { ...config, [platform]: { ...section, shields } };
+        parseSandboxConfig(next);
+        SandboxConfigStore.write(path, next);
       }
     });
   }
@@ -434,7 +441,7 @@ class SandboxConfigStore {
     if (!configPath || !values.length) return;
     try {
       await withFileMutationQueue(configPath, async () => {
-        const config = SandboxConfigStore.readOrEmpty(configPath);
+        const config = SandboxConfigStore.readOrEmpty(configPath).raw;
         const grants = SandboxConfigStore.grantList(config, field);
         const previousLength = grants.length;
         for (const value of values) {
@@ -1015,6 +1022,7 @@ export interface SandboxOverview {
   readonly paths: { readonly global: string; readonly project: string };
   readonly config: SandboxConfig;
   readonly sources: Readonly<Record<'Bundled' | 'Global' | 'Project', SandboxConfigFile>>;
+  readonly ignoredFields: readonly string[];
   readonly sessionDomains: readonly string[];
   readonly sessionReadPaths: readonly string[];
   readonly sessionWritePaths: readonly string[];
@@ -2892,7 +2900,8 @@ function createLandstripIntegrationWithPrompts(
 
   function sandboxOverview(cwd: string, includeProject: boolean): SandboxOverview {
     const store = new SandboxConfigStore(cwd);
-    const { config, sources } = store.snapshot(includeProject);
+    const ignoredFields: string[] = [];
+    const { config, sources } = store.snapshot(includeProject, ignoredFields);
     const shields = sandboxShields(config);
     return {
       running: sandboxState !== 'unavailable',
@@ -2911,6 +2920,7 @@ function createLandstripIntegrationWithPrompts(
       paths: { global: store.globalPath, project: store.projectPath },
       config,
       sources,
+      ignoredFields,
       ...sessionGrants.overview(),
     };
   }
