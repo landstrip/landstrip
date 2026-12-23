@@ -721,7 +721,7 @@ impl PolicyResolver {
                     {
                         push(ResolvedSelector::Concrete(root.path.to_path_buf()))?;
                     }
-                    if !root.is_dir() {
+                    if root.path == self.base || !root.is_dir() {
                         continue;
                     }
                     push(ResolvedSelector::under(mode, root.path, rel)?)?;
