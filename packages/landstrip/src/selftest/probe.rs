@@ -32,51 +32,54 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 use std::str::FromStr;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum Probe {
-    Noop,
-    Fs(FsProbe),
+macro_rules! probe {
+    ($($(#[cfg($guard:meta)])? $variant:ident => $ty:ty),+ $(,)?) => {
+        #[derive(Debug, Clone, Serialize, Deserialize)]
+        pub enum Probe {
+            Noop,
+            $($(#[cfg($guard)])? $variant($ty),)+
+        }
+
+        impl Probe {
+            /// Runs the probe and returns the worker's exit status. Only exit
+            /// probes choose their status; everything else is in the reply.
+            pub fn run(&self) -> i32 {
+                match self {
+                    Self::Noop => Completion::finish(Ok(())),
+                    $($(#[cfg($guard)])? Self::$variant(probe) => Completion::finish(probe.run()),)+
+                }
+            }
+        }
+
+        $(
+            $(#[cfg($guard)])?
+            impl From<$ty> for Probe {
+                fn from(probe: $ty) -> Self {
+                    Self::$variant(probe)
+                }
+            }
+        )+
+    };
+}
+
+probe! {
+    Fs => FsProbe,
     #[cfg(unix)]
-    Net(NetProbe),
+    Net => NetProbe,
     #[cfg(target_os = "linux")]
-    Proc(ProcProbe),
+    Proc => ProcProbe,
     #[cfg(target_os = "linux")]
-    Exit(ExitProbe),
+    Exit => ExitProbe,
     #[cfg(target_os = "linux")]
-    Sys(SysProbe),
+    Sys => SysProbe,
     #[cfg(windows)]
-    CommitMemory {
-        bytes: usize,
-    },
+    CommitMemory => memory::MemoryProbe,
 }
 
 impl Probe {
     pub fn argv(&self) -> serde_json::Result<Vec<String>> {
         let encoded = serde_json::to_string(self)?;
         Ok(vec![WorkerArgs::SUBCOMMAND.to_owned(), encoded])
-    }
-
-    /// Runs the probe and returns the worker's exit status. Only exit
-    /// probes choose their status; everything else is in the reply.
-    pub fn run(&self) -> i32 {
-        let result = match self {
-            Self::Noop => Ok(Vec::new()),
-            Self::Fs(probe) => probe.run(),
-            #[cfg(unix)]
-            Self::Net(probe) => probe.run().map(|()| Vec::new()),
-            #[cfg(target_os = "linux")]
-            Self::Proc(probe) => probe.run().map(|()| Vec::new()),
-            #[cfg(target_os = "linux")]
-            Self::Exit(probe) => match probe.run() {
-                Ok(code) => return code,
-                Err(error) => Err(error),
-            },
-            #[cfg(target_os = "linux")]
-            Self::Sys(probe) => probe.run(),
-            #[cfg(windows)]
-            Self::CommitMemory { bytes } => memory::commit(*bytes).map(|()| Vec::new()),
-        };
-        ProbeReply::from(result).send()
     }
 }
 
@@ -88,37 +91,37 @@ impl FromStr for Probe {
     }
 }
 
-impl From<FsProbe> for Probe {
-    fn from(probe: FsProbe) -> Self {
-        Self::Fs(probe)
+enum Completion {
+    Reply(Vec<u8>),
+    Exit(i32),
+}
+
+impl Completion {
+    fn finish(result: ProbeResult<impl Into<Self>>) -> i32 {
+        let output = match result.map(Into::into) {
+            Ok(Self::Reply(output)) => Ok(output),
+            Ok(Self::Exit(code)) => return code,
+            Err(error) => Err(error),
+        };
+        ProbeReply::from(output).send()
     }
 }
 
-#[cfg(unix)]
-impl From<NetProbe> for Probe {
-    fn from(probe: NetProbe) -> Self {
-        Self::Net(probe)
+impl From<()> for Completion {
+    fn from((): ()) -> Self {
+        Self::Reply(Vec::new())
     }
 }
 
-#[cfg(target_os = "linux")]
-impl From<ProcProbe> for Probe {
-    fn from(probe: ProcProbe) -> Self {
-        Self::Proc(probe)
+impl From<Vec<u8>> for Completion {
+    fn from(output: Vec<u8>) -> Self {
+        Self::Reply(output)
     }
 }
 
-#[cfg(target_os = "linux")]
-impl From<ExitProbe> for Probe {
-    fn from(probe: ExitProbe) -> Self {
-        Self::Exit(probe)
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl From<SysProbe> for Probe {
-    fn from(probe: SysProbe) -> Self {
-        Self::Sys(probe)
+impl From<i32> for Completion {
+    fn from(code: i32) -> Self {
+        Self::Exit(code)
     }
 }
 

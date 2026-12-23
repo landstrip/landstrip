@@ -2,13 +2,26 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::{ProbeError, ProbeResult};
+use serde::{Deserialize, Serialize};
 use std::{io, ptr};
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
 };
 
-pub(super) fn commit(bytes: usize) -> ProbeResult {
-    let ptr = unsafe { VirtualAlloc(ptr::null(), bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryProbe {
+    bytes: usize,
+}
+
+impl MemoryProbe {
+    pub fn run(&self) -> ProbeResult {
+        commit(self.bytes)
+    }
+}
+
+fn commit(bytes: usize) -> ProbeResult {
+    let flags = MEM_COMMIT | MEM_RESERVE;
+    let ptr = unsafe { VirtualAlloc(ptr::null(), bytes, flags, PAGE_READWRITE) };
     if ptr.is_null() {
         return Err(ProbeError::Denied(io::Error::last_os_error()));
     }
