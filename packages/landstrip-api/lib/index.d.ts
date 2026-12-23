@@ -60,8 +60,9 @@ export interface LandstripWindowsPolicy {
   allowAdditiveGrants?: boolean;
 }
 
+/** Per-run limits for native supervision and shielded runs. */
 export interface LandstripResourceLimits {
-  /** Memory in bytes or with a K, M, G or T suffix. */
+  /** Bytes or a K, M, G or T suffix. On macOS, limits each process's data segment. */
   memory?: number | string;
   /** CPUs' worth of time per second, from 0.001 to 1,048,576. */
   cpu?: number;

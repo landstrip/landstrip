@@ -1,7 +1,7 @@
 # @landstrip/landstrip-api
 
-Use Landstrip from Node.js 18 or later to run a command, build a sandbox policy,
-and handle permission requests.
+Use Landstrip from Node.js 18 or later to run commands, set resource limits,
+select shields and handle permission requests.
 
 ```sh
 npm install --save-dev @landstrip/landstrip-api
@@ -13,7 +13,8 @@ The package installs the [launcher] and the native executable for your host.
 
 ## Run a command
 
-Compute the checksum of `README.md` on Linux or macOS with the default shields.
+This example runs `cksum` with the shield that `sandboxShields({})` selects for
+Linux or macOS. The CLI itself defaults to native supervision.
 
 ```js
 const { execFileSync } = require('node:child_process');
@@ -40,19 +41,19 @@ try {
 }
 ```
 
-Set `linux.shields`, `macos.shields`, or `windows.shields` to an ordered array.
-Linux accepts `container`, `machine`, or both in either order. macOS accepts
-`seatbelt`; Windows accepts either `appcontainer` or `restricted-user`. The
-respective defaults are `["container"]`, `["seatbelt"]`, and `["appcontainer"]`.
-Use `[]` for a managed run without shields. Pass each selected name in its own
-`--shield` option. On Windows, grant read access to the executable and its
-dependencies when using shields. See [landstrip(1)] for setup.
+`sandboxShields()` reads the ordered list for the current host. Set it to `[]`
+for native supervision. Pass each selected shield in its own `--shield` option.
 
-Set `resources: { memory: '2G', cpu: 0.5, pids: 64 }` in the policy builder
-options. Pi and OpenCode merge these limits individually across configuration
-layers. Linux and Windows apply supported limits with or without shields. macOS
-limits only the data segment of each process. Unsupported limits do not prevent
-launch.
+- `linux.shields` defaults to `["container"]`. Linux also accepts `machine` or
+  both shields in either order.
+- `macos.shields` defaults to `["seatbelt"]`.
+- `windows.shields` defaults to `["appcontainer"]`. Windows also accepts
+  `["restricted-user"]`. Grant read access to the executable and its
+  dependencies. See [landstrip(1)] for setup.
+
+Pass `resources: { memory: '2G', cpu: 0.5, pids: 64 }` to
+`buildLandstripPolicy()` to set [resource limits] for native supervision or a
+shielded run. Pi and OpenCode merge each limit separately.
 
 ## Read a command reply
 
@@ -90,9 +91,9 @@ events before throwing on a later framing error in the same chunk. Close the
 stream on a framing error. All platforms report sandbox failures; on macOS the
 connection closes when the program starts.
 
-Linux policy runs also report denied operations. When `isQuestion(event)`
-returns true, write `decisionReply(event.question, 'allow')` or
-`decisionReply(event.question, 'deny')` to the stream in call order. The
+On Linux, shielded runs with a policy also report denied operations. When
+`isQuestion(event)` returns true, write `decisionReply(event.question, 'allow')`
+or `decisionReply(event.question, 'deny')` to the stream in call order. The
 decision applies to the same operation and target for the rest of the run. When
 `pathBytes` or `targetBytes` is present, `path` or `target` is for display only.
 Match policy against the exact bytes, or deny the question if you cannot.
@@ -126,6 +127,7 @@ TCP access to that port on Linux, macOS, or Windows `restricted-user`.
 [LGPL-2.1-or-later](../landstrip/LICENSE).
 
 [launcher]: ../landstrip-cli/README.md
+[resource limits]: ../../README.md#resource-limits
 [foreground service]: ../landstrip-cli/README.md#varlink-service
 [landstrip(1)]: ../landstrip/man/man1/landstrip.1
 [`/shared`]: lib/shared.d.ts
