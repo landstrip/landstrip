@@ -473,6 +473,7 @@ dependencies = [
  "chacha20",
  "clear-cache",
  "dirs",
+ "enumflags2",
  "futures-core",
  "getrandom",
  "globset",

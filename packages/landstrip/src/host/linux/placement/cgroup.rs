@@ -9,7 +9,7 @@ use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::statfs::{CGROUP2_SUPER_MAGIC, statfs};
 use nix::unistd::{AccessFlags, Pid, access, geteuid, getpid};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek};
 use std::iter;
@@ -20,106 +20,81 @@ use std::time::{Duration, Instant};
 
 const MOUNT: &str = "/sys/fs/cgroup";
 
-/// A resource controller that a limit needs enabled in the parent cgroup.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Controller {
-    Cpu,
-    Memory,
-    Pids,
-}
-
-impl Controller {
-    const ALL: [Self; 3] = [Self::Cpu, Self::Memory, Self::Pids];
-
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Cpu => "cpu",
-            Self::Memory => "memory",
-            Self::Pids => "pids",
+macro_rules! controller {
+    ($($name:ident => $field:ident),+ $(,)?) => {
+        #[enumflags2::bitflags]
+        #[repr(u8)]
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub(crate) enum Controller {
+            $($name,)+
         }
-    }
 
-    const fn bit(self) -> u8 {
-        1 << self as u8
-    }
+        impl Controller {
+            fn parse(list: &str) -> Controllers {
+                list.split_whitespace().filter_map(|field| match field {
+                    $(stringify!($field) => Some(Self::$name),)+
+                    _ => None,
+                }).collect()
+            }
+
+            const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$name => stringify!($field),)+
+                }
+            }
+
+            const fn file(self) -> &'static str {
+                match self {
+                    $(Self::$name => concat!(stringify!($field), ".max"),)+
+                }
+            }
+        }
+
+        impl ResourceLimits {
+            pub(super) fn supported_by(mut self, available: Controllers) -> Self {
+                for controller in self.controllers() & !available {
+                    tracing::warn!(controller = controller.name(), "unavailable cgroup controller");
+                    match controller {
+                        $(Controller::$name => self.$field = None,)+
+                    }
+                }
+                self
+            }
+
+            pub(crate) fn controllers(&self) -> Controllers {
+                [$(self.$field.map(|_| Controller::$name),)+].into_iter().flatten().collect()
+            }
+        }
+    };
 }
 
-/// The controllers listed in a `cgroup.controllers` or
-/// `cgroup.subtree_control` file, restricted to the ones limits use.
+controller! {
+    Cpu => cpu,
+    Memory => memory,
+    Pids => pids,
+}
+
+pub(crate) type Controllers = enumflags2::BitFlags<Controller>;
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct Controllers(u8);
+pub(super) struct ControllerNames(pub(super) Controllers);
 
-impl Controllers {
-    fn parse(list: &str) -> Self {
-        list.split_whitespace()
-            .filter_map(|name| Controller::ALL.into_iter().find(|c| c.name() == name))
-            .collect()
-    }
-
-    pub(crate) const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
-    pub(crate) const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-
-    const fn union(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    pub(crate) const fn len(self) -> u32 {
-        self.0.count_ones()
-    }
-
-    const fn without(self, other: Self) -> Self {
-        Self(self.0 & !other.0)
-    }
-
-    fn iter(self) -> impl Iterator<Item = Controller> {
-        Controller::ALL
-            .into_iter()
-            .filter(move |c| self.0 & c.bit() != 0)
-    }
-}
-
-impl FromIterator<Controller> for Controllers {
-    fn from_iter<I: IntoIterator<Item = Controller>>(iter: I) -> Self {
-        Self(iter.into_iter().fold(0, |bits, c| bits | c.bit()))
-    }
-}
-
-impl Serialize for Controllers {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.iter().map(Controller::name))
+impl Serialize for ControllerNames {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(Controller::name))
     }
 }
 
 impl ResourceLimits {
-    pub(super) fn supported_by(mut self, available: Controllers) -> Self {
-        for controller in self.controllers().without(available).iter() {
-            tracing::warn!(
-                controller = controller.name(),
-                "unavailable cgroup controller"
-            );
-            match controller {
-                Controller::Cpu => self.cpu = None,
-                Controller::Memory => self.memory = None,
-                Controller::Pids => self.pids = None,
-            }
-        }
-        self
-    }
-    /// The controllers the parent cgroup must enable to enforce these limits.
-    pub(crate) fn controllers(&self) -> Controllers {
+    fn settings(&self) -> impl Iterator<Item = (Controller, String)> {
         [
-            self.cpu.map(|_| Controller::Cpu),
-            self.memory.map(|_| Controller::Memory),
-            self.pids.map(|_| Controller::Pids),
+            self.memory
+                .map(|m| (Controller::Memory, m.bytes().to_string())),
+            self.pids.map(|p| (Controller::Pids, p.count().to_string())),
+            self.cpu.map(|c| (Controller::Cpu, c.max_line())),
         ]
         .into_iter()
         .flatten()
-        .collect()
     }
 }
 
@@ -275,7 +250,7 @@ impl Cgroup {
     /// The controllers this cgroup may hand to its children.
     pub(crate) fn controllers(&self) -> Result<Controllers> {
         self.read("cgroup.controllers")
-            .map(|list| Controllers::parse(&list))
+            .map(|list| Controller::parse(&list))
     }
 
     /// The controllers this cgroup can give a new child without changes
@@ -286,13 +261,13 @@ impl Cgroup {
         Ok(if matches!(self.occupancy(sandbox)?, Occupancy::Shared) {
             enabled
         } else {
-            enabled.union(self.controllers()?)
+            enabled | self.controllers()?
         })
     }
 
     fn subtree_control(&self) -> Result<Controllers> {
         self.read("cgroup.subtree_control")
-            .map(|list| Controllers::parse(&list))
+            .map(|list| Controller::parse(&list))
     }
 
     /// Whether this process may manage the cgroup's subtree. Under systemd,
@@ -331,7 +306,7 @@ impl Cgroup {
         self.delegation_candidates()
             .filter_map(|candidate| {
                 let offered = candidate.offers(Some(sandbox)).ok()?;
-                Some((candidate, wanted.without(offered).len()))
+                Some((candidate, (wanted & !offered).len()))
             })
             .min_by_key(|(_, missing)| *missing)
             .map(|(candidate, _)| candidate)
@@ -341,7 +316,7 @@ impl Cgroup {
     /// Enable controllers for this cgroup's children, which must not
     /// include a process other than the launcher.
     pub(crate) fn enable(&self, wanted: Controllers) -> Result<()> {
-        let missing = wanted.without(self.subtree_control()?);
+        let missing = wanted & !self.subtree_control()?;
         if missing.is_empty() {
             return Ok(());
         }
@@ -350,19 +325,21 @@ impl Cgroup {
             available.contains(missing),
             "cgroup {} does not delegate the {} controller",
             self.name.display(),
-            missing
-                .without(available)
+            (missing & !available)
                 .iter()
                 .map(Controller::name)
                 .collect::<Vec<_>>()
                 .join(", ")
         );
         self.vacate()?;
-        let request = missing
-            .iter()
-            .map(|c| format!("+{}", c.name()))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let mut request = String::new();
+        for controller in missing {
+            if !request.is_empty() {
+                request.push(' ');
+            }
+            request.push('+');
+            request.push_str(controller.name());
+        }
         self.write("cgroup.subtree_control", &request)
             .with_context(|| format!("enable {request} in cgroup {}", self.name.display()))
     }
@@ -435,20 +412,10 @@ impl Cgroup {
     }
 
     pub(super) fn apply(&self, parent: &Self, limits: &ResourceLimits) {
-        let settings = [
-            limits
-                .memory
-                .map(|m| (Controller::Memory, "memory.max", m.bytes().to_string())),
-            limits
-                .pids
-                .map(|p| (Controller::Pids, "pids.max", p.count().to_string())),
-            limits
-                .cpu
-                .map(|c| (Controller::Cpu, "cpu.max", c.max_line())),
-        ];
-        for (controller, file, value) in settings.into_iter().flatten() {
+        for (controller, value) in limits.settings() {
+            let file = controller.file();
             if let Err(error) = parent
-                .enable(Controllers(controller.bit()))
+                .enable(controller.into())
                 .and_then(|()| self.write(file, &value).map_err(Into::into))
             {
                 tracing::warn!(%error, file, %value, "cannot set cgroup limit");
@@ -461,21 +428,13 @@ impl Cgroup {
     pub(crate) fn verify(&self, limits: &ResourceLimits) -> Result<()> {
         // A service manager picks its own CPU period, so only check that a
         // quota exists there.
-        let expected = [
-            limits
-                .memory
-                .map(|m| ("memory.max", Some(m.bytes().to_string()))),
-            limits
-                .pids
-                .map(|p| ("pids.max", Some(p.count().to_string()))),
-            limits.cpu.map(|_| ("cpu.max", None)),
-        ];
-        for (file, value) in expected.into_iter().flatten() {
+        for (controller, value) in limits.settings() {
+            let file = controller.file();
             let actual = self.read(file)?;
             let actual = actual.trim_end();
-            let enforced = match &value {
-                Some(value) => actual == value,
-                None => !actual.starts_with("max"),
+            let enforced = match controller {
+                Controller::Cpu => !actual.starts_with("max"),
+                Controller::Memory | Controller::Pids => actual == value,
             };
             ensure!(
                 enforced,

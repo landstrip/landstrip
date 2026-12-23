@@ -11,7 +11,7 @@ mod systemd;
 use super::instance::InstanceName;
 use crate::policy::resources::ResourceLimits;
 use anyhow::{Context, Result};
-use cgroup::{Cgroup, Controllers};
+use cgroup::{Cgroup, ControllerNames, Controllers};
 use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -25,14 +25,14 @@ const DISPOSE_TIMEOUT: Duration = Duration::from_secs(1);
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub(crate) struct PlacementReport {
     pub(crate) tier: Tier,
-    pub(crate) controllers: Controllers,
+    controllers: ControllerNames,
 }
 
 impl PlacementReport {
     pub(crate) fn pid() -> Self {
         Self {
             tier: Tier::Pid,
-            controllers: Controllers::default(),
+            controllers: ControllerNames::default(),
         }
     }
 
@@ -42,7 +42,7 @@ impl PlacementReport {
             Ok(controllers) => {
                 return Self {
                     tier: Tier::Systemd,
-                    controllers,
+                    controllers: ControllerNames(controllers),
                 };
             }
             Err(error) => tracing::debug!(error = %format_args!("{error:#}"), "no systemd scope"),
@@ -56,7 +56,7 @@ impl PlacementReport {
         match delegated {
             Some(controllers) => Self {
                 tier: Tier::Cgroup,
-                controllers,
+                controllers: ControllerNames(controllers),
             },
             None => Self::pid(),
         }
