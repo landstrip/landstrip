@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use strum::{AsRefStr, EnumCount, VariantArray};
 
 static STATE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -105,20 +106,22 @@ impl Selector {
         if self.kind == SelectorKind::Literal && Self::has_glob_bytes(&path) {
             json!({ "literal": path })
         } else {
-            json!(path)
+            Value::String(path)
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum NetworkMode {
-    #[default]
-    DenyAll,
-    #[cfg(unix)]
-    LocalBindingOnly,
-    #[cfg(unix)]
-    ProxyPort(u16),
-    AllowAll,
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, AsRefStr, EnumCount, VariantArray, DefaultGenerator,
+)]
+#[strum(serialize_all = "camelCase")]
+pub enum PolicyList {
+    AllowRead,
+    DenyRead,
+    DenyReadAlways,
+    AllowWrite,
+    DenyWrite,
+    DenyWriteAlways,
 }
 
 /// What `allowRead` starts from before the selectors are added.
@@ -146,144 +149,88 @@ impl ReadBase {
 #[derive(Debug, Clone, Default)]
 pub struct PolicyModel {
     pub read_base: ReadBase,
-    pub allow_read: BTreeSet<Selector>,
-    pub deny_read: BTreeSet<Selector>,
-    pub deny_read_always: BTreeSet<Selector>,
-    pub allow_write: BTreeSet<Selector>,
-    pub deny_write: BTreeSet<Selector>,
-    pub deny_write_always: BTreeSet<Selector>,
-    pub network: NetworkMode,
-    pub allow_all_unix: bool,
-    pub allow_unix: BTreeSet<String>,
+    pub lists: [BTreeSet<Selector>; PolicyList::COUNT],
     pub delivery: PolicyDelivery,
     pub responder: ResponderMode,
+}
+
+impl std::ops::Index<PolicyList> for PolicyModel {
+    type Output = BTreeSet<Selector>;
+
+    fn index(&self, list: PolicyList) -> &Self::Output {
+        &self.lists[list as usize]
+    }
+}
+
+impl std::ops::IndexMut<PolicyList> for PolicyModel {
+    fn index_mut(&mut self, list: PolicyList) -> &mut Self::Output {
+        &mut self.lists[list as usize]
+    }
 }
 
 impl PolicyModel {
     pub fn standard_seeded() -> Self {
         let mut policy = Self {
-            network: NetworkMode::AllowAll,
             delivery: PolicyDelivery::JsonSingle,
             responder: ResponderMode::ObserveFd,
             ..Self::default()
         };
-        policy.allow_write.insert(Selector::literal("writable"));
-        policy.allow_write.insert(Selector::literal("guarded"));
-        policy
-            .deny_write
-            .insert(Selector::literal("guarded/blocked"));
-        policy
-            .deny_read
-            .insert(Selector::literal("vault/secret.txt"));
-        policy
-            .deny_read_always
-            .insert(Selector::literal("vault/hard.key"));
-        policy
-            .deny_write_always
-            .insert(Selector::literal("writable/immutable.lock"));
+        policy[PolicyList::AllowWrite]
+            .extend([Selector::literal("writable"), Selector::literal("guarded")]);
+        policy[PolicyList::DenyWrite].insert(Selector::literal("guarded/blocked"));
+        policy[PolicyList::DenyRead].insert(Selector::literal("vault/secret.txt"));
+        policy[PolicyList::DenyReadAlways].insert(Selector::literal("vault/hard.key"));
+        policy[PolicyList::DenyWriteAlways].insert(Selector::literal("writable/immutable.lock"));
         policy
     }
 
-    pub fn to_policy_values(&self, root: &Path) -> Vec<Value> {
-        let mut allow_read: Vec<Value> = self
-            .allow_read
-            .iter()
-            .map(|s| s.render_value(root))
-            .collect();
-        let mut deny_read: Vec<Value> = self
-            .deny_read
-            .iter()
-            .map(|s| s.render_value(root))
-            .collect();
-        if self.read_base == ReadBase::Restricted {
-            deny_read.insert(0, json!("/"));
-            for sys in ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev"] {
-                if Path::new(sys).exists() {
-                    allow_read.push(json!(sys));
+    fn to_policy_values(&self, root: &Path) -> Vec<Value> {
+        let mut read = serde_json::Map::new();
+        let mut write = serde_json::Map::new();
+        for &list in PolicyList::VARIANTS {
+            let mut paths: Vec<_> = self[list].iter().map(|s| s.render_value(root)).collect();
+            match list {
+                PolicyList::AllowRead if self.read_base == ReadBase::Restricted => {
+                    for sys in ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev"] {
+                        if Path::new(sys).exists() {
+                            paths.push(sys.into());
+                        }
+                    }
+                    if let Ok(exe) = std::env::current_exe()
+                        && let Some(parent) = exe.parent()
+                    {
+                        paths.push(Value::String(parent.to_string_lossy().into_owned()));
+                    }
                 }
+                PolicyList::AllowRead if self.read_base.allows_root(&self[list]) => {
+                    paths.push("/".into());
+                }
+                PolicyList::DenyRead if self.read_base == ReadBase::Restricted => {
+                    paths.insert(0, "/".into());
+                }
+                PolicyList::AllowWrite if cfg!(unix) => paths.push("/dev/null".into()),
+                _ => {}
             }
-            if let Ok(exe) = std::env::current_exe()
-                && let Some(parent) = exe.parent()
-            {
-                allow_read.push(json!(parent.to_string_lossy().into_owned()));
-            }
-        } else if self.read_base.allows_root(&self.allow_read) {
-            allow_read.push(json!("/"));
+            let layer = match list {
+                PolicyList::AllowRead | PolicyList::DenyRead | PolicyList::DenyReadAlways => {
+                    &mut read
+                }
+                PolicyList::AllowWrite | PolicyList::DenyWrite | PolicyList::DenyWriteAlways => {
+                    &mut write
+                }
+            };
+            layer.insert(list.as_ref().to_owned(), Value::Array(paths));
         }
-
-        let mut allow_write: Vec<Value> = self
-            .allow_write
-            .iter()
-            .map(|s| s.render_value(root))
-            .collect();
-        if cfg!(unix) {
-            allow_write.push(json!("/dev/null"));
-        }
-        let deny_write: Vec<Value> = self
-            .deny_write
-            .iter()
-            .map(|s| s.render_value(root))
-            .collect();
-        let deny_read_always: Vec<Value> = self
-            .deny_read_always
-            .iter()
-            .map(|s| s.render_value(root))
-            .collect();
-        let deny_write_always: Vec<Value> = self
-            .deny_write_always
-            .iter()
-            .map(|s| s.render_value(root))
-            .collect();
-
-        let net = match self.network {
-            NetworkMode::DenyAll => json!({}),
-            #[cfg(unix)]
-            NetworkMode::LocalBindingOnly => json!({ "allowLocalBinding": true }),
-            #[cfg(unix)]
-            NetworkMode::ProxyPort(port) => json!({ "httpProxyPort": port }),
-            NetworkMode::AllowAll => json!({ "allowNetwork": true }),
-        };
-        let mut net_obj = net.as_object().cloned().unwrap_or_default();
-        if self.allow_all_unix {
-            net_obj.insert("allowAllUnixSockets".to_owned(), json!(true));
-        } else if !self.allow_unix.is_empty() {
-            let paths: Vec<String> = self
-                .allow_unix
-                .iter()
-                .map(|rel| root.join(rel).to_string_lossy().into_owned())
-                .collect();
-            net_obj.insert("allowUnixSockets".to_owned(), json!(paths));
-        }
-
+        let mut first = json!({"network": {"allowNetwork": true}});
         if self.delivery == PolicyDelivery::MergedJson {
-            let layer_a = json!({
-                "filesystem": {
-                    "allowRead": allow_read,
-                    "denyRead": deny_read,
-                    "denyReadAlways": deny_read_always,
-                },
-                "network": Value::Object(net_obj),
-            });
-            let layer_b = json!({
-                "filesystem": {
-                    "allowWrite": allow_write,
-                    "denyWrite": deny_write,
-                    "denyWriteAlways": deny_write_always,
-                }
-            });
-            vec![layer_a, layer_b]
+            first["filesystem"] = Value::Object(read);
+            let mut second = json!({});
+            second["filesystem"] = Value::Object(write);
+            vec![first, second]
         } else {
-            vec![json!({
-                "filesystem": {
-                    "allowRead": allow_read,
-                    "denyRead": deny_read,
-                    "denyReadAlways": deny_read_always,
-                    "allowWrite": allow_write,
-                    "denyWrite": deny_write,
-                    "denyWriteAlways": deny_write_always,
-                },
-                "network": Value::Object(net_obj),
-            })]
+            read.append(&mut write);
+            first["filesystem"] = Value::Object(read);
+            vec![first]
         }
     }
 }

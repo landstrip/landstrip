@@ -9,7 +9,8 @@
 use super::context::ResponderMode;
 use super::machine::Require;
 use super::state::{
-    NodeKind, PolicyModel, ReadBase, ResolvedTarget, SandboxState, Selector, SelectorBase,
+    NodeKind, PolicyList, PolicyModel, ReadBase, ResolvedTarget, SandboxState, Selector,
+    SelectorBase,
 };
 use globset::{GlobBuilder, GlobMatcher};
 use std::collections::{BTreeMap, BTreeSet};
@@ -535,11 +536,11 @@ impl FsOracle {
         policy: &PolicyModel,
     ) -> (AccessRules, ReadScope, Vec<Rule>) {
         let allow = lowering.allow(
-            &policy.allow_read,
-            policy.read_base.allows_root(&policy.allow_read),
+            &policy[PolicyList::AllowRead],
+            policy.read_base.allows_root(&policy[PolicyList::AllowRead]),
         );
-        let mut deny = lowering.deny(&policy.deny_read, true);
-        let always = lowering.deny(&policy.deny_read_always, true);
+        let mut deny = lowering.deny(&policy[PolicyList::DenyRead], true);
+        let always = lowering.deny(&policy[PolicyList::DenyReadAlways], true);
         let carveouts = if policy.read_base == ReadBase::Restricted {
             allow.patterns
         } else {
@@ -568,7 +569,7 @@ impl FsOracle {
         let scope = if policy.read_base == ReadBase::Restricted {
             ReadScope::GrantedOnly
         } else if denied_roots.is_empty()
-            || (policy.read_base.allows_root(&policy.allow_read)
+            || (policy.read_base.allows_root(&policy[PolicyList::AllowRead])
                 && !grants.iter().any(|grant| {
                     denied_roots
                         .iter()
@@ -592,19 +593,19 @@ impl FsOracle {
         lowering: &Lowering<'_>,
         policy: &PolicyModel,
     ) -> (AccessRules, BTreeMap<String, Decision>) {
-        let allow = lowering.allow(&policy.allow_write, false);
+        let allow = lowering.allow(&policy[PolicyList::AllowWrite], false);
         let mut anchors: Vec<String> = allow.rules().map(|rule| rule.base().to_owned()).collect();
-        let always = lowering.anchored(&policy.deny_write_always, &anchors, true);
+        let always = lowering.anchored(&policy[PolicyList::DenyWriteAlways], &anchors, true);
         let mut links = BTreeMap::new();
         lowering.denied_links(
-            &policy.deny_write_always,
+            &policy[PolicyList::DenyWriteAlways],
             &anchors,
             Decision::Always,
             &mut links,
         );
         anchors.retain(|anchor| !always.covers(anchor));
         lowering.denied_links(
-            &policy.deny_write,
+            &policy[PolicyList::DenyWrite],
             &anchors,
             Decision::DenyMatch,
             &mut links,
@@ -614,7 +615,7 @@ impl FsOracle {
             .into_iter()
             .filter(|grant| !always.covers(grant.base()))
             .collect();
-        let mut deny = lowering.anchored(&policy.deny_write, &anchors, false);
+        let mut deny = lowering.anchored(&policy[PolicyList::DenyWrite], &anchors, false);
         let carved: Vec<String> = grants
             .iter()
             .filter(|grant| deny.covers(grant.base()))

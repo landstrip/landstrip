@@ -12,7 +12,8 @@ use super::probe::ChmodVia;
 use super::probe::{ExitProbe, Probe, XattrOp};
 use super::probe::{FsProbe, ProbeOutcome, ProbeReply};
 use super::state::{
-    NodeKind, PolicyModel, ReadBase, ResolvedTarget, SandboxState, Selector, SelectorBase,
+    NodeKind, PolicyList, PolicyModel, ReadBase, ResolvedTarget, SandboxState, Selector,
+    SelectorBase,
 };
 use hegel::{DefaultGenerator, TestCase, generators as gs};
 use serde_json::json;
@@ -22,15 +23,7 @@ use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::time::Duration;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, DefaultGenerator)]
-pub enum PolicyList {
-    AllowRead,
-    DenyRead,
-    DenyReadAlways,
-    AllowWrite,
-    DenyWrite,
-    DenyWriteAlways,
-}
+use strum::VariantArray;
 
 impl PolicyList {
     fn opposite(self) -> Self {
@@ -216,29 +209,19 @@ impl FsPolicy {
         let mut policy = if seeded {
             PolicyModel::standard_seeded()
         } else {
-            PolicyModel {
-                network: self.state.policy.network,
-                ..PolicyModel::default()
-            }
+            PolicyModel::default()
         };
         let mut paths = self.state.lexical_paths();
         paths.extend(Self::fresh_paths(&self.state));
         tc.assume(!paths.is_empty());
-        let mut history: Vec<(PolicyList, String)> = [
-            (PolicyList::AllowRead, &policy.allow_read),
-            (PolicyList::AllowWrite, &policy.allow_write),
-            (PolicyList::DenyRead, &policy.deny_read),
-            (PolicyList::DenyReadAlways, &policy.deny_read_always),
-            (PolicyList::DenyWrite, &policy.deny_write),
-            (PolicyList::DenyWriteAlways, &policy.deny_write_always),
-        ]
-        .into_iter()
-        .flat_map(|(list, selectors)| {
-            selectors
-                .iter()
-                .map(move |selector| (list, selector.rel.clone()))
-        })
-        .collect();
+        let mut history: Vec<_> = PolicyList::VARIANTS
+            .iter()
+            .flat_map(|&list| {
+                policy[list]
+                    .iter()
+                    .map(move |selector| (list, selector.rel.clone()))
+            })
+            .collect();
         for _ in 0..count {
             let requested_list = tc.draw(gs::default::<PolicyList>());
             let shape = tc.draw(gs::default::<SelectorShape>());
@@ -833,14 +816,7 @@ impl FsPolicy {
         };
         let rel = tc.draw(gs::sampled_from(pool));
         let selector = shape.selector(list, &rel);
-        match list {
-            PolicyList::AllowRead => policy.allow_read.insert(selector),
-            PolicyList::DenyRead => policy.deny_read.insert(selector),
-            PolicyList::DenyReadAlways => policy.deny_read_always.insert(selector),
-            PolicyList::AllowWrite => policy.allow_write.insert(selector),
-            PolicyList::DenyWrite => policy.deny_write.insert(selector),
-            PolicyList::DenyWriteAlways => policy.deny_write_always.insert(selector),
-        };
+        policy[list].insert(selector);
         (list, rel)
     }
 
@@ -967,8 +943,7 @@ impl FsPolicy {
             "network": { "allowNetwork": true }
         })];
         let mut check_pm = state.policy.clone();
-        check_pm
-            .deny_read_always
+        check_pm[PolicyList::DenyReadAlways]
             .insert(Selector::literal("writable/protect_dir/secret.dat"));
         assert!(FsOracle::new(&check_pm, state).read_denied_under(state, "writable/protect_dir"));
 
@@ -1114,28 +1089,22 @@ impl FsPolicy {
     /// and their ancestors.
     #[cfg(target_os = "linux")]
     fn selected(state: &SandboxState) -> BTreeSet<&str> {
-        let policy = &state.policy;
-        [
-            &policy.allow_read,
-            &policy.deny_read,
-            &policy.deny_read_always,
-            &policy.allow_write,
-            &policy.deny_write,
-            &policy.deny_write_always,
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|selector| selector.base != SelectorBase::Relative)
-        .flat_map(|selector| {
-            let end = selector
-                .rel
-                .split('/')
-                .take_while(|part| !Selector::has_glob_bytes(part))
-                .map(|part| part.len() + 1)
-                .sum::<usize>();
-            selector.rel[..end.saturating_sub(1)].lineage()
-        })
-        .collect()
+        state
+            .policy
+            .lists
+            .iter()
+            .flatten()
+            .filter(|selector| selector.base != SelectorBase::Relative)
+            .flat_map(|selector| {
+                let end = selector
+                    .rel
+                    .split('/')
+                    .take_while(|part| !Selector::has_glob_bytes(part))
+                    .map(|part| part.len() + 1)
+                    .sum::<usize>();
+                selector.rel[..end.saturating_sub(1)].lineage()
+            })
+            .collect()
     }
 
     #[cfg(target_os = "linux")]

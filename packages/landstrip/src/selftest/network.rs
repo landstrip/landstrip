@@ -6,8 +6,8 @@ use super::context::PolicyDelivery;
 use super::context::{ResponderMode, RunSpec, SandboxContext};
 use super::machine::{Require, ScenarioMachine};
 use super::probe::{NetProbe, Probe, ProbeOutcome};
-use super::state::{NetworkMode, SandboxState};
-use hegel::{TestCase, generators as gs};
+use super::state::SandboxState;
+use hegel::TestCase;
 use serde_json::{Value, json};
 use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
@@ -46,11 +46,6 @@ impl ScenarioMachine for Network {
     reason = "Hegel state machine rules and invariants take TestCase by value"
 )]
 impl Network {
-    #[rule]
-    fn configure_network_mode(&mut self, tc: TestCase) {
-        self.state.policy.network = tc.draw(gs::sampled_from(Self::NETWORK_MODES));
-    }
-
     #[rule]
     fn tcp_mediation(&mut self, _tc: TestCase) {
         let proxy_listener = TcpListener::bind("127.0.0.1:0").require("bind proxy listener");
@@ -292,13 +287,6 @@ impl Network {
 }
 
 impl Network {
-    const NETWORK_MODES: &[NetworkMode] = &[
-        NetworkMode::DenyAll,
-        NetworkMode::LocalBindingOnly,
-        NetworkMode::ProxyPort(8080),
-        NetworkMode::AllowAll,
-    ];
-
     /// Unix datagrams reach a host socket only when its path is allowed.
     fn unix_datagram(state: &SandboxState, sock_dir: &Path, deny_pol: &[Value]) {
         use std::os::unix::net::UnixDatagram;
