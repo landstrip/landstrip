@@ -103,7 +103,7 @@ done
 check_published() {
   local name="$1" file="$2" output error_file="$assets/npm-view-error"
   local digest
-  digest="$($NODE -e 'const fs=require("fs"),crypto=require("crypto");process.stdout.write("sha512-"+crypto.createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("base64"))' "$file")"
+  digest="$($NODE -e 'const fs=require("fs"),crypto=require("crypto");process.stdout.write("sha512-"+crypto.createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("base64"))' "$file")" || return 2
   if ! output="$($NPM view "$name@$version" dist --json --prefer-online --fetch-retries=0 2>"$error_file")"; then
     if grep -q E404 "$error_file"; then return 1; fi
     printf 'npm registry query failed for %s@%s\n' "$name" "$version" >&2
