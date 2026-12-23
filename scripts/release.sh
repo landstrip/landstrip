@@ -244,11 +244,11 @@ grep -q "^version = \"$next_ver\"" packages/landstrip/Cargo.toml \
 grep -A2 '^name = "landstrip"' packages/landstrip/Cargo.lock | grep -Fx "version = \"$next_ver\"" >/dev/null \
   || die "failed to update version in Cargo.lock"
 
-date="$(LC_TIME=C date '+%B %e, %Y' | sed 's/  / /')"
-sed -E -i.bak "s/^\\.Dd .*/.Dd $date/" packages/landstrip/man/man1/landstrip.1
-rm -f packages/landstrip/man/man1/landstrip.1.bak
-grep -Fxq ".Dd $date" packages/landstrip/man/man1/landstrip.1 \
-  || die "failed to update packages/landstrip/man/man1/landstrip.1"
+manpage=packages/landstrip/man/man1/landstrip.1
+header=".TH LANDSTRIP 1 $(date -u +%Y-%m-%d) \"landstrip $next_ver\""
+sed -i.bak "s/^\\.TH LANDSTRIP 1 .*/$header/" "$manpage"
+rm -f "$manpage.bak"
+grep -Fxq "$header" "$manpage" || die "failed to update $manpage"
 
 npm run ci:extensions:local
 
