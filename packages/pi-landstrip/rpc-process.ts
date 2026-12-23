@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) Jarkko Sakkinen 2026
 
-import { spawn, type SpawnOptions } from 'node:child_process';
+import type { SpawnOptions } from 'node:child_process';
 import { Duplex } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 
@@ -67,7 +67,7 @@ export interface RpcProcessOptions {
   readonly args?: readonly string[];
   readonly cwd?: string;
   readonly env?: NodeJS.ProcessEnv;
-  readonly spawn?: RpcSpawn;
+  readonly spawn: RpcSpawn;
   /** Private auth transport on fd 4; never part of the public RPC protocol. */
   readonly onAuthPipe?: (pipe: Duplex) => () => void;
   readonly onExtensionUiRequest?: (
@@ -116,14 +116,6 @@ const DEFAULT_STDOUT_FRAME_LIMIT_BYTES = 64 * 1024 * 1024;
 // A late pipe error must not crash Node or keep the finished session alive.
 function ignoreLateError(): void {}
 
-function defaultSpawn(
-  command: string,
-  args: readonly string[],
-  options: SpawnOptions,
-): RpcChildProcess {
-  return spawn(command, [...args], options) as RpcChildProcess;
-}
-
 export class RpcProcess {
   private readonly options: RpcProcessOptions;
   private session: ChildSession | null = null;
@@ -156,10 +148,9 @@ export class RpcProcess {
       throw new Error('Authenticated subagent workers require inherited Unix file descriptors');
     }
 
-    const spawnProcess = this.options.spawn ?? defaultSpawn;
     let child: RpcChildProcess;
     try {
-      child = spawnProcess(this.options.command, this.options.args ?? [], {
+      child = this.options.spawn(this.options.command, this.options.args ?? [], {
         cwd: this.options.cwd,
         env: this.options.env,
         stdio: this.options.onAuthPipe

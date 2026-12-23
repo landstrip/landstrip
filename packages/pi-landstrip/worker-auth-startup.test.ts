@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) Jarkko Sakkinen 2026
 
+import { spawn } from 'node:child_process';
+
 import { copyFileSync, cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
@@ -9,7 +11,7 @@ import { dirname, join } from 'node:path';
 import type { Model } from '@earendil-works/pi-ai';
 import { expect, test } from 'vitest';
 
-import { RpcProcess } from './rpc-process.ts';
+import { RpcProcess, type RpcChildProcess } from './rpc-process.ts';
 import { resolvePiPackage } from './subagents.ts';
 import { temporaryDirectory } from './test-util.ts';
 import { serveWorkerAuth } from './worker-auth-channel.ts';
@@ -82,6 +84,7 @@ test.runIf(process.platform !== 'win32')(
       };
       let authRequests = 0;
       rpc = new RpcProcess({
+        spawn: (command, args, options) => spawn(command, [...args], options) as RpcChildProcess,
         command: process.execPath,
         args: [
           '--experimental-import-meta-resolve',
