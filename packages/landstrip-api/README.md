@@ -13,8 +13,7 @@ The package installs the [launcher] and the native executable for your host.
 
 ## Run a command
 
-Compute the checksum of `README.md` on Linux or macOS. The [`/shared`] module
-selects `seatbelt` on macOS and reads `linux.shield` on Linux.
+Compute the checksum of `README.md` on Linux or macOS with the default shields.
 
 ```js
 const { execFileSync } = require('node:child_process');
@@ -22,34 +21,38 @@ const { rmSync } = require('node:fs');
 const { binaryPath } = require('@landstrip/landstrip-api');
 const {
   buildLandstripPolicy,
-  sandboxShield,
+  sandboxShields,
   writeLandstripPolicyFile,
 } = require('@landstrip/landstrip-api/shared');
 
-const shield = sandboxShield({ linux: { shield: 'container' } });
+const shields = sandboxShields({});
 const policy = buildLandstripPolicy({
   filesystem: { denyRead: ['~/.ssh'] },
   network: { allowNetwork: false },
 });
 const { dir, path } = writeLandstripPolicyFile(policy);
 try {
-  const args = ['run', shield, '-p', path, '--', 'cksum', 'README.md'];
+  const shieldArgs = shields.flatMap((name) => ['--shield', name]);
+  const args = ['run', ...shieldArgs, '-p', path, '--', 'cksum', 'README.md'];
   execFileSync(binaryPath(), args, { stdio: 'inherit' });
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
 ```
 
-On Linux, `linux.shield` accepts `container`, `machine`, `container,machine`, or
-`machine,container`. Pass the selection as one argument. To set resource limits,
-include `linux: { resources: { cpu: 0.5, pids: 64, memory: '2G' } }` in the
-policy builder options.
+Set `linux.shields`, `macos.shields`, or `windows.shields` to an ordered array.
+Linux accepts `container`, `machine`, or both in either order. macOS accepts
+`seatbelt`; Windows accepts either `appcontainer` or `restricted-user`. The
+respective defaults are `["container"]`, `["seatbelt"]`, and `["appcontainer"]`.
+Use `[]` for a managed run without shields. Pass each selected name in its own
+`--shield` option. On Windows, grant read access to the executable and its
+dependencies when using shields. See [landstrip(1)] for setup.
 
-On macOS, `macos.shield` accepts only `seatbelt`, the default.
-
-On Windows, select `appcontainer` or `restricted-user` in `windows.shield`.
-Grant read access to the executable and its dependencies. See [landstrip(1)] for
-account setup and network options.
+Set `resources: { memory: '2G', cpu: 0.5, pids: 64 }` in the policy builder
+options. Pi and OpenCode merge these limits individually across configuration
+layers. Linux and Windows apply supported limits with or without shields.
+macOS limits only the data segment of each process. Unsupported limits do not
+prevent launch.
 
 ## Read a command reply
 
@@ -57,16 +60,20 @@ account setup and network options.
 raw bytes (including the NUL) to `parseCommandReply()` from [`/shared`]. It
 returns the `parameters` object or throws `VarlinkError` for a named error.
 
-A [doctor report] lists `shields` in activation order. The `Shields` type covers
-all platforms. For example, `machine,container` produces
+Use `parseDoctorReply()` to validate and return a typed [doctor report]. It
+lists `shields` in activation order. `ShieldSelection` also allows an empty list
+for native supervision. For example, `-s machine -s container` produces
 `["machine", "container"]`. `supported` describes platform capabilities and
 `available` reports the host's capabilities. When `ok` is false, `error` gives
 the reason. Linux also reports the resource tier and cgroup controllers in
 `placement`.
 
+Use `probeHostReadiness(shields)` from [`/shared`] to check asynchronously. It
+distinguishes an unavailable host from a probe that could not produce a report.
+
 ## Monitor a run
 
-Create a listener before launching `run SHIELD --monitor ENDPOINT`. The
+Create a listener before launching `run --shield NAME --monitor ENDPOINT`. The
 [`/monitor`] module provides these transports:
 
 - **Linux and macOS:** Pass `unix:/absolute/path` for a listening Unix socket.
@@ -94,18 +101,17 @@ Use matching releases of the native binary and the API.
 
 ## Query the Varlink service
 
-Start the [foreground service]. Connect with `node:net` using the absolute
-socket path on Unix or `\\.\pipe\NAME` on Windows. Send a UTF-8 JSON request
-terminated by a NUL byte (up to 64 KiB including the terminator):
+Connect to the [foreground service] with `node:net` using the Unix socket path
+or `\\.\pipe\NAME` on Windows. Send UTF-8 JSON followed by NUL, up to 64 KiB
+including the terminator:
 
 ```js
 socket.write('{"method":"io.github.landstrip.Diagnostics.Doctor"}\0');
 ```
 
-Accumulate data through the first NUL byte and pass that reply to
-`parseCommandReply()`. Save trailing bytes for the next reply.
-`org.varlink.service.GetInfo` lists the available [interfaces]. Linux clients
-can use `io.github.landstrip.Instances` to inspect and stop running sandboxes.
+Pass bytes through the first NUL to `parseDoctorReply()` and retain trailing
+bytes for the next reply. The service does not reply to `oneway: true` requests.
+`org.varlink.service.GetInfo` lists the available [interfaces].
 
 ## Filter HTTP traffic
 

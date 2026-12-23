@@ -41,6 +41,18 @@ export class VarlinkError extends Error {
 /** Parse one NUL-terminated UTF-8 reply; throw VarlinkError on failure. */
 export function parseCommandReply(output: Uint8Array): Record<string, unknown>;
 
+/** Parse and validate a Doctor reply from either the CLI or the service. */
+export function parseDoctorReply(output: Uint8Array): DoctorReport;
+
+export type HostReadiness =
+  | { status: 'ready'; binary: string }
+  | { status: 'unavailable' | 'probe-failed'; binary?: string; reason: string };
+
+export function probeHostReadiness(
+  shields: ShieldSelection,
+  signal?: AbortSignal,
+): Promise<HostReadiness>;
+
 export * from './monitor.js';
 
 export type {
@@ -161,27 +173,33 @@ export function mergeArray<T = string>(
 ): readonly T[];
 
 /**
- * Parses sandbox settings, validating macos.logTag with the same rules as
- * buildLandstripPolicy (null is invalid).
+ * Parses sandbox settings, validating resource limits and macos.logTag with
+ * the same rules as buildLandstripPolicy (null is invalid).
  */
 export function parseSandboxConfig(value: unknown): SandboxConfigFile;
 
-export function sandboxShield<P extends SandboxPlatform>(
+export function sandboxShields<P extends SandboxPlatform>(
   config: Pick<SandboxConfigFile, SandboxPlatform>,
   platform: P,
 ): ShieldSelection<P>;
-export function sandboxShield(
+export function sandboxShields(
   config: Pick<SandboxConfigFile, SandboxPlatform>,
   platform: 'darwin' | 'macos',
 ): ShieldSelection<'macos'>;
-export function sandboxShield(
+export function sandboxShields(
   config: Pick<SandboxConfigFile, SandboxPlatform>,
   platform: 'win32' | 'windows',
 ): ShieldSelection<'windows'>;
-export function sandboxShield(
+export function sandboxShields(
   config: Pick<SandboxConfigFile, SandboxPlatform>,
   platform?: string,
 ): ShieldSelection;
+
+export function sandboxPlatform(platform?: string): SandboxPlatform;
+
+export function sandboxShieldChoices<P extends SandboxPlatform>(
+  platform: P,
+): readonly ShieldSelection<P>[];
 
 // A merge preserves required sections, not literal values or extra fields.
 type MergedSandboxConfig<T extends SandboxConfig> = SandboxConfig & {
@@ -191,8 +209,8 @@ type MergedSandboxConfig<T extends SandboxConfig> = SandboxConfig & {
 };
 
 /**
- * Merges arrays and applies override scalar precedence, including
- * macos.logTag.
+ * Merges arrays and applies override scalar precedence, including individual
+ * resource limits and macos.logTag.
  */
 export function deepMergeSandboxConfig<T extends SandboxConfig = SandboxConfig>(
   base: T,

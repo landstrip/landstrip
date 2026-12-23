@@ -90,13 +90,10 @@ export type Shields<P extends SandboxPlatform = SandboxPlatform> = {
   windows: readonly ['appcontainer'] | readonly ['restricted-user'];
 }[P];
 
-type ShieldArgument<S extends Shields> = S extends readonly [string, string]
-  ? `${S[0]},${S[1]}`
-  : S[0];
-
-/** CLI spelling of an ordered shield list. */
+/** Shield names in activation order, including managed runs with no shields. */
 export type ShieldSelection<P extends SandboxPlatform = SandboxPlatform> =
-  ShieldArgument<Shields<P>>;
+  | readonly []
+  | Shields<P>;
 
 export interface FeatureCapabilities {
   filesystemTiers: (keyof LandstripFilesystemPolicy)[];
@@ -117,11 +114,19 @@ export type DoctorReport = {
   (
     | {
         platform: 'linux';
-        shields: Shields<'linux'>;
+        shields: ShieldSelection<'linux'>;
         placement: PlacementReport;
       }
-    | { platform: 'macos'; shields: Shields<'macos'>; placement?: never }
-    | { platform: 'windows'; shields: Shields<'windows'>; placement?: never }
+    | {
+        platform: 'macos';
+        shields: ShieldSelection<'macos'>;
+        placement?: never;
+      }
+    | {
+        platform: 'windows';
+        shields: ShieldSelection<'windows'>;
+        placement?: never;
+      }
   );
 
 export interface SandboxFilesystemConfig {
@@ -149,11 +154,11 @@ export interface SandboxNetworkConfig {
 }
 
 export interface SandboxLinuxConfig {
-  shield: ShieldSelection<'linux'>;
+  shields: ShieldSelection<'linux'>;
 }
 
 export interface SandboxDarwinConfig {
-  shield?: ShieldSelection<'macos'>;
+  shields?: ShieldSelection<'macos'>;
   /**
    * Optional Seatbelt log correlation tag; same restrictions as
    * LandstripDarwinPolicy.logTag.
@@ -166,7 +171,7 @@ export interface SandboxDarwinConfig {
 }
 
 export interface SandboxWindowsConfig {
-  shield: ShieldSelection<'windows'>;
+  shields: ShieldSelection<'windows'>;
   appContainerMode: LandstripWindowsAppContainerMode;
   allowLoopback: boolean;
   /**
@@ -177,10 +182,10 @@ export interface SandboxWindowsConfig {
 }
 
 export interface SandboxConfig {
-  enabled: boolean;
   shell?: SandboxShellConfig;
   network: SandboxNetworkConfig;
   filesystem: SandboxFilesystemConfig;
+  resources?: LandstripResourceLimits;
   linux?: SandboxLinuxConfig;
   macos?: SandboxDarwinConfig;
   windows?: SandboxWindowsConfig;
@@ -194,10 +199,10 @@ export type SandboxDarwinConfigFile = Partial<SandboxDarwinConfig>;
 export type SandboxWindowsConfigFile = Partial<SandboxWindowsConfig>;
 
 export interface SandboxConfigFile {
-  enabled?: boolean;
   shell?: SandboxShellConfigFile;
   network?: SandboxNetworkConfigFile;
   filesystem?: SandboxFilesystemConfigFile;
+  resources?: LandstripResourceLimits;
   linux?: SandboxLinuxConfigFile;
   macos?: SandboxDarwinConfigFile;
   windows?: SandboxWindowsConfigFile;

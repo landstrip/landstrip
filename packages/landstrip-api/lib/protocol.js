@@ -3,21 +3,46 @@
 'use strict';
 
 const selections = new Map([
-  ['linux', ['container', 'machine', 'container,machine', 'machine,container']],
-  ['macos', ['seatbelt']],
-  ['windows', ['appcontainer', 'restricted-user']],
+  ['linux', [['container'], ['machine'], ['container', 'machine'], ['machine', 'container'], []]],
+  ['macos', [['seatbelt'], []]],
+  ['windows', [['appcontainer'], ['restricted-user'], []]],
 ]);
-
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const object = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+const filesystemTiers = new Set([
+  'allowWrite',
+  'denyWrite',
+  'allowRead',
+  'denyRead',
+  'denyReadAlways',
+  'denyWriteAlways',
+]);
+const placementTiers = new Set(['systemd', 'cgroup', 'pid']);
+const controllers = new Set(['cpu', 'memory', 'pids']);
 
-function validateShield(platform, shield) {
+function shieldChoices(platform) {
   const allowed = selections.get(platform);
-  if (!allowed) throw new TypeError('Unknown sandbox platform');
-  if (!allowed.includes(shield)) {
-    throw new TypeError(`${platform}.shield must be ${allowed.join(' or ')}`);
+  if (!allowed) throw new TypeError(`Unknown sandbox platform: ${platform}`);
+  return allowed.map((shields) => [...shields]);
+}
+
+function checkShields(platform, shields) {
+  const allowed = selections.get(platform);
+  if (!allowed) throw new TypeError(`Unknown sandbox platform: ${platform}`);
+  if (
+    !Array.isArray(shields) ||
+    !allowed.some(
+      (choice) =>
+        choice.length === shields.length && choice.every((name, index) => name === shields[index]),
+    )
+  ) {
+    throw new TypeError(`${platform}.shields must be an ordered array of distinct shield names`);
   }
-  return shield;
+}
+
+function validateShields(platform, shields) {
+  checkShields(platform, shields);
+  return [...shields];
 }
 
 class VarlinkError extends Error {
@@ -67,19 +92,52 @@ function parseCommandReply(output) {
     }
     throw new VarlinkError(reply.error, parameters);
   }
-  if ('platform' in parameters || 'shields' in parameters) {
-    const { platform, shields } = parameters;
-    if (
-      !Array.isArray(shields) ||
-      shields.length < 1 ||
-      shields.length > 2 ||
-      !shields.every((name) => typeof name === 'string' && !name.includes(','))
-    ) {
-      throw new TypeError('Expected an ordered list of shield names');
-    }
-    validateShield(platform, shields.join(','));
-  }
   return parameters;
 }
 
-module.exports = { VarlinkError, decodeFrame, decodeJson, parseCommandReply, validateShield };
+function capabilities(value) {
+  return (
+    object(value) &&
+    Array.isArray(value.filesystemTiers) &&
+    value.filesystemTiers.every((tier) => filesystemTiers.has(tier)) &&
+    typeof value.networkMediation === 'boolean' &&
+    typeof value.unixSocketFiltering === 'boolean' &&
+    typeof value.processIsolation === 'boolean'
+  );
+}
+
+/** Validate the parameters shared by CLI and service Doctor replies. */
+function parseDoctorReply(output) {
+  const report = parseCommandReply(output);
+  const { platform, shields, ok, error, supported, available, placement } = report;
+  checkShields(platform, shields);
+  if (
+    (ok !== true && ok !== false) ||
+    (ok ? error !== undefined : typeof error !== 'string' || error.length === 0) ||
+    !capabilities(supported) ||
+    !capabilities(available)
+  ) {
+    throw new TypeError('Invalid Doctor health or capabilities');
+  }
+  if (
+    platform === 'linux'
+      ? !object(placement) ||
+        !placementTiers.has(placement.tier) ||
+        !Array.isArray(placement.controllers) ||
+        !placement.controllers.every((controller) => controllers.has(controller))
+      : placement !== undefined
+  ) {
+    throw new TypeError('Invalid Doctor resource placement');
+  }
+  return report;
+}
+
+module.exports = {
+  VarlinkError,
+  decodeFrame,
+  decodeJson,
+  parseCommandReply,
+  parseDoctorReply,
+  shieldChoices,
+  validateShields,
+};

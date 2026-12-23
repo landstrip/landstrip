@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 'use strict';
 
+const { execFile } = require('node:child_process');
 const {
   lstatSync,
   mkdtempSync,
@@ -14,10 +15,64 @@ const {
 const { homedir, tmpdir } = require('node:os');
 const { basename, dirname, isAbsolute, join, relative, resolve, sep } = require('node:path');
 const { domainToASCII } = require('node:url');
+const { promisify, stripVTControlCharacters } = require('node:util');
 
 const ipaddr = require('ipaddr.js');
 const { compileRe, parse } = require('picomatch');
-const { VarlinkError, parseCommandReply, validateShield } = require('./protocol.js');
+const { binaryPath } = require('./index.js');
+const {
+  VarlinkError,
+  parseCommandReply,
+  parseDoctorReply,
+  shieldChoices: sandboxShieldChoices,
+  validateShields,
+} = require('./protocol.js');
+
+const execFileAsync = promisify(execFile);
+
+async function probeHostReadiness(shields, signal) {
+  let binary;
+  try {
+    const platform = sandboxPlatform();
+    const selection = validateShields(platform, shields);
+    const args = ['doctor', ...selection.flatMap((name) => ['--shield', name])];
+    binary = binaryPath();
+    let status = 0;
+    let stdout;
+    try {
+      ({ stdout } = await execFileAsync(binary, args, {
+        encoding: 'buffer',
+        maxBuffer: 64 * 1024,
+        timeout: 10_000,
+        windowsHide: true,
+        signal,
+      }));
+    } catch (error) {
+      if (typeof error.code !== 'number' || !error.stdout?.length) throw error;
+      status = error.code;
+      stdout = error.stdout;
+    }
+    const reply = parseDoctorReply(stdout);
+    if (
+      reply.platform !== platform ||
+      reply.shields.length !== selection.length ||
+      !selection.every((name, index) => reply.shields[index] === name)
+    ) {
+      throw new TypeError('Doctor reply does not match the selected shields');
+    }
+    if (reply.ok === true && status === 0) return { status: 'ready', binary };
+    if (reply.ok === false && status === 1) {
+      return { status: 'unavailable', binary, reason: stripVTControlCharacters(reply.error) };
+    }
+    throw new TypeError(`Invalid doctor report (exit status ${status})`);
+  } catch (error) {
+    return {
+      status: 'probe-failed',
+      binary,
+      reason: stripVTControlCharacters(error instanceof Error ? error.message : String(error)),
+    };
+  }
+}
 
 function isRecord(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -634,20 +689,16 @@ function mergeArray(base, override) {
 function parseSandboxConfig(value) {
   requireSandboxObject(value, 'sandbox config');
   rejectUnknownSandboxFields(value, [
-    'enabled',
     'shell',
     'network',
     'filesystem',
+    'resources',
     'linux',
     'macos',
     'windows',
   ]);
-  validateBooleanFields(value, ['enabled']);
 
   const config = {};
-  if (value.enabled !== undefined) {
-    config.enabled = value.enabled;
-  }
 
   if (value.shell !== undefined) {
     requireSandboxObject(value.shell, 'shell');
@@ -740,25 +791,27 @@ function parseSandboxConfig(value) {
     }
   }
 
+  if (value.resources !== undefined) {
+    config.resources = parseResourceLimits(value.resources);
+  }
   if (value.linux !== undefined) {
     requireSandboxObject(value.linux, 'linux');
-    rejectUnknownSandboxFields(value.linux, ['shield'], 'linux.');
-    const { shield } = value.linux;
-    if (shield !== undefined) validateShield('linux', shield);
-    config.linux = shield === undefined ? {} : { shield };
+    rejectUnknownSandboxFields(value.linux, ['shields'], 'linux.');
+    const { shields } = value.linux;
+    config.linux = shields === undefined ? {} : { shields: validateShields('linux', shields) };
   }
   if (value.macos !== undefined) {
     requireSandboxObject(value.macos, 'macos');
     rejectUnknownSandboxFields(
       value.macos,
-      ['shield', 'allowTrustd', 'allowMachLookup', 'allowAppleEvents', 'allowPty', 'logTag'],
+      ['shields', 'allowTrustd', 'allowMachLookup', 'allowAppleEvents', 'allowPty', 'logTag'],
       'macos.',
     );
     validateBooleanFields(value.macos, ['allowTrustd', 'allowAppleEvents', 'allowPty'], 'macos.');
     validateStringArrayFields(value.macos, ['allowMachLookup'], 'macos.');
     config.macos = {};
-    if (value.macos.shield !== undefined) {
-      config.macos.shield = validateShield('macos', value.macos.shield);
+    if (value.macos.shields !== undefined) {
+      config.macos.shields = validateShields('macos', value.macos.shields);
     }
     if (value.macos.allowTrustd !== undefined) {
       config.macos.allowTrustd = value.macos.allowTrustd;
@@ -782,11 +835,10 @@ function parseSandboxConfig(value) {
     requireSandboxObject(value.windows, 'windows');
     rejectUnknownSandboxFields(
       value.windows,
-      ['shield', 'appContainerMode', 'allowLoopback', 'allowAdditiveGrants'],
+      ['shields', 'appContainerMode', 'allowLoopback', 'allowAdditiveGrants'],
       'windows.',
     );
-    const { shield } = value.windows;
-    if (shield !== undefined) validateShield('windows', shield);
+    const { shields } = value.windows;
     if (
       value.windows.appContainerMode !== undefined &&
       value.windows.appContainerMode !== 'standard' &&
@@ -795,7 +847,7 @@ function parseSandboxConfig(value) {
       throw new Error('windows.appContainerMode must be lpac or standard');
     }
     validateBooleanFields(value.windows, ['allowLoopback', 'allowAdditiveGrants'], 'windows.');
-    config.windows = shield === undefined ? {} : { shield };
+    config.windows = shields === undefined ? {} : { shields: validateShields('windows', shields) };
     if (value.windows.appContainerMode !== undefined) {
       config.windows.appContainerMode = value.windows.appContainerMode;
     }
@@ -810,14 +862,18 @@ function parseSandboxConfig(value) {
   return config;
 }
 
-function sandboxShield(config, platform = process.platform) {
+function sandboxPlatform(platform = process.platform) {
   const os = platform === 'darwin' ? 'macos' : platform === 'win32' ? 'windows' : platform;
-  const shield = config[os]?.shield;
-  if (shield === undefined) {
-    if (os === 'macos') return 'seatbelt';
-    throw new Error(`No sandbox shield configured for ${platform}`);
+  if (os !== 'linux' && os !== 'macos' && os !== 'windows') {
+    throw new TypeError(`Unknown sandbox platform: ${platform}`);
   }
-  return validateShield(os, shield);
+  return os;
+}
+
+function sandboxShields(config, platform) {
+  const os = sandboxPlatform(platform);
+  const shields = config[os]?.shields;
+  return shields === undefined ? sandboxShieldChoices(os)[0] : validateShields(os, shields);
 }
 
 function deepMergeSandboxConfig(base, overrides) {
@@ -831,7 +887,6 @@ function deepMergeSandboxConfig(base, overrides) {
   const windows = overrides.windows;
 
   const result = {
-    enabled: overrides.enabled ?? base.enabled,
     network: {
       allowNetwork: network?.allowNetwork ?? base.network?.allowNetwork ?? false,
       allowLocalBinding: network?.allowLocalBinding ?? base.network?.allowLocalBinding ?? false,
@@ -857,9 +912,15 @@ function deepMergeSandboxConfig(base, overrides) {
     };
   }
 
+  if (base.resources !== undefined || overrides.resources !== undefined) {
+    result.resources = { ...base.resources, ...overrides.resources };
+  }
   if (base.linux !== undefined || linux !== undefined) {
     result.linux = {
-      shield: validateShield('linux', linux?.shield ?? base.linux?.shield),
+      shields: sandboxShields(
+        { linux: { shields: linux?.shields ?? base.linux?.shields } },
+        'linux',
+      ),
     };
   }
   if (base.macos !== undefined || macos !== undefined) {
@@ -869,8 +930,8 @@ function deepMergeSandboxConfig(base, overrides) {
       allowAppleEvents: macos?.allowAppleEvents ?? base.macos?.allowAppleEvents ?? false,
       allowPty: macos?.allowPty ?? base.macos?.allowPty ?? false,
     };
-    const shield = macos?.shield ?? base.macos?.shield;
-    if (shield !== undefined) result.macos.shield = validateShield('macos', shield);
+    const shields = macos?.shields ?? base.macos?.shields;
+    if (shields !== undefined) result.macos.shields = validateShields('macos', shields);
     const logTag = macos?.logTag ?? base.macos?.logTag;
     if (logTag !== undefined) {
       result.macos.logTag = logTag;
@@ -879,7 +940,10 @@ function deepMergeSandboxConfig(base, overrides) {
 
   if (base.windows !== undefined || windows !== undefined) {
     result.windows = {
-      shield: validateShield('windows', windows?.shield ?? base.windows?.shield),
+      shields: sandboxShields(
+        { windows: { shields: windows?.shields ?? base.windows?.shields } },
+        'windows',
+      ),
       appContainerMode: windows?.appContainerMode ?? base.windows?.appContainerMode ?? 'standard',
       allowLoopback: windows?.allowLoopback ?? base.windows?.allowLoopback ?? false,
     };
@@ -1630,6 +1694,8 @@ module.exports = {
   isRecord,
   VarlinkError,
   parseCommandReply,
+  parseDoctorReply,
+  probeHostReadiness,
   expandHomePath,
   expandPath,
   canonicalizePath,
@@ -1661,7 +1727,9 @@ module.exports = {
   writeLandstripPolicyFile,
   mergeArray,
   parseSandboxConfig,
-  sandboxShield,
+  sandboxPlatform,
+  sandboxShieldChoices,
+  sandboxShields,
   deepMergeSandboxConfig,
 
   normalizePathForComparison,
