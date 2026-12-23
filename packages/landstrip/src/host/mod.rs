@@ -134,24 +134,20 @@ impl<'de> serde::Deserialize<'de> for ShieldOrder {
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let first = seq.next_element::<Shield>()?;
-                let second = seq.next_element::<Shield>()?;
-                if second.is_some() && seq.next_element::<IgnoredAny>()?.is_some() {
-                    return Err(A::Error::invalid_length(3, &self));
-                }
-                match (first, second) {
-                    (None, None) => Ok(None),
-                    (Some(shield @ (Shield::Container | Shield::Machine)), None) => {
-                        Ok(Some(shield))
+                let Some(first) = seq.next_element::<Shield>()? else {
+                    return Ok(None);
+                };
+                let sandbox = if let Some(second) = seq.next_element::<Shield>()? {
+                    if seq.next_element::<IgnoredAny>()?.is_some() {
+                        return Err(A::Error::invalid_length(3, &self));
                     }
-                    (Some(Shield::Container), Some(Shield::Machine)) => {
-                        Ok(Some(Shield::ContainerMachine))
-                    }
-                    (Some(Shield::Machine), Some(Shield::Container)) => {
-                        Ok(Some(Shield::MachineContainer))
-                    }
-                    _ => Err(A::Error::custom("invalid shield order")),
-                }
+                    NativeSandbox::from_layers(&[first, second])
+                } else {
+                    NativeSandbox::from_layers(&[first])
+                };
+                sandbox
+                    .map(|sandbox| Some(sandbox.shield))
+                    .map_err(|_| A::Error::custom("invalid shield order"))
             }
         }
 
@@ -171,29 +167,21 @@ impl NativeSandbox {
             .transpose()
     }
     pub(crate) fn from_layers(layers: &[Shield]) -> crate::error::Result<Self> {
-        let shield = match layers {
-            [shield] if shield.layers().len() == 1 => *shield,
-            #[cfg(linux_supported)]
-            [Shield::Container, Shield::Machine] => Shield::ContainerMachine,
-            #[cfg(linux_supported)]
-            [Shield::Machine, Shield::Container] => Shield::MachineContainer,
-            [] => {
-                return Err(Error::Usage {
-                    message: "at least one --shield is required".to_owned(),
-                });
-            }
-            _ => {
-                let expected = if cfg!(linux_supported) {
-                    "one or two distinct shields"
+        Shield::VARIANTS
+            .iter()
+            .copied()
+            .find(|shield| shield.layers() == layers)
+            .map(|shield| Self { shield })
+            .ok_or_else(|| Error::Usage {
+                message: if layers.is_empty() {
+                    "at least one --shield is required"
+                } else if cfg!(linux_supported) {
+                    "--shield expects one or two distinct shields"
                 } else {
-                    "exactly one shield"
-                };
-                return Err(Error::Usage {
-                    message: format!("--shield expects {expected}"),
-                });
-            }
-        };
-        Ok(Self { shield })
+                    "--shield expects exactly one shield"
+                }
+                .to_owned(),
+            })
     }
 }
 
