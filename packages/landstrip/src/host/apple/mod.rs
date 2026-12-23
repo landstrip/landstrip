@@ -137,14 +137,97 @@ struct ProfileBuilder {
     message: String,
 }
 
+// The setuid system ps binary needs to execute outside the sandbox.
+const PROCESS_RULES: &str = concat!(
+    "(allow process-exec)\n",
+    "(allow process-exec (path \"/bin/ps\") (with no-sandbox))\n",
+    "(allow process-fork)\n",
+    "(allow process-info* (target same-sandbox))\n",
+    "(allow signal (target same-sandbox))\n",
+    "(allow sysctl-read)\n",
+);
+
+const APPLE_EVENT_SERVICES: &[&str] = &[
+    "com.apple.coreservices.appleevents",
+    "com.apple.CoreServices.coreservicesd",
+    "com.apple.coreservices.quarantine-resolver",
+];
+
+const MACH_SERVICES: &[&str] = &[
+    "com.apple.audio.systemsoundserver",
+    "com.apple.bsd.dirhelper",
+    "com.apple.coreservices.launchservicesd",
+    "com.apple.distributed_notifications@Uv3",
+    "com.apple.FontObjectsServer",
+    "com.apple.fonts",
+    "com.apple.logd",
+    "com.apple.lsd.mapdb",
+    "com.apple.PowerManagement.control",
+    "com.apple.securityd.xpc",
+    "com.apple.container.*",
+    "com.apple.system.logger",
+    "com.apple.system.notification_center",
+    "com.apple.system.opendirectoryd.libinfo",
+    "com.apple.system.opendirectoryd.membership",
+];
+
+const SYSTEM_SOCKET_RULES: &str = concat!(
+    "(allow system-socket (require-all (socket-domain AF_SYSTEM) (socket-protocol 2)))\n",
+    "(allow system-socket (socket-domain AF_ROUTE))\n",
+);
+
+#[derive(Clone, Copy)]
+enum PathFilter<'a> {
+    Literal(&'a Path),
+    Subpath(&'a Path),
+    Regex(&'a GlobPattern),
+}
+
+impl fmt::Display for PathFilter<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Literal(path) => write!(
+                f,
+                "(literal \"{}\")",
+                escape_sbpl_literal(path.to_string_lossy())
+            ),
+            Self::Subpath(path) => write!(
+                f,
+                "(subpath \"{}\")",
+                escape_sbpl_literal(path.to_string_lossy())
+            ),
+            Self::Regex(pattern) => write!(
+                f,
+                "(regex #\"{}\")",
+                escape_sbpl_regex_literal(pattern.sbpl_regex())
+            ),
+        }
+    }
+}
+
+fn path_filters<'a>(
+    roots: &'a [PathBuf],
+    patterns: &'a [GlobPattern],
+) -> impl Iterator<Item = PathFilter<'a>> {
+    roots
+        .iter()
+        .map(|root| PathFilter::Subpath(root))
+        .chain(patterns.iter().map(PathFilter::Regex))
+}
+
 impl ProfileBuilder {
     fn render(policy: &AccessPolicy) -> std::result::Result<String, fmt::Error> {
         let message = policy
             .macos
             .seatbelt
             .log_tag
-            .as_ref()
-            .map_or_else(String::new, |tag| format!(" (with message \"{tag}\")"));
+            .as_deref()
+            .map_or_else(String::new, |tag| {
+                format!(
+                    " (with message \"{}\")",
+                    escape_sbpl_literal(Cow::Borrowed(tag))
+                )
+            });
         let mut builder = Self {
             sb: String::new(),
             message,
@@ -152,7 +235,7 @@ impl ProfileBuilder {
         writeln!(builder.sb, "(version 1)")?;
         writeln!(builder.sb, "(deny default{})", builder.message)?;
 
-        builder.process_rules()?;
+        builder.sb.push_str(PROCESS_RULES);
         builder.mach_rules(&policy.macos.seatbelt)?;
         builder.write_rules(policy)?;
         builder.read_rules(policy)?;
@@ -160,153 +243,87 @@ impl ProfileBuilder {
         Ok(builder.sb)
     }
 
-    fn process_rules(&mut self) -> fmt::Result {
-        writeln!(self.sb, "(allow process-exec)")?;
-        // Seatbelt blocks the setuid system ps binary unless it executes outside the sandbox.
-        writeln!(
-            self.sb,
-            "(allow process-exec (path \"/bin/ps\") (with no-sandbox))",
-        )?;
-        writeln!(self.sb, "(allow process-fork)")?;
-        writeln!(self.sb, "(allow process-info* (target same-sandbox))")?;
-        writeln!(self.sb, "(allow signal (target same-sandbox))")?;
-        writeln!(self.sb, "(allow sysctl-read)")
+    fn mach_service(&mut self, service: &str) -> fmt::Result {
+        let (kind, name) = match service.strip_suffix('*') {
+            Some(prefix) => ("global-name-prefix", prefix),
+            None => ("global-name", service),
+        };
+        let escaped = escape_sbpl_literal(Cow::Borrowed(name));
+        writeln!(self.sb, "  ({kind} \"{escaped}\")")
     }
 
-    /// Default Mach services, matching the Anthropic sandbox-runtime (srt) base
-    /// profile plus `SecurityServer` for Keychain access.
     fn mach_rules(&mut self, macos: &SandboxDarwin) -> fmt::Result {
-        writeln!(self.sb, "(allow mach-lookup")?;
-        writeln!(self.sb, "  (global-name \"com.apple.SecurityServer\")")?;
+        self.sb.push_str("(allow mach-lookup\n");
+        self.mach_service("com.apple.SecurityServer")?;
         if macos.allow_trustd {
-            writeln!(self.sb, "  (global-name \"com.apple.trustd.agent\")")?;
+            self.mach_service("com.apple.trustd.agent")?;
         }
         if macos.allow_apple_events {
-            writeln!(
-                self.sb,
-                "  (global-name \"com.apple.coreservices.appleevents\")"
-            )?;
-            writeln!(
-                self.sb,
-                "  (global-name \"com.apple.CoreServices.coreservicesd\")"
-            )?;
-            writeln!(
-                self.sb,
-                "  (global-name \"com.apple.coreservices.quarantine-resolver\")"
-            )?;
-        }
-        for service in &macos.allow_mach_lookup {
-            if let Some(prefix) = service.strip_suffix('*') {
-                let escaped = escape_sbpl_literal(Cow::Borrowed(prefix));
-                writeln!(self.sb, "  (global-name-prefix \"{escaped}\")")?;
-            } else {
-                let escaped = escape_sbpl_literal(Cow::Borrowed(service));
-                writeln!(self.sb, "  (global-name \"{escaped}\")")?;
+            for service in APPLE_EVENT_SERVICES {
+                self.mach_service(service)?;
             }
         }
-        writeln!(
-            self.sb,
-            "  (global-name \"com.apple.audio.systemsoundserver\")"
-        )?;
-        writeln!(self.sb, "  (global-name \"com.apple.bsd.dirhelper\")")?;
-        writeln!(
-            self.sb,
-            "  (global-name \"com.apple.coreservices.launchservicesd\")"
-        )?;
-        writeln!(
-            self.sb,
-            "  (global-name \"com.apple.distributed_notifications@Uv3\")"
-        )?;
-        writeln!(self.sb, "  (global-name \"com.apple.FontObjectsServer\")")?;
-        writeln!(self.sb, "  (global-name \"com.apple.fonts\")")?;
-        writeln!(self.sb, "  (global-name \"com.apple.logd\")")?;
-        writeln!(self.sb, "  (global-name \"com.apple.lsd.mapdb\")")?;
-        writeln!(
-            self.sb,
-            "  (global-name \"com.apple.PowerManagement.control\")"
-        )?;
-        writeln!(self.sb, "  (global-name \"com.apple.securityd.xpc\")")?;
-        // apple/container CLI talks to its daemons over XPC.
-        writeln!(self.sb, "  (global-name-prefix \"com.apple.container.\")")?;
-        writeln!(self.sb, "  (global-name \"com.apple.system.logger\")")?;
-        writeln!(
-            self.sb,
-            "  (global-name \"com.apple.system.notification_center\")"
-        )?;
-        writeln!(
-            self.sb,
-            "  (global-name \"com.apple.system.opendirectoryd.libinfo\")"
-        )?;
-        writeln!(
-            self.sb,
-            "  (global-name \"com.apple.system.opendirectoryd.membership\")"
-        )?;
-        writeln!(self.sb, ")")?;
-        if macos.allow_apple_events {
-            writeln!(self.sb, "(allow appleevent-send)")?;
-            writeln!(self.sb, "(allow lsopen)")?;
+        for service in &macos.allow_mach_lookup {
+            self.mach_service(service)?;
         }
-        writeln!(
-            self.sb,
-            "(allow system-socket (require-all (socket-domain AF_SYSTEM) (socket-protocol 2)))"
-        )?;
-        writeln!(self.sb, "(allow system-socket (socket-domain AF_ROUTE))")
+        for service in MACH_SERVICES {
+            self.mach_service(service)?;
+        }
+        self.sb.push_str(")\n");
+        if macos.allow_apple_events {
+            self.sb
+                .push_str("(allow appleevent-send)\n(allow lsopen)\n");
+        }
+        self.sb.push_str(SYSTEM_SOCKET_RULES);
+        Ok(())
+    }
+
+    fn deny(&mut self, action: &str, filter: PathFilter<'_>) -> fmt::Result {
+        writeln!(self.sb, "(deny {action} {filter}{})", self.message)
     }
 
     fn soft_denial_rule<D>(
         &mut self,
         action: &str,
         deny: &D,
-        filter: fmt::Arguments<'_>,
+        filter: PathFilter<'_>,
         carveouts: &Carveouts,
     ) -> fmt::Result
     where
         PathBuf: OverridesDeny<D>,
         GlobPattern: OverridesDeny<D>,
     {
-        let mut roots = carveouts
+        let roots = carveouts
             .roots
             .iter()
             .filter(|root| root.overrides_deny(deny))
-            .peekable();
-        let mut patterns = carveouts
+            .map(|root| PathFilter::Subpath(root));
+        let patterns = carveouts
             .patterns
             .iter()
             .filter(|pattern| pattern.overrides_deny(deny))
-            .peekable();
-        let message = &self.message;
-        if roots.peek().is_none() && patterns.peek().is_none() {
-            return writeln!(self.sb, "(deny {action} {filter}{message})");
+            .map(PathFilter::Regex);
+        let mut exceptions = roots.chain(patterns).peekable();
+        if exceptions.peek().is_none() {
+            return self.deny(action, filter);
         }
 
         write!(self.sb, "(deny {action} (require-all {filter}")?;
-        for root in roots {
-            let escaped = escape_sbpl_literal(root.to_string_lossy());
-            write!(self.sb, " (require-not (subpath \"{escaped}\"))")?;
+        for exception in exceptions {
+            write!(self.sb, " (require-not {exception})")?;
         }
-        for pattern in patterns {
-            let escaped = escape_sbpl_regex_literal(pattern.sbpl_regex());
-            write!(self.sb, " (require-not (regex #\"{escaped}\"))")?;
-        }
-        writeln!(self.sb, "){message})")
+        writeln!(self.sb, "){})", self.message)
     }
 
     fn soft_denial_rules(&mut self, action: &str, scope: &DenialScope) -> fmt::Result {
         for root in &scope.roots {
-            let escaped = escape_sbpl_literal(root.to_string_lossy());
-            self.soft_denial_rule(
-                action,
-                root,
-                format_args!("(subpath \"{escaped}\")"),
-                &scope.carveouts,
-            )?;
+            self.soft_denial_rule(action, root, PathFilter::Subpath(root), &scope.carveouts)?;
         }
         for pattern in &scope.patterns {
-            let escaped = escape_sbpl_regex_literal(pattern.sbpl_regex());
             self.soft_denial_rule(
                 action,
                 pattern,
-                format_args!("(regex #\"{escaped}\")"),
+                PathFilter::Regex(pattern),
                 &scope.carveouts,
             )?;
         }
@@ -314,14 +331,8 @@ impl ProfileBuilder {
     }
 
     fn hard_denial_rules(&mut self, action: &str, scope: &DenialScope) -> fmt::Result {
-        let message = &self.message;
-        for root in &scope.always_roots {
-            let escaped = escape_sbpl_literal(root.to_string_lossy());
-            writeln!(self.sb, "(deny {action} (subpath \"{escaped}\"){message})")?;
-        }
-        for pattern in &scope.always_patterns {
-            let escaped = escape_sbpl_regex_literal(pattern.sbpl_regex());
-            writeln!(self.sb, "(deny {action} (regex #\"{escaped}\"){message})")?;
+        for filter in path_filters(&scope.always_roots, &scope.always_patterns) {
+            self.deny(action, filter)?;
         }
         Ok(())
     }
@@ -332,13 +343,11 @@ impl ProfileBuilder {
     }
 
     fn write_rules(&mut self, policy: &AccessPolicy) -> fmt::Result {
-        for root in &policy.write_roots {
-            let escaped = escape_sbpl_literal(root.to_string_lossy());
-            writeln!(self.sb, "(allow file-write* (subpath \"{escaped}\"))")?;
-        }
-        for pattern in &policy.write_denials.carveouts.patterns {
-            let escaped = escape_sbpl_regex_literal(pattern.sbpl_regex());
-            writeln!(self.sb, "(allow file-write* (regex #\"{escaped}\"))")?;
+        for filter in path_filters(
+            &policy.write_roots,
+            &policy.write_denials.carveouts.patterns,
+        ) {
+            writeln!(self.sb, "(allow file-write* {filter})")?;
         }
         if policy.macos.seatbelt.allow_pty {
             writeln!(self.sb, "(allow pseudo-tty)")?;
@@ -358,13 +367,8 @@ impl ProfileBuilder {
 
     fn write_unlink_rules(&mut self, policy: &AccessPolicy) -> fmt::Result {
         self.soft_denial_rules("file-write-unlink", &policy.read_denials)?;
-        let message = &self.message;
         for link in policy.write_denied_links.iter() {
-            let escaped = escape_sbpl_literal(link.path.to_string_lossy());
-            writeln!(
-                self.sb,
-                "(deny file-write-unlink (literal \"{escaped}\"){message})"
-            )?;
+            self.deny("file-write-unlink", PathFilter::Literal(&link.path))?;
         }
 
         // Patterns also protect ancestors inside write carveouts. Visit them
@@ -406,11 +410,7 @@ impl ProfileBuilder {
             if !(ancestor.is_under_any(&policy.write_roots) || pattern && in_carveout()) {
                 continue;
             }
-            let escaped = escape_sbpl_literal(ancestor.to_string_lossy());
-            writeln!(
-                self.sb,
-                "(deny file-write-unlink (literal \"{escaped}\"){message})"
-            )?;
+            self.deny("file-write-unlink", PathFilter::Literal(ancestor))?;
         }
 
         Ok(())
@@ -422,13 +422,8 @@ impl ProfileBuilder {
             ReadAccess::AllowRoots(roots) => {
                 writeln!(self.sb, "(deny file-read*{})", self.message)?;
                 writeln!(self.sb, "(allow file-read* (literal \"/\"))")?;
-                for root in roots {
-                    let escaped = escape_sbpl_literal(root.to_string_lossy());
-                    writeln!(self.sb, "(allow file-read* (subpath \"{escaped}\"))")?;
-                }
-                for pattern in &policy.read_denials.carveouts.patterns {
-                    let escaped = escape_sbpl_regex_literal(pattern.sbpl_regex());
-                    writeln!(self.sb, "(allow file-read* (regex #\"{escaped}\"))")?;
+                for filter in path_filters(roots, &policy.read_denials.carveouts.patterns) {
+                    writeln!(self.sb, "(allow file-read* {filter})")?;
                 }
                 if policy.macos.seatbelt.allow_pty {
                     writeln!(
@@ -462,10 +457,10 @@ impl ProfileBuilder {
             }
         }
         for ancestor in ancestors {
-            let escaped = escape_sbpl_literal(ancestor.to_string_lossy());
             writeln!(
                 self.sb,
-                "(allow file-read-metadata (literal \"{escaped}\"))"
+                "(allow file-read-metadata {})",
+                PathFilter::Literal(ancestor)
             )?;
         }
         Ok(())
@@ -545,15 +540,12 @@ impl ProfileBuilder {
 
     fn unix_socket_path_rules(&mut self, paths: &[PathBuf]) -> fmt::Result {
         for path in paths {
-            let escaped = escape_sbpl_literal(path.to_string_lossy());
+            let filter = PathFilter::Subpath(path);
             writeln!(
                 self.sb,
-                "(allow network-outbound (remote unix-socket (subpath \"{escaped}\")))"
+                "(allow network-outbound (remote unix-socket {filter}))"
             )?;
-            writeln!(
-                self.sb,
-                "(allow network-bind (local unix-socket (subpath \"{escaped}\")))"
-            )?;
+            writeln!(self.sb, "(allow network-bind (local unix-socket {filter}))")?;
         }
         Ok(())
     }
