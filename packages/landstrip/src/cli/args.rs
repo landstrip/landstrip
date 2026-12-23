@@ -102,7 +102,7 @@ pub(super) struct PolicyInput {
     pub(super) format: Option<PolicyFormat>,
 }
 
-/// Run commands with optional sandbox shields.
+/// Supervise commands with resource limits and optional sandboxing.
 #[derive(FromArgs)]
 #[argh(
     usage = "[options] <command> [<args>]",
@@ -136,7 +136,7 @@ enum CliCommand {
     Windows(WindowsArgs),
 }
 
-/// Run a managed command, optionally with sandbox shields.
+/// Manage a command's process tree and apply configured resource limits.
 #[derive(FromArgs)]
 #[argh(
     subcommand,
@@ -145,7 +145,7 @@ enum CliCommand {
     help_triggers("-h", "--help", "help")
 )]
 struct RunArgs {
-    /// select a shield (repeat in layering order)
+    /// enforce file and network rules (repeat in activation order)
     #[argh(
         option,
         short = 's',
@@ -158,7 +158,7 @@ struct RunArgs {
     #[argh(option, short = 'p', arg_name = "file", from_str_fn(parse_policy_path))]
     policy: Vec<String>,
 
-    /// json or yaml (required for stdin)
+    /// json (default for files) or yaml; required for stdin
     #[argh(option, arg_name = "format")]
     policy_format: Option<PolicyFormat>,
 
@@ -195,16 +195,16 @@ struct RunArgs {
     program: Vec<String>,
 }
 
-/// Check policy and host support.
+/// Validate resource limits and the selected shields' policy rules.
 #[derive(FromArgs)]
 #[argh(
     subcommand,
     name = "check",
-    usage = "[--shield <shield>] [--shield <shield>] [options]",
+    usage = "[--shield <shield>]... [options]",
     help_triggers("-h", "--help", "help")
 )]
 struct CheckArgs {
-    /// select a shield (repeat in layering order)
+    /// select a shield (repeat in activation order)
     #[argh(
         option,
         short = 's',
@@ -217,7 +217,7 @@ struct CheckArgs {
     #[argh(option, short = 'p', arg_name = "file", from_str_fn(parse_policy_path))]
     policy: Vec<String>,
 
-    /// json or yaml (required for stdin)
+    /// json (default for files) or yaml; required for stdin
     #[argh(option, arg_name = "format")]
     policy_format: Option<PolicyFormat>,
 
@@ -243,7 +243,7 @@ struct ResolveArgs {
     #[argh(option, short = 'p', arg_name = "file", from_str_fn(parse_policy_path))]
     policy: Vec<String>,
 
-    /// json or yaml (required for stdin)
+    /// json (default for files) or yaml; required for stdin
     #[argh(option, arg_name = "format")]
     policy_format: Option<PolicyFormat>,
 
@@ -261,11 +261,11 @@ struct ResolveArgs {
 #[argh(
     subcommand,
     name = "doctor",
-    usage = "[--shield <shield>] [--shield <shield>]",
+    usage = "[--shield <shield>]...",
     help_triggers("-h", "--help", "help")
 )]
 struct DoctorArgs {
-    /// select a shield (repeat in layering order)
+    /// select a shield (repeat in activation order)
     #[argh(
         option,
         short = 's',
@@ -281,11 +281,11 @@ struct DoctorArgs {
 #[argh(
     subcommand,
     name = "serve",
-    usage = "[--shield <shield>] [--shield <shield>] --listen <endpoint>",
+    usage = "[--shield <shield>]... --listen <endpoint>",
     help_triggers("-h", "--help", "help")
 )]
 struct ServeArgs {
-    /// select a shield (repeat in layering order)
+    /// select a shield (repeat in activation order)
     #[argh(
         option,
         short = 's',

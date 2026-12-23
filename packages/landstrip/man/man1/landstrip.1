@@ -2,7 +2,7 @@
 .\" Copyright (c) 2026 Jarkko Sakkinen
 .TH LANDSTRIP 1 2026-12-23 "landstrip 0.26.3"
 .SH NAME
-landstrip \- supervise a command with optional sandboxing
+landstrip \- supervise commands with resource limits and optional sandboxing
 .SH SYNOPSIS
 .SY landstrip
 .OP \-\-debug
@@ -76,11 +76,13 @@ landstrip \- supervise a command with optional sandboxing
 .YS
 .SH DESCRIPTION
 .B landstrip
-supervises a program until it exits.
-By default, it does not restrict file or network access.
-Select a shield with
+manages a command's process tree and applies the resource limits you set.
+The default mode is native supervision.
+Use
+.B \-\-policy
+to load a policy and
 .B \-\-shield
-and supply a JSON or YAML policy to restrict access.
+to enforce its file and network rules.
 .P
 .B landstrip run
 passes standard input, standard output, and standard error to the program
@@ -97,22 +99,21 @@ to answer local queries about the host and, on Linux, managed runs.
 Start
 .I program
 with the supplied arguments.
-Without a shield,
+Native supervision uses the host's process management mechanisms.
+On Linux,
 .B landstrip
-makes no permission requests.
-On Linux, it still uses user, PID, and mount namespaces and prevents the
-program from gaining privileges during exec.
-On macOS, it uses a separate session and cleans up processes that remain
-in the program's process group.
-On Windows, it uses a Job Object without changing the program's account
-or applying AppContainer.
+uses user, PID, and mount namespaces and prevents the program from gaining
+privileges during exec.
+On macOS, it creates a session and cleans up the remaining processes in
+the program's process group.
+On Windows, it runs the program in a Job Object under the caller's account.
+Permission requests require a shield.
 .TP
 .B check
-Merge and validate policies without starting a program.
-Without a shield, check resource limits for native supervision without
-resolving file or network rules.
-With a shield, resolve paths and check that the host and selected shields
-support the resulting policy.
+Merge and validate policies before launch.
+For native supervision, check resource limits only.
+With shields, also resolve paths and check that the host and the selected
+shields support the resulting policy.
 Linux verifies cgroup controller availability at launch.
 .TP
 .B resolve
@@ -126,7 +127,7 @@ cgroup controllers.
 .TP
 .B serve
 Listen for local Varlink requests in the foreground.
-Without a shield, report native supervision in diagnostic replies.
+Diagnostic replies describe native supervision by default.
 See
 .BR "Varlink service" .
 .TP
@@ -581,8 +582,9 @@ installed, granting the user session bus through
 or the monitor opens a proxy connection limited to
 .BR org.freedesktop.secrets .
 .SS Resource limits
-With or without shields, the host applies each supported limit.
-An unavailable limit does not prevent launch.
+Resource limits apply to native supervision and shielded runs.
+The host applies each supported limit and starts the command even if some
+limits are unavailable.
 .TP
 .B resources.memory
 Specify bytes, or a string ending in
@@ -596,7 +598,7 @@ On Linux the cap applies to memory charged to the cgroup.
 On Windows it applies to committed memory in the Job Object.
 On macOS it limits the data segment of each process using
 .BR RLIMIT_DATA .
-macOS does not support the CPU rate or process count limits.
+This is the only resource limit available on macOS.
 .TP
 .B resources.cpu
 CPU seconds per second of elapsed time (minimum 0.001).
@@ -611,7 +613,7 @@ For example:
 .in +4n
 .EX
 {
-  "resources": {"memory": "2G", "cpu": 1.5, "pids": 256}
+  "resources": { "memory": "2G", "cpu": 0.5, "pids": 64 }
 }
 .EE
 .in
