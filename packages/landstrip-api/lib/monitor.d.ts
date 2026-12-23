@@ -26,16 +26,17 @@ export interface FilesystemDenial {
   question?: string;
 }
 
-export interface NetworkDenial {
+export type NetworkDenial = {
   kind: 'network';
-  operation: 'connect' | 'bind';
   target: string;
   /** Exact Unix socket path as lowercase hex when it is not UTF-8. */
   targetBytes?: string;
-  syscall: string;
   process: MonitorProcess;
   question?: string;
-}
+} & (
+  | { operation: 'connect'; syscall: 'connect' }
+  | { operation: 'bind'; syscall: 'bind' }
+);
 
 export interface MonitorFailure {
   kind: 'failure';
