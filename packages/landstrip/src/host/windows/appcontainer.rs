@@ -109,7 +109,7 @@ pub(crate) fn execute(
     let entries = PathAccessEntry::policy_entries(policy)?;
     let _grants = GrantedAccess::new(&entries, &profile.sid)?;
 
-    let job = SandboxJob::new()?;
+    let job = SandboxJob::new(policy.resources)?;
     let process = create_process_in_appcontainer(
         &job,
         &profile.sid,

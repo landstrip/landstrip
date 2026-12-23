@@ -50,7 +50,7 @@ fn probe(mode: AppContainerMode) -> Result<()> {
     let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let moniker = format!("landstrip.doctor.{}.{timestamp}", std::process::id());
     let profile = AppContainerProfile::new(&moniker)?;
-    let job = SandboxJob::new()?;
+    let job = SandboxJob::new(None)?;
     let mut job_handle = job.as_raw();
     let mut capabilities = SECURITY_CAPABILITIES {
         AppContainerSid: profile.sid(),

@@ -73,7 +73,12 @@ pub(super) fn execute(
                 }
                 return Err(Error::sandbox_setup(error).into());
             }
-            broker::launch(lease.account(), &installation.runner_path, &request_path)
+            broker::launch(
+                lease.account(),
+                &installation.runner_path,
+                &request_path,
+                policy.resources,
+            )
         }
         // A partial update still needs the entire pre-apply journal revoked.
         Err(error) => Err(error),

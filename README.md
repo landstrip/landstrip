@@ -91,9 +91,10 @@ access to `/dev/kvm`. To combine them, pass both names as one argument:
 Both shields take effect before the first guest instruction. The broker handles
 guest system calls on the host in either order.
 
-`linux.resources` limits memory, CPU time, and the total number of processes and
-threads. `doctor` lists available cgroup controllers. A missing required
-controller stops the launch.
+Set `resources.memory`, `resources.cpu`, and `resources.pids` with or without
+shields. Linux uses cgroup controllers; `doctor` lists the available ones.
+Windows uses a Job Object. macOS limits each process's data segment only. The
+command still runs if the host cannot apply a limit.
 
 ## Monitoring and diagnostics
 

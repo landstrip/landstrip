@@ -7,6 +7,7 @@ use super::super::process::{CommandLine, SandboxJob, SpawnedProcess};
 use super::super::win32::ToWideNul;
 use super::state::{Account, SecretWide};
 use crate::error::Error as LandstripError;
+use crate::policy::resources::ResourceLimits;
 use anyhow::Result;
 use std::io;
 use std::mem;
@@ -16,7 +17,12 @@ use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CreateProcessWithLogonW, LOGON_WITH_PROFILE, PROCESS_INFORMATION,
 };
 
-pub(super) fn launch(account: &Account, runner_path: &Path, request_path: &Path) -> Result<u32> {
+pub(super) fn launch(
+    account: &Account,
+    runner_path: &Path,
+    request_path: &Path,
+    limits: Option<ResourceLimits>,
+) -> Result<u32> {
     if !runner_path.is_file() {
         return Err(LandstripError::sandbox_setup("restricted-user runner is missing").into());
     }
@@ -27,7 +33,7 @@ pub(super) fn launch(account: &Account, runner_path: &Path, request_path: &Path)
     let domain = [0_u16];
     let password = SecretWide::decrypt(&account.encrypted_password)?;
     let current_directory = std::env::current_dir()?.to_wide_nul();
-    let job = SandboxJob::new()?;
+    let job = SandboxJob::new(limits)?;
     let startup = SpawnedProcess::std_startup_info()?;
 
     let mut process_info = unsafe { mem::zeroed::<PROCESS_INFORMATION>() };

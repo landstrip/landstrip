@@ -128,7 +128,7 @@ impl From<CpuLimit> for f64 {
 pub(crate) struct TaskLimit(NonZeroU64);
 
 impl TaskLimit {
-    #[cfg_attr(not(linux_supported), allow(dead_code))]
+    #[cfg(any(linux_supported, windows))]
     pub(crate) const fn count(self) -> u64 {
         self.0.get()
     }

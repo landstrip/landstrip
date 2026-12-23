@@ -3,6 +3,7 @@
 
 use super::win32::{OsStatus, ToWideNul};
 use crate::error::Error;
+use crate::policy::resources::ResourceLimits;
 use anyhow::{Context, Result, bail};
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -17,9 +18,12 @@ use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_CPU_RATE_CONTROL_ENABLE,
+    JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+    JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_CPU_RATE_CONTROL_INFORMATION, JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectCpuRateControlInformation,
+    JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW,
@@ -38,7 +42,7 @@ pub(super) struct SandboxJob {
 }
 
 impl SandboxJob {
-    pub(super) fn new() -> Result<Self> {
+    pub(super) fn new(resources: Option<ResourceLimits>) -> Result<Self> {
         let handle = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
         if handle.is_null() {
             return Err(Error::sandbox_setup(io::Error::last_os_error()).into());
@@ -47,22 +51,82 @@ impl SandboxJob {
         let job = Self {
             handle: unsafe { OwnedHandle::from_raw_handle(handle) },
         };
-        let mut limits = unsafe { mem::zeroed::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() };
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        let size = u32::try_from(mem::size_of_val(&limits)).map_err(|_| Error::IntegerTooLarge)?;
+        job.set_limits(&limits).map_err(Error::sandbox_setup)?;
+        if let Some(resources) = resources {
+            job.apply(resources, limits);
+        }
+        Ok(job)
+    }
+
+    fn set_limits(&self, limits: &JOBOBJECT_EXTENDED_LIMIT_INFORMATION) -> io::Result<()> {
         let ok = unsafe {
             SetInformationJobObject(
-                job.handle.as_raw_handle(),
+                self.as_raw(),
                 JobObjectExtendedLimitInformation,
-                (&raw const limits).cast(),
-                size,
+                std::ptr::from_ref(limits).cast(),
+                u32::try_from(mem::size_of_val(limits)).map_err(io::Error::other)?,
             )
         };
         if ok == 0 {
-            return Err(Error::sandbox_setup(io::Error::last_os_error()).into());
+            return Err(io::Error::last_os_error());
         }
+        Ok(())
+    }
 
-        Ok(job)
+    fn apply(&self, resources: ResourceLimits, mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION) {
+        if let Some(memory) = resources.memory {
+            limits.JobMemoryLimit = usize::try_from(memory.bytes()).unwrap_or(usize::MAX);
+            limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+            if let Err(error) = self.set_limits(&limits) {
+                tracing::warn!(%error, "cannot set job memory limit");
+                limits.BasicLimitInformation.LimitFlags &= !JOB_OBJECT_LIMIT_JOB_MEMORY;
+            }
+        }
+        if let Some(count) = resources
+            .pids
+            .and_then(|pids| u32::try_from(pids.count()).ok())
+        {
+            limits.BasicLimitInformation.ActiveProcessLimit = count;
+            limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+            if let Err(error) = self.set_limits(&limits) {
+                tracing::warn!(%error, "cannot set job process limit");
+            }
+        }
+        if let Some(cpu) = resources.cpu
+            && let Err(error) = self.set_cpu_rate(cpu.quota_per_second_us())
+        {
+            tracing::warn!(%error, "cannot set job CPU rate");
+        }
+    }
+
+    fn set_cpu_rate(&self, quota_us: u64) -> io::Result<()> {
+        // Job CPU rates are hundredths of a percent of total CPU capacity.
+        let cpus =
+            u64::try_from(std::thread::available_parallelism()?.get()).map_err(io::Error::other)?;
+        let rate = quota_us.div_ceil(cpus * 100);
+        if rate >= 10_000 {
+            return Ok(());
+        }
+        let info = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
+            ControlFlags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+            Anonymous: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0 {
+                CpuRate: u32::try_from(rate).map_err(io::Error::other)?,
+            },
+        };
+        let ok = unsafe {
+            SetInformationJobObject(
+                self.as_raw(),
+                JobObjectCpuRateControlInformation,
+                (&raw const info).cast(),
+                u32::try_from(mem::size_of_val(&info)).map_err(io::Error::other)?,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 
     pub(super) fn as_raw(&self) -> HANDLE {
