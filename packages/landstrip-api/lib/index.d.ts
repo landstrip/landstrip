@@ -104,7 +104,7 @@ export interface FeatureCapabilities {
 
 export interface PlacementReport {
   tier: 'systemd' | 'cgroup' | 'pid';
-  controllers: ('cpu' | 'memory' | 'pids')[];
+  controllers: (keyof LandstripResourceLimits)[];
 }
 
 export type DoctorReport = {
