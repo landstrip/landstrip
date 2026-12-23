@@ -6,6 +6,7 @@
 use super::{NativeSandbox, Sandbox, Shield, posix::fd::close_inherited_fds};
 use crate::error::{Error, PolicyViolation};
 use crate::paths::{GlobPattern, OverridesDeny, PathExt};
+use crate::policy::resources::ResourceLimits;
 use crate::policy::settings::SandboxDarwin;
 use crate::policy::{
     AccessPolicy, Carveouts, DenialScope, NetworkAccess, ReadAccess, UnixSocketAccess,
@@ -28,6 +29,25 @@ use std::ptr;
 
 const SBPL_PROFILE_FLAGS: u64 = 0;
 const SANDBOX_FILTER_NONE: libc::c_int = 0;
+
+impl ResourceLimits {
+    fn apply_to_child(self) {
+        use nix::sys::resource::{Resource, getrlimit, setrlimit};
+
+        if let Some(memory) = self.memory {
+            let resource = Resource::RLIMIT_DATA;
+            if let Err(error) = getrlimit(resource).and_then(|(soft, hard)| {
+                let cap = memory.bytes().min(hard);
+                setrlimit(resource, soft.min(cap), cap)
+            }) {
+                tracing::warn!(%error, "cannot set process data limit");
+            }
+        }
+        if self.cpu.is_some() || self.pids.is_some() {
+            tracing::warn!("macOS has no per-run CPU rate or process count limit");
+        }
+    }
+}
 
 impl Sandbox for NativeSandbox {
     fn validate(&self, policy: &AccessPolicy) -> crate::error::Result<()> {
@@ -59,6 +79,9 @@ impl Sandbox for NativeSandbox {
         monitor_socket: Option<&mut Socket>,
         inherited_fds: &[std::os::fd::RawFd],
     ) -> Result<i32> {
+        if let Some(limits) = policy.resources {
+            limits.apply_to_child();
+        }
         SeatbeltProfile::try_from(policy)?.apply()?;
         close_inherited_fds(
             monitor_socket.map(|fd| fd.as_raw_fd()).as_slice(),
