@@ -2755,7 +2755,7 @@ function createLandstripIntegrationWithPrompts(
           warnIfWindowsSecurityDowngraded(ctx, config);
           enableStatus(ctx, config);
         } else if (hasTuiStatus(ctx)) {
-          setSandboxStatus(ctx, ctx.ui.theme.fg('warning', 'NO SHIELDS'));
+          setSandboxStatus(ctx, ctx.ui.theme.fg('warning', 'OFF'));
         }
       }
       return config;

@@ -31,7 +31,7 @@ domains (`0D`) and two writable paths (`2W`). Session grants apply separately.
 - `*D`: The proxy accepts all domains subject to `network.deniedDomains`.
 - `OPEN`: Commands access the network directly.
 - `BLOCK`: Windows AppContainer isolates commands from the network and proxy.
-- `@build:NO SHIELDS`: Landstrip manages commands without enforcing policy.
+- `@build:OFF`: Shields are off. Landstrip still supervises commands.
 
 ## Configure the policy
 

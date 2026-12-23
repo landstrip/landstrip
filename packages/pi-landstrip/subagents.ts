@@ -2807,7 +2807,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               const status: { color: 'success' | 'warning'; label: string } = !overview.running
                 ? { color: 'warning', label: 'Unavailable' }
                 : overview.shields.length === 0
-                  ? { color: 'warning', label: 'Managed · no shields' }
+                  ? { color: 'warning', label: 'OFF' }
                   : { color: 'success', label: 'Shields selected' };
               const changePath =
                 overview.changeScope === 'project' ? overview.paths.project : overview.paths.global;

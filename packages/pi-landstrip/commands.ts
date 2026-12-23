@@ -158,7 +158,7 @@ const statusSubcommand: Subcommand = {
   pane: (argv) => (argv.rest ? undefined : 'overview'),
   run: async (_argv, { ctx, runtime, integration }) => {
     const overview = integration.sandboxCallbacks?.overview?.(ctx.cwd, isProjectTrusted(ctx));
-    const shields = overview ? overview.shields.join(', ') || 'none' : 'unknown';
+    const shields = overview ? overview.shields.join(', ') || 'OFF' : 'unknown';
     const readiness = overview ? await probeHostReadiness(overview.shields) : undefined;
     const host = !readiness
       ? 'not checked'

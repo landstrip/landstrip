@@ -843,7 +843,7 @@ const tui: TuiPlugin.Definition = {
                   ? 'Unavailable'
                   : 'Check failed';
           const values = (items: readonly string[]) => items.join(', ') || 'none';
-          const status = shields.length > 0 ? 'Shields selected' : 'Managed · no shields';
+          const status = shields.length > 0 ? 'Shields selected' : 'OFF';
           return jsxs('box', {
             position: 'absolute',
             zIndex: 4000,
