@@ -237,20 +237,21 @@ wait_for_npm_workflow() {
 }
 
 complete_release() {
-  local status=0 is_draft
+  local status=0 is_draft distributions
   local -r npm_unpublished=75
+  local -a check_npm=(scripts/publish-npm-provenance.sh check "$version" "$workdir/release")
 
   is_draft="$($NODE -p 'require(process.argv[1]).isDraft' "$workdir/gh-release.json")"
-  NPM="$NPM" NODE="$NODE" scripts/publish-npm-provenance.sh check "$version" "$workdir/release" || status=$?
+  distributions="$(NPM="$NPM" NODE="$NODE" "${check_npm[@]}")" || status=$?
   if ((status != 0)); then
     ((status == npm_unpublished)) || exit "$status"
     [[ "$is_draft" == true ]] || die "public release $version has unpublished npm packages"
     wait_for_npm_workflow
-    NPM="$NPM" NODE="$NODE" scripts/publish-npm-provenance.sh check "$version" "$workdir/release"
+    distributions="$(NPM="$NPM" NODE="$NODE" "${check_npm[@]}")"
   fi
 
   publish_cargo_package "$repo_root/packages/landstrip"
-  NPM="$NPM" "$NODE" scripts/update-npm-integrity.mjs "$version" "${extension_dirs[@]}"
+  "$NODE" scripts/update-npm-integrity.mjs "$version" "${extension_dirs[@]}" <<<"$distributions"
   git add -- "${lock_files[@]}"
   if ! git diff --cached --quiet; then
     git commit -s -m "release: update npm package integrity metadata"

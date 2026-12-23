@@ -2,15 +2,15 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (C) Jarkko Sakkinen 2026
 
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 
 const [version, ...extensionDirs] = process.argv.slice(2);
 if (!/^\d+\.\d+\.\d+$/.test(version ?? '') || extensionDirs.length === 0) {
-  throw new Error('usage: scripts/update-npm-integrity.mjs <version> <extension-dir>...');
+  throw new Error(
+    'usage: scripts/update-npm-integrity.mjs <version> <extension-dir>... < dist.jsonl',
+  );
 }
 
-const npm = process.env.NPM || 'npm';
 const cliPackageData = JSON.parse(fs.readFileSync('packages/landstrip-cli/package.json', 'utf8'));
 const apiPackageData = JSON.parse(fs.readFileSync('packages/landstrip-api/package.json', 'utf8'));
 const platformPackages = Object.keys(cliPackageData.optionalDependencies ?? {});
@@ -20,17 +20,20 @@ if (platformPackages.length !== 6) {
 const packageNames = [...platformPackages, cliPackageData.name, apiPackageData.name];
 const distributions = new Map();
 
-for (const packageName of packageNames) {
-  const output = execFileSync(npm, ['view', `${packageName}@${version}`, 'dist', '--json'], {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  const metadata = JSON.parse(output);
-  const distribution = Array.isArray(metadata) && metadata.length === 1 ? metadata[0] : metadata;
-  if (!distribution?.tarball || !distribution?.integrity?.startsWith('sha512-')) {
-    throw new Error(`npm returned incomplete distribution metadata for ${packageName}@${version}`);
+for (const line of fs.readFileSync(0, 'utf8').trim().split('\n')) {
+  const distribution = JSON.parse(line);
+  if (distributions.has(distribution.spec)) {
+    throw new Error(`duplicate distribution metadata for ${distribution.spec}`);
   }
-  distributions.set(packageName, distribution);
+  distributions.set(distribution.spec, distribution);
+}
+
+for (const packageName of packageNames) {
+  const spec = `${packageName}@${version}`;
+  const { tarball, integrity } = distributions.get(spec) ?? {};
+  if (typeof tarball !== 'string' || !tarball || !integrity?.startsWith('sha512-')) {
+    throw new Error(`missing or incomplete distribution metadata for ${spec}`);
+  }
 }
 
 function updateLockedPackage(lock, packageName) {
@@ -47,7 +50,7 @@ function updateLockedPackage(lock, packageName) {
     );
   }
 
-  const distribution = distributions.get(packageName);
+  const distribution = distributions.get(`${packageName}@${version}`);
   lockedPackage.resolved = distribution.tarball;
   lockedPackage.integrity = distribution.integrity;
 }

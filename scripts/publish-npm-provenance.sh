@@ -128,9 +128,12 @@ check_published() {
           dist?.attestations?.provenance?.predicateType !== "https://slsa.dev/provenance/v1") {
         console.error("published npm package integrity or provenance differs:", process.argv[2]);
         process.exitCode = 2;
+      } else if (process.argv[3] === "check") {
+        const { tarball, integrity } = dist;
+        console.log(JSON.stringify({ spec: process.argv[2], tarball, integrity }));
       }
     });
-  ' "$digest" "$name@$version" || return 2
+  ' "$digest" "$name@$version" "$mode" || return 2
 }
 
 publish_package() {
@@ -197,7 +200,7 @@ for package_dir in "${package_dirs[@]}"; do
   ((status == 0 || status == 1)) || exit "$status"
   [[ "$mode" == check ]] || continue
   if ((status == 0)); then
-    printf '%s@%s is already published\n' "$name" "$version"
+    printf '%s@%s is already published\n' "$name" "$version" >&2
   else
     result=$npm_unpublished
   fi
