@@ -20,29 +20,75 @@ macro_rules! assert_layout {
     };
 }
 
-#[derive(Clone, Copy, Default, FromBytes, IntoBytes, Immutable, KnownLayout)]
-#[repr(C)]
-pub(crate) struct Iovec {
-    pub(crate) base: u64,
-    pub(crate) len: u64,
+// Each ordinary field names its counterpart in the native ABI. Layouts with
+// padding, unions or no matching native type stay explicit below.
+macro_rules! guest_structs {
+    ($($name:ident => $native:ty {
+        $($field:ident: $ty:ty => $member:ident),+ $(,)?
+    })+) => {
+        $(
+            #[derive(Clone, Copy, Default, FromBytes, IntoBytes, Immutable, KnownLayout)]
+            #[repr(C)]
+            pub(crate) struct $name {
+                $(pub(crate) $field: $ty,)+
+            }
+            assert_layout!($name, $native, $($field = $member),+);
+        )+
+    };
 }
-assert_layout!(Iovec, libc::iovec, base = iov_base, len = iov_len);
 
-#[derive(Clone, Copy, Default, FromBytes, IntoBytes, Immutable, KnownLayout)]
-#[repr(C)]
-pub(crate) struct Timespec {
-    pub(crate) sec: i64,
-    pub(crate) nsec: i64,
-}
-assert_layout!(Timespec, libc::timespec, sec = tv_sec, nsec = tv_nsec);
+guest_structs! {
+    Iovec => libc::iovec {
+        base: u64 => iov_base,
+        len: u64 => iov_len,
+    }
 
-#[derive(Clone, Copy, Default, FromBytes, IntoBytes, Immutable, KnownLayout)]
-#[repr(C)]
-pub(crate) struct Rlimit {
-    pub(crate) cur: u64,
-    pub(crate) max: u64,
+    Timespec => libc::timespec {
+        sec: i64 => tv_sec,
+        nsec: i64 => tv_nsec,
+    }
+
+    Rlimit => libc::rlimit64 {
+        cur: u64 => rlim_cur,
+        max: u64 => rlim_max,
+    }
+
+    FOwnerEx => linux_raw_sys::general::f_owner_ex {
+        kind: i32 => type_,
+        pid: i32 => pid,
+    }
+
+    CapUserHeader => linux_raw_sys::general::__user_cap_header_struct {
+        version: u32 => version,
+        pid: i32 => pid,
+    }
+
+    FutexWaitv => linux_raw_sys::general::futex_waitv {
+        val: u64 => val,
+        uaddr: u64 => uaddr,
+        flags: u32 => flags,
+        reserved: u32 => __reserved,
+    }
+
+    PollFd => libc::pollfd {
+        fd: i32 => fd,
+        events: i16 => events,
+        revents: i16 => revents,
+    }
+
+    Cmsghdr => libc::cmsghdr {
+        len: u64 => cmsg_len,
+        level: i32 => cmsg_level,
+        kind: i32 => cmsg_type,
+    }
+
+    FileCloneRange => linux_raw_sys::general::file_clone_range {
+        src_fd: i64 => src_fd,
+        src_offset: u64 => src_offset,
+        src_length: u64 => src_length,
+        dest_offset: u64 => dest_offset,
+    }
 }
-assert_layout!(Rlimit, libc::rlimit64, cur = rlim_cur, max = rlim_max);
 
 #[derive(Clone, Copy, Default, FromBytes, IntoBytes, Immutable, KnownLayout)]
 #[repr(C)]
@@ -133,60 +179,6 @@ pub(crate) struct SigsetArg {
 
 #[derive(Clone, Copy, Default, FromBytes, IntoBytes, Immutable, KnownLayout)]
 #[repr(C)]
-pub(crate) struct FOwnerEx {
-    pub(crate) kind: i32,
-    pub(crate) pid: i32,
-}
-assert_layout!(FOwnerEx, linux_raw_sys::general::f_owner_ex, pid = pid);
-
-#[derive(Clone, Copy, Default, FromBytes, IntoBytes, Immutable, KnownLayout)]
-#[repr(C)]
-pub(crate) struct CapUserHeader {
-    pub(crate) version: u32,
-    pub(crate) pid: i32,
-}
-
-#[derive(Clone, Copy, Default, FromBytes, IntoBytes, Immutable, KnownLayout)]
-#[repr(C)]
-pub(crate) struct FutexWaitv {
-    pub(crate) val: u64,
-    pub(crate) uaddr: u64,
-    pub(crate) flags: u32,
-    pub(crate) reserved: u32,
-}
-assert_layout!(
-    FutexWaitv,
-    linux_raw_sys::general::futex_waitv,
-    uaddr = uaddr,
-    flags = flags
-);
-
-#[derive(Clone, Copy, Default, FromBytes, IntoBytes, Immutable, KnownLayout)]
-#[repr(C)]
-pub(crate) struct PollFd {
-    pub(crate) fd: i32,
-    pub(crate) events: i16,
-    pub(crate) revents: i16,
-}
-assert_layout!(PollFd, libc::pollfd, fd = fd, revents = revents);
-
-#[derive(Clone, Copy, Default, FromBytes, IntoBytes, Immutable, KnownLayout)]
-#[repr(C)]
-pub(crate) struct Cmsghdr {
-    pub(crate) len: u64,
-    pub(crate) level: i32,
-    pub(crate) kind: i32,
-}
-assert_layout!(
-    Cmsghdr,
-    libc::cmsghdr,
-    len = cmsg_len,
-    level = cmsg_level,
-    kind = cmsg_type
-);
-
-#[derive(Clone, Copy, Default, FromBytes, IntoBytes, Immutable, KnownLayout)]
-#[repr(C)]
 pub(crate) struct Msghdr {
     pub(crate) name: u64,
     pub(crate) namelen: u32,
@@ -215,18 +207,3 @@ pub(crate) struct Mmsghdr {
     _pad: u32,
 }
 assert_layout!(Mmsghdr, libc::mmsghdr, len = msg_len);
-
-#[derive(Clone, Copy, Default, FromBytes, IntoBytes, Immutable, KnownLayout)]
-#[repr(C)]
-pub(crate) struct FileCloneRange {
-    pub(crate) src_fd: i64,
-    pub(crate) src_offset: u64,
-    pub(crate) src_length: u64,
-    pub(crate) dest_offset: u64,
-}
-assert_layout!(
-    FileCloneRange,
-    linux_raw_sys::general::file_clone_range,
-    src_offset = src_offset,
-    dest_offset = dest_offset
-);
