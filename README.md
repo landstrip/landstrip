@@ -1,5 +1,70 @@
 # Landstrip
 
+```mermaid
+---
+config:
+  block:
+    padding: 4
+---
+block-beta
+    columns 4
+    block:extensions
+        columns 1
+        extensionsTitle["Extensions"]
+        pi("Pi")
+        opencode("OpenCode")
+        space:3
+    end
+    block:interfaces
+        columns 1
+        interfacesTitle["Interfaces"]
+        cli("CLI")
+        varlink("Varlink")
+        nodeApi("Node.js API")
+        space:2
+    end
+    block:core
+        columns 1
+        coreTitle["Runtime"]
+        policy("Policy")
+        supervisor("Supervision")
+        limits("Limits")
+        space:2
+    end
+    block:shields
+        columns 1
+        shieldsTitle["Shields"]
+        container("container")
+        machine("machine")
+        seatbelt("seatbelt")
+        appcontainer("appcontainer")
+        restricted("restricted-user")
+    end
+
+    classDef layer fill:#94a3b812,stroke:#94a3b870,rx:10,ry:10
+    classDef heading fill:none,stroke:none,font-weight:bold
+    classDef blue fill:#dbeafe,stroke:#6395d5,color:#173e70
+    classDef teal fill:#d4f4ec,stroke:#54a795,color:#154e48
+    classDef violet fill:#ebe5ff,stroke:#9983d0,color:#443178
+    classDef slate fill:#e7edf3,stroke:#8b98a5,color:#24374a
+    classDef inner rx:14px,ry:14px,padding-block:4px
+    classDef center display:block,min-width:10em,text-align:center
+
+    class extensions,interfaces,core,shields layer
+    class extensionsTitle,interfacesTitle,coreTitle,shieldsTitle heading
+    class pi,opencode blue
+    class cli,varlink,nodeApi teal
+    class policy,supervisor,limits violet
+    class container,machine,seatbelt,appcontainer,restricted slate
+    class extensionsTitle,interfacesTitle,coreTitle,shieldsTitle center
+    class pi,opencode,cli,varlink,nodeApi center
+    class policy,supervisor,limits center
+    class container,machine,seatbelt,appcontainer,restricted center
+    class pi,opencode,cli,varlink,nodeApi inner
+    class policy,supervisor,limits inner
+    class container,machine,seatbelt,appcontainer,restricted inner
+```
+
 `landstrip` runs a command in a fresh sandbox on Linux, macOS, or Windows. A
 **shield** selects the operating system mechanism that enforces a JSON or YAML
 policy. The policy controls file access and network connections.
