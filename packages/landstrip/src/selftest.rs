@@ -43,64 +43,58 @@ use std::io::{self, IsTerminal, Write};
 use std::time::Instant;
 use strum::{Display, EnumString, VariantArray};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
-pub(crate) enum Scenario {
-    Policy,
-    #[cfg(linux_supported)]
-    Broker,
-    CliAndFds,
-    FsPolicy,
-    #[cfg(unix)]
-    Network,
-    #[cfg(target_os = "linux")]
-    Process,
-    #[cfg(target_os = "linux")]
-    Compat,
+macro_rules! scenarios {
+    ($($(#[cfg($guard:meta)])? $name:ident => ($cases:literal, $runner:path)),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, VariantArray)]
+        #[strum(serialize_all = "kebab-case")]
+        pub(crate) enum Scenario {
+            $($(#[cfg($guard)])? $name,)+
+        }
+
+        impl Scenario {
+            fn default_cases(self) -> u32 {
+                match self {
+                    $($(#[cfg($guard)])? Self::$name => $cases,)+
+                }
+            }
+
+            fn run(
+                self,
+                config: &RunConfig<'_>,
+                ctx: &SandboxContext,
+                progress: &dyn Fn(Progress),
+            ) -> Result<(), Failure> {
+                match self {
+                    $($(#[cfg($guard)])? Self::$name => $runner(config, ctx, progress),)+
+                }
+            }
+        }
+    };
 }
 
-impl Scenario {
-    fn default_cases(self) -> u32 {
-        match self {
-            Self::Policy => 48,
-            #[cfg(linux_supported)]
-            Self::Broker => 40,
-            Self::CliAndFds => 24,
-            Self::FsPolicy => 80,
-            #[cfg(unix)]
-            Self::Network => 40,
-            #[cfg(target_os = "linux")]
-            Self::Process => 16,
-            #[cfg(target_os = "linux")]
-            Self::Compat => 1,
-        }
-    }
+scenarios! {
+    Policy => (48, run_policy),
+    #[cfg(linux_supported)]
+    Broker => (40, broker::run),
+    CliAndFds => (24, Machine::<CliAndFds>::run),
+    FsPolicy => (80, Machine::<FsPolicy>::run),
+    #[cfg(unix)]
+    Network => (40, Machine::<Network>::run),
+    #[cfg(target_os = "linux")]
+    Process => (16, Machine::<Process>::run),
+    #[cfg(target_os = "linux")]
+    Compat => (1, Machine::<Compat>::run),
+}
 
-    fn run(
-        self,
-        config: &RunConfig<'_>,
-        ctx: &SandboxContext,
-        progress: &dyn Fn(Progress),
-    ) -> Result<(), Failure> {
-        match self {
-            Self::Policy => {
-                if config.reproduce.is_none() {
-                    machine::verify_reproduce(ctx)?;
-                }
-                Machine::<Policy>::run(config, ctx, progress)
-            }
-            #[cfg(linux_supported)]
-            Self::Broker => broker::run(config, ctx, progress),
-            Self::CliAndFds => Machine::<CliAndFds>::run(config, ctx, progress),
-            Self::FsPolicy => Machine::<FsPolicy>::run(config, ctx, progress),
-            #[cfg(unix)]
-            Self::Network => Machine::<Network>::run(config, ctx, progress),
-            #[cfg(target_os = "linux")]
-            Self::Process => Machine::<Process>::run(config, ctx, progress),
-            #[cfg(target_os = "linux")]
-            Self::Compat => Machine::<Compat>::run(config, ctx, progress),
-        }
+fn run_policy(
+    config: &RunConfig<'_>,
+    ctx: &SandboxContext,
+    progress: &dyn Fn(Progress),
+) -> Result<(), Failure> {
+    if config.reproduce.is_none() {
+        machine::verify_reproduce(ctx)?;
     }
+    Machine::<Policy>::run(config, ctx, progress)
 }
 
 /// Run sandbox tests.
