@@ -38,8 +38,8 @@ export class VarlinkError extends Error {
   constructor(error: string, parameters: Record<string, unknown>);
 }
 
-/** Parse one NUL-terminated command reply; throw VarlinkError on failure. */
-export function parseCommandReply(output: string): Record<string, unknown>;
+/** Parse one NUL-terminated UTF-8 reply; throw VarlinkError on failure. */
+export function parseCommandReply(output: Uint8Array): Record<string, unknown>;
 
 export * from './monitor.js';
 

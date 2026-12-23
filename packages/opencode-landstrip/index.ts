@@ -110,13 +110,12 @@ function commandDenial(command: string, config: SandboxConfig): string | undefin
 // restricted-user mode requires ports from its installed WFP range.
 function windowsProxyPortRange(): ProxyPortRange {
   const result = spawnSync(landstripBinaryPath(), ['windows', 'status'], {
-    encoding: 'utf8',
     windowsHide: true,
   });
   if (result.error) throw result.error;
   const failure = () =>
     new Error(
-      result.stderr.trim() ||
+      result.stderr.toString('utf8').trim() ||
         'Windows sandbox status check failed. Run "landstrip windows status".',
     );
   const status = parseCommandReply(result.stdout);

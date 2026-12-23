@@ -8,6 +8,9 @@ const selections = new Map([
   ['windows', ['appcontainer', 'restricted-user']],
 ]);
 
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const object = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+
 function validateShield(platform, shield) {
   const allowed = selections.get(platform);
   if (!allowed) throw new TypeError('Unknown sandbox platform');
@@ -27,17 +30,21 @@ class VarlinkError extends Error {
   }
 }
 
+function decodeJson(bytes) {
+  return JSON.parse(utf8.decode(bytes));
+}
+
+function decodeFrame(bytes, maxPayload = Infinity) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 2 || bytes.indexOf(0) !== bytes.length - 1) {
+    throw new TypeError('Expected exactly one NUL-terminated Varlink frame');
+  }
+  if (bytes.length - 1 > maxPayload) throw new RangeError('Varlink frame is too large');
+  return decodeJson(bytes.subarray(0, -1));
+}
+
 /** Decode exactly one final Varlink reply, as emitted by a CLI command. */
 function parseCommandReply(output) {
-  if (
-    typeof output !== 'string' ||
-    !output.endsWith('\0') ||
-    output.indexOf('\0') !== output.length - 1
-  ) {
-    throw new TypeError('Expected exactly one NUL-terminated Varlink reply');
-  }
-  const reply = JSON.parse(output.slice(0, -1));
-  const object = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+  const reply = decodeFrame(output);
   if (
     !object(reply) ||
     Object.keys(reply).some((key) => !['parameters', 'error', 'continues'].includes(key))
@@ -75,4 +82,4 @@ function parseCommandReply(output) {
   return parameters;
 }
 
-module.exports = { VarlinkError, parseCommandReply, validateShield };
+module.exports = { VarlinkError, decodeFrame, decodeJson, parseCommandReply, validateShield };

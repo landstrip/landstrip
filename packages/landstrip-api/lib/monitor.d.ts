@@ -53,18 +53,18 @@ export function decodeMonitorCall(call: unknown): MonitorEvent;
 /** Encode a domain event as one NUL-terminated Varlink call. */
 export function serializeMonitorEvent(event: MonitorEvent): string;
 export function decisionReply(id: string, verdict: Verdict): string;
-/** Strict incremental framing with a 1 MiB per-frame limit, including NUL. */
+/** Strict incremental byte framing with a 1 MiB per-frame limit, including NUL. */
 export class VarlinkDecoder {
-  push(chunk: Uint8Array | string): unknown[];
+  push(chunk: Uint8Array): unknown[];
   /** Consume the iterator fully; valid frames precede any later framing error. */
-  frames(chunk: Uint8Array | string): IterableIterator<unknown>;
+  frames(chunk: Uint8Array): IterableIterator<unknown>;
   end(): void;
 }
 export class MonitorDecoder extends VarlinkDecoder {
-  push(chunk: Uint8Array | string): MonitorEvent[];
-  frames(chunk: Uint8Array | string): IterableIterator<MonitorEvent>;
+  push(chunk: Uint8Array): MonitorEvent[];
+  frames(chunk: Uint8Array): IterableIterator<MonitorEvent>;
 }
-export function parseMonitorFrame(frame: Uint8Array | string): MonitorEvent;
+export function parseMonitorFrame(frame: Uint8Array): MonitorEvent;
 /** Iterate complete diagnostic calls without retaining previous events. */
 export function monitorEvents(output: string): IterableIterator<MonitorEvent>;
 /** Extract complete calls from captured diagnostic output. */

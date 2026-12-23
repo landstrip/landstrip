@@ -54,8 +54,8 @@ account setup and network options.
 ## Read a command reply
 
 `doctor`, `check`, and `resolve` write one NUL-terminated JSON reply. Pass the
-complete UTF-8 string to `parseCommandReply()` from [`/shared`]. It returns the
-`parameters` object or throws `VarlinkError` for a named error.
+raw bytes (including the NUL) to `parseCommandReply()` from [`/shared`]. It
+returns the `parameters` object or throws `VarlinkError` for a named error.
 
 A [doctor report] lists `shields` in activation order. The `Shields` type covers
 all platforms. For example, `machine,container` produces
@@ -78,10 +78,10 @@ Create a listener before launching `run SHIELD --monitor ENDPOINT`. The
   connected socket or `undefined` if the listener closed first. Close the
   listener with `pipe.close()` and destroy the accepted socket separately.
 
-Iterate `MonitorDecoder.frames(chunk)` for each chunk. It yields valid events
-before throwing on a later framing error in the same chunk. Close the stream on
-a framing error. All platforms report sandbox failures; on macOS the connection
-closes when the program starts.
+Pass each raw byte chunk to `MonitorDecoder.frames(chunk)`. It yields valid
+events before throwing on a later framing error in the same chunk. Close the
+stream on a framing error. All platforms report sandbox failures; on macOS the
+connection closes when the program starts.
 
 Linux policy runs also report denied operations. When `isQuestion(event)`
 returns true, write `decisionReply(event.question, 'allow')` or
@@ -90,9 +90,7 @@ decision applies to the same operation and target for the rest of the run. When
 `pathBytes` or `targetBytes` is present, `path` or `target` is for display only.
 Match policy against the exact bytes, or deny the question if you cannot.
 
-The `Monitor` wire interface changed in place. Filesystem and network calls use
-separate methods and flat parameters instead of `Ask` and `Report`. Use the same
-release of the native binary and the API.
+Use matching releases of the native binary and the API.
 
 ## Query the Varlink service
 

@@ -8,10 +8,10 @@ const { createServer, createConnection } = require('node:net');
 const { randomBytes } = require('node:crypto');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
+const { decodeFrame, decodeJson } = require('./protocol.js');
 
 const INTERFACE = 'io.github.landstrip.Monitor';
 const MAX_PAYLOAD_BYTES = 1024 * 1024 - 1; // Excludes the terminating NUL.
-const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const optionalString = (value) => value == null || typeof value === 'string';
 
@@ -177,7 +177,7 @@ function serializeMonitorEvent(event) {
   else parameters.id = question;
   decodeMonitorCall(call);
   const json = JSON.stringify(call);
-  frameLength(json);
+  if (Buffer.byteLength(json) > MAX_PAYLOAD_BYTES) throw new RangeError('Varlink frame is too large');
   return `${json}\0`;
 }
 
@@ -188,44 +188,24 @@ function decisionReply(id, verdict) {
   return `${JSON.stringify({ parameters: { id, verdict } })}\0`;
 }
 
-function framePart(chunk, start, end, pending = 0) {
-  if (end - start > MAX_PAYLOAD_BYTES - pending) throw new RangeError('Monitor frame is too large');
-  return typeof chunk === 'string' ? chunk.slice(start, end) : chunk.subarray(start, end);
-}
-
-function frameLength(part, pending = 0) {
-  const length = pending + Buffer.byteLength(part);
-  if (length > MAX_PAYLOAD_BYTES) throw new RangeError('Monitor frame is too large');
-  return length;
-}
-
-function frameBytes(part) {
-  if (typeof part !== 'string') return part;
-  frameLength(part);
-  return Buffer.from(part);
-}
-
 /** Bounded byte framing; rejects invalid UTF-8 and unfinished final frames. */
 class VarlinkDecoder {
   #pending;
-  #highSurrogate = '';
   #length = 0;
   #closed = false;
 
   decodeFrame(frame) {
-    return JSON.parse(utf8.decode(frame));
+    return decodeJson(frame);
   }
 
-  #append(part, final = false) {
-    const length = frameLength(part, this.#length);
+  #append(part, length, final) {
     if (!this.#pending || length > this.#pending.length) {
       const capacity = final ? length : Math.max(length, (this.#pending?.length ?? 0) * 2);
       const next = Buffer.allocUnsafe(Math.min(capacity, MAX_PAYLOAD_BYTES));
       this.#pending?.copy(next, 0, 0, this.#length);
       this.#pending = next;
     }
-    if (typeof part === 'string') this.#pending.write(part, this.#length);
-    else this.#pending.set(part, this.#length);
+    this.#pending.set(part, this.#length);
     this.#length = length;
   }
 
@@ -234,46 +214,34 @@ class VarlinkDecoder {
   }
 
   *frames(chunk) {
-    if (this.#closed) throw new TypeError('Monitor decoder is closed');
-    const delimiter = typeof chunk === 'string' ? '\0' : 0;
-    let start = 0;
+    if (this.#closed) throw new TypeError('Varlink decoder is closed');
     try {
-      // String chunks may split a UTF-16 pair before UTF-8 encoding.
-      if (this.#highSurrogate && chunk.length) {
-        const first = typeof chunk === 'string' ? chunk.charCodeAt(0) : 0;
-        if (first >= 0xdc00 && first <= 0xdfff) start = 1;
-        this.#append(start ? this.#highSurrogate + chunk[0] : this.#highSurrogate);
-        this.#highSurrogate = '';
-      }
-      if (typeof chunk === 'string') {
-        const last = chunk.charCodeAt(chunk.length - 1);
-        if (last >= 0xd800 && last <= 0xdbff) {
-          this.#highSurrogate = chunk.slice(-1);
-          chunk = chunk.slice(0, -1);
-        }
-      }
+      if (!(chunk instanceof Uint8Array)) throw new TypeError('Expected Varlink bytes');
+      let start = 0;
       while (start < chunk.length) {
-        const end = chunk.indexOf(delimiter, start);
-        const part = framePart(chunk, start, end < 0 ? chunk.length : end, this.#length);
+        const end = chunk.indexOf(0, start);
+        const limit = end < 0 ? chunk.length : end;
+        const length = this.#length + limit - start;
+        if (length > MAX_PAYLOAD_BYTES) throw new RangeError('Varlink frame is too large');
+        const part = chunk.subarray(start, limit);
         // Borrow complete frames; only fragments surviving this push need storage.
         if (end < 0) {
-          this.#append(part);
+          this.#append(part, length, false);
           break;
         }
+        start = end + 1;
         if (this.#pending) {
-          this.#append(part, true);
-          const frame = this.#pending.subarray(0, this.#length);
+          this.#append(part, length, true);
+          const frame = this.#pending.subarray(0, length);
           this.#pending = undefined;
           this.#length = 0;
           yield this.decodeFrame(frame);
         } else {
-          yield this.decodeFrame(frameBytes(part));
+          yield this.decodeFrame(part);
         }
-        start = end + 1;
       }
     } catch (error) {
       this.#closed = true;
-      this.#highSurrogate = '';
       this.#pending = undefined;
       this.#length = 0;
       throw error;
@@ -282,11 +250,10 @@ class VarlinkDecoder {
 
   end() {
     this.#closed = true;
-    if (this.#length !== 0 || this.#highSurrogate) {
-      this.#highSurrogate = '';
+    if (this.#length !== 0) {
       this.#pending = undefined;
       this.#length = 0;
-      throw new TypeError('Truncated monitor frame');
+      throw new TypeError('Truncated Varlink frame');
     }
   }
 }
@@ -299,13 +266,7 @@ class MonitorDecoder extends VarlinkDecoder {
 
 /** Parse exactly one complete frame. Invalid protocol data must close the socket. */
 function parseMonitorFrame(frame) {
-  const end = frame.indexOf(typeof frame === 'string' ? '\0' : 0);
-  if (!frame.length || (end >= 0 && end !== frame.length - 1)) {
-    throw new TypeError('Expected one monitor frame');
-  }
-  if (end < 0) throw new TypeError('Truncated monitor frame');
-  const bytes = frameBytes(framePart(frame, 0, end));
-  return decodeMonitorCall(JSON.parse(utf8.decode(bytes)));
+  return decodeMonitorCall(decodeFrame(frame, MAX_PAYLOAD_BYTES));
 }
 
 function* monitorEvents(output) {

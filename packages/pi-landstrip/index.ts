@@ -592,7 +592,6 @@ function shouldStartProxy(
 
 function restrictedUserProxyPortRange(): ProxyPortRange {
   const result = spawnSync(binaryPath(), ['windows', 'status'], {
-    encoding: 'utf-8',
     windowsHide: true,
   });
   if (result.error) throw result.error;

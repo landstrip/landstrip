@@ -176,7 +176,7 @@ test('Varlink round-trips escaped values, omitted fields, and replies', () => {
   const frame = serializeMonitorEvent(question);
   assert.ok(frame.endsWith('\0'));
   assert.ok(!frame.includes('"cwd"'));
-  assert.deepEqual(parseMonitorFrame(frame), question);
+  assert.deepEqual(parseMonitorFrame(Buffer.from(frame)), question);
   const failure = {
     kind: 'failure',
     error: 'io.github.landstrip.Sandbox.SandboxSetupFailed',
@@ -186,8 +186,8 @@ test('Varlink round-trips escaped values, omitted fields, and replies', () => {
   assert.deepEqual(parseMonitorEvents('plain text\0' + frame), [question]);
   assert.equal(decisionReply('42', 'allow'), '{"parameters":{"id":"42","verdict":"allow"}}\0');
   assert.throws(() => decisionReply('0', 'allow'), TypeError);
-  assert.throws(() => parseMonitorFrame(frame.slice(0, -1)), TypeError);
-  assert.deepEqual(parseMonitorFrame(serializeMonitorEvent(failure)), failure);
+  assert.throws(() => parseMonitorFrame(Buffer.from(frame.slice(0, -1))), TypeError);
+  assert.deepEqual(parseMonitorFrame(Buffer.from(serializeMonitorEvent(failure))), failure);
 });
 
 test('createDarwinLogTag and querySeatbeltDenials correlate macOS Seatbelt log output', async () => {
