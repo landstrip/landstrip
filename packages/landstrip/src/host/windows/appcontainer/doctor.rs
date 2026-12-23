@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::{AppContainerProfile, LookupRoots, ProcThreadAttributeList};
+use super::{AppContainerProfile, LookupRoots};
 use crate::host::windows::null_device;
+use crate::host::windows::process::startup::ProcThreadAttributeList;
 use crate::host::windows::process::{
     AppContainerCommand, BreakawayError, SandboxJob, SpawnedProcess,
 };

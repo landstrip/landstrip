@@ -8,6 +8,7 @@ mod doctor;
 pub(super) use doctor::{probe_null_device, status};
 
 use super::acl::{FILESYSTEM_ACL_LOCK, PathAccessEntry};
+use super::process::startup::{ProcThreadAttributeList, StandardHandles};
 use super::process::{
     AppContainerCommand, BreakawayError, CommandLine, SandboxJob, SpawnedProcess,
 };
@@ -21,7 +22,6 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::hash::{Hash, Hasher};
 use std::io;
-use std::marker::PhantomData;
 use std::mem;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
@@ -29,9 +29,8 @@ use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::{
-    DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER,
-    ERROR_NOT_FOUND, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
-    WAIT_FAILED, WAIT_TIMEOUT,
+    ERROR_INVALID_PARAMETER, ERROR_NOT_FOUND, GetLastError, INVALID_HANDLE_VALUE, WAIT_FAILED,
+    WAIT_TIMEOUT,
 };
 use windows_sys::Win32::NetworkManagement::WindowsFirewall::{
     NetworkIsolationGetAppContainerConfig, NetworkIsolationSetAppContainerConfig,
@@ -41,24 +40,20 @@ use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
 use windows_sys::Win32::Security::{
-    CreateWellKnownSid, EqualSid, FreeSid, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
-    SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES, WELL_KNOWN_SID_TYPE,
-    WinCapabilityInternetClientServerSid, WinCapabilityInternetClientSid,
-    WinCapabilityPrivateNetworkClientServerSid,
+    CreateWellKnownSid, EqualSid, FreeSid, PSID, SECURITY_CAPABILITIES, SECURITY_MAX_SID_SIZE,
+    SID_AND_ATTRIBUTES, WELL_KNOWN_SID_TYPE, WinCapabilityInternetClientServerSid,
+    WinCapabilityInternetClientSid, WinCapabilityPrivateNetworkClientServerSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_CHAR,
-    FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType, OPEN_EXISTING,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapFree};
 use windows_sys::Win32::System::Threading::{
-    DeleteProcThreadAttributeList, GetCurrentProcess, InitializeProcThreadAttributeList,
-    LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
-    PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
-    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_SYNCHRONIZE, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
+    OpenProcess, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+    PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+    PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
 use windows_sys::Win32::System::WindowsProgramming::PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
 
@@ -550,123 +545,6 @@ impl Drop for GrantedAccess<'_> {
     }
 }
 
-struct StandardHandles {
-    stdin: OwnedHandle,
-    stdout: OwnedHandle,
-    stderr: OwnedHandle,
-}
-
-impl StandardHandles {
-    fn duplicate() -> Result<Self> {
-        Ok(Self {
-            stdin: inheritable_standard_handle(
-                io::stdin().as_raw_handle().cast(),
-                StandardHandleDirection::Input,
-            )?,
-            stdout: inheritable_standard_handle(
-                io::stdout().as_raw_handle().cast(),
-                StandardHandleDirection::Output,
-            )?,
-            stderr: inheritable_standard_handle(
-                io::stderr().as_raw_handle().cast(),
-                StandardHandleDirection::Output,
-            )?,
-        })
-    }
-
-    fn raw(&self) -> [HANDLE; 3] {
-        [
-            self.stdin.as_raw_handle(),
-            self.stdout.as_raw_handle(),
-            self.stderr.as_raw_handle(),
-        ]
-    }
-}
-
-#[derive(Clone, Copy)]
-enum StandardHandleDirection {
-    Input,
-    Output,
-}
-
-impl StandardHandleDirection {
-    fn desired_access(self) -> u32 {
-        match self {
-            Self::Input => GENERIC_READ,
-            Self::Output => GENERIC_WRITE,
-        }
-    }
-}
-
-fn inheritable_standard_handle(
-    source: HANDLE,
-    direction: StandardHandleDirection,
-) -> Result<OwnedHandle> {
-    if source as isize <= 0 || !is_io_file_type(unsafe { GetFileType(source) }) {
-        return inheritable_null_handle(direction);
-    }
-
-    let process = unsafe { GetCurrentProcess() };
-    let mut duplicate = ptr::null_mut();
-    let ok = unsafe {
-        DuplicateHandle(
-            process,
-            source,
-            process,
-            &raw mut duplicate,
-            0,
-            1,
-            DUPLICATE_SAME_ACCESS,
-        )
-    };
-    if ok == 0 {
-        return Err(LandstripError::sandbox_setup(io::Error::last_os_error()).into());
-    }
-    let duplicate = unsafe { OwnedHandle::from_raw_handle(duplicate) };
-    if duplicate.as_raw_handle() as isize <= 0
-        || !is_io_file_type(unsafe { GetFileType(duplicate.as_raw_handle()) })
-    {
-        return inheritable_null_handle(direction);
-    }
-
-    Ok(duplicate)
-}
-
-fn inheritable_null_handle(direction: StandardHandleDirection) -> Result<OwnedHandle> {
-    const NUL: [u16; 4] = [b'N' as u16, b'U' as u16, b'L' as u16, 0];
-
-    let security_attributes = SECURITY_ATTRIBUTES {
-        nLength: u32::try_from(mem::size_of::<SECURITY_ATTRIBUTES>())
-            .map_err(|_| LandstripError::IntegerTooLarge)?,
-        lpSecurityDescriptor: ptr::null_mut(),
-        bInheritHandle: 1,
-    };
-    let handle = unsafe {
-        CreateFileW(
-            NUL.as_ptr(),
-            direction.desired_access(),
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            &raw const security_attributes,
-            OPEN_EXISTING,
-            0,
-            ptr::null_mut(),
-        )
-    };
-    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
-        return Err(LandstripError::sandbox_setup(io::Error::last_os_error()).into());
-    }
-    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
-    if !is_io_file_type(unsafe { GetFileType(handle.as_raw_handle()) }) {
-        return Err(LandstripError::sandbox_setup("NUL did not produce an I/O handle").into());
-    }
-
-    Ok(handle)
-}
-
-fn is_io_file_type(file_type: u32) -> bool {
-    matches!(file_type, FILE_TYPE_CHAR | FILE_TYPE_DISK | FILE_TYPE_PIPE)
-}
-
 fn create_process_in_appcontainer(
     job: &SandboxJob,
     sid: &OwnedSid,
@@ -686,16 +564,9 @@ fn create_process_in_appcontainer(
         | (1u64 << 52); // ImageLoadNoRemote
     let mut command_line = CommandLine::for_program(tool, args)
         .map_err(|message| LandstripError::launch(tool, message))?;
-    let mut startup_info = unsafe { mem::zeroed::<STARTUPINFOEXW>() };
-    startup_info.StartupInfo.cb = u32::try_from(mem::size_of::<STARTUPINFOEXW>())
-        .map_err(|_| LandstripError::IntegerTooLarge)?;
-
     let standard_handles = StandardHandles::duplicate()?;
+    let mut startup_info = standard_handles.startup_info()?;
     let mut inherited_handles = standard_handles.raw();
-    startup_info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    startup_info.StartupInfo.hStdInput = inherited_handles[0];
-    startup_info.StartupInfo.hStdOutput = inherited_handles[1];
-    startup_info.StartupInfo.hStdError = inherited_handles[2];
 
     let mut job_handle = job.as_raw();
     let mut mitigation_policy = MITIGATION_POLICY;
@@ -757,65 +628,6 @@ fn create_process_in_appcontainer(
         BreakawayError::Os(source) => LandstripError::launch(tool, source),
     })?;
     Ok(spawned.process)
-}
-
-struct ProcThreadAttributeList<'a> {
-    // The opaque list stores native pointers, so give it word alignment.
-    storage: Box<[usize]>,
-    // Win32 retains pointers to attribute values until the list is deleted.
-    _values: PhantomData<&'a mut ()>,
-}
-
-impl<'a> ProcThreadAttributeList<'a> {
-    fn new(count: u32) -> Result<Self> {
-        let mut size = 0;
-        let ok =
-            unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), count, 0, &raw mut size) };
-        let code = unsafe { GetLastError() };
-        if ok != 0 || code != ERROR_INSUFFICIENT_BUFFER {
-            return Err(LandstripError::sandbox_setup(io::Error::last_os_error()).into());
-        }
-
-        let mut storage = vec![0_usize; size.div_ceil(mem::size_of::<usize>())].into_boxed_slice();
-        let list = storage.as_mut_ptr().cast();
-        let ok = unsafe { InitializeProcThreadAttributeList(list, count, 0, &raw mut size) };
-        if ok == 0 {
-            return Err(LandstripError::sandbox_setup(io::Error::last_os_error()).into());
-        }
-
-        Ok(Self {
-            storage,
-            _values: PhantomData,
-        })
-    }
-
-    fn as_mut_ptr(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
-        self.storage.as_mut_ptr().cast()
-    }
-
-    fn update<T>(&mut self, attribute: u32, value: &'a mut T) -> Result<()> {
-        let ok = unsafe {
-            UpdateProcThreadAttribute(
-                self.as_mut_ptr(),
-                0,
-                attribute as usize,
-                (&raw mut *value).cast(),
-                mem::size_of::<T>(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-            )
-        };
-        if ok == 0 {
-            return Err(LandstripError::sandbox_setup(io::Error::last_os_error()).into());
-        }
-        Ok(())
-    }
-}
-
-impl Drop for ProcThreadAttributeList<'_> {
-    fn drop(&mut self) {
-        unsafe { DeleteProcThreadAttributeList(self.as_mut_ptr()) };
-    }
 }
 
 // A Windows SID includes DWORD subauthorities and must be DWORD-aligned.

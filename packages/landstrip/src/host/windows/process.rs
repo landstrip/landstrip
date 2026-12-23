@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+pub(super) mod startup;
+
 use super::win32::{OsStatus, ToWideNul};
 use crate::error::Error;
 use crate::policy::resources::ResourceLimits;
