@@ -1,4 +1,4 @@
-# Landstrip
+# <img src="packages/landstrip.github.io/logo.png" alt="Landstrip" width="384">
 
 ```mermaid
 ---
@@ -41,21 +41,21 @@ block-beta
         restricted("restricted-user")
     end
 
-    classDef layer fill:#94a3b812,stroke:#94a3b870,rx:10,ry:10
+    classDef layer fill:#859bb514,stroke:#859bb580,rx:10,ry:10
     classDef heading fill:none,stroke:none,font-weight:bold
-    classDef blue fill:#dbeafe,stroke:#6395d5,color:#173e70
-    classDef teal fill:#d4f4ec,stroke:#54a795,color:#154e48
-    classDef violet fill:#ebe5ff,stroke:#9983d0,color:#443178
-    classDef slate fill:#e7edf3,stroke:#8b98a5,color:#24374a
+    classDef seafoam fill:#9acfc1,stroke:#427d73,color:#152744
+    classDef blue fill:#94b9e2,stroke:#456b99,color:#152744
+    classDef rose fill:#e1aaa9,stroke:#9b5658,color:#152744
+    classDef lavender fill:#bbb3dc,stroke:#706699,color:#152744
     classDef inner rx:14px,ry:14px,padding-block:4px
     classDef center display:block,min-width:10em,text-align:center
 
     class extensions,interfaces,core,shields layer
     class extensionsTitle,interfacesTitle,coreTitle,shieldsTitle heading
-    class pi,opencode blue
-    class cli,varlink,nodeApi teal
-    class policy,supervisor,limits violet
-    class container,machine,seatbelt,appcontainer,restricted slate
+    class pi,opencode seafoam
+    class cli,varlink,nodeApi blue
+    class policy,supervisor,limits rose
+    class container,machine,seatbelt,appcontainer,restricted lavender
     class extensionsTitle,interfacesTitle,coreTitle,shieldsTitle center
     class pi,opencode,cli,varlink,nodeApi center
     class policy,supervisor,limits center
@@ -184,6 +184,12 @@ lists, inspects, identifies, and stops managed runs. See the [service examples].
 
 The `landstrip` crate also ships the [Varlink interfaces] (Apache-2.0).
 
+The [Landstrip wordmark] is © 2026 Jarkko Sakkinen ([CC BY-SA 4.0]). It uses IBM
+Plex Mono ([SIL OFL 1.1]).
+
+[Landstrip wordmark]: packages/landstrip.github.io/logo.png
+[CC BY-SA 4.0]: https://creativecommons.org/licenses/by-sa/4.0/
+[SIL OFL 1.1]: https://openfontlicense.org/open-font-license-official-text/
 [landstrip]: packages/landstrip
 [@landstrip/landstrip]: packages/landstrip-cli
 [@landstrip/landstrip-api]: packages/landstrip-api
