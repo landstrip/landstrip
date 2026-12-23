@@ -58,43 +58,46 @@ impl From<&anyhow::Error> for Diagnostic {
 /// correspond to the errors in io.github.landstrip.Sandbox.varlink.
 #[derive(Debug, Serialize, strum::IntoStaticStr)]
 #[serde(untagged)]
+#[strum(prefix = "io.github.landstrip.Sandbox.")]
 pub(super) enum Failure {
-    #[strum(serialize = "io.github.landstrip.Sandbox.InvalidArgument")]
-    InvalidArgument { message: String },
-    #[strum(serialize = "io.github.landstrip.Sandbox.InvalidPolicy")]
-    InvalidPolicy { violation: PolicyViolation },
-    #[strum(serialize = "io.github.landstrip.Sandbox.PolicyParseFailed")]
+    InvalidArgument {
+        message: String,
+    },
+    InvalidPolicy {
+        violation: PolicyViolation,
+    },
     PolicyParseFailed {
         #[serde(skip_serializing_if = "Option::is_none")]
         context: Option<String>,
         diagnostic: Diagnostic,
     },
-    #[strum(serialize = "io.github.landstrip.Sandbox.PolicyIoFailed")]
     PolicyIoFailed {
         #[serde(skip_serializing_if = "Option::is_none")]
         context: Option<String>,
         diagnostic: Diagnostic,
     },
-    #[strum(serialize = "io.github.landstrip.Sandbox.SandboxSetupFailed")]
-    SandboxSetupFailed { diagnostic: Diagnostic },
-    #[strum(serialize = "io.github.landstrip.Sandbox.SuperviseFailed")]
-    SuperviseFailed { diagnostic: Diagnostic },
-    #[strum(serialize = "io.github.landstrip.Sandbox.LaunchFailed")]
+    SandboxSetupFailed {
+        diagnostic: Diagnostic,
+    },
+    SuperviseFailed {
+        diagnostic: Diagnostic,
+    },
     LaunchFailed {
         program: String,
         diagnostic: Diagnostic,
     },
-    #[strum(serialize = "io.github.landstrip.Sandbox.HostJobIncompatible")]
-    HostJobIncompatible { diagnostic: Diagnostic },
-    #[strum(serialize = "io.github.landstrip.Sandbox.ResourceLimitsUnavailable")]
+    HostJobIncompatible {
+        diagnostic: Diagnostic,
+    },
     #[cfg_attr(not(linux_supported), allow(dead_code))]
-    ResourceLimitsUnavailable { diagnostic: Diagnostic },
-    #[strum(serialize = "io.github.landstrip.Sandbox.IntegerTooLarge")]
+    ResourceLimitsUnavailable {
+        diagnostic: Diagnostic,
+    },
     IntegerTooLarge {},
-    #[strum(serialize = "io.github.landstrip.Sandbox.PlatformUnsupported")]
     PlatformUnsupported {},
-    #[strum(serialize = "io.github.landstrip.Sandbox.InternalError")]
-    InternalError { diagnostic: Diagnostic },
+    InternalError {
+        diagnostic: Diagnostic,
+    },
 }
 
 #[derive(Serialize)]
