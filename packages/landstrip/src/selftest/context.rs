@@ -386,17 +386,16 @@ impl SandboxContext {
         let output = (|| -> Result<_> {
             let stdout = Self::drain_pipe(child.stdout.take().context("child stdout")?)?;
             let stderr = Self::drain_pipe(child.stderr.take().context("child stderr")?)?;
-            if let Some(payload) = stdin_payload {
-                child
-                    .stdin
-                    .take()
-                    .context("child stdin")?
-                    .write_all(&payload)?;
-            }
             let deadline = Instant::now() + timeout;
+            let stdin = if let Some(payload) = stdin_payload {
+                let mut pipe = child.stdin.take().context("child stdin")?;
+                Some(thread::Builder::new().spawn(move || pipe.write_all(&payload))?)
+            } else {
+                None
+            };
             loop {
                 if let Some(status) = child.try_wait()? {
-                    return Ok((status, stdout, stderr));
+                    return Ok((status, stdin, stdout, stderr));
                 }
                 ensure!(
                     Instant::now() < deadline,
@@ -415,7 +414,12 @@ impl SandboxContext {
             let _ = child.kill();
             child.wait().context("reap landstrip")?;
         }
-        let (status, stdout, stderr) = output?;
+        let (status, stdin, stdout, stderr) = output?;
+        if let Some(writer) = stdin {
+            writer
+                .join()
+                .map_err(|_| anyhow::anyhow!("stdin writer failed"))??;
+        }
         let stdout = stdout
             .join()
             .map_err(|_| anyhow::anyhow!("stdout reader failed"))??;
