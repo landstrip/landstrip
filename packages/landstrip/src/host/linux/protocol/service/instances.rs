@@ -18,55 +18,36 @@ const DESCRIPTION: &str = include_str!(concat!(
     "/varlink/io.github.landstrip.Instances.varlink"
 ));
 
-/// A method of the interface, with the parameter it takes.
-enum Method {
-    List,
-    Info,
-    Identify,
-    Kill,
-}
-
-impl Method {
-    fn parse(name: &str) -> Option<Self> {
-        match name.strip_prefix(INTERFACE)?.strip_prefix('.')? {
-            "List" => Some(Self::List),
-            "Info" => Some(Self::Info),
-            "Identify" => Some(Self::Identify),
-            "Kill" => Some(Self::Kill),
-            _ => None,
-        }
-    }
-
-    const fn parameter(&self) -> Option<&'static str> {
-        match self {
-            Self::List => None,
-            Self::Info | Self::Kill => Some("id"),
-            Self::Identify => Some("pidfd"),
-        }
-    }
-
-    /// The call with its parameter, or the name of a parameter that is
-    /// missing or of the wrong type.
-    fn bind(self, parameters: Option<&Value>) -> Result<Request<'_>, &str> {
-        let value = parameter(parameters, self.parameter())?;
-        match self {
-            Self::List => Ok(Request::List),
-            Self::Info => value.and_then(Value::as_str).map(Request::Info).ok_or("id"),
-            Self::Kill => value.and_then(Value::as_str).map(Request::Kill).ok_or("id"),
-            Self::Identify => value
-                .and_then(Value::as_i64)
-                .map(Request::Identify)
-                .ok_or("pidfd"),
-        }
-    }
-}
-
 /// A call with its parameter.
 enum Request<'a> {
     List,
     Info(&'a str),
     Identify(i64),
     Kill(&'a str),
+}
+
+impl<'a> Request<'a> {
+    fn bind(method: &str, parameters: Option<&'a Value>) -> Result<Option<Self>, &'a str> {
+        let id = || {
+            parameter(parameters, Some("id"))?
+                .and_then(Value::as_str)
+                .ok_or("id")
+        };
+        Ok(Some(match method {
+            ".List" => {
+                parameter(parameters, None)?;
+                Self::List
+            }
+            ".Info" => Self::Info(id()?),
+            ".Identify" => Self::Identify(
+                parameter(parameters, Some("pidfd"))?
+                    .and_then(Value::as_i64)
+                    .ok_or("pidfd")?,
+            ),
+            ".Kill" => Self::Kill(id()?),
+            _ => return Ok(None),
+        }))
+    }
 }
 
 #[derive(Serialize)]
@@ -169,11 +150,14 @@ impl Interface for Instances {
         let Some(request) = call.get_request() else {
             return Ok(());
         };
-        let Some(method) = Method::parse(&request.method) else {
+        let Some(request) = request
+            .method
+            .strip_prefix(self.get_name())
+            .and_then(|method| Request::bind(method, request.parameters.as_ref()).transpose())
+        else {
             let method = request.method.to_string();
             return call.reply_method_not_found(method);
         };
-        let request = method.bind(request.parameters.as_ref());
         if call.is_oneway() {
             // Only Kill has a side effect; read-only methods have no reply to build.
             if let Ok(Request::Kill(id)) = request {
