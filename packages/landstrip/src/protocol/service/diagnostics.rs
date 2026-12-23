@@ -50,6 +50,9 @@ impl Interface for Diagnostics {
     }
 
     fn call(&self, call: &mut Call) -> varlink::Result<()> {
+        if call.is_oneway() {
+            return Ok(());
+        }
         let Some(request) = call.get_request() else {
             return Ok(());
         };
@@ -60,10 +63,6 @@ impl Interface for Diagnostics {
         if let Err(name) = parameter(request.parameters.as_ref(), None) {
             return call.reply_invalid_parameter(name.to_owned());
         }
-        let reply = self.doctor();
-        if call.is_oneway() {
-            return Ok(());
-        }
-        call.reply_struct(reply)
+        call.reply_struct(self.doctor())
     }
 }

@@ -24,14 +24,20 @@ use crate::host::NativeSandbox;
 #[cfg(linux_supported)]
 use crate::host::linux::instance::Registry;
 use anyhow::Result;
+use serde::Deserialize;
 use serde_json::Value;
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::time::{Duration, Instant};
 use varlink::{ConnectionHandler, VarlinkService};
 
 /// Includes the terminating NUL.
 const MAX_REQUEST_BYTES: u64 = 64 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Deserialize)]
+struct RequestFlags {
+    oneway: Option<bool>,
+}
 
 /// Each method accepts at most one named parameter. Return the first
 /// unexpected name for the error reply.
@@ -112,10 +118,19 @@ fn handle(
                 io::Error::new(io::ErrorKind::UnexpectedEof, "request is truncated")
             });
         }
+        // The library also writes replies for oneway dispatch errors. Read only
+        // the flag here and let its dispatcher decode the method and parameters.
+        let flags: RequestFlags = serde_json::from_slice(&frame[..count - 1])?;
         let client = reader.get_mut();
         #[cfg(linux_supported)]
         attachments.replace(std::mem::take(&mut client.rights));
-        let handled = service.handle(&mut frame.as_slice(), *client, None);
+        let mut sink = io::sink();
+        let writer: &mut dyn Write = if flags.oneway == Some(true) {
+            &mut sink
+        } else {
+            client
+        };
+        let handled = service.handle(&mut frame.as_slice(), writer, None);
         #[cfg(linux_supported)]
         attachments.clear();
         handled.map_err(io::Error::other)?;
