@@ -117,7 +117,7 @@ fn launch(
     harden_worker_objects()?;
     let restricted_token = create_restricted_token(process_token)?;
 
-    let mut command_line = CommandLine::encode(tool, args.iter().map(OsString::as_os_str))
+    let mut command_line = CommandLine::for_program(tool, args)
         .map_err(|message| LandstripError::launch(tool, message))?;
     let cwd = cwd.to_wide_nul();
     let environment = merge_profile_environment(environment, &worker_profile_vars())?;

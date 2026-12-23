@@ -684,7 +684,7 @@ fn create_process_in_appcontainer(
     const MITIGATION_POLICY: u64 = (1u64 << 32)  // DisableExtensionPoints
         | (1u64 << 48)  // FontDisable
         | (1u64 << 52); // ImageLoadNoRemote
-    let mut command_line = CommandLine::encode(tool, args.iter().map(OsString::as_os_str))
+    let mut command_line = CommandLine::for_program(tool, args)
         .map_err(|message| LandstripError::launch(tool, message))?;
     let mut startup_info = unsafe { mem::zeroed::<STARTUPINFOEXW>() };
     startup_info.StartupInfo.cb = u32::try_from(mem::size_of::<STARTUPINFOEXW>())

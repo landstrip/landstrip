@@ -5,7 +5,7 @@ use super::win32::{OsStatus, ToWideNul};
 use crate::error::Error;
 use anyhow::{Context, Result, bail};
 use std::env;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::mem;
 use std::os::windows::ffi::OsStrExt;
@@ -73,6 +73,31 @@ impl SandboxJob {
 pub(super) struct CommandLine(Vec<u16>);
 
 impl CommandLine {
+    // cmd /s strips the outer quotes and parses the rest as command text, not argv.
+    pub(super) fn for_program(program: &OsStr, args: &[OsString]) -> Result<Self, &'static str> {
+        if let [disable_autorun, strip_quotes, execute, command] = args
+            && disable_autorun == "/d"
+            && strip_quotes == "/s"
+            && execute == "/c"
+            && Path::new(program).file_name().is_some_and(|name| {
+                name.eq_ignore_ascii_case(OsStr::new("cmd.exe"))
+                    || name.eq_ignore_ascii_case(OsStr::new("cmd"))
+            })
+        {
+            let mut out = Vec::new();
+            Self::push_quoted(&mut out, program)?;
+            out.extend(" /d /s /c \"".encode_utf16());
+            for unit in command.encode_wide() {
+                if unit == 0 {
+                    return Err("command line contains an interior NUL");
+                }
+                out.push(unit);
+            }
+            out.extend([u16::from(b'"'), 0]);
+            return Ok(Self(out));
+        }
+        Self::encode(program, args.iter().map(OsString::as_os_str))
+    }
     pub(super) fn encode<'a>(
         program: &OsStr,
         args: impl IntoIterator<Item = &'a OsStr>,
