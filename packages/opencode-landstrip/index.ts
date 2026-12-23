@@ -927,24 +927,26 @@ const plugin: Plugin.Plugin = {
         return;
       }
 
-      const { output, content } = event.result;
-      if (isRecord(output) && output.status === 'running' && typeof output.shellID === 'string') {
-        if (!trackShell(callID, state, output.shellID, false)) {
+      const { output } = event.result;
+      const shellOutput = isRecord(output) ? output : undefined;
+      if (shellOutput?.status === 'running' && typeof shellOutput.shellID === 'string') {
+        if (!trackShell(callID, state, shellOutput.shellID, false)) {
           state.finishOnShellExit = true;
           if (shellEventsEnded) watchUntrackedShell(callID, state);
           return;
         }
       }
-      if (state.monitor.kind === 'tui') {
+      if (state.shields.length === 0 || state.monitor.kind === 'tui') {
         await finishBash(callID, state, '');
         return;
       }
 
+      const { content } = event.result;
       let outputText = '';
       if (typeof output === 'string') {
         outputText = output;
-      } else if (isRecord(output) && typeof output.output === 'string') {
-        outputText = output.output;
+      } else if (typeof shellOutput?.output === 'string') {
+        outputText = shellOutput.output;
       } else if (typeof content === 'string') {
         outputText = content;
       } else if (Array.isArray(content)) {
