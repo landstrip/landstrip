@@ -21,13 +21,27 @@ const REQUIRED_ABI: ABI = ABI::V6;
 
 pub(super) struct LandlockRuleset(RulesetCreated);
 
-/// Additive grants on paths in the final, private mount view. Legacy
-/// deny selectors and carveouts cannot be encoded as these grants.
+/// Additive grants in the private mount view, without denials or carveouts.
 #[derive(Clone, Copy)]
 pub(super) enum Grant<'a> {
     Read(&'a Path),
     Execute(&'a Path),
     Write(&'a Path),
+}
+
+impl<'a> Grant<'a> {
+    fn write_access() -> BitFlags<AccessFs> {
+        AccessFs::from_write(REQUIRED_ABI)
+            & !(AccessFs::MakeBlock | AccessFs::MakeChar | AccessFs::IoctlDev)
+    }
+
+    fn path_and_access(self) -> (&'a Path, BitFlags<AccessFs>) {
+        match self {
+            Self::Read(path) => (path, AccessFs::ReadFile | AccessFs::ReadDir),
+            Self::Execute(path) => (path, AccessFs::Execute.into()),
+            Self::Write(path) => (path, Self::write_access()),
+        }
+    }
 }
 
 impl TryFrom<&AccessPolicy> for LandlockRuleset {
@@ -63,15 +77,9 @@ impl LandlockRuleset {
     }
 
     pub(super) fn from_grants(grants: &[Grant<'_>]) -> Result<Self> {
-        let write = AccessFs::from_write(REQUIRED_ABI)
-            & !(AccessFs::MakeBlock | AccessFs::MakeChar | AccessFs::IoctlDev);
         let mut roots = BTreeMap::<_, BitFlags<AccessFs>>::new();
         for &grant in grants {
-            let (path, access) = match grant {
-                Grant::Read(path) => (path, AccessFs::ReadFile | AccessFs::ReadDir),
-                Grant::Execute(path) => (path, AccessFs::Execute.into()),
-                Grant::Write(path) => (path, write),
-            };
+            let (path, access) = grant.path_and_access();
             ensure!(
                 path.is_absolute()
                     && path != Path::new("/")
@@ -113,7 +121,7 @@ impl LandlockRuleset {
                 path.display()
             );
             ensure!(
-                !access.intersects(write)
+                !access.intersects(Grant::write_access())
                     || !fstatvfs(&fd)
                         .with_context(|| format!("inspect mount for {}", path.display()))?
                         .flags()
