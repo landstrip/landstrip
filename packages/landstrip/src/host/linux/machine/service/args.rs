@@ -8,7 +8,7 @@ use super::super::abi::{
 };
 use super::super::cancel::Client;
 use super::super::fds::{BrokerFd, GuestFd};
-use super::super::memory::{GuestMemory, HostCString};
+use super::super::memory::{GuardedBuffer, GuestMemory, HostCString};
 use super::super::policy::{DirBase, Policy};
 use super::super::ptrace::PtraceTable;
 use super::super::vm::Regs;
@@ -367,49 +367,16 @@ impl SyscallArgs {
                 .checked_add(index * FUTEX_WAITV_BYTES)
                 .and_then(|address| memory.read_obj::<FutexWaitv>(address).ok())
             else {
-                return Self::with_faulting_suffix(copied[..filled].as_bytes(), call);
+                let prefix = copied[..filled].as_bytes();
+                let mut buffer = GuardedBuffer::new(prefix.len()).map_err(|_| Errno::ENOMEM)?;
+                let bytes = buffer.bytes();
+                bytes.copy_from_slice(prefix);
+                return call(bytes.as_ptr().expose_provenance() as u64);
             };
             element.uaddr = Self::futex_word(memory, element.uaddr);
             copied[filled] = element;
         }
         call(copied.as_ptr().expose_provenance() as u64)
-    }
-
-    /// Calls `call` with a host copy of `prefix` that ends at an inaccessible page.
-    fn with_faulting_suffix(
-        prefix: &[u8],
-        call: impl FnOnce(u64) -> Result<u64, Errno>,
-    ) -> Result<u64, Errno> {
-        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096);
-        let length = prefix.len().div_ceil(page) * page;
-        let total = length + page;
-        // SAFETY: a fresh private anonymous mapping, unmapped below.
-        let mapping = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                total,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-                -1,
-                0,
-            )
-        };
-        if mapping == libc::MAP_FAILED {
-            return Err(Errno::ENOMEM);
-        }
-        // SAFETY: `length` and `length - prefix.len()` lie inside the mapping.
-        let guard = unsafe { mapping.byte_add(length) };
-        let result = if unsafe { libc::mprotect(guard, page, libc::PROT_NONE) } == 0 {
-            let start = unsafe { guard.byte_sub(prefix.len()) }.cast::<u8>();
-            // SAFETY: `start..guard` is writable and does not overlap `prefix`.
-            unsafe { std::ptr::copy_nonoverlapping(prefix.as_ptr(), start, prefix.len()) };
-            call(start.expose_provenance() as u64)
-        } else {
-            Err(Errno::ENOMEM)
-        };
-        // SAFETY: the mapping is no longer referenced.
-        unsafe { libc::munmap(mapping, total) };
-        result
     }
 
     fn memfd_create(registers: &Regs, memory: &GuestMemory) -> Result<u64, Errno> {

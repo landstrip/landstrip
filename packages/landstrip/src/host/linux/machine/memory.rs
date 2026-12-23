@@ -9,6 +9,7 @@
 use super::super::remote_memory::RemoteMemory;
 use super::ErrnoExt;
 use anyhow::{Context, Result, bail};
+use memmap2::{MmapMut, MmapRaw};
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::io;
 use std::ops::Range;
@@ -20,6 +21,35 @@ use syscalls::Errno;
 use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 const PATH_MAX_BYTES: usize = 4096;
+
+pub(crate) struct GuardedBuffer {
+    mapping: MmapRaw,
+    range: Range<usize>,
+}
+
+impl GuardedBuffer {
+    pub(crate) fn new(len: usize) -> io::Result<Self> {
+        let page = rustix::param::page_size();
+        let end = len
+            .checked_next_multiple_of(page)
+            .ok_or(io::ErrorKind::OutOfMemory)?;
+        let total = end.checked_add(page).ok_or(io::ErrorKind::OutOfMemory)?;
+        let mapping = MmapRaw::from(MmapMut::map_anon(total)?);
+        let guard = mapping.as_mut_ptr().wrapping_add(end);
+        if unsafe { libc::mprotect(guard.cast(), page, libc::PROT_NONE) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            mapping,
+            range: end - len..end,
+        })
+    }
+
+    pub(crate) fn bytes(&mut self) -> &mut [u8] {
+        let start = self.mapping.as_mut_ptr().wrapping_add(self.range.start);
+        unsafe { std::slice::from_raw_parts_mut(start, self.range.len()) }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum GuestRangeError {
