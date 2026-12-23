@@ -609,19 +609,15 @@ impl PolicyResolver {
     ) -> Result<ResolvedSelector> {
         match path {
             SelectorPath::Rooted(raw) => ResolvedSelector::parse(mode, raw),
-            SelectorPath::Home(None) => {
+            SelectorPath::Home(rest) => {
                 let home = self
                     .home
                     .as_deref()
                     .ok_or(PolicyViolation::HomeUnavailable)?;
-                Ok(ResolvedSelector::Concrete(home.clean_lexically()))
-            }
-            SelectorPath::Home(Some(rest)) => {
-                let home = self
-                    .home
-                    .as_deref()
-                    .ok_or(PolicyViolation::HomeUnavailable)?;
-                ResolvedSelector::under(mode, home, rest)
+                match rest {
+                    Some(rest) => ResolvedSelector::under(mode, home, rest),
+                    None => Ok(ResolvedSelector::Concrete(home.clean_lexically())),
+                }
             }
             SelectorPath::Relative(rel) => ResolvedSelector::under(mode, &self.base, rel),
         }
