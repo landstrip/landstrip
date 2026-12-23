@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+mod schema;
+
 use crate::error::{Error, PolicyViolation};
 use serde::Serialize;
 use std::io;
@@ -53,48 +55,43 @@ impl From<&anyhow::Error> for Diagnostic {
     }
 }
 
-/// Named Varlink errors, not successful replies containing an error string.
-/// Each variant fixes its own parameters at the type level. These definitions
-/// correspond to the errors in io.github.landstrip.Sandbox.varlink.
-#[derive(Debug, Serialize, strum::IntoStaticStr)]
-#[serde(untagged)]
-#[strum(prefix = "io.github.landstrip.Sandbox.")]
-pub(super) enum Failure {
-    InvalidArgument {
-        message: String,
-    },
-    InvalidPolicy {
-        violation: PolicyViolation,
-    },
-    PolicyParseFailed {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        context: Option<String>,
-        diagnostic: Diagnostic,
-    },
-    PolicyIoFailed {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        context: Option<String>,
-        diagnostic: Diagnostic,
-    },
-    SandboxSetupFailed {
-        diagnostic: Diagnostic,
-    },
-    SuperviseFailed {
-        diagnostic: Diagnostic,
-    },
-    LaunchFailed {
-        program: String,
-        diagnostic: Diagnostic,
-    },
-    HostJobIncompatible {
-        diagnostic: Diagnostic,
-    },
-    IntegerTooLarge {},
-    PlatformUnsupported {},
-    InternalError {
-        diagnostic: Diagnostic,
-    },
+macro_rules! failure_type {
+    (string) => {
+        String
+    };
+    ($name:ident) => {
+        $name
+    };
 }
+
+macro_rules! failure_enum {
+    ($(
+        $name:ident(
+            $(? $optional:ident: $optional_type:ident,)*
+            $($field:ident: $ty:ident),*
+        )
+    ),* $(,)?) => {
+        /// Named Varlink errors, not successful replies containing an error string.
+        /// Each variant fixes its own parameters at the type level. These definitions
+        /// correspond to the errors in io.github.landstrip.Sandbox.varlink.
+        #[derive(Debug, Serialize, strum::IntoStaticStr)]
+        #[serde(untagged)]
+        #[strum(prefix = "io.github.landstrip.Sandbox.")]
+        pub(super) enum Failure {
+            $(
+                $name {
+                    $(
+                        #[serde(skip_serializing_if = "Option::is_none")]
+                        $optional: Option<failure_type!($optional_type)>,
+                    )*
+                    $($field: failure_type!($ty),)*
+                },
+            )*
+        }
+    };
+}
+
+schema::failure!(failure_enum);
 
 #[derive(Serialize)]
 pub(super) struct FailureBody<'a> {

@@ -64,6 +64,15 @@ per-run messages. Neither interface requires a running service.
 `org.varlink.service.GetInterfaceDescription` to read a service interface from
 the running executable.
 
+Change `Sandbox` errors in `src/protocol/failure/schema.rs`, then regenerate the
+interface from `packages/landstrip`:
+
+```sh
+interface=varlink/io.github.landstrip.Sandbox.varlink
+cargo run --example sandbox_interface > "$interface.tmp" &&
+  mv "$interface.tmp" "$interface"
+```
+
 ## Linux runtime requirements
 
 - `container` uses Landlock ABI 6 or later (upstream Linux 6.12) and seccomp.

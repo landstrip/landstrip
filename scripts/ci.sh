@@ -55,6 +55,9 @@ binary_name=landstrip
   printf '==> Varlink service smoke test\n'
   "$NODE" "$repo_root/scripts/check-varlink.mjs" "./target/debug/$binary_name"
 
+  printf '==> Sandbox Varlink interface check\n'
+  "$CARGO" run --example sandbox_interface -- --check
+
   selftest() {
     printf '==> landstrip selftest'
     printf ' %s' "$@"
