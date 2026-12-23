@@ -6,7 +6,6 @@ mod schema;
 use crate::error::{Error, PolicyViolation};
 use serde::Serialize;
 use std::io;
-use varlink::Reply;
 
 /// The platform's error namespace is explicit: a Windows status must never be
 /// interpreted as a Unix errno with the same numeric value.
@@ -105,10 +104,6 @@ impl Failure {
             error: self.into(),
             parameters: self,
         }
-    }
-    pub(super) fn reply(&self) -> serde_json::Result<Reply> {
-        let name = <&'static str>::from(self);
-        Ok(Reply::error(name, Some(serde_json::to_value(self)?)))
     }
 }
 
