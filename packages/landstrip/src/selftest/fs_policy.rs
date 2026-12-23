@@ -302,7 +302,7 @@ impl FsPolicy {
                 ProbeReply::try_from(&result)
                     .require("read probe reply")
                     .into_output(),
-                bytes,
+                *bytes,
                 "read({rel}) content mismatch"
             );
         }
@@ -369,16 +369,10 @@ impl FsPolicy {
         }
         match resolved {
             ResolvedTarget::Node {
-                kind: NodeKind::File {
-                    inode, mut bytes, ..
-                },
+                kind: NodeKind::File { inode, .. },
                 ..
             } => {
-                if mode == WriteMode::Truncate {
-                    bytes.resize(4, 0);
-                } else {
-                    bytes = payload.into_bytes();
-                }
+                let inode = *inode;
                 for node in self.state.nodes.values_mut() {
                     if let NodeKind::File {
                         inode: other,
@@ -387,7 +381,12 @@ impl FsPolicy {
                     } = node
                         && *other == inode
                     {
-                        content.clone_from(&bytes);
+                        if mode == WriteMode::Truncate {
+                            content.resize(4, 0);
+                        } else {
+                            content.clear();
+                            content.extend_from_slice(payload.as_bytes());
+                        }
                     }
                 }
             }
@@ -853,7 +852,7 @@ impl FsPolicy {
         state: &SandboxState,
         mode: WriteMode,
         rel: &str,
-        resolved: &ResolvedTarget,
+        resolved: &ResolvedTarget<'_>,
         symlinks: &[String],
     ) -> bool {
         let ((
