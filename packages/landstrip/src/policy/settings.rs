@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, Default, strum::EnumString)]
@@ -68,6 +68,26 @@ impl PolicyFormat {
         }
         Settings::deserialize(&value).map_err(Error::parse_failed)?;
         Ok(value)
+    }
+
+    fn read_policy(self, path: &Path) -> Result<Value> {
+        let stdin = path.as_os_str() == "-";
+        let context = || {
+            if stdin {
+                "policy stdin".to_owned()
+            } else {
+                format!("policy file {}", path.display())
+            }
+        };
+        let document = if stdin {
+            io::read_to_string(io::stdin())
+        } else {
+            tracing::debug!(path = %path.display(), "load configuration");
+            fs::read_to_string(path)
+        }
+        .map_err(|source| Error::policy_io(source).with_context(context()))?;
+        self.parse_document(&document)
+            .map_err(|error| error.with_context(context()))
     }
 
     fn read_executable_policy(self, tool: &OsStr, cwd: &Path) -> Result<Option<Value>> {
@@ -218,29 +238,7 @@ impl Settings {
         let mut merged = Value::Object(Map::new());
 
         for path in policy_paths {
-            let is_stdin = path.as_os_str() == "-";
-            let source_name = || {
-                if is_stdin {
-                    "policy stdin".to_owned()
-                } else {
-                    format!("policy file {}", path.display())
-                }
-            };
-            let document = if is_stdin {
-                let mut document = String::new();
-                io::stdin()
-                    .read_to_string(&mut document)
-                    .map_err(|source| Error::policy_io(source).with_context(source_name()))?;
-                document
-            } else {
-                tracing::debug!(path = %path.display(), "load configuration");
-                fs::read_to_string(path)
-                    .map_err(|source| Error::policy_io(source).with_context(source_name()))?
-            };
-            let value = format
-                .parse_document(&document)
-                .map_err(|error| error.with_context(source_name()))?;
-            merge_json(&mut merged, value);
+            merge_json(&mut merged, format.read_policy(path)?);
         }
 
         if let Some(tool) = tool
