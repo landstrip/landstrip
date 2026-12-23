@@ -431,6 +431,7 @@ class SandboxConfigStore {
     includeProject: boolean,
     field: SandboxGrantField,
     values: readonly string[],
+    signal: AbortSignal,
   ): Promise<void> {
     const configPath =
       choice === 'global'
@@ -441,6 +442,7 @@ class SandboxConfigStore {
     if (!configPath || !values.length) return;
     try {
       await withFileMutationQueue(configPath, async () => {
+        if (signal.aborted) return;
         const config = SandboxConfigStore.readOrEmpty(configPath).raw;
         const grants = SandboxConfigStore.grantList(config, field);
         const previousLength = grants.length;
@@ -1349,7 +1351,8 @@ function createLandstripIntegrationWithPrompts(
     if (onceOnly || (choice === 'once' && !allowances)) return true;
     for (const { permission, scopes } of requests) {
       const field = permission === 'read' ? 'allowRead' : 'allowWrite';
-      await store.persistGrant(choice, isProjectTrusted(ctx), field, scopes);
+      await store.persistGrant(choice, isProjectTrusted(ctx), field, scopes, signal);
+      if (signal.aborted) return false;
       if (permission === 'read') sessionGrants.grantRead(choice, scopes, allowances);
       else sessionGrants.grantWrite(choice, scopes, allowances);
     }
@@ -1475,7 +1478,14 @@ function createLandstripIntegrationWithPrompts(
           limit: store,
         }).ask(ctx, promptSignal);
         if (choice === 'abort' || promptSignal.aborted) return false;
-        await store.persistGrant(choice, isProjectTrusted(ctx), 'allowedDomains', [domain]);
+        await store.persistGrant(
+          choice,
+          isProjectTrusted(ctx),
+          'allowedDomains',
+          [domain],
+          promptSignal,
+        );
+        if (promptSignal.aborted) return false;
         sessionGrants.grantDomain(choice, domain, allowances);
         return true;
       },
@@ -1637,9 +1647,14 @@ function createLandstripIntegrationWithPrompts(
           }
           if (store) {
             try {
-              await store.persistGrant(choice, isProjectTrusted(ctx), 'allowUnixSockets', [
-                socketPath,
-              ]);
+              await store.persistGrant(
+                choice,
+                isProjectTrusted(ctx),
+                'allowUnixSockets',
+                [socketPath],
+                promptSignal,
+              );
+              if (promptSignal.aborted) return { action: 'deny', reason: 'rejected' };
               sessionGrants.grantUnixSocket(choice, socketPath, key, allowances);
             } catch (error) {
               allowances.targetVerdicts.set(key, 'deny');
