@@ -26,10 +26,12 @@ use crate::host::linux::instance::Registry;
 use anyhow::Result;
 use serde_json::Value;
 use std::io::{self, BufRead, BufReader, Read};
+use std::time::{Duration, Instant};
 use varlink::{ConnectionHandler, VarlinkService};
 
 /// Includes the terminating NUL.
 const MAX_REQUEST_BYTES: u64 = 64 * 1024;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Each method accepts at most one named parameter. Return the first
 /// unexpected name for the error reply.
@@ -90,6 +92,9 @@ fn handle(
     let mut frame = Vec::new();
     loop {
         frame.clear();
+        reader
+            .get_mut()
+            .set_read_deadline(Instant::now() + REQUEST_TIMEOUT);
         let count = reader
             .by_ref()
             .take(MAX_REQUEST_BYTES)

@@ -106,6 +106,7 @@ pub(crate) struct Pipe {
     handle: OwnedHandle,
     ready: OwnedHandle,
     shutdown: Shutdown,
+    read_deadline: Instant,
     last_write: Option<Instant>,
 }
 
@@ -143,8 +144,13 @@ impl Pipe {
             handle: unsafe { OwnedHandle::from_raw_handle(handle) },
             ready,
             shutdown,
+            read_deadline: Instant::now(),
             last_write: None,
         })
+    }
+
+    pub(crate) fn set_read_deadline(&mut self, deadline: Instant) {
+        self.read_deadline = deadline;
     }
 
     fn transfer(
@@ -241,7 +247,12 @@ impl Read for Pipe {
         if data.is_empty() {
             return Ok(0);
         }
-        self.receive(data, IDLE_MS)
+        let left = self
+            .read_deadline
+            .checked_duration_since(Instant::now())
+            .ok_or(io::ErrorKind::TimedOut)?;
+        let timeout = u32::try_from(left.as_millis() + 1).map_err(io::Error::other)?;
+        self.receive(data, timeout)
     }
 }
 

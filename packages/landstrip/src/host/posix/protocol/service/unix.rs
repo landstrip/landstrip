@@ -13,7 +13,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
 const SIGNALS: [Signal; 3] = [Signal::SIGINT, Signal::SIGTERM, Signal::SIGHUP];
@@ -21,17 +21,27 @@ const SIGNALS: [Signal; 3] = [Signal::SIGINT, Signal::SIGTERM, Signal::SIGHUP];
 #[derive(Clone, Copy)]
 enum Interest {
     Accept,
-    Read,
+    Read(Instant),
     Write,
 }
 
 impl Interest {
-    const fn timeout(self) -> Option<Duration> {
+    fn deadline(self) -> Option<Instant> {
         match self {
             Self::Accept => None,
-            Self::Read | Self::Write => Some(CLIENT_TIMEOUT),
+            Self::Read(deadline) => Some(deadline),
+            Self::Write => Some(Instant::now() + CLIENT_TIMEOUT),
         }
     }
+}
+
+fn time_left(deadline: Option<Instant>) -> io::Result<Option<Duration>> {
+    deadline
+        .map(|end| {
+            end.checked_duration_since(Instant::now())
+                .ok_or_else(|| io::ErrorKind::TimedOut.into())
+        })
+        .transpose()
 }
 
 struct Listener<'a> {
@@ -70,6 +80,7 @@ impl Drop for Listener<'_> {
 pub(super) struct Client<'a> {
     stream: UnixStream,
     shutdown: &'a mut Shutdown,
+    read_deadline: Instant,
     #[cfg(linux_supported)]
     pub(super) rights: super::rights::RequestFds,
 }
@@ -84,16 +95,24 @@ impl<'a> Client<'a> {
         Ok(Self {
             stream,
             shutdown,
+            read_deadline: Instant::now(),
             #[cfg(linux_supported)]
             rights: super::rights::RequestFds::default(),
         })
+    }
+
+    pub(super) fn set_read_deadline(&mut self, deadline: Instant) {
+        self.read_deadline = deadline;
     }
 }
 
 impl Read for Client<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
-            if !self.shutdown.wait(self.stream.as_fd(), Interest::Read)? {
+            if !self
+                .shutdown
+                .wait(self.stream.as_fd(), Interest::Read(self.read_deadline))?
+            {
                 return Ok(0);
             }
             #[cfg(linux_supported)]
@@ -197,18 +216,17 @@ impl Shutdown {
             PollFd::new(
                 fd,
                 match interest {
-                    Interest::Accept | Interest::Read => PollFlags::POLLIN,
+                    Interest::Accept | Interest::Read(_) => PollFlags::POLLIN,
                     Interest::Write => PollFlags::POLLOUT,
                 },
             ),
             PollFd::new(self.signal.as_fd(), PollFlags::POLLIN),
         ];
-        let timeout = interest
-            .timeout()
-            .map(PollTimeout::try_from)
-            .transpose()
-            .map_err(io::Error::other)?;
+        let deadline = interest.deadline();
         loop {
+            let timeout = time_left(deadline)?
+                .map(|left| u16::try_from(left.as_millis() + 1).unwrap_or(u16::MAX))
+                .map_or(PollTimeout::NONE, PollTimeout::from);
             match poll(&mut fds, timeout) {
                 Ok(0) => return Err(io::ErrorKind::TimedOut.into()),
                 Ok(_) => break,
@@ -278,7 +296,7 @@ impl Shutdown {
         let watch = KEvent::new(
             fd.as_raw_fd().cast_unsigned() as usize,
             match interest {
-                Interest::Accept | Interest::Read => EventFilter::EVFILT_READ,
+                Interest::Accept | Interest::Read(_) => EventFilter::EVFILT_READ,
                 Interest::Write => EventFilter::EVFILT_WRITE,
             },
             EvFlags::EV_ADD | EvFlags::EV_ONESHOT,
@@ -287,11 +305,12 @@ impl Shutdown {
             0,
         );
         let mut events = [watch; 2];
-        let timeout = interest.timeout().map(|duration| libc::timespec {
-            tv_sec: duration.as_secs().cast_signed(),
-            tv_nsec: duration.subsec_nanos().into(),
-        });
+        let deadline = interest.deadline();
         let count = loop {
+            let timeout = time_left(deadline)?.map(|duration| libc::timespec {
+                tv_sec: duration.as_secs().cast_signed(),
+                tv_nsec: duration.subsec_nanos().into(),
+            });
             match self.queue.kevent(&[watch], &mut events, timeout) {
                 Ok(0) => return Err(io::ErrorKind::TimedOut.into()),
                 Ok(count) => break count,
