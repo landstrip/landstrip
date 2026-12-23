@@ -397,7 +397,7 @@ dependencies = [
 
 [[package]]
 name = "landstrip"
-version = "0.26.1"
+version = "0.26.2"
 dependencies = [
  "anyhow",
  "argh",

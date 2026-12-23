@@ -10,7 +10,7 @@ name = "landstrip"
 default-run = "landstrip"
 readme = "README.md"
 rust-version = "1.95"
-version = "0.26.1"
+version = "0.26.2"
 
 [[bin]]
 name = "landstrip-broker"
