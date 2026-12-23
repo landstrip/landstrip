@@ -100,7 +100,7 @@ impl Shield {
         Err(format!("expected one shield: {names}"))
     }
 
-    #[cfg(feature = "selftest")]
+    #[cfg(any(feature = "selftest", linux_supported, target_os = "macos", windows))]
     pub(crate) fn cli_args(&self) -> impl Iterator<Item = &str> {
         self.layers()
             .iter()

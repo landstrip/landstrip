@@ -35,5 +35,5 @@ method Doctor() -> (
   error: ?string
 )
 
-# The check could not produce a report.
+# The check timed out or otherwise could not produce a report.
 error DoctorFailed(message: string)

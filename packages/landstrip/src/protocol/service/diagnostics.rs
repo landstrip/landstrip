@@ -3,32 +3,84 @@
 
 //! `io.github.landstrip.Diagnostics`: the host check of `landstrip doctor`.
 
-use super::parameter;
-use crate::host::{NativeSandbox, Sandbox};
+mod probe;
+
+use super::{parameter, write_frame};
+use crate::host::NativeSandbox;
+use anyhow::{Context, Result, bail, ensure};
+use serde::Deserialize;
 use std::io::BufRead;
+use std::process::Command;
+use std::time::Duration;
 use varlink::{Call, CallTrait, Interface, Reply};
 
 const INTERFACE: &str = "io.github.landstrip.Diagnostics";
 const DOCTOR: &str = "io.github.landstrip.Diagnostics.Doctor";
 const DOCTOR_FAILED: &str = "io.github.landstrip.Diagnostics.DoctorFailed";
 const DESCRIPTION: &str = include_str!("../../../varlink/io.github.landstrip.Diagnostics.varlink");
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Checks the sandbox selected when the service started.
+#[derive(Deserialize)]
+struct ProbeReply {
+    continues: Option<bool>,
+    error: Option<String>,
+    parameters: Option<ProbeParameters>,
+}
+
+#[derive(Deserialize)]
+struct ProbeParameters {
+    ok: Option<bool>,
+    diagnostic: Option<Diagnostic>,
+    message: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Diagnostic {
+    message: String,
+}
+
 pub(super) struct Diagnostics(pub(super) NativeSandbox);
 
 impl Diagnostics {
-    fn doctor(&self) -> Reply {
-        let report = self
-            .0
-            .doctor()
-            .and_then(|report| Ok(serde_json::to_value(report)?));
-        match report {
-            Ok(parameters) => Reply::parameters(Some(parameters)),
-            Err(error) => Reply::error(
-                DOCTOR_FAILED,
-                Some(serde_json::json!({ "message": format!("{error:#}") })),
-            ),
+    fn probe(&self) -> Result<Vec<u8>> {
+        #[cfg(linux_supported)]
+        let exe = "/proc/self/exe";
+        #[cfg(not(linux_supported))]
+        let exe = std::env::current_exe().context("locate landstrip executable")?;
+        // Namespace probes require a fresh single-threaded process.
+        let mut command = Command::new(exe);
+        command.arg("doctor").args(self.0.shield.cli_args());
+        let (status, output) = probe::capture(&mut command, PROBE_TIMEOUT)?;
+        let frame = output
+            .strip_suffix(b"\0")
+            .with_context(|| format!("doctor returned no complete reply ({status})"))?;
+        let frame = std::str::from_utf8(frame).context("decode landstrip doctor reply as UTF-8")?;
+        let reply: ProbeReply =
+            serde_json::from_str(frame).context("decode landstrip doctor reply")?;
+        ensure!(
+            reply.continues != Some(true),
+            "doctor returned a non-final reply"
+        );
+        if let Some(error) = reply.error {
+            if let Some(message) = reply.parameters.and_then(|params| {
+                params
+                    .diagnostic
+                    .map(|diagnostic| diagnostic.message)
+                    .or(params.message)
+            }) {
+                bail!("{error}: {message}");
+            }
+            bail!("{error}");
         }
+        let ok = reply
+            .parameters
+            .and_then(|params| params.ok)
+            .context("doctor reply has no health status")?;
+        ensure!(
+            status.code() == Some(i32::from(!ok)),
+            "doctor exited with unexpected status {status}"
+        );
+        Ok(output)
     }
 }
 
@@ -63,6 +115,13 @@ impl Interface for Diagnostics {
         if let Err(name) = parameter(request.parameters.as_ref(), None) {
             return call.reply_invalid_parameter(name.to_owned());
         }
-        call.reply_struct(self.doctor())
+        match self.probe() {
+            // Forward the validated frame without building a second JSON tree.
+            Ok(frame) => write_frame(call, &frame),
+            Err(error) => call.reply_struct(Reply::error(
+                DOCTOR_FAILED,
+                Some(serde_json::json!({ "message": format!("{error:#}") })),
+            )),
+        }
     }
 }

@@ -28,7 +28,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::time::{Duration, Instant};
-use varlink::{ConnectionHandler, VarlinkService};
+use varlink::{Call, ConnectionHandler, VarlinkService};
 
 /// Includes the terminating NUL.
 const MAX_REQUEST_BYTES: u64 = 64 * 1024;
@@ -53,6 +53,13 @@ fn parameter<'a>(
         return Err(name);
     }
     Ok(known.and_then(|name| object.get(name)))
+}
+
+fn write_frame(call: &mut Call, frame: &[u8]) -> varlink::Result<()> {
+    call.writer
+        .write_all(frame)
+        .map_err(varlink::map_context!())?;
+    call.writer.flush().map_err(varlink::map_context!())
 }
 
 pub(crate) fn serve(
