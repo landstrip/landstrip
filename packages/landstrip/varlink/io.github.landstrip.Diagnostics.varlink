@@ -6,8 +6,10 @@
 # to discover interfaces. Only Linux provides io.github.landstrip.Instances.
 interface io.github.landstrip.Diagnostics
 
+type FilesystemTier (allowWrite, denyWrite, allowRead, denyRead, denyReadAlways, denyWriteAlways)
+
 type Capabilities (
-  filesystemTiers: []string,
+  filesystemTiers: []FilesystemTier,
   networkMediation: bool,
   unixSocketFiltering: bool,
   processIsolation: bool

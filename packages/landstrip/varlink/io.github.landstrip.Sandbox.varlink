@@ -34,8 +34,10 @@ type PolicyViolation (
   selectorLimit
 )
 
+type FilesystemTier (allowWrite, denyWrite, allowRead, denyRead, denyReadAlways, denyWriteAlways)
+
 type Capabilities (
-  filesystemTiers: []string,
+  filesystemTiers: []FilesystemTier,
   networkMediation: bool,
   unixSocketFiltering: bool,
   processIsolation: bool

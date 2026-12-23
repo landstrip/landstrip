@@ -30,16 +30,15 @@ impl DoctorReport {
         probe: anyhow::Result<()>,
     ) -> Self {
         let supported = FeatureCapabilities {
-            #[cfg(windows)]
-            filesystem_tiers: &["allowWrite", "denyWrite", "allowRead", "denyRead"],
-            #[cfg(unix)]
             filesystem_tiers: &[
-                "allowWrite",
-                "denyWrite",
-                "allowRead",
-                "denyRead",
-                "denyReadAlways",
-                "denyWriteAlways",
+                FilesystemTier::AllowWrite,
+                FilesystemTier::DenyWrite,
+                FilesystemTier::AllowRead,
+                FilesystemTier::DenyRead,
+                #[cfg(unix)]
+                FilesystemTier::DenyReadAlways,
+                #[cfg(unix)]
+                FilesystemTier::DenyWriteAlways,
             ],
             network_mediation: true,
             unix_socket_filtering: cfg!(unix),
@@ -67,10 +66,23 @@ impl DoctorReport {
 #[serde(rename_all = "camelCase")]
 #[allow(clippy::struct_excessive_bools)]
 struct FeatureCapabilities {
-    filesystem_tiers: &'static [&'static str],
+    filesystem_tiers: &'static [FilesystemTier],
     network_mediation: bool,
     unix_socket_filtering: bool,
     process_isolation: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum FilesystemTier {
+    AllowWrite,
+    DenyWrite,
+    AllowRead,
+    DenyRead,
+    #[cfg(unix)]
+    DenyReadAlways,
+    #[cfg(unix)]
+    DenyWriteAlways,
 }
 
 #[cfg(target_os = "windows")]
