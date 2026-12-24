@@ -118,16 +118,15 @@ impl Network {
     fn unix_and_abstract_socket(state: &mut SandboxState, _rng: &mut Rng) -> anyhow::Result<()> {
         use std::os::unix::net::UnixListener;
 
-        let sock_dir = state.root().join("writable/s");
-        std::fs::create_dir_all(&sock_dir)?;
+        let scratch = SandboxContext::socket_scratch()?;
+        let sock_dir = scratch.path();
         let sock_path = sock_dir.join("a.sock");
-        let _ = std::fs::remove_file(&sock_path);
         let listener = UnixListener::bind(&sock_path).context("bind unix sock")?;
 
         let deny_pol = [json!({
             "filesystem": {
                 "allowRead": ["/"],
-                "allowWrite": [state.abs_path("writable")]
+                "allowWrite": [sock_dir]
             },
             "network": {}
         })];
@@ -145,7 +144,7 @@ impl Network {
         let allow_pol = [json!({
             "filesystem": {
                 "allowRead": ["/"],
-                "allowWrite": [state.abs_path("writable")]
+                "allowWrite": [sock_dir]
             },
             "network": {
                 "allowUnixSockets": [sock_path]
@@ -170,12 +169,12 @@ impl Network {
         let bind_allow = if cfg!(target_os = "macos") {
             &bind_sock
         } else {
-            &sock_dir
+            sock_dir
         };
         let bind_pol = [json!({
             "filesystem": {
                 "allowRead": ["/"],
-                "allowWrite": [state.abs_path("writable")]
+                "allowWrite": [sock_dir]
             },
             "network": {
                 "allowUnixSockets": [bind_allow]
@@ -187,7 +186,7 @@ impl Network {
             "Unix bind must succeed inside an allowed Unix socket path"
         );
 
-        Self::unix_datagram(state, &sock_dir, &deny_pol).context("Unix datagram")?;
+        Self::unix_datagram(state, sock_dir, &deny_pol).context("Unix datagram")?;
         #[cfg(target_os = "linux")]
         Self::abstract_socket_unreachable(state)?;
         Ok(())
@@ -248,7 +247,6 @@ impl Network {
         use std::os::unix::net::UnixDatagram;
 
         let dgram_path = sock_dir.join("d.sock");
-        let _ = std::fs::remove_file(&dgram_path);
         let dgram = UnixDatagram::bind(&dgram_path).context("bind dgram")?;
         dgram.set_nonblocking(true).context("nonblocking dgram")?;
         let sendto = Probe::from(NetProbe::UnixSendTo {
@@ -269,7 +267,7 @@ impl Network {
         let dgram_pol = [json!({
             "filesystem": {
                 "allowRead": ["/"],
-                "allowWrite": [state.abs_path("writable")]
+                "allowWrite": [sock_dir]
             },
             "network": {
                 "allowUnixSockets": [dgram_path]

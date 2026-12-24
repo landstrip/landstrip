@@ -44,6 +44,13 @@ impl SandboxContext {
         let parent = std::env::temp_dir().canonicalize()?;
         Ok(tempfile::TempDir::with_prefix_in(prefix, parent)?)
     }
+
+    #[cfg(unix)]
+    pub(super) fn socket_scratch() -> Result<tempfile::TempDir> {
+        // Unix socket paths have a fixed byte limit, independent of TMPDIR.
+        let parent = Path::new("/tmp").canonicalize()?;
+        Ok(tempfile::TempDir::with_prefix_in("ls-sock-", parent)?)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -207,7 +214,11 @@ impl SandboxContext {
     }
 
     pub fn execute(&self, spec: &RunSpec<'_>) -> Result<RunResult> {
-        let scratch = tempfile::TempDir::with_prefix_in("i-", spec.workdir)?;
+        let scratch = match spec.responder {
+            #[cfg(unix)]
+            ResponderMode::ObserveSocket => Self::socket_scratch()?,
+            _ => tempfile::TempDir::with_prefix_in("i-", spec.workdir)?,
+        };
         let stage = scratch.path();
         let mut cmd = Command::new(&self.exe);
         cmd.arg("run").args(self.shield.cli_args());
