@@ -9,7 +9,7 @@ use super::super::win32::{AtomicFile, NamedMutex, ProcessToken};
 use super::account;
 use super::lease::Lease;
 use super::state::{INSTALLATION_VERSION, Installation, NetworkMode, StateStore};
-use super::wfp;
+use super::wfp::{self, FILTERS_PER_RESTRICTED_ACCOUNT};
 use crate::protocol::windows::Status;
 use anyhow::{Context, Result, bail};
 use std::env;
@@ -18,7 +18,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Security::TOKEN_QUERY;
 
-const FILTERS_PER_RESTRICTED_ACCOUNT: usize = 6;
 const INSTALL_DIRECTORY: &str = "Landstrip";
 const MANAGEMENT_MUTEX: &str = "Global\\LandstripRestrictedUserManagement";
 
@@ -153,20 +152,12 @@ fn setup(
 
     let setup_result = (|| {
         store.init_runtime_dirs()?;
-        provision_accounts(
-            &store,
-            &mut installation,
-            restricted_accounts,
-            NetworkMode::Restricted,
-            "r",
-        )?;
-        provision_accounts(
-            &store,
-            &mut installation,
-            unrestricted_accounts,
-            NetworkMode::Unrestricted,
-            "u",
-        )?;
+        for (count, mode) in [
+            (restricted_accounts, NetworkMode::Restricted),
+            (unrestricted_accounts, NetworkMode::Unrestricted),
+        ] {
+            provision_accounts(&store, &mut installation, count, mode)?;
+        }
         wfp::install(&installation)?;
         installation.complete = true;
         installation.save(&store)?;
@@ -190,8 +181,11 @@ fn provision_accounts(
     installation: &mut Installation,
     count: u16,
     network_mode: NetworkMode,
-    mode_tag: &str,
 ) -> Result<()> {
+    let mode_tag = match network_mode {
+        NetworkMode::Restricted => 'r',
+        NetworkMode::Unrestricted => 'u',
+    };
     let prefix = &installation.id[..installation.id.len().min(8)];
     for index in 0..count {
         let name = format!("ls_{prefix}_{mode_tag}{index:02}");

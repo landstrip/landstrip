@@ -49,6 +49,8 @@ const INBOUND_LAYERS: [GUID; 4] = [
     FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
     FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6,
 ];
+pub(super) const FILTERS_PER_RESTRICTED_ACCOUNT: usize =
+    CONNECT_LAYERS.len() + INBOUND_LAYERS.len();
 const NOT_FOUND_STATUSES: [u32; 2] = [
     FWP_E_FILTER_NOT_FOUND.cast_unsigned(),
     FWP_E_NOT_FOUND.cast_unsigned(),
@@ -267,16 +269,11 @@ fn add_account_filters<'a>(
     keys: &mut impl Iterator<Item = &'a str>,
 ) -> Result<()> {
     let user = UserCondition::new(&account.sid)?;
-    for (layer, _) in CONNECT_LAYERS {
-        let boundary = Boundary {
-            provider,
-            sublayer,
-            layer,
-        };
-        let key = next_filter_key(keys)?;
-        add_block(engine, boundary, Guidelines::install(key), &user)?;
-    }
-    for layer in INBOUND_LAYERS {
+    for layer in CONNECT_LAYERS
+        .into_iter()
+        .map(|(layer, _)| layer)
+        .chain(INBOUND_LAYERS)
+    {
         let boundary = Boundary {
             provider,
             sublayer,
