@@ -856,6 +856,52 @@ function messageContentText(message: unknown): string {
   return lines.join('\n');
 }
 
+function* transcriptContentFragments(content: unknown, tail: boolean): Generator<string> {
+  if (typeof content === 'string') {
+    if (content) yield content;
+    return;
+  }
+  if (!Array.isArray(content)) return;
+
+  let hasPreviousPart = false;
+  for (let i = 0; i < content.length; i++) {
+    const part: unknown = content[tail ? content.length - i - 1 : i];
+    if (!isRecord(part) || (part.type !== 'text' && part.type !== 'toolCall')) continue;
+    const toolCall = part.type === 'toolCall';
+    const value = toolCall ? part.name : part.text;
+    if (typeof value !== 'string' || (!toolCall && value === '')) continue;
+
+    if (hasPreviousPart) yield '\n';
+    if (toolCall && !tail) yield '→ ';
+    yield value;
+    if (toolCall && tail) yield '→ ';
+    hasPreviousPart = true;
+  }
+}
+
+function* transcriptLineFragments(
+  message: Record<string, unknown>,
+  role: string,
+  tail: boolean,
+): Generator<string> {
+  const content = transcriptContentFragments(message.content, tail);
+  const first = content.next();
+  if (first.done) return;
+  const toolName =
+    role === 'toolResult' && typeof message.toolName === 'string' ? message.toolName : undefined;
+  if (!tail) {
+    if (toolName !== undefined) yield 'tool:';
+    yield toolName ?? role;
+    yield ': ';
+  }
+  yield first.value;
+  yield* content;
+  if (tail) {
+    yield ': ';
+    yield toolName ?? role;
+    if (toolName !== undefined) yield 'tool:';
+  }
+}
 interface TranscriptPage {
   lines: number;
   offset?: number;
@@ -950,7 +996,7 @@ function taskTranscript(task: TaskRecord, page?: TranscriptPage): string {
     const session = SessionManager.open(task.sessionFile, task.sessionDir);
     const lines: string[] = [];
     const entries = session.buildContextEntries();
-    const tail = page && page.offset === undefined;
+    const tail = page !== undefined && page.offset === undefined;
     let skip = page?.offset ?? 0;
     let remaining = MAX_TASK_OUTPUT_BYTES;
     let hasMessages = false;
@@ -959,20 +1005,30 @@ function taskTranscript(task: TaskRecord, page?: TranscriptPage): string {
       if (entry.type !== 'message') continue;
       const message = entry.message as unknown;
       if (!isRecord(message) || typeof message.role !== 'string') continue;
-      const content = messageContentText(message);
-      if (!content) continue;
-      hasMessages = true;
-      if (skip > 0) {
-        skip--;
-        continue;
-      }
-      const role =
-        message.role === 'toolResult' && typeof message.toolName === 'string'
-          ? `tool:${message.toolName}`
-          : message.role;
-      const line = `${role}: ${content}`;
       if (page) {
-        const bytes = Buffer.byteLength(line);
+        const fragments = transcriptLineFragments(message, message.role, tail);
+        let fragment = fragments.next();
+        if (fragment.done) continue;
+        hasMessages = true;
+        if (skip > 0) {
+          skip--;
+          continue;
+        }
+
+        const parts: string[] = [];
+        let bytes = 0;
+        for (; !fragment.done; fragment = fragments.next()) {
+          const available = remaining - bytes;
+          let part = fragment.value;
+          // One extra UTF-16 code unit suffices to detect UTF-8 overflow.
+          if (part.length > available) {
+            part = tail ? part.slice(-available - 1) : part.slice(0, available + 1);
+          }
+          parts.push(part);
+          bytes += Buffer.byteLength(part);
+          if (bytes > remaining) break;
+        }
+        const line = (tail ? parts.reverse() : parts).join('');
         if (bytes > remaining) {
           lines.push(
             tail
@@ -981,10 +1037,20 @@ function taskTranscript(task: TaskRecord, page?: TranscriptPage): string {
           );
           break;
         }
+        lines.push(line);
         remaining -= bytes + 1;
+        if (lines.length === page.lines || remaining < 3) break;
+        continue;
       }
-      lines.push(line);
-      if (page && (lines.length === page.lines || remaining < 3)) break;
+
+      const content = messageContentText(message);
+      if (!content) continue;
+      hasMessages = true;
+      const role =
+        message.role === 'toolResult' && typeof message.toolName === 'string'
+          ? `tool:${message.toolName}`
+          : message.role;
+      lines.push(`${role}: ${content}`);
     }
     if (!hasMessages) return 'Child session has no messages yet.';
     return (tail ? lines.reverse() : lines).join('\n');
