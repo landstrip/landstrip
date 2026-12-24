@@ -56,25 +56,23 @@ async function withPlugin(options, run) {
     const { default: plugin } = await import(pathToFileURL(modulePath).href);
     const messages = [];
     const handlers = { tool: {}, shell: {}, permission: {} };
+    const domain = (callbacks) => ({
+      async hook(name, fn) {
+        callbacks[name] = fn;
+        return {
+          async dispose() {
+            delete callbacks[name];
+          },
+        };
+      },
+    });
     const context = {
       location: { directory: tempDir },
       options,
       event: { async *subscribe() {} },
-      tool: {
-        hook: (name, fn) => {
-          handlers.tool[name] = fn;
-        },
-      },
-      shell: {
-        hook: (name, fn) => {
-          handlers.shell[name] = fn;
-        },
-      },
-      permission: {
-        hook: (name, fn) => {
-          handlers.permission[name] = fn;
-        },
-      },
+      tool: domain(handlers.tool),
+      shell: domain(handlers.shell),
+      permission: domain(handlers.permission),
     };
     const dispose = await plugin.setup(context);
     try {

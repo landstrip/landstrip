@@ -2,6 +2,9 @@
 // Copyright (C) Jarkko Sakkinen 2026
 
 import type { Plugin } from '@opencode/plugin';
+import type { PermissionHooks } from '@opencode/plugin/promise/permission';
+import type { Registration } from '@opencode/plugin/promise/registration';
+import type { ShellCreateBefore } from '@opencode/plugin/promise/shell';
 
 import { randomBytes } from 'node:crypto';
 import { rmSync } from 'node:fs';
@@ -93,6 +96,9 @@ interface BashSandboxState {
   shell?: { readonly id: string; status: 'running' | 'exited' };
   finishOnShellExit: boolean;
 }
+
+type ToolEvent = Parameters<Parameters<Plugin.Context['tool']['hook']>[1]>[0];
+type AfterToolEvent = Extract<ToolEvent, { status: 'completed' | 'error' }>;
 
 type SandboxPermissionDecision =
   | { status: 'ask'; message: string }
@@ -681,7 +687,7 @@ const plugin: Plugin.Plugin = {
       }
     }
 
-    context.permission.hook('evaluate', async (evaluation) => {
+    async function evaluatePermission(evaluation: PermissionHooks['evaluate']): Promise<void> {
       if (evaluation.effect === 'deny') return;
       const config = activeConfig();
       if (sandboxShields(config).length === 0) return;
@@ -702,9 +708,9 @@ const plugin: Plugin.Plugin = {
         decision.status === 'deny' && decision.kind === 'domain'
           ? configStore.errorWithPaths(decision.message).message
           : decision.message;
-    });
+    }
 
-    context.tool.hook('execute.before', async (event) => {
+    async function beforeTool(event: ToolEvent): Promise<void> {
       const config = activeConfig();
 
       const args = isRecord(event.input) ? event.input : {};
@@ -724,58 +730,64 @@ const plugin: Plugin.Plugin = {
       if (decision.status === 'ask' && ['read', 'write', 'edit', 'patch'].includes(event.tool))
         return;
       throw configStore.errorWithPaths(decision.message);
-    });
+    }
 
-    if (process.platform === 'win32') {
+    async function registerWindowsShell(): Promise<Registration | undefined> {
       if (
         'experimentalBeforeLaunch' in context.shell &&
         typeof context.shell.experimentalBeforeLaunch === 'function'
       ) {
-        await context.shell.experimentalBeforeLaunch(async (launch: WindowsShellLaunch) => {
-          if (!launch.local) throw new Error('Landstrip cannot manage a remote OpenCode shell');
-          const { toolCall } = launch;
-          const callID = toolCall
-            ? shellKey({ sessionID: toolCall.sessionID, id: toolCall.callID })
-            : `shell-${launch.id}`;
-          await prepareBashOnce(
-            callID,
-            launch.sessionID,
-            { command: launch.command },
-            activeConfig(),
-            launch.env,
-            undefined,
-            toolCall === undefined,
-            launch,
-          );
-        });
-      } else {
-        // Refuse to run on older hosts rather than silently spawning unwrapped.
-        await context.shell.hook('create.before', () => {
-          throw new Error(
-            'This Windows plugin requires the OpenCode post-authorization launch hook',
-          );
-        });
-      }
-    } else {
-      context.shell.hook('create.before', async (invocation) => {
-        const config = activeConfig();
-
-        const pending = pendingByCommand.get(invocation.command);
-        const callID = pending?.callID || `shell-${randomBytes(6).toString('hex')}`;
-        const sessionID = pending?.sessionID;
-
-        await prepareBashOnce(
-          callID,
-          sessionID,
-          invocation,
-          config,
-          invocation.env,
-          invocation.shell,
-          pending === undefined,
+        const registration: unknown = await context.shell.experimentalBeforeLaunch(
+          async (launch: WindowsShellLaunch) => {
+            if (!launch.local) throw new Error('Landstrip cannot manage a remote OpenCode shell');
+            const { toolCall } = launch;
+            const callID = toolCall
+              ? shellKey({ sessionID: toolCall.sessionID, id: toolCall.callID })
+              : `shell-${launch.id}`;
+            await prepareBashOnce(
+              callID,
+              launch.sessionID,
+              { command: launch.command },
+              activeConfig(),
+              launch.env,
+              undefined,
+              toolCall === undefined,
+              launch,
+            );
+          },
         );
-        const state = activeBash.get(callID);
-        if (state) watchShell(callID, state, invocation.timeout);
+        if (isRecord(registration) && typeof registration.dispose === 'function') {
+          const { dispose } = registration;
+          return {
+            async dispose() {
+              await dispose.call(registration);
+            },
+          };
+        }
+        return;
+      }
+      // Refuse to run on older hosts rather than silently spawning unwrapped.
+      return context.shell.hook('create.before', () => {
+        throw new Error('This Windows plugin requires the OpenCode post-authorization launch hook');
       });
+    }
+
+    async function beforeShell(invocation: ShellCreateBefore): Promise<void> {
+      const config = activeConfig();
+      const pending = pendingByCommand.get(invocation.command);
+      const callID = pending?.callID ?? `shell-${randomBytes(6).toString('hex')}`;
+
+      await prepareBashOnce(
+        callID,
+        pending?.sessionID,
+        invocation,
+        config,
+        invocation.env,
+        invocation.shell,
+        pending === undefined,
+      );
+      const state = activeBash.get(callID);
+      if (state) watchShell(callID, state, invocation.timeout);
     }
 
     function trackShell(
@@ -799,7 +811,7 @@ const plugin: Plugin.Plugin = {
       return finished;
     }
 
-    const shellEvents = (async () => {
+    async function subscribeShellEvents(): Promise<void> {
       for await (const event of context.event.subscribe({
         signal: shellEventsAbort.signal,
       })) {
@@ -832,20 +844,9 @@ const plugin: Plugin.Plugin = {
         state.shell.status = 'exited';
         if (state.finishOnShellExit) await finishOnShellExit(callID, state);
       }
-    })()
-      .catch((error: unknown) => {
-        if (!shellEventsAbort.signal.aborted) {
-          console.error('opencode-landstrip: Shell event subscription failed:', error);
-        }
-      })
-      .finally(() => {
-        if (shellEventsAbort.signal.aborted) return;
-        shellEventsEnded = true;
-        callByShellID.clear();
-        exitedShells.clear();
-      });
+    }
 
-    context.tool.hook('execute.after', async (event) => {
+    async function afterTool(event: AfterToolEvent): Promise<void> {
       if (event.tool !== 'shell') return;
 
       const callID = shellKey(event);
@@ -880,7 +881,7 @@ const plugin: Plugin.Plugin = {
         }
         return text.join('\n');
       });
-    });
+    }
 
     async function finishOnShellExit(callID: string, state: BashSandboxState): Promise<void> {
       await finishBash(callID, state).catch((error: unknown) => {
@@ -940,22 +941,66 @@ const plugin: Plugin.Plugin = {
       }
     }
 
-    return async () => {
+    const registrations: Registration[] = [];
+    async function dispose(shellEvents?: Promise<void>): Promise<void> {
       shellEventsAbort.abort();
       // Keep failures from cleanups that settle while the event loop and hooks finish.
       const cleanups = new Set(cleaningBash.values());
+      for (const registration of registrations.reverse()) {
+        cleanups.add(Promise.resolve().then(() => registration.dispose()));
+      }
+      registrations.length = 0;
+      const unregister = Promise.allSettled(cleanups);
       await shellEvents;
       // The hooks propagate setup errors; wait for their cleanup before returning.
       await Promise.allSettled(preparingBash.values());
-      for (const cleanup of cleaningBash.values()) cleanups.add(cleanup);
-      for (const callID of activeBash.keys()) cleanups.add(cleanupBash(callID));
-      try {
-        await Promise.all(cleanups);
-      } catch (error) {
-        await Promise.allSettled(cleanups);
-        throw error;
+      const remaining = new Set<Promise<void>>();
+      for (const cleanup of cleaningBash.values()) {
+        if (!cleanups.has(cleanup)) remaining.add(cleanup);
       }
-    };
+      for (const callID of activeBash.keys()) remaining.add(cleanupBash(callID));
+      const results = await Promise.all([unregister, Promise.allSettled(remaining)]);
+      const errors = results
+        .flat()
+        .flatMap((result) => (result.status === 'rejected' ? [result.reason] : []));
+      if (errors.length === 1) throw errors[0];
+      if (errors.length > 1) throw new AggregateError(errors, 'OpenCode sandbox cleanup failed');
+    }
+
+    try {
+      registrations.push(await context.permission.hook('evaluate', evaluatePermission));
+      registrations.push(await context.tool.hook('execute.before', beforeTool));
+      const shellRegistration =
+        process.platform === 'win32'
+          ? await registerWindowsShell()
+          : await context.shell.hook('create.before', beforeShell);
+      if (shellRegistration) registrations.push(shellRegistration);
+      registrations.push(await context.tool.hook('execute.after', afterTool));
+    } catch (error) {
+      try {
+        await dispose();
+      } catch (cleanupError) {
+        throw new AggregateError(
+          [error, cleanupError],
+          'OpenCode sandbox setup and cleanup failed',
+        );
+      }
+      throw error;
+    }
+
+    const shellEvents = subscribeShellEvents()
+      .catch((error: unknown) => {
+        if (!shellEventsAbort.signal.aborted) {
+          console.error('opencode-landstrip: Shell event subscription failed:', error);
+        }
+      })
+      .finally(() => {
+        if (shellEventsAbort.signal.aborted) return;
+        shellEventsEnded = true;
+        callByShellID.clear();
+        exitedShells.clear();
+      });
+    return () => dispose(shellEvents);
   },
 };
 
