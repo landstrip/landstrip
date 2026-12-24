@@ -83,6 +83,7 @@ nix = { version = "0.32", features = [
 [target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
 bitflags = "2.13"
 clear-cache = "0.1"
+debus = { version = "0.1", default-features = false }
 enumflags2 = "0.7.12"
 goblin = { version = "0.10", default-features = false, features = [
     "elf64",
@@ -103,11 +104,6 @@ linux-raw-sys = { version = "0.12", default-features = false, features = [
 ] }
 memmap2 = "0.9.12"
 zerocopy = { version = "0.8", features = ["derive"] }
-zbus = { version = "6.6", default-features = false, features = [
-    "default-rt",
-] }
-zruntime = { version = "0.2", default-features = false, features = ["helper"] }
-futures-core = "0.3"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 chacha20 = { version = "0.10", features = ["rng", "zeroize"] }
