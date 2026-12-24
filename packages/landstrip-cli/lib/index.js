@@ -4,69 +4,48 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const packages = {
-  'darwin-arm64': {
-    packageName: '@landstrip/landstrip-darwin-arm64',
-    binary: 'bin/landstrip',
-  },
-  'darwin-x64': {
-    packageName: '@landstrip/landstrip-darwin-x64',
-    binary: 'bin/landstrip',
-  },
-  'linux-x64': {
-    packageName: '@landstrip/landstrip-linux-x64',
-    binary: 'bin/landstrip',
-  },
-  'linux-arm64': {
-    packageName: '@landstrip/landstrip-linux-arm64',
-    binary: 'bin/landstrip',
-  },
-  'win32-x64': {
-    packageName: '@landstrip/landstrip-win32-x64',
-    binary: 'bin/landstrip.exe',
-  },
-  'win32-arm64': {
-    packageName: '@landstrip/landstrip-win32-arm64',
-    binary: 'bin/landstrip.exe',
-  },
-};
+const targets = [
+  'darwin-arm64',
+  'darwin-x64',
+  'linux-x64',
+  'linux-arm64',
+  'win32-x64',
+  'win32-arm64',
+];
+const packagePrefix = '@landstrip/landstrip';
+const targetPackageName = (target) => `${packagePrefix}-${target}`;
+const officialPackageNames = new Set([packagePrefix, ...targets.map(targetPackageName)]);
 
-const officialPackageNames = new Set([
-  '@landstrip/landstrip',
-  ...Object.values(packages).map((value) => value.packageName),
-]);
-
-function target(platform = process.platform, arch = process.arch) {
+function target(platform, arch) {
   const key = `${platform}-${arch}`;
-  const value = packages[key];
-
-  if (!value) {
+  if (!targets.includes(key)) {
     throw new Error(`Unsupported landstrip platform: ${platform} ${arch}`);
   }
-
-  return value;
+  return key;
 }
 
 function packageName(platform = process.platform, arch = process.arch) {
-  return target(platform, arch).packageName;
+  return targetPackageName(target(platform, arch));
 }
 
 function binaryPath(platform = process.platform, arch = process.arch) {
-  const value = target(platform, arch);
+  const key = target(platform, arch);
+  const name = targetPackageName(key);
   let manifest;
 
   try {
-    manifest = require.resolve(`${value.packageName}/package.json`);
+    manifest = require.resolve(`${name}/package.json`);
   } catch (error) {
     if (error.code !== 'MODULE_NOT_FOUND') throw error;
     throw new Error(
-      `The landstrip binary package ${value.packageName} is not installed. ` +
+      `The landstrip binary package ${name} is not installed. ` +
         'Reinstall @landstrip/landstrip with its platform package.',
       { cause: error },
     );
   }
 
-  const resolved = path.join(path.dirname(manifest), value.binary);
+  const binary = key.startsWith('win32-') ? 'bin/landstrip.exe' : 'bin/landstrip';
+  const resolved = path.join(path.dirname(manifest), binary);
 
   let filePath;
   let missing;
