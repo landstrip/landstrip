@@ -4,6 +4,7 @@
 use super::{CAPTURE_READY, Job, JobId, Start, Store};
 use crate::launch::Ownership;
 use anyhow::{Context, Result, bail};
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -83,7 +84,9 @@ impl Start {
             command.arg("--shield").arg(shield);
         }
         if let Some(policy) = &self.policy {
-            command.arg("--policy").arg(policy);
+            let mut argument = OsString::from("--policy=");
+            argument.push(policy);
+            command.arg(argument);
         }
         let output = self.launch.execution.output.take();
         self.launch
