@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) Jarkko Sakkinen 2026
 
-import type { SpawnOptions } from 'node:child_process';
-import { Duplex } from 'node:stream';
+import type { ChildProcess, SpawnOptions } from 'node:child_process';
+import { Duplex, Readable, Stream, Writable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 
 import type { ManagedJob } from '@landstrip/landstrip-api/jobs';
@@ -116,6 +116,27 @@ const DEFAULT_STDOUT_FRAME_LIMIT_BYTES = 64 * 1024 * 1024;
 // A late pipe error must not crash Node or keep the finished session alive.
 function ignoreLateError(): void {}
 
+function hasRpcPipes(child: ChildProcess): child is ChildProcess & RpcChildProcess {
+  return (
+    child.stdin instanceof Writable &&
+    child.stdout instanceof Readable &&
+    child.stderr instanceof Readable
+  );
+}
+
+async function failStartup(error: unknown, cleanup: () => Promise<void>): Promise<never> {
+  try {
+    await cleanup();
+  } catch (cleanupError) {
+    throw new AggregateError(
+      [error, cleanupError],
+      `RPC startup failed: ${formatError(error)}; cleanup failed: ${formatError(cleanupError)}`,
+      { cause: error },
+    );
+  }
+  throw error;
+}
+
 export class RpcProcess {
   private readonly options: RpcProcessOptions;
   private session: ChildSession | null = null;
@@ -168,7 +189,19 @@ export class RpcProcess {
     this.fatalError = null;
     this.stopResult = null;
     this.stderr = new DiagnosticTail(this.options.stderrLimitBytes);
-    const session = this.createSession(job);
+    let session: ChildSession;
+    try {
+      session = this.createSession(job);
+    } catch (error) {
+      const { child } = job;
+      // A rejected child can still emit errors before or after stop() settles.
+      child.on('error', ignoreLateError);
+      const pipes = [child.stdin, child.stdout, child.stderr, ...(child.stdio ?? [])];
+      for (const pipe of new Set(pipes)) {
+        if (pipe instanceof Stream) pipe.on('error', ignoreLateError);
+      }
+      return failStartup(error, () => job.stop());
+    }
     this.session = session;
 
     await session.started;
@@ -180,13 +213,9 @@ export class RpcProcess {
         await stop;
         throw this.fatalError ?? new Error('RPC process stopped during startup');
       }
-      throw error;
+      return failStartup(error, () => job.stop());
     }
-    if (this.fatalError) {
-      const error = this.fatalError;
-      await this.stop().catch(() => undefined);
-      throw error;
-    }
+    if (this.fatalError) return failStartup(this.fatalError, () => this.stop());
     if (this.options.onAuthPipe) {
       try {
         const pipe = this.authPipe(session.child);
@@ -195,8 +224,7 @@ export class RpcProcess {
         }
         session.disposeAuthPipe = this.options.onAuthPipe(pipe);
       } catch (error) {
-        await this.stop();
-        throw error;
+        return failStartup(error, () => this.stop());
       }
     }
   }
@@ -368,7 +396,10 @@ export class RpcProcess {
   }
 
   private createSession(job: ManagedJob): ChildSession {
-    const child = job.child as RpcChildProcess;
+    const { child } = job;
+    if (!hasRpcPipes(child)) {
+      throw new Error('RPC process requires piped stdin, stdout, and stderr');
+    }
     let resolveStarted!: () => void;
     let resolveExited!: () => void;
     let resolveSettled!: (error: Error) => void;
