@@ -80,10 +80,8 @@ fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
     match &mut invocation.command {
         Command::Run(sandbox, command, options) => {
             let program = command.tool.clone();
-            Control::supervise(options, &program, || {
-                run(command, *sandbox).map(|result| result.exit_code())
-            })
-            .map(CommandOutcome::Exit)
+            Control::supervise(options, &program, || run(command, *sandbox))
+                .map(CommandOutcome::Exit)
         }
         Command::Job(endpoint, request) => request.call(endpoint.as_deref()),
         Command::Check(endpoint, shields, request) => PolicyRequest::Check {
@@ -126,7 +124,7 @@ fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
     }
 }
 
-fn run(command: &mut RunCommand, sandbox: Option<host::NativeSandbox>) -> Result<CommandOutcome> {
+fn run(command: &mut RunCommand, sandbox: Option<host::NativeSandbox>) -> Result<i32> {
     #[cfg(linux_supported)]
     if !matches!(command.roots, args::RunRoots::Host) {
         return run_private(command, sandbox.map(|sandbox| sandbox.shield));
@@ -134,7 +132,7 @@ fn run(command: &mut RunCommand, sandbox: Option<host::NativeSandbox>) -> Result
     #[cfg(linux_supported)]
     let environment = if let Some(fd) = command.env_fd.take() {
         let Some(environment) = env_fd::read(fd)? else {
-            return Ok(CommandOutcome::Exit(1));
+            return Ok(1);
         };
         Some(environment)
     } else {
@@ -154,15 +152,15 @@ fn run(command: &mut RunCommand, sandbox: Option<host::NativeSandbox>) -> Result
     };
     let Some(sandbox) = sandbox else {
         command.policy.load(launch.cwd, Some(launch.tool))?;
-        return launch.execute().map(CommandOutcome::Exit);
+        return launch.execute();
     };
     let policy = command.policy.resolve(launch.cwd, Some(launch.tool))?;
     sandbox.validate(&policy)?;
-    sandbox.execute(&policy, launch).map(CommandOutcome::Exit)
+    sandbox.execute(&policy, launch)
 }
 
 #[cfg(linux_supported)]
-fn run_private(command: &mut RunCommand, shield: Option<host::Shield>) -> Result<CommandOutcome> {
+fn run_private(command: &mut RunCommand, shield: Option<host::Shield>) -> Result<i32> {
     use host::linux::container::PrivateLaunch;
     use std::path::Path;
 
@@ -203,7 +201,6 @@ fn run_private(command: &mut RunCommand, shield: Option<host::Shield>) -> Result
         args: &command.tool_args,
     }
     .execute(command.monitor_socket.as_ref(), command.inherited_fds.pop())
-    .map(CommandOutcome::Exit)
 }
 
 fn exit_with_error(error: &anyhow::Error, invocation: Option<&Invocation>) -> ! {
