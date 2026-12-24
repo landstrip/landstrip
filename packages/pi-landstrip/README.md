@@ -141,12 +141,13 @@ filesystem access. **A retry repeats the entire command**, including completed
 steps. Check for side effects before approving foreground or background retries.
 Pi checks primary file tools and proxy requests separately.
 
-Use Up and Down to preview choices. Check **Grants** for a broader directory or
-pattern. Page Up and Page Down scroll. Press Enter to select or Esc to keep the
-current permissions.
+Use the arrow keys to preview choices in the centered dialog. Check **Grants**
+for a broader directory or pattern. Page Up and Page Down scroll. Press Enter on
+the last page to confirm or Esc to deny. Saving a permission requires a second
+confirmation.
 
 - **Allow once** covers one primary tool call or the current sandbox run.
-- **Allow for this session** lasts until the session ends.
+- **Allow for session** lasts until the session ends.
 - Confirm a persistent grant to save it in the trusted project or user
   `sandbox.json`.
 
@@ -190,8 +191,8 @@ the parent first. Grant network access to the model provider's endpoint.
 - macOS fixes filesystem access at launch. In trusted Rust projects, Pi can
   request read access to installed rustup toolchains and Cargo dependency caches
   for Bash workers. Cargo credentials and writes stay protected. Choose **Allow
-  once** for one worker, **Allow for this session** for subsequent workers, or
-  Esc to launch with existing access.
+  once** for one worker, **Allow for session** for subsequent workers, or Esc to
+  launch with existing access.
 
 ### Configure worker authentication
 

@@ -1,17 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) Jarkko Sakkinen 2026
 
+import { type ExtensionContext, keyText, type Theme } from '@earendil-works/pi-coding-agent';
 import {
-  type ExtensionContext,
-  getSelectListTheme,
-  keyText,
-  type Theme,
-} from '@earendil-works/pi-coding-agent';
-import { SelectList, truncateToWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
+  matchesKey,
+  truncateToWidth,
+  visibleWidth,
+  wrapTextWithAnsi,
+} from '@earendil-works/pi-tui';
 import { isProjectTrusted } from './config.ts';
+import { PANEL_INSET, panelRow } from './panel.ts';
 
 export type GrantChoice = 'once' | 'session' | 'project' | 'global';
 type Choice = GrantChoice | 'abort';
+
+const buttons: Record<Choice, string> = {
+  once: 'Allow once',
+  session: 'Allow for session',
+  project: 'Allow for project',
+  global: 'Allow globally',
+  abort: 'Deny',
+};
 
 interface PermissionRequest {
   title: string;
@@ -33,6 +42,8 @@ interface Option {
   effect: string;
   hint?: string;
 }
+
+const deny: Option = { value: 'abort', label: 'Keep blocked', effect: 'No access granted' };
 
 export class PermissionPanel {
   constructor(private readonly request: PermissionRequest) {}
@@ -76,7 +87,7 @@ export class PermissionPanel {
         hint: 'save to ~/.pi/agent/sandbox.json',
       });
     }
-    options.push({ value: 'abort', label: 'Keep blocked', effect: 'No access granted' });
+    options.push(deny);
     return options;
   }
 
@@ -125,11 +136,14 @@ export class PermissionPanel {
     }
     if (!option || signal.aborted) return 'abort';
     if (option.value === 'project' || option.value === 'global') {
-      const confirmed = await ctx.ui.confirm(
-        'Save this permission?',
-        [title, ...this.details(option.value), '', option.effect].join('\n'),
-        { signal },
-      );
+      const confirmed =
+        ctx.mode === 'tui'
+          ? (await this.select(ctx, [deny, option], signal, option)) === option
+          : await ctx.ui.confirm(
+              'Save this permission?',
+              [title, ...this.details(option.value), '', option.effect].join('\n'),
+              { signal },
+            );
       if (!confirmed || signal.aborted) return 'abort';
     }
     return option.value;
@@ -139,15 +153,17 @@ export class PermissionPanel {
     ctx: ExtensionContext,
     options: Option[],
     signal: AbortSignal,
+    saving?: Option,
   ): Promise<Option | undefined> {
-    const { title } = this.request;
+    const title = saving ? 'Save this permission?' : this.request.title;
     return ctx.ui.custom<Option | undefined>(
       (tui, theme, keys, done) => {
-        const list = new SelectList(options, options.length, getSelectListTheme(), {
-          truncatePrimary: ({ text, maxWidth, item }) =>
-            text.length <= maxWidth ? text : item.value === 'abort' ? 'Deny' : item.value,
-        });
-        let selected = options[0];
+        const labels = options.map(({ value }) =>
+          saving && value !== 'abort' ? 'Save permission' : buttons[value],
+        );
+        let index = 0;
+        let lastWidth = 0;
+        let lastRows = 0;
         let page = 0;
         let pages = 1;
         let renderedPage = -1;
@@ -159,18 +175,8 @@ export class PermissionPanel {
           done(answer);
         };
         const cancel = () => finish();
-        list.onCancel = cancel;
-        list.onSelect = () => {
-          if (selected.value === 'abort') return cancel();
-          if (renderedPage !== page) return;
-          if (page === pages - 1) return finish(selected);
-          page++;
-          tui.requestRender();
-        };
-        list.onSelectionChange = (item) => {
-          const option = options.find(({ value }) => value === item.value);
-          if (!option) return cancel();
-          selected = option;
+        const move = (delta: number) => {
+          index = (index + delta + options.length) % options.length;
           renderedPage = -1;
           page = 0;
           tui.requestRender();
@@ -181,55 +187,113 @@ export class PermissionPanel {
         return {
           capturesViewportInput: true,
           dispose: () => signal.removeEventListener('abort', cancel),
-          invalidate: () => list.invalidate(),
+          invalidate() {
+            renderedPage = -1;
+          },
           handleInput(data: string) {
             if (closed) return;
-            if (keys.matches(data, 'tui.select.pageDown')) {
+            if (keys.matches(data, 'tui.select.cancel')) return cancel();
+            if (keys.matches(data, 'tui.select.up') || matchesKey(data, 'left')) return move(-1);
+            if (keys.matches(data, 'tui.select.down') || matchesKey(data, 'right')) return move(1);
+            if (keys.matches(data, 'tui.select.pageUp')) page = Math.max(page - 1, 0);
+            else if (keys.matches(data, 'tui.select.pageDown')) {
               if (renderedPage !== page) return;
               page = Math.min(page + 1, pages - 1);
-            } else if (keys.matches(data, 'tui.select.pageUp')) page = Math.max(page - 1, 0);
-            else return list.handleInput(data);
+            } else if (keys.matches(data, 'tui.select.confirm')) {
+              const selected = options[index]!;
+              if (selected.value === 'abort') return cancel();
+              if (renderedPage !== page) return;
+              if (page === pages - 1) return finish(selected);
+              page++;
+            } else return;
             tui.requestRender();
           },
           render: (width: number) => {
-            if (width < 1) return [];
-            const menu = list.render(width);
+            const rows = tui.terminal.rows;
+            const inner = width - PANEL_INSET;
+            if (width !== lastWidth || rows !== lastRows) {
+              page = 0;
+              renderedPage = -1;
+              lastWidth = width;
+              lastRows = rows;
+            }
+            // Never approve a request with its scope or selected action clipped.
+            if (inner < 24 || rows < 5) {
+              return [truncateToWidth('Resize or Esc to deny', Math.max(0, width))];
+            }
+            const selected = options[index]!;
+            const preview = saving ?? selected;
             const effect = theme.fg(
-              selected.hint ? 'warning' : 'muted',
-              `Scope      ${selected.effect}`,
+              preview.hint ? 'warning' : 'muted',
+              `Scope      ${preview.effect}`,
             );
-            const details = [...this.details(selected.value, theme), effect].flatMap((line) =>
-              wrapTextWithAnsi(line, width),
+            const details = [...this.details(preview.value, theme), effect].flatMap((line) =>
+              wrapTextWithAnsi(line, inner),
             );
-            const size = Math.max(1, tui.terminal.rows - menu.length - 6);
+            const choices = labels.map((label, i) =>
+              i === index
+                ? theme.inverse(theme.fg('warning', ` ${label} `))
+                : theme.fg('muted', ` ${label} `),
+            );
+            const bar = choices.join(' ');
+            const menu =
+              visibleWidth(bar) <= inner
+                ? [bar]
+                : rows >= choices.length + 5
+                  ? choices
+                  : [`‹ ${choices[index]} ›`];
+            const spacious = rows >= menu.length + 12;
+            const size = rows - menu.length - (spacious ? 8 : 2);
             pages = Math.ceil(details.length / size);
             page = Math.min(page, pages - 1);
             renderedPage = page;
             const paging =
               pages > 1
-                ? `  ${page + 1}/${pages} · ${keyText('tui.select.pageUp')}/${keyText('tui.select.pageDown')}`
+                ? theme.fg(
+                    'accent',
+                    `${page + 1}/${pages} · ${keyText('tui.select.pageUp')}/${keyText('tui.select.pageDown')}  `,
+                  )
                 : '';
-            const action =
-              page < pages - 1 && selected.value !== 'abort'
-                ? 'next'
-                : selected.value === 'abort'
-                  ? 'deny'
-                  : this.request.retryCommand !== undefined
-                    ? 'allow & rerun'
-                    : 'select';
-            const hint = `${keyText('tui.select.confirm')} ${action}  ·  ${keyText('tui.select.cancel')} deny  ·  ${keyText('tui.select.up')}/${keyText('tui.select.down')} move`;
-            return [
-              theme.fg('accent', theme.bold(title)) + theme.fg('dim', paging),
+            let action = 'confirm';
+            if (selected.value === 'abort') action = 'deny';
+            else if (page < pages - 1) action = 'next';
+            else if (saving) action = 'save';
+            else if (this.request.retryCommand !== undefined) action = 'allow & rerun';
+            const direction = menu.length > 1 ? '↑ ↓' : '← →';
+            const confirm = keyText('tui.select.confirm');
+            const cancelKey = keyText('tui.select.cancel');
+            const hint = `${confirm} ${action}   ${cancelKey} deny   ${direction} select`;
+            const compactHint = `${direction}  ${confirm} ${action}  ${cancelKey.split('/')[0]} deny`;
+            const header =
+              theme.fg('warning', '△ ') + theme.bold(saving ? title : 'Permission required');
+            const subtitle = theme.fg('muted', this.request.title);
+            const body = [
+              ...(spacious ? [''] : []),
+              paging + header,
+              ...(spacious ? [subtitle, ''] : []),
               ...details.slice(page * size, (page + 1) * size),
-              '',
+              ...(spacious ? [''] : []),
+            ];
+            const footer = [
               ...menu,
-              '',
-              theme.fg('dim', hint),
-            ].map((line) => truncateToWidth(line, width));
+              theme.fg('muted', visibleWidth(hint) <= inner ? hint : compactHint),
+            ];
+            if (spacious) {
+              footer.unshift('');
+              footer.push('');
+            }
+            return [
+              ...body.map((line) => panelRow(theme, width, line, false, 'warning')),
+              ...footer.map((line) => panelRow(theme, width, line, true, 'warning')),
+            ];
           },
         };
       },
-      { blocked: { kind: 'permission', message: title } },
+      {
+        overlay: true,
+        overlayOptions: { anchor: 'center', width: 88 },
+        blocked: { kind: 'permission', message: title },
+      },
     );
   }
 }
