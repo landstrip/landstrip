@@ -538,20 +538,16 @@ function resolveWriteDenyPatterns(patterns, baseDirectory, writeRoots = [], opti
   return resolved;
 }
 
+const ordinaryFilesystemFields = ['denyRead', 'denyReadAlways', 'allowRead', 'allowWrite'];
+const filesystemFields = [...ordinaryFilesystemFields, 'denyWrite', 'denyWriteAlways'];
+
 function resolveFilesystemPolicy(filesystem, baseDirectory) {
   if (!filesystem) return {};
   const resolved = {};
-  if (filesystem.denyRead !== undefined) {
-    resolved.denyRead = resolveFilesystemPatterns(filesystem.denyRead, baseDirectory);
-  }
-  if (filesystem.denyReadAlways !== undefined) {
-    resolved.denyReadAlways = resolveFilesystemPatterns(filesystem.denyReadAlways, baseDirectory);
-  }
-  if (filesystem.allowRead !== undefined) {
-    resolved.allowRead = resolveFilesystemPatterns(filesystem.allowRead, baseDirectory);
-  }
-  if (filesystem.allowWrite !== undefined) {
-    resolved.allowWrite = resolveFilesystemPatterns(filesystem.allowWrite, baseDirectory);
+  for (const field of ordinaryFilesystemFields) {
+    if (filesystem[field] !== undefined) {
+      resolved[field] = resolveFilesystemPatterns(filesystem[field], baseDirectory);
+    }
   }
   const anchors = {};
   if (filesystem.denyWrite !== undefined) {
@@ -946,17 +942,9 @@ function parseSandboxConfig(value, onUnknownField) {
 
   if (value.filesystem !== undefined) {
     requireSandboxObject(value.filesystem, 'filesystem');
-    const fields = [
-      'denyRead',
-      'denyReadAlways',
-      'allowRead',
-      'allowWrite',
-      'denyWrite',
-      'denyWriteAlways',
-    ];
-    validateStringArrayFields(value.filesystem, fields, 'filesystem.');
+    validateStringArrayFields(value.filesystem, filesystemFields, 'filesystem.');
     config.filesystem = {};
-    for (const field of fields) {
+    for (const field of filesystemFields) {
       if (value.filesystem[field] !== undefined) config.filesystem[field] = [...value.filesystem[field]];
     }
   }
@@ -1119,14 +1107,12 @@ function deepMergeSandboxConfig(base, overrides) {
       allowedDomains: mergeArray(base.network?.allowedDomains, network?.allowedDomains),
       deniedDomains: mergeArray(base.network?.deniedDomains, network?.deniedDomains),
     },
-    filesystem: {
-      denyRead: mergeArray(base.filesystem?.denyRead, filesystem?.denyRead),
-      denyReadAlways: mergeArray(base.filesystem?.denyReadAlways, filesystem?.denyReadAlways),
-      allowRead: mergeArray(base.filesystem?.allowRead, filesystem?.allowRead),
-      allowWrite: mergeArray(base.filesystem?.allowWrite, filesystem?.allowWrite),
-      denyWrite: mergeArray(base.filesystem?.denyWrite, filesystem?.denyWrite),
-      denyWriteAlways: mergeArray(base.filesystem?.denyWriteAlways, filesystem?.denyWriteAlways),
-    },
+    filesystem: Object.fromEntries(
+      filesystemFields.map((field) => [
+        field,
+        mergeArray(base.filesystem?.[field], filesystem?.[field]),
+      ]),
+    ),
   };
 
   if (base.shell !== undefined || shell !== undefined) {
