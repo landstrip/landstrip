@@ -448,7 +448,7 @@ struct StatusArgs {
 }
 
 #[cfg(target_os = "windows")]
-/// Restore `AppContainer` isolation.
+/// Remove the restricted-user installation.
 #[derive(FromArgs)]
 #[argh(subcommand, name = "uninstall", help_triggers("-h", "--help", "help"))]
 struct UninstallArgs {}
