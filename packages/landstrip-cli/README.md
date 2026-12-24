@@ -19,7 +19,8 @@ npm installs the binary package for your platform. Linux AppImages require glibc
 npx landstrip run -- node --version
 ```
 
-See [usage] for jobs and policy examples and [resource limits] for `--launch`.
+This runs without a shield. See [usage] for jobs and policy examples, and
+[launch settings] for `--launch`.
 
 ### Windows
 
@@ -32,7 +33,8 @@ npx landstrip check -s appcontainer -p policy.json
 npx landstrip run -s appcontainer -p policy.json -- .\tool.exe
 ```
 
-See the [Windows setup] for `restricted-user`.
+See [Windows shields] to set up `restricted-user`. Its grants add to the
+account's existing rights.
 
 ## Inspect a policy
 
@@ -42,8 +44,7 @@ See [policy input] for accepted formats and merge order. For example:
 npx landstrip resolve -p base.yaml -p project.yaml --policy-format yaml
 ```
 
-Use `parseCommandReply()` from the [Node.js API] to read NUL-terminated Varlink
-replies.
+To read the reply in Node.js, use [`parseCommandReply()`].
 
 ## Monitor one command
 
@@ -60,9 +61,9 @@ node -p "require('@landstrip/landstrip').binaryPath()"
 
 ## Varlink service
 
-See [monitoring and diagnostics] for a Windows `npx` listener example, [Unix
-listener examples] for Linux and macOS, and [Varlink service] for request limits
-and Linux instance methods.
+See [listener examples] for Linux, macOS and Windows, and [Varlink service] for
+request limits and available interfaces. Keep the endpoint private: clients can
+launch jobs with the service's privileges.
 
 ## License
 
@@ -70,17 +71,15 @@ The launcher uses [Apache-2.0][launcher license] and the native executable uses
 [LGPL-2.1-or-later][native license].
 
 [usage]: https://github.com/landstrip/landstrip#usage
-[resource limits]: https://github.com/landstrip/landstrip#resource-limits
-[Windows setup]: https://github.com/landstrip/landstrip#windows
+[launch settings]: https://landstrip.github.io/landstrip.1.html#LAUNCH
+[Windows shields]: https://landstrip.github.io/landstrip.1.html#Windows
 [policy input]: https://landstrip.github.io/landstrip.1.html#Policy_input
-[Node.js API]:
+[`parseCommandReply()`]:
   https://www.npmjs.com/package/@landstrip/landstrip-api#read-a-command-reply
 [monitor protocol]:
   https://landstrip.github.io/landstrip.1.html#Monitor_protocol
 [endpoint syntax]: https://landstrip.github.io/landstrip.1.html#Endpoint_syntax
-[monitoring and diagnostics]:
-  https://github.com/landstrip/landstrip#monitoring-and-diagnostics
-[Unix listener examples]: https://landstrip.github.io/landstrip.1.html#EXAMPLES
+[listener examples]: https://landstrip.github.io/landstrip.1.html#EXAMPLES
 [Varlink service]: https://landstrip.github.io/landstrip.1.html#Varlink_service
 [launcher license]:
   https://github.com/landstrip/landstrip/blob/main/packages/landstrip-cli/LICENSE

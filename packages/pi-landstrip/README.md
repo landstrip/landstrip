@@ -64,18 +64,16 @@ group list.
 
 ### Choose shields
 
-Set `shields` in the host's platform section. Use `[]` to disable shields
-without disabling process tracking or resource limits.
+Set the host's `shields` list to `[]` for process tracking and resource limits
+without shields. The defaults are `linux.shields: ["container"]`,
+`macos.shields: ["seatbelt"]`, and `windows.shields: ["appcontainer"]`
+(`standard` mode). See [Linux shields] for `machine` prerequisites and layering
+order.
 
-- **macOS:** `macos.shields` defaults to `["seatbelt"]`.
-- **Linux:** `linux.shields` defaults to `["container"]`. For `machine` or
-  either ordered pair, run `landstrip doctor -s machine` and see [Linux shields]
-  for KVM requirements and layering order.
-- **Windows:** `windows.shields` defaults to `["appcontainer"]` (`standard`
-  mode). For a separate account, run `landstrip windows install` with elevation
-  as the requesting user. Set `windows.shields` to `["restricted-user"]` and
-  `windows.allowAdditiveGrants` to `true`. File grants add to the account's
-  existing Windows `Users` group rights.
+For `restricted-user`, run `landstrip windows install` and approve elevation as
+the requesting user. Set `windows.shields` to `["restricted-user"]` and
+`windows.allowAdditiveGrants` to `true`. File grants add to the account's
+existing rights, including those of the Windows Users group.
 
 ### Configure launches
 
@@ -115,8 +113,8 @@ precedence over tool approvals.
 
 ### Allow network access
 
-By default, commands reach domains only through the HTTP proxy. Add hosts to
-`network.allowedDomains`. The proxy checks `network.deniedDomains` first. Pi can
+By default, network access goes through the HTTP proxy. Add hosts to
+`network.allowedDomains`; `network.deniedDomains` takes precedence. Pi can
 prompt for new domains.
 
 For Windows AppContainer, set `windows.allowLoopback` to `true` to reach the

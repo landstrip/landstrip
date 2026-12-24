@@ -5,9 +5,7 @@ title: Landstrip
 
 # <img src="logo.png" width="800" height="144" alt="{{ title }}">
 
-Run a command with restricted file and network access.
-
-Landstrip supports Linux, macOS and Windows.
+Restrict a command's file and network access on Linux, macOS or Windows.
 
 Landstrip is experimental. Use an additional isolation boundary for untrusted
 code.
@@ -20,15 +18,13 @@ npm install --save-dev @landstrip/landstrip
 
 ## Running commands
 
-`landstrip run` waits for the command to exit. Use `landstrip start` for a
-background job. Both accept `--launch` (`-l`) with a JSON [launch file][launch]
-for the working directory, timeouts and [resource limits][resources].
+Use `run` for foreground commands or `start` for background jobs. Set timeouts
+and [resource limits][resources] in the [launch settings][launch].
 
 ## Sandboxing
 
-Use `--policy` to load a JSON [policy][policy] for file and network access. For
-YAML, add `--policy-format yaml`. Select a [shield][shields] with `--shield` to
-enforce the rules.
+Select a [shield][shields] to enforce an access policy. Without a shield,
+Landstrip does not enforce file or network rules.
 
 ## Documentation
 

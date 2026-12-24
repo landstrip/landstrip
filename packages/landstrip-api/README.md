@@ -47,27 +47,18 @@ to disable shields. Pass each selected shield in its own `--shield` option.
 - `linux.shields` defaults to `["container"]`. Linux also accepts `machine` or
   both shields in either order.
 - `macos.shields` defaults to `["seatbelt"]`.
-- `windows.shields` defaults to `["appcontainer"]`. Windows also accepts
-  `["restricted-user"]`. Grant read access to the executable and its
-  dependencies. See [landstrip(1)] for setup.
+- `windows.shields` defaults to `["appcontainer"]`. For `["restricted-user"]`,
+  see [Windows setup]. Grant read access to the executable and its dependencies.
 
 `buildLandstripPolicy()` sets access rules. Set [resource limits] separately in
-the launch object for both native and shielded jobs. The CLI accepts `--launch`
-(`-l`) with a JSON file path or inline `json:{...}` on `run` and `start`.
+the launch object.
 
 ## Manage jobs
 
 Use [`/jobs`](lib/jobs.d.ts) to run a foreground process with `runJob()` or
-start a background job with `startJob()`. Both accept a `launch` object of type
-`Launch`:
-
-- `execution.cwd` sets the command's working directory. Only `startJob()`
-  accepts `execution.output`.
-- `supervision` sets `owner`, a positive `timeoutMs` and a nonnegative `graceMs`
-  in whole milliseconds. Landstrip enforces the deadline and stops the process
-  tree.
-- `resources` sets `memory`, `cpu` and `pids`. Memory accepts bytes or a `K`,
-  `M`, `G` or `T` suffix. The client sends the byte count as a safe integer.
+start a background job with `startJob()`. Both accept a `Launch` object with
+[execution, supervision and resource settings][launch settings]. The client
+converts memory sizes such as `'2G'` to a safe integer byte count.
 
 ```js
 import { once } from 'node:events';
@@ -108,12 +99,10 @@ and job-control environment. Pass `payloadEnv: {}` for an empty command
 environment. Landstrip reads the values from a separate descriptor and closes it
 before starting the command.
 
-`startJob(request, context)` returns a promise for the job record. The request
-requires `program` and also accepts `args`, `shields`, `policy` (a file path)
-and `launch`. Background jobs default to `{ mode: 'detached' }` and reject
-`parent`. Set `launch.supervision.owner` to `{ mode: 'pid', pid: process.pid }`
-to attach one to Node. Standard streams default to the null device.
-`launch.execution.output` directs stdout and stderr to a new file.
+`startJob(request, context)` returns a promise for the job record. It accepts a
+[Jobs.Start request][Jobs]. Only `startJob()` accepts `launch.execution.output`.
+Background jobs are detached by default. To attach one to Node, set
+`launch.supervision.owner` to `{ mode: 'pid', pid: process.pid }`.
 
 Use `getJob(id)`, `waitJob(id, timeoutMs)` and `stopJob(id)` to manage jobs by
 ID. `listJobs()` returns running jobs only, oldest first. `waitJob()` and
@@ -127,18 +116,14 @@ stop (143) or timeout (124) from a program that returned the same code.
 
 ### Jobs transport
 
-By default, each Jobs request starts `landstrip serve --stdio`, writes one
-Varlink request, closes stdin and reads one reply. The final `context` argument
-sets `cwd`, `env`, `uid` and `gid` for that local service process. Use the same
-context for subsequent calls so they find the same registry.
+By default, each Jobs request starts `landstrip serve --stdio`. The final
+`context` argument sets `cwd`, `env`, `uid` and `gid` for that process. Use the
+same context for subsequent calls so they find the same registry.
 
-To use a running service, pass `{ endpoint: 'unix:/absolute/path' }` on Linux or
-macOS or `{ endpoint: 'pipe:NAME' }` on Windows. The client connects directly
-and never falls back to a subprocess. The service uses its own working
-directory, environment and credentials. Do not combine `endpoint` with `cwd`,
-`env`, `uid` or `gid` in the context. `launch.execution.cwd` sets the command's
-working directory. Relative policy and output paths resolve from the service
-directory.
+To use a running service, set `endpoint` to `'unix:/absolute/path'` on Unix or
+`'pipe:NAME'` on Windows. Do not combine `endpoint` with `cwd`, `env`, `uid` or
+`gid`. The client does not fall back to a subprocess. See [service options] for
+how the service resolves launch paths.
 
 ```js
 const context = { endpoint: 'unix:/run/user/1000/landstrip.sock' };
@@ -149,11 +134,8 @@ const job = await startJob(
 console.log(await waitJob(job.id, undefined, context));
 ```
 
-Requests are limited to 64 KiB and replies to 16 MiB, including the final NUL.
 Named errors reject with `VarlinkError` from [`/shared`]. Check `error.error`
-for `io.github.landstrip.Jobs.NotFound`, `io.github.landstrip.Jobs.WaitTimeout`
-or `io.github.landstrip.Jobs.Failed` and `error.parameters.message` for details.
-Invalid parameters can produce `org.varlink.service.InvalidParameter`.
+for the [Varlink error name][Jobs] and `error.parameters.message` for details.
 
 ## Check host readiness
 
@@ -185,10 +167,9 @@ the final NUL.
 
 ## Read a command reply
 
-`doctor`, `check`, `resolve` and `windows status` write one NUL-terminated JSON
-reply. Pass the raw bytes (including the NUL) to `parseCommandReply()` from
-[`/shared`]. It returns the `parameters` object or throws `VarlinkError` for a
-named error.
+Pass the raw [command reply][output] bytes (including the NUL) to
+`parseCommandReply()` from [`/shared`]. It returns the `parameters` object or
+throws `VarlinkError` for a named error.
 
 Use `parseProbeReply()` for a `doctor` or `Diagnostics.Probe` reply. It returns
 the flat [`ProbeReport`] with `ok`, `platform` and the ordered `shields` list.
@@ -216,16 +197,14 @@ Create a listener before launching `run --shield NAME --monitor ENDPOINT`. The
   listener with `pipe.close()` and destroy the accepted socket separately.
 
 Call `attachMonitor(socket, handlers)` on the connected socket before reading or
-writing. It owns framing, replies and teardown. `onReport` receives reports and
-sandbox failures as they arrive, even while a question is pending. All platforms
-report sandbox failures; on macOS the connection closes when the program starts.
+writing. It handles the [monitor protocol]. `onReport` receives reports and
+sandbox failures as they arrive, even while a question is pending.
 
-On Linux, shielded runs with a policy can also ask for a decision. Return
-`'allow'` or `'deny'` from `onQuestion(question, signal)`; without a handler,
-the session denies all questions. The decision applies to the same operation and
-target for the rest of the run. When `pathBytes` or `targetBytes` is present,
-`path` or `target` is for display only. Match policy against the exact bytes, or
-deny the question if you cannot.
+Return `'allow'` or `'deny'` from `onQuestion(question, signal)`; without a
+handler, the session denies all questions. Landstrip reuses the decision for the
+same operation and target until the run ends. When `pathBytes` or `targetBytes`
+is present, match policy against the exact bytes, not the display text in `path`
+or `target`. Deny the question if you cannot match the bytes.
 
 The session answers in call order, with at most 1,024 unanswered questions and 4
 MiB of pending question frames. Implement `onError` to handle protocol, socket
@@ -237,9 +216,9 @@ Use matching releases of the native binary and the API.
 
 ## Query the Varlink service
 
-Connect to the [foreground service] with `node:net` using the Unix socket path
-or `\\.\pipe\NAME` on Windows. Send UTF-8 JSON followed by NUL, up to 64 KiB
-including the terminator:
+For calls outside the API, connect with `node:net` using the Unix socket path or
+`\\.\pipe\NAME` on Windows. The [Varlink service] reference covers framing,
+request limits and interface discovery.
 
 ```js
 const method = 'io.github.landstrip.Diagnostics.Probe';
@@ -247,8 +226,7 @@ socket.write(JSON.stringify({ method, parameters: { shields: [] } }) + '\0');
 ```
 
 Pass bytes through the first NUL to `parseProbeReply()` and retain trailing
-bytes for the next reply. See the [Varlink service] reference for framing,
-diagnostics errors and interface discovery.
+bytes for the next reply.
 
 ## Filter HTTP traffic
 
@@ -262,13 +240,17 @@ TCP access to that port on Linux, macOS, or Windows `restricted-user`.
 [Apache-2.0](LICENSE). Native binaries use
 [LGPL-2.1-or-later](../landstrip/LICENSE).
 
-[launcher]: ../landstrip-cli/README.md
-[resource limits]: ../../README.md#resource-limits
-[foreground service]: ../landstrip-cli/README.md#varlink-service
+[launcher]: https://www.npmjs.com/package/@landstrip/landstrip
+[Windows setup]: https://landstrip.github.io/landstrip.1.html#Windows
+[resource limits]: https://landstrip.github.io/landstrip.1.html#Resource_limits
+[launch settings]: https://landstrip.github.io/landstrip.1.html#LAUNCH
+[Jobs]: https://landstrip.github.io/landstrip.1.html#Jobs
+[service options]: https://landstrip.github.io/landstrip.1.html#Service_options
+[output]: https://landstrip.github.io/landstrip.1.html#OUTPUT
+[monitor protocol]:
+  https://landstrip.github.io/landstrip.1.html#Monitor_protocol
 [Varlink service]: https://landstrip.github.io/landstrip.1.html#Varlink_service
-[landstrip(1)]: ../landstrip/man/man1/landstrip.1
 [`/shared`]: lib/shared.d.ts
 [`/monitor`]: lib/monitor.d.ts
 [`/proxy`]: lib/proxy.d.ts
 [`ProbeReport`]: lib/index.d.ts
-[interfaces]: ../landstrip/varlink

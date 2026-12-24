@@ -88,14 +88,10 @@ npx landstrip get JOB_ID
 npx landstrip wait --timeout-ms 5000 JOB_ID
 ```
 
-`list` shows running jobs. `get` returns the current job record. Use
-`stop JOB_ID` to request cancellation and `wait JOB_ID` to get the final record.
-`wait` waits indefinitely by default. Set `--timeout-ms 0` to check immediately.
-If the wait expires, `wait` returns `Jobs.WaitTimeout` without stopping the job.
-
-In this example, `wait` waits up to five seconds. Landstrip stops the job after
-one minute (`supervision.timeoutMs`). By default, `run` stops the job when its
-parent exits. `start` leaves the job running after the client exits.
+Use the returned job ID in place of `JOB_ID`. The example waits up to five
+seconds for a final record. The job's own deadline is one minute. Use
+`stop JOB_ID` to request cancellation. See the [Jobs reference] for states and
+wait errors and [job ownership] for what happens on client exit.
 
 The job registry reports these states. `exited` includes nonzero exit codes.
 
@@ -152,8 +148,7 @@ npx landstrip check -s seatbelt -p policy.json
 npx landstrip run -s seatbelt -p policy.json -- sh -c 'cksum policy.json > sum'
 ```
 
-`run` passes the standard streams to the program and returns its exit status.
-See [landstrip(1)] for path matching, policy merging, and exit codes.
+See the manual for [path matching], [policy merging], and [exit codes].
 
 ### Windows
 
@@ -161,30 +156,20 @@ See [landstrip(1)] for path matching, policy merging, and exit codes.
 npx landstrip doctor -s appcontainer
 ```
 
-List the executable and its dependencies in `filesystem.allowRead`. Use literal
-paths to existing files or directories for Windows deny rules.
-
-For `restricted-user`, run `npx landstrip windows install` and approve elevation
-as the requesting user. Policy grants extend the account's existing rights. Set
-`windows.allowAdditiveGrants` to `true` to accept these permissions.
+See [Windows file access] for policy requirements. For `restricted-user`, run
+`npx landstrip windows install` and approve elevation as the requesting user.
+Set `windows.allowAdditiveGrants` to `true` only if you accept that policy
+grants add to the account's existing rights.
 
 ## Linux isolation
 
-`container` requires Landlock ABI 6 or later. `machine` requires read and write
-access to `/dev/kvm`. To combine them, repeat `--shield` (or `-s`) in layering
-order:
-
-- `-s container -s machine` applies Landlock and seccomp before VM creation.
-- `-s machine -s container` applies them to the broker after it loads the guest.
-
-Both shields take effect before the first guest instruction. The broker handles
-guest system calls on the host in either order.
+See [Linux shields] for `container` and `machine` prerequisites and the effect
+of repeating `--shield` in either order.
 
 ## Resource limits
 
-Set `resources` in the launch file for `run` or `start`, with or without
-shields. Landstrip rejects `resources` in access policies, including policies
-attached to executables. Save this example as `limits.json`:
+Set `resources` in the launch file, not in an access policy. Save this example
+as `limits.json`:
 
 ```json
 {
@@ -196,14 +181,9 @@ attached to executables. Save this example as `limits.json`:
 npx landstrip run -l limits.json -- node --version
 ```
 
-This requests 2 GiB of memory, half a CPU and up to 64 processes. Linux counts
-threads toward `pids`. Run `landstrip doctor` to see which cgroup controllers
-are available. Windows uses a Job Object. macOS applies only the memory limit,
-to each process's data segment. Landstrip applies the limits the host supports
-and starts the command even if some limits are unavailable.
-
-Pass `--launch` (`-l`) at most once. The file must contain strict JSON and fit
-in 64 KiB. See [landstrip(1)] for `execution`, `supervision` and `resources`.
+This requests 2 GiB of memory, half a CPU and up to 64 processes. Landstrip
+starts the command even if some limits are unavailable. See the manual for
+[platform support] and other [launch settings].
 
 ## Monitoring and diagnostics
 
@@ -211,14 +191,9 @@ in 64 KiB. See [landstrip(1)] for `execution`, `supervision` and `resources`.
 with a policy can also ask the monitor to approve an operation. Use a monitor
 client from the same release as `landstrip`.
 
-`start`, `list`, `get`, `stop` and `wait` use the [Varlink] `Jobs` interface.
-`doctor` calls `Diagnostics.Probe` with the selected shields. `check` and
-`resolve` call `Policy.Check` and `Policy.Resolve`. Each command prints one
-NUL-terminated JSON reply. By default, each starts `serve --stdio` on demand
-with the client's environment and working directory.
-
-To use a persistent `serve --listen` service, put `--endpoint` after the
-command. Use `unix:/absolute/path` on Unix or `pipe:NAME` on Windows:
+Varlink-based commands print one NUL-terminated JSON reply. They start a local
+service by default. To use a persistent service instead, pass `--endpoint` after
+the command:
 
 ```powershell
 npx landstrip serve --listen pipe:landstrip
@@ -228,13 +203,9 @@ npx landstrip windows status --endpoint pipe:landstrip
 npx landstrip list --endpoint pipe:landstrip
 ```
 
-Jobs use the service's environment and resolve relative paths from its working
-directory. If the endpoint is unavailable, the command fails without falling
-back to `--stdio`.
-
-Both transports expose `Jobs`, `Policy` and `Diagnostics`. Windows also exposes
-`Windows.Status`. Linux exposes `Attestation` only on Unix sockets. See the
-[service examples].
+Keep the endpoint private: clients can launch jobs with the service's
+privileges. See [service options] for path and environment handling and the
+[Varlink service] reference for available interfaces.
 
 ## Packages
 
@@ -257,6 +228,15 @@ See [Artwork](ARTWORK.md) for image and diagram licenses and font credits.
 [opencode-landstrip]: packages/opencode-landstrip
 [pi-landstrip]: packages/pi-landstrip
 [Varlink interfaces]: packages/landstrip/varlink
-[landstrip(1)]: packages/landstrip/man/man1/landstrip.1
-[Varlink]: https://varlink.org/
-[service examples]: packages/landstrip/README.md#varlink-interfaces
+[Jobs reference]: https://landstrip.github.io/landstrip.1.html#Jobs
+[job ownership]:
+  https://landstrip.github.io/landstrip.1.html#Job_ownership_and_timeouts
+[path matching]: https://landstrip.github.io/landstrip.1.html#Paths
+[policy merging]: https://landstrip.github.io/landstrip.1.html#POLICY
+[exit codes]: https://landstrip.github.io/landstrip.1.html#EXIT_STATUS
+[Windows file access]: https://landstrip.github.io/landstrip.1.html#File_access
+[Linux shields]: https://landstrip.github.io/landstrip.1.html#Linux
+[platform support]: https://landstrip.github.io/landstrip.1.html#Resource_limits
+[launch settings]: https://landstrip.github.io/landstrip.1.html#LAUNCH
+[service options]: https://landstrip.github.io/landstrip.1.html#Service_options
+[Varlink service]: https://landstrip.github.io/landstrip.1.html#Varlink_service

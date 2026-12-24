@@ -62,17 +62,7 @@ Set `DESTDIR` to stage a package. Use the same settings for `make uninstall`.
 See the [interface definitions](varlink) and the [Varlink service] reference.
 `Sandbox` defines the error names and parameters reported by `Monitor.Fail`.
 
-On Unix, start a job over standard I/O and capture its output in a new file:
-
-```sh
-printf '%s\0' '{"method":"io.github.landstrip.Jobs.Start",
-  "parameters":{"program":"uname","args":["-s"],
-    "launch":{"execution":{"output":"host.log"},
-              "resources":{"memory":134217728}}}}' |
-  landstrip serve --stdio
-```
-
-Pass the returned `parameters.job.id` to `Jobs.Get` or `Jobs.Wait`.
+See [Jobs] for a `Jobs.Start` request that captures output and limits memory.
 
 Resolve an inline YAML policy:
 
@@ -83,21 +73,7 @@ printf '%s\0' '{"method":"io.github.landstrip.Policy.Resolve",
   landstrip serve --stdio
 ```
 
-Start a listener on Linux:
-
-```sh
-landstrip serve --listen "unix:$XDG_RUNTIME_DIR/landstrip.sock"
-```
-
-In another terminal:
-
-```sh
-endpoint="unix:$XDG_RUNTIME_DIR/landstrip.sock"
-landstrip doctor --endpoint "$endpoint" -s container
-landstrip check --endpoint "$endpoint" -s container -p policy.json
-landstrip list --endpoint "$endpoint"
-landstrip wait --endpoint "$endpoint" --timeout-ms 5000 JOB_ID
-```
+See [manual examples] for Unix socket and Windows named pipe listeners.
 
 Change `Sandbox` errors in `src/protocol/failure/schema.rs`, then regenerate the
 interface from `packages/landstrip`:
@@ -110,30 +86,14 @@ cargo run --example sandbox_interface > "$interface.tmp" &&
 
 ## Linux runtime requirements
 
-- `container` uses Landlock ABI 6 or later (upstream Linux 6.12) and seccomp.
-- `machine` requires read and write access to `/dev/kvm` on x86-64 or AArch64.
-- `-s container -s machine` applies Landlock and seccomp before VM creation.
-  `-s machine -s container` applies them after the broker loads the guest.
-
-Landstrip uses user, PID and mount namespaces to manage every Linux process
-tree. It tries a systemd scope, then a delegated cgroup. If neither is
-available, it tracks processes by PID without applying resource limits. Each
-available cgroup controller applies its `resources.memory`, `resources.cpu` or
-`resources.pids` limit from the launch file. Run `landstrip doctor` to see which
-controllers the host provides.
+See [Linux shields] for prerequisites and layering order. Check KVM access with
+`landstrip doctor -s machine`. Run `landstrip doctor` to see the host's
+[resource tier and cgroup controllers][resource limits].
 
 ### Private application tree
 
-Use `run -s container` with a runtime and an application directory to launch a
-headless ELF program in a fresh root:
-
-```sh
-landstrip run -s container --runtime /opt/runtime --app /opt/demo \
-  -- /app/bin/demo
-```
-
-The program sees `/opt/runtime` at `/usr` and `/opt/demo` at `/app`, both
-read-only. It starts in `/app` with an empty, writable `/tmp`.
+See [Private application tree] for requirements and [manual examples] for a
+`run -s container --runtime ... --app ...` example.
 
 ### AppImages
 
@@ -173,6 +133,12 @@ also checks the npm packages and extensions.
 
 [LGPL-2.1-or-later](LICENSE)
 
-[landstrip(1)]: man/man1/landstrip.1
+[landstrip(1)]: https://landstrip.github.io/landstrip.1.html
 [Varlink service]: https://landstrip.github.io/landstrip.1.html#Varlink_service
+[Jobs]: https://landstrip.github.io/landstrip.1.html#Jobs
+[manual examples]: https://landstrip.github.io/landstrip.1.html#EXAMPLES
+[Linux shields]: https://landstrip.github.io/landstrip.1.html#Linux
+[resource limits]: https://landstrip.github.io/landstrip.1.html#Resource_limits
+[Private application tree]:
+  https://landstrip.github.io/landstrip.1.html#Private_application_tree
 [rust-toolchain.toml]: ../../rust-toolchain.toml

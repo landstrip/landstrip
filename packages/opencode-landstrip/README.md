@@ -53,25 +53,20 @@ fresh policy. Policy rules take precedence over tool approvals.
 
 ### Choose shields
 
-Set `shields` in the host's platform section. Use `[]` to disable shields
-without disabling process tracking or resource limits.
+Set the host's `shields` list to `[]` for process tracking and resource limits
+without shields. The defaults are `linux.shields: ["container"]`,
+`macos.shields: ["seatbelt"]`, and `windows.shields: ["appcontainer"]` (`lpac`
+mode). See [Linux shields] for `machine` prerequisites and layering order.
 
-- **macOS:** `macos.shields` defaults to `["seatbelt"]`.
-- **Linux:** `linux.shields` defaults to `["container"]`. For `machine` or
-  either ordered pair, run `landstrip doctor -s machine` and see [Linux shields]
-  for KVM requirements and layering order.
-- **Windows:** `windows.shields` defaults to `["appcontainer"]` (`lpac` mode).
-  For a separate account, run `landstrip windows install` with elevation as the
-  requesting user. Set `windows.shields` to `["restricted-user"]` and
-  `windows.allowAdditiveGrants` to `true`. File grants add to the account's
-  existing Windows `Users` group rights.
+For `restricted-user`, run `landstrip windows install` and approve elevation as
+the requesting user. Set `windows.shields` to `["restricted-user"]` and
+`windows.allowAdditiveGrants` to `true`. File grants add to the account's
+existing rights, including those of the Windows Users group.
 
 ### Configure launches
 
-Open `/sandbox` and press Tab to see **Launch**. Each configured limit shows its
-source: Global, Project, or both. **R** reloads the limits. The view flags
-unsupported limits and reports invalid files. Press Tab to return to the
-overview.
+In `/sandbox`, press Tab to toggle **Launch**. It shows each limit's source and
+flags unsupported limits or invalid files. Press **R** to reload.
 
 Set limits for shell commands in `~/.config/opencode/launch.json` or
 `.opencode/launch.json`. The user file follows `XDG_CONFIG_HOME` like
@@ -79,22 +74,20 @@ Set limits for shell commands in `~/.config/opencode/launch.json` or
 options before running commands.
 
 ```json
-{
-  "supervision": { "timeoutMs": 30000, "graceMs": 1000 },
-  "resources": { "memory": "2G", "cpu": 0.5, "pids": 64 }
-}
+{ "resources": { "memory": "2G", "cpu": 0.5, "pids": 64 } }
 ```
 
-Only the fields shown above are accepted. If both files set a limit, the lower
-value applies. Invalid settings stop the launch. OpenCode controls ownership,
-working directory, transport and standard streams. See [launch settings] for
-field values and [resource limits] for host support.
+Only `resources.memory`, `resources.cpu`, `resources.pids`,
+`supervision.timeoutMs` and `supervision.graceMs` are accepted. The lower limit
+wins, and invalid settings stop the launch. OpenCode controls ownership, working
+directory, transport and standard streams. See [launch settings] and [resource
+limits].
 
 ### Allow network access
 
-By default, commands reach domains only through the HTTP proxy. Add hosts to
-`network.allowedDomains` before launch. The proxy checks `network.deniedDomains`
-first and forwards requests only to approved domains.
+By default, network access goes through the HTTP proxy. Add hosts to
+`network.allowedDomains` before launch. `network.deniedDomains` takes
+precedence.
 
 For Windows AppContainer, set `windows.allowLoopback` to `true` to reach the
 proxy. **This also grants access to other local loopback services.**
