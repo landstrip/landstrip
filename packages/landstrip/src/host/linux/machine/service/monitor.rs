@@ -287,7 +287,7 @@ impl Denials {
         if let Some(action) = state.approvals.get(&subject) {
             return action.into();
         }
-        if !state.queryable {
+        if !state.queryable || !state.approvals.has_room_for(&subject) {
             return QueryOutcome::Denied;
         }
         let Some(query_id) = state.allocate_query_id() else {
@@ -345,7 +345,8 @@ impl Denials {
                 Ok((reply, _)) => {
                     state.reply_buffer.clear();
                     if reply.query_id == query_id {
-                        state.approvals.insert(subject, reply.action);
+                        let cached = state.approvals.try_insert(subject, reply.action);
+                        debug_assert!(cached.is_ok(), "query lock keeps cache space available");
                         return reply.action.into();
                     }
                 }

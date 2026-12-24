@@ -67,8 +67,13 @@ impl<'a> Denials<'a> {
         self.query_enabled = false;
     }
 
-    pub(crate) fn cache_decision(&mut self, subject: QuerySubject, action: ReplyAction) {
-        self.approvals.insert(subject, action);
+    /// Returns the subject if the reply could not be cached.
+    pub(crate) fn cache_decision(
+        &mut self,
+        subject: QuerySubject,
+        action: ReplyAction,
+    ) -> Option<QuerySubject> {
+        self.approvals.try_insert(subject, action).err()
     }
 
     pub(super) fn write(&self, monitor: &Call) -> io::Result<()> {
@@ -106,7 +111,7 @@ impl<'a> Denials<'a> {
                         self.record(denial);
                         return Err(BrokerError::PolicyDenied);
                     }
-                    None if self.query_enabled => {
+                    None if self.query_enabled && self.approvals.has_room_for(&subject) => {
                         let counter = self.next_query_id;
                         let query_id = QueryId::from(counter);
                         self.next_query_id = counter.checked_add(1).ok_or(Errno::EOVERFLOW)?;
@@ -602,7 +607,8 @@ impl<'a> Supervisor<'a> {
             if let Some(relay) = &mut self.relay
                 && let Some(subject) = relay.pending.remove(&reply.query_id)
             {
-                self.denials.cache_decision(subject, reply.action);
+                // Forward the reply even when this supervisor cannot cache it.
+                let _ = self.denials.cache_decision(subject, reply.action);
                 if relay.socket.write_record(record).is_err() {
                     return Ok(true);
                 }
@@ -610,7 +616,7 @@ impl<'a> Supervisor<'a> {
                 continue;
             }
             self.frame_buffer.clear();
-            let Some(pending) = self.pending_queries.remove(&reply.query_id) else {
+            let Some(mut pending) = self.pending_queries.remove(&reply.query_id) else {
                 continue;
             };
             let id = pending.request.id;
@@ -621,9 +627,17 @@ impl<'a> Supervisor<'a> {
             {
                 continue;
             }
-            self.denials.cache_decision(pending.subject, reply.action);
+            let uncached = self.denials.cache_decision(pending.subject, reply.action);
             let result = match reply.action {
-                ReplyAction::Allow => self.denials.deny_chain(pending.remaining, pending.grant),
+                ReplyAction::Allow => {
+                    if let Some(subject) = uncached {
+                        // This reply still covers the subject throughout this request.
+                        pending.remaining.retain(|(denial, query)| {
+                            !query.can_query() || denial.subject() != subject
+                        });
+                    }
+                    self.denials.deny_chain(pending.remaining, pending.grant)
+                }
                 ReplyAction::Deny => {
                     self.denials.record(pending.denial);
                     Err(BrokerError::PolicyDenied)
