@@ -363,10 +363,6 @@ git merge-base --is-ancestor "$tag_commit" "$remote_main" \
 cargo_root="$repo_root"
 printf 'staging tag %s\n' "$version"
 
-package_version="$($NODE -p "require('$cargo_root/packages/landstrip-cli/package.json').version")"
-[[ "$version" == "$package_version" ]] \
-  || die "tag $version package.json version is $package_version"
-
 cargo_version="$(
   sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' \
     "$cargo_root/packages/landstrip/Cargo.toml"

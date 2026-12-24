@@ -150,16 +150,10 @@ platforms=(
   'darwin-arm64|aarch64-apple-darwin|landstrip'
   'darwin-x64|x86_64-apple-darwin|landstrip'
 )
-supported_platforms='linux-x64 linux-arm64 win32-x64 win32-arm64 darwin-arm64 darwin-x64'
-
-requested=()
-if (($# > 0)); then
-  requested=("$@")
-else
-  for entry in "${platforms[@]}"; do
-    IFS='|' read -r platform _ _ <<<"$entry"
-    requested+=("$platform")
-  done
+supported_platforms=("${platforms[@]%%|*}")
+requested=("$@")
+if (($# == 0)); then
+  requested=("${supported_platforms[@]}")
 fi
 
 platform_entry() {
@@ -326,7 +320,7 @@ rust_host_triple=
 validated=()
 for platform in "${requested[@]}"; do
   entry="$(platform_entry "$platform")" \
-    || die "unknown platform: $platform (supported: $supported_platforms)"
+    || die "unknown platform: $platform (supported: ${supported_platforms[*]})"
   for previous in "${validated[@]}"; do
     [[ "$platform" != "$previous" ]] || die "duplicate platform: $platform"
   done
@@ -396,7 +390,7 @@ mkdir -p "$stage_root/artifacts"
 
 for platform in "${requested[@]}"; do
   entry="$(platform_entry "$platform")" \
-    || die "unknown platform: $platform (supported: $supported_platforms)"
+    || die "unknown platform: $platform (supported: ${supported_platforms[*]})"
 
   IFS='|' read -r _ triple binary <<<"$entry"
   package_dir="npm/$platform"
