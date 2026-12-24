@@ -680,10 +680,6 @@ export function matchesPattern(
   });
 }
 
-function readAllowed(path: string, allowRead: string[], denyRead: string[], cwd: string): boolean {
-  return isPathReadAllowed(path, allowRead, denyRead, cwd);
-}
-
 function containerBuildArchive(path: string, cwd: string): string | undefined {
   if (
     process.platform !== 'darwin' ||
@@ -728,7 +724,7 @@ export function extractRetryableNativeReadDeniedPath(
   allowRead: string[],
   denyRead: string[],
 ): string | null {
-  const denied = (path: string): boolean => !readAllowed(path, allowRead, denyRead, cwd);
+  const denied = (path: string): boolean => !isPathReadAllowed(path, allowRead, denyRead, cwd);
   const path = extractNativeDeniedPath(output, cwd);
   if (path) return denied(path) ? path : null;
   return extractDeniedPathMention(output, cwd, denied);
@@ -1327,7 +1323,7 @@ function createLandstripIntegrationWithPrompts(
       const blocked = normalized.filter((access) =>
         access.operation === 'read'
           ? enforceReads &&
-            !readAllowed(
+            !isPathReadAllowed(
               access.path,
               (allowLists.read ??= sessionGrants.effectiveAllowRead(config, ctx.cwd)),
               (denyRead ??= getEffectiveDenyRead(config, ctx.cwd)),
@@ -1648,7 +1644,7 @@ function createLandstripIntegrationWithPrompts(
       }
       const allowed =
         trap.operation === 'read'
-          ? readAllowed(
+          ? isPathReadAllowed(
               path,
               sessionGrants.effectiveAllowRead(config, cwd, allowances),
               getEffectiveDenyRead(config, cwd),
@@ -1779,7 +1775,7 @@ function createLandstripIntegrationWithPrompts(
       return candidates.filter(
         (path) =>
           !matchesPattern(path, hardDenies, cwd) &&
-          !readAllowed(path, reads, config.filesystem.denyRead, cwd),
+          !isPathReadAllowed(path, reads, config.filesystem.denyRead, cwd),
       );
     };
     await permissionPrompts.resolve(
