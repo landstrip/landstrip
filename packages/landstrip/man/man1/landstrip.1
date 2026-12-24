@@ -12,6 +12,7 @@ landstrip \- supervise commands with resource limits and optional sandboxing
 .RB [ \-p
 .IR file ]...\&
 .OP \-\-policy\-format format
+.OP \-\-policy\-root dir
 .OP \-\-cwd dir
 .OP \-\-monitor endpoint
 .RB [ \-\-inherit
@@ -40,6 +41,7 @@ landstrip \- supervise commands with resource limits and optional sandboxing
 .RB [ \-p
 .IR file ]...\&
 .OP \-\-policy\-format format
+.OP \-\-policy\-root dir
 .OP \-\-cwd dir
 .OP \-\-tool program
 .YS
@@ -49,6 +51,7 @@ landstrip \- supervise commands with resource limits and optional sandboxing
 .RB [ \-p
 .IR file ]...\&
 .OP \-\-policy\-format format
+.OP \-\-policy\-root dir
 .OP \-\-cwd dir
 .OP \-\-tool program
 .YS
@@ -200,9 +203,17 @@ Parse all inputs as
 (the default for files) or
 .BR yaml .
 .TP
+.BI "\-\-policy\-root " dir
+Set the base for relative filesystem selectors in the merged policy,
+including any policy attached to the executable.
+The default is the program's working directory.
+A relative
+.I dir
+is relative to the caller's working directory.
+.TP
 .BI "\-\-cwd " dir
-Set the program's working directory and the base for relative paths
-inside policies.
+Set the program's working directory and the base for relative Unix socket
+selectors in the policy.
 The default is the caller's working directory.
 On Unix,
 .B landstrip
@@ -446,8 +457,9 @@ object accepts path strings and explicit selectors such as
 .B {\[dq]literal\[dq]:\[dq]a*b\[dq]}
 and
 .BR {\[dq]glob\[dq]:\[dq]**/*.pem\[dq]} .
-Relative paths start at the working directory selected by
-.BR \-\-cwd .
+Relative filesystem selectors start at the program's working directory
+unless overridden by
+.BR \-\-policy\-root .
 A leading
 .B \[ti]
 expands to the user's home directory.

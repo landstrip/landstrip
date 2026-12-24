@@ -166,8 +166,14 @@ fn run_private(command: &mut RunCommand, shield: Option<host::Shield>) -> Result
     if shield != Some(host::Shield::Container) {
         return Err(usage("--runtime and --app require the container shield").into());
     }
-    if !command.policy.paths.is_empty() || command.policy.format.is_some() {
-        return Err(usage("--runtime and --app do not support --policy or --policy-format").into());
+    if !command.policy.paths.is_empty()
+        || command.policy.format.is_some()
+        || command.policy.filesystem_root.is_some()
+    {
+        return Err(usage(
+            "--runtime and --app do not support --policy, --policy-format, or --policy-root",
+        )
+        .into());
     }
     if command.inherited_fds.len() > 1 {
         return Err(usage("--runtime and --app allow at most one --inherit descriptor").into());

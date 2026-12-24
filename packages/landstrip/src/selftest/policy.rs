@@ -631,7 +631,7 @@ fn check_always_dominance_and_symlink_tiers(rng: &mut Rng) -> Result<()> {
     };
 
     let policy = settings
-        .resolve(&work)
+        .resolve(&work, None)
         .context("resolve dominance policy")?;
     let norm_secret = secret_dir.normalize();
     ensure!(
@@ -1174,7 +1174,7 @@ impl Policy {
             ..Settings::default()
         };
         let policy = settings
-            .resolve(scratch.path())
+            .resolve(scratch.path(), None)
             .context("resolve valid policy")?;
         let mut expected_ports = vec![p1, p2];
         expected_ports.sort_unstable();
@@ -1224,7 +1224,7 @@ impl Policy {
             },
             ..Settings::default()
         }
-        .resolve(&base_dir)
+        .resolve(&base_dir, None)
         .context("resolve anchored write policy")?;
         for dir in [&base_dir, &extra_dir] {
             ensure!(

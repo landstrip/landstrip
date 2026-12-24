@@ -564,7 +564,7 @@ fn check_notifications(unrestricted: bool, needs_filesystem: bool) -> Result<()>
         },
         ..Settings::default()
     }
-    .resolve(Path::new("/"))
+    .resolve(Path::new("/"), None)
     .context("resolve base policy")?;
 
     for machine in [false, true] {

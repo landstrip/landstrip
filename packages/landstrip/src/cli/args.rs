@@ -100,6 +100,7 @@ pub(super) struct PolicyRequest {
 pub(super) struct PolicyInput {
     pub(super) paths: Vec<PathBuf>,
     pub(super) format: Option<PolicyFormat>,
+    pub(super) filesystem_root: Option<PathBuf>,
 }
 
 /// Supervise commands with resource limits and optional sandboxing.
@@ -162,6 +163,10 @@ struct RunArgs {
     #[argh(option, arg_name = "format")]
     policy_format: Option<PolicyFormat>,
 
+    /// base for relative filesystem rules (default: working directory)
+    #[argh(option, arg_name = "dir")]
+    policy_root: Option<String>,
+
     #[cfg(linux_supported)]
     /// read-only guest /usr
     #[argh(option, arg_name = "dir")]
@@ -221,6 +226,10 @@ struct CheckArgs {
     #[argh(option, arg_name = "format")]
     policy_format: Option<PolicyFormat>,
 
+    /// base for relative filesystem rules (default: working directory)
+    #[argh(option, arg_name = "dir")]
+    policy_root: Option<String>,
+
     /// working directory
     #[argh(option, arg_name = "dir")]
     cwd: Option<String>,
@@ -246,6 +255,10 @@ struct ResolveArgs {
     /// json (default for files) or yaml; required for stdin
     #[argh(option, arg_name = "format")]
     policy_format: Option<PolicyFormat>,
+
+    /// base for relative filesystem rules (default: working directory)
+    #[argh(option, arg_name = "dir")]
+    policy_root: Option<String>,
 
     /// working directory
     #[argh(option, arg_name = "dir")]
@@ -546,14 +559,26 @@ impl<'a> Argv<'a> {
         value.into()
     }
 
-    fn policy(&self, paths: Vec<String>, format: Option<PolicyFormat>) -> PolicyInput {
-        PolicyInput {
+    fn policy(
+        &self,
+        paths: Vec<String>,
+        format: Option<PolicyFormat>,
+        root: Option<String>,
+    ) -> Result<PolicyInput, Error> {
+        let filesystem_root = root
+            .map(|root| std::path::absolute(self.native(root)))
+            .transpose()
+            .map_err(|error| Error::Usage {
+                message: format!("--policy-root: {error}"),
+            })?;
+        Ok(PolicyInput {
             paths: paths
                 .into_iter()
                 .map(|path| self.native(path).into())
                 .collect(),
             format,
-        }
+            filesystem_root,
+        })
     }
 
     fn cwd(&self, value: Option<String>) -> Result<PathBuf, Error> {
@@ -566,9 +591,9 @@ impl<'a> Argv<'a> {
 
 impl CliCommand {
     fn into_command(self, input: &Argv<'_>) -> Result<Command, Error> {
-        let request = |paths, format, cwd, tool: Option<String>| -> Result<_, Error> {
+        let request = |paths, format, root, cwd, tool: Option<String>| -> Result<_, Error> {
             Ok(PolicyRequest {
-                policy: input.policy(paths, format),
+                policy: input.policy(paths, format, root)?,
                 cwd: input.cwd(cwd)?,
                 tool: tool.map(|tool| input.native(tool)),
             })
@@ -580,11 +605,18 @@ impl CliCommand {
             ),
             Self::Check(args) => Command::Check(
                 NativeSandbox::from_optional_layers(&args.shield)?,
-                request(args.policy, args.policy_format, args.cwd, args.tool)?,
+                request(
+                    args.policy,
+                    args.policy_format,
+                    args.policy_root,
+                    args.cwd,
+                    args.tool,
+                )?,
             ),
             Self::Resolve(args) => Command::Resolve(request(
                 args.policy,
                 args.policy_format,
+                args.policy_root,
                 args.cwd,
                 args.tool,
             )?),
@@ -676,7 +708,7 @@ impl RunArgs {
             })
             .transpose()?;
         Ok(RunCommand {
-            policy: input.policy(self.policy, self.policy_format),
+            policy: input.policy(self.policy, self.policy_format, self.policy_root)?,
             cwd,
             #[cfg(linux_supported)]
             roots,
@@ -894,7 +926,8 @@ impl TryFrom<&PolicyInput> for PolicyFormat {
 
 impl PolicyInput {
     pub(super) fn resolve(&self, cwd: &Path, tool: Option<&OsStr>) -> Result<AccessPolicy, Error> {
-        self.load(cwd, tool)?.resolve(cwd)
+        self.load(cwd, tool)?
+            .resolve(cwd, self.filesystem_root.as_deref())
     }
 
     pub(super) fn native_limits(

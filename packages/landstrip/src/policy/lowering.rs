@@ -25,7 +25,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 impl Settings {
-    pub(crate) fn resolve(self, policy_base: &Path) -> Result<AccessPolicy> {
+    pub(crate) fn resolve(
+        self,
+        cwd: &Path,
+        filesystem_root: Option<&Path>,
+    ) -> Result<AccessPolicy> {
         #[cfg(target_os = "windows")]
         if !self.filesystem.deny_read_always.is_empty() {
             return Err(PolicyViolation::DenyReadAlwaysUnsupported.into());
@@ -34,9 +38,11 @@ impl Settings {
         if !self.filesystem.deny_write_always.is_empty() {
             return Err(PolicyViolation::DenyWriteAlwaysUnsupported.into());
         }
-        let resolver = PolicyResolver::new(policy_base)?;
-        let write = resolver.resolve_write_policy(&self.filesystem)?;
-        let read = resolver.resolve_read_policy(&self.filesystem)?;
+        let resolver = PolicyResolver::new(cwd)?;
+        let filesystem_resolver = filesystem_root.map(PolicyResolver::new).transpose()?;
+        let filesystem_resolver = filesystem_resolver.as_ref().unwrap_or(&resolver);
+        let write = filesystem_resolver.resolve_write_policy(&self.filesystem)?;
+        let read = filesystem_resolver.resolve_read_policy(&self.filesystem)?;
         let unix_socket_paths = resolver.resolve_paths(&self.network.allow_unix_sockets)?;
         #[cfg(target_os = "linux")]
         let supervisor_sockets = resolver.resolve_supervisor_sockets(

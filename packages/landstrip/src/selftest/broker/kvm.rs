@@ -645,7 +645,7 @@ pub fn check_policy_and_dangling_symlinks(rng: &mut Rng) -> Result<()> {
         filesystem: fs_cfg,
         ..Settings::default()
     }
-    .resolve(root)
+    .resolve(root, None)
     .context("resolve policy")?;
     let policy = Policy::new(&access_policy, &allowed_dir, &root.join("payload"));
 
@@ -763,7 +763,7 @@ pub fn check_network_endpoints(rng: &mut Rng) -> Result<()> {
         },
         ..Settings::default()
     }
-    .resolve(root)
+    .resolve(root, None)
     .context("resolve policy")?;
     let policy = Policy::new(&resolved, root, Path::new("/bin/sh"));
     let udp = Info::new(libc::AF_INET, libc::SOCK_DGRAM, 0);
