@@ -6,7 +6,6 @@ import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createConnection } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { VarlinkDecoder } from '../packages/landstrip-api/lib/monitor.js';
@@ -113,7 +112,7 @@ const cli = spawnSync(binary, ['doctor'], { env, timeout });
 assert.ifError(cli.error);
 const expectedDoctor = parseDoctorReply(cli.stdout);
 assert.equal(cli.status, Number(!expectedDoctor.ok));
-const dir = await mkdtemp(join(tmpdir(), 'ls-vl-'));
+const dir = windows ? undefined : await mkdtemp('/tmp/ls-vl-');
 const name = `landstrip-ci-${process.pid}`;
 const path = windows ? `\\\\.\\pipe\\${name}` : join(dir, 's');
 const endpoint = windows ? `pipe:${name}` : `unix:${path}`;
@@ -129,6 +128,6 @@ try {
   try {
     await closed;
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    if (dir) await rm(dir, { recursive: true, force: true });
   }
 }
