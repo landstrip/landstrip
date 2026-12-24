@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::{Job, State};
+use super::{Job, JobId, State};
 use anyhow::{Context, Result, ensure};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read};
@@ -12,19 +12,6 @@ use tempfile::NamedTempFile;
 pub(crate) struct Store(PathBuf);
 
 impl Store {
-    pub(super) fn generate_id() -> Result<String> {
-        let mut bytes = [0; 16];
-        crate::random::fill(&mut bytes)?;
-        Ok(hex::encode(bytes))
-    }
-
-    pub(crate) fn valid(id: &str) -> bool {
-        id.len() == 32
-            && id
-                .bytes()
-                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-    }
-
     fn directory() -> Result<PathBuf> {
         let path = dirs::cache_dir()
             .context("missing user cache directory")?
@@ -49,9 +36,8 @@ impl Store {
         Ok(path)
     }
 
-    pub(super) fn open(id: &str) -> Result<Self> {
-        ensure!(Self::valid(id), "invalid job id");
-        Ok(Self(Self::directory()?.join(id)))
+    pub(super) fn open(id: &JobId) -> Result<Self> {
+        Ok(Self(Self::directory()?.join(id.as_str())))
     }
 
     pub(super) fn stop_path(&self) -> PathBuf {
@@ -111,7 +97,7 @@ impl Store {
         }
         for entry in fs::read_dir(root)? {
             let entry = entry?;
-            if !Self::valid(&entry.file_name().to_string_lossy()) || !entry.file_type()?.is_dir() {
+            if !JobId::valid(&entry.file_name().to_string_lossy()) || !entry.file_type()?.is_dir() {
                 continue;
             }
             let path = entry.path();
@@ -170,7 +156,7 @@ impl Store {
             .read_to_end(&mut bytes)?;
         let mut job: Job = serde_json::from_slice(&bytes)?;
         ensure!(
-            self.0.file_name() == Some(job.id.as_ref()),
+            self.0.file_name() == Some(job.id.as_str().as_ref()),
             "inconsistent job id"
         );
         if !active && job.state == State::Running {
@@ -191,7 +177,7 @@ impl Store {
         let mut jobs = Vec::new();
         for entry in fs::read_dir(Self::directory()?)? {
             let entry = entry?;
-            if !Self::valid(&entry.file_name().to_string_lossy()) || !entry.file_type()?.is_dir() {
+            if !JobId::valid(&entry.file_name().to_string_lossy()) || !entry.file_type()?.is_dir() {
                 continue;
             }
             match Self(entry.path()).running() {
@@ -213,24 +199,24 @@ impl Store {
         Ok(jobs)
     }
 
-    pub(crate) fn info(id: &str) -> Result<Job> {
+    pub(crate) fn info(id: &JobId) -> Result<Job> {
         Self::open(id)?
             .load()
             .map_err(|error| Self::lookup_error(id, error))
     }
 
-    fn lookup_error(id: &str, error: anyhow::Error) -> anyhow::Error {
+    fn lookup_error(id: &JobId, error: anyhow::Error) -> anyhow::Error {
         if error
             .downcast_ref::<io::Error>()
             .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
         {
-            error.context(super::NoSuchJob(id.to_owned()))
+            error.context(super::NoSuchJob(id.clone()))
         } else {
             error
         }
     }
 
-    pub(crate) fn stop(id: &str) -> Result<()> {
+    pub(crate) fn stop(id: &JobId) -> Result<()> {
         let store = Self::open(id)?;
         let job = store
             .load()
@@ -246,7 +232,7 @@ impl Store {
     }
 
     pub(crate) fn wait(
-        id: &str,
+        id: &JobId,
         timeout: Option<Duration>,
         disconnected: &dyn Fn() -> io::Result<bool>,
     ) -> Result<Job> {
@@ -261,7 +247,7 @@ impl Store {
                 limit.saturating_sub(started.elapsed()).min(interval)
             });
             if delay.is_zero() {
-                return Err(super::WaitTimeout(id.to_owned()).into());
+                return Err(super::WaitTimeout(id.clone()).into());
             }
             if disconnected()? {
                 return Err(io::Error::from(io::ErrorKind::ConnectionAborted).into());

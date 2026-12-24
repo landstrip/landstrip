@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::{parameter, write_frame};
-use crate::jobs::{Launcher, Start, Store};
+use crate::jobs::{JobId, Launcher, Start, Store};
 use crate::launch::Ownership;
 use crate::protocol::jobs::{JobReply, ListReply, Request};
 use crate::protocol::{Empty, MAX_REPLY_BYTES, ServiceFailure, success_frame};
@@ -19,8 +19,7 @@ impl Request {
             parameters
                 .and_then(|p| p.get("id"))
                 .and_then(Value::as_str)
-                .filter(|id| Store::valid(id))
-                .map(str::to_owned)
+                .and_then(|id| id.parse::<JobId>().ok())
                 .ok_or("id")
         };
         Ok(Some(match method {

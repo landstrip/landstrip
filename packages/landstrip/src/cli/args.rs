@@ -7,7 +7,7 @@ use crate::error::Error;
 use crate::host::{NativeSandbox, Shield, ShieldOrder};
 #[cfg(target_os = "windows")]
 use crate::host::{RESTRICTED_USER_RUNNER, WindowsCommand};
-use crate::jobs::{Options, Start};
+use crate::jobs::{JobId, Options, Start};
 use crate::launch::{Launch, Ownership, resources::ResourceLimits};
 use crate::policy::AccessPolicy;
 use crate::policy::settings::{PolicyFormat, Settings, Source};
@@ -191,7 +191,7 @@ struct GetArgs {
     #[argh(option, description = "connect to a running Varlink service")]
     endpoint: Option<String>,
     #[argh(positional)]
-    id: String,
+    id: JobId,
 }
 
 #[derive(FromArgs)]
@@ -200,7 +200,7 @@ struct StopArgs {
     #[argh(option, description = "connect to a running Varlink service")]
     endpoint: Option<String>,
     #[argh(positional)]
-    id: String,
+    id: JobId,
 }
 
 #[derive(FromArgs)]
@@ -214,7 +214,7 @@ struct WaitArgs {
     )]
     timeout_ms: Option<u64>,
     #[argh(positional)]
-    id: String,
+    id: JobId,
 }
 
 /// Manage a command's process tree and apply configured resource limits.
@@ -227,7 +227,7 @@ struct WaitArgs {
 )]
 struct RunArgs {
     #[argh(option, description = "job id (32 lowercase hex digits)")]
-    job_id: Option<String>,
+    job_id: Option<JobId>,
     #[argh(
         option,
         short = 'l',

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::{Job, Start, Store};
+use super::{Job, JobId, Start, Store};
 use crate::launch::Ownership;
 use anyhow::{Context, Result, bail};
 use std::fs::File;
@@ -13,9 +13,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 impl Start {
-    fn command(mut self, executable: &Path, id: &str) -> Result<Command> {
+    fn command(mut self, executable: &Path, id: &JobId) -> Result<Command> {
         let mut command = Command::new(executable);
-        command.args(["run", "--job-id", id]);
+        command.args(["run", "--job-id", id.as_str()]);
         for shield in &self.shields {
             command.arg("--shield").arg(shield);
         }
@@ -150,7 +150,7 @@ impl Launcher {
     }
 
     pub(crate) fn start(&self, request: Start) -> Result<Job> {
-        let id = Store::generate_id()?;
+        let id = JobId::generate()?;
         let mut child =
             Self::spawn(request.command(&self.executable, &id)?).context("launch supervisor")?;
         let job = Self::registered(&id, &mut child).inspect_err(|_| {
@@ -182,7 +182,7 @@ impl Launcher {
         Ok(())
     }
 
-    fn registered(id: &str, child: &mut Child) -> Result<Job> {
+    fn registered(id: &JobId, child: &mut Child) -> Result<Job> {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             match Store::info(id) {

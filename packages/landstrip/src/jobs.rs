@@ -12,18 +12,70 @@ use owner::Owner;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::ffi::OsStr;
+use std::fmt;
 use std::io;
 use std::path::PathBuf;
+use std::str::FromStr;
 use std::time::{Duration, Instant, SystemTime};
 pub(crate) use store::Store;
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(try_from = "String")]
+pub(crate) struct JobId(String);
+
+#[derive(Debug, thiserror::Error)]
+#[error("invalid job id: expected 32 lowercase hex digits")]
+pub(crate) struct InvalidJobId;
+
+impl JobId {
+    fn generate() -> Result<Self> {
+        let mut bytes = [0; 16];
+        crate::random::fill(&mut bytes)?;
+        Ok(Self(hex::encode(bytes)))
+    }
+
+    fn valid(id: &str) -> bool {
+        id.len() == 32 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for JobId {
+    type Error = InvalidJobId;
+
+    fn try_from(id: String) -> Result<Self, Self::Error> {
+        if Self::valid(&id) {
+            Ok(Self(id))
+        } else {
+            Err(InvalidJobId)
+        }
+    }
+}
+
+impl FromStr for JobId {
+    type Err = InvalidJobId;
+
+    fn from_str(id: &str) -> Result<Self, Self::Err> {
+        id.to_owned().try_into()
+    }
+}
+
+impl fmt::Display for JobId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("no such job: {0}")]
-pub(crate) struct NoSuchJob(String);
+pub(crate) struct NoSuchJob(JobId);
 
 #[derive(Debug, thiserror::Error)]
 #[error("timed out waiting for job {0}")]
-pub(crate) struct WaitTimeout(String);
+pub(crate) struct WaitTimeout(JobId);
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
@@ -51,7 +103,7 @@ pub(crate) enum State {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Job {
-    pub(crate) id: String,
+    pub(crate) id: JobId,
     pub(crate) program: String,
     #[serde(flatten)]
     pub(crate) state: State,
@@ -78,7 +130,7 @@ pub(crate) struct Start {
 
 #[derive(Debug)]
 pub(crate) struct Options {
-    pub(crate) id: Option<String>,
+    pub(crate) id: Option<JobId>,
     pub(crate) supervision: Supervision,
     pub(crate) output: Option<String>,
 }
@@ -156,7 +208,7 @@ impl Control {
         let mut job = Job {
             id: match &options.id {
                 Some(id) => id.clone(),
-                None => Store::generate_id()?,
+                None => JobId::generate()?,
             },
             program: program.to_string_lossy().into_owned(),
             state: State::Running,
