@@ -454,13 +454,13 @@ export const TasksToolSchema = Type.Object({
     Type.Integer({
       minimum: 1,
       maximum: 500,
-      description: 'Number of transcript lines to return for "inspect" (default 100)',
+      description: 'Maximum transcript lines for "inspect" (default 100; 64 KiB limit)',
     }),
   ),
   offset: Type.Optional(
     Type.Integer({
       minimum: 0,
-      description: '0-indexed starting line offset for "inspect" (omit for tail)',
+      description: 'Zero-based starting transcript line for "inspect" (omit for the last lines)',
     }),
   ),
   message: Type.Optional(
@@ -881,7 +881,7 @@ function* transcriptContentFragments(content: unknown, tail: boolean): Generator
   }
 }
 
-function* transcriptLineFragments(
+function* transcriptMessageFragments(
   message: Record<string, unknown>,
   role: string,
   tail: boolean,
@@ -909,6 +909,85 @@ interface TranscriptPage {
   offset?: number;
 }
 
+function* sessionTranscriptFragments(
+  entries: ReturnType<SessionManager['buildContextEntries']>,
+  tail: boolean,
+): Generator<string> {
+  let hasMessage = false;
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[tail ? entries.length - i - 1 : i]!;
+    if (entry.type !== 'message') continue;
+    const message = entry.message as unknown;
+    if (!isRecord(message) || typeof message.role !== 'string') continue;
+    const fragments = transcriptMessageFragments(message, message.role, tail);
+    const first = fragments.next();
+    if (first.done) continue;
+    if (hasMessage) yield '\n';
+    hasMessage = true;
+    yield first.value;
+    yield* fragments;
+  }
+}
+
+function transcriptPage(fragments: Iterable<string>, page: TranscriptPage): string | undefined {
+  const tail = page.offset === undefined;
+  let skip = page.offset ?? 0;
+  let lines = page.lines;
+  let remaining = MAX_TASK_OUTPUT_BYTES;
+  let first = true;
+  let separator = false;
+  const parts: string[] = [];
+  const result = () => (tail ? parts.reverse() : parts).join('');
+  for (const fragment of fragments) {
+    if (fragment.length === 0) continue;
+    let cursor = tail ? fragment.length : 0;
+    // A final newline terminates the last row without adding an empty one.
+    if (tail && first && fragment.endsWith('\n')) cursor--;
+    first = false;
+    while (tail ? cursor > 0 : cursor < fragment.length) {
+      const newline = tail
+        ? fragment.lastIndexOf('\n', cursor - 1)
+        : fragment.indexOf('\n', cursor);
+      if (skip === 0) {
+        if (separator) {
+          if (remaining < 4) return result();
+          parts.push('\n');
+          remaining--;
+          separator = false;
+        }
+        const start = tail ? newline + 1 : cursor;
+        const end = tail ? cursor : newline === -1 ? fragment.length : newline;
+        // Bound the slice before measuring bytes, even for an oversized line.
+        const part = tail
+          ? fragment.slice(Math.max(start, end - remaining - 1), end)
+          : fragment.slice(start, Math.min(end, start + remaining + 1));
+        const bytes = Buffer.byteLength(part);
+        if (bytes > remaining) {
+          const marker = remaining >= 3 ? '…' : '';
+          const clipped = utf8Slice(part, remaining - Buffer.byteLength(marker), tail);
+          parts.push(tail ? marker + clipped : clipped + marker);
+          return result();
+        }
+        if (part) parts.push(part);
+        remaining -= bytes;
+      }
+      if (newline === -1) break;
+      cursor = tail ? newline : newline + 1;
+      if (skip > 0) skip--;
+      else if (--lines === 0) return result();
+      else separator = true;
+    }
+  }
+  return first ? undefined : result();
+}
+
+function limitTranscriptPage(text: string, marker = '', tail = false): string {
+  const remaining = MAX_TASK_OUTPUT_BYTES - Buffer.byteLength(marker);
+  if (remaining < 0) return utf8Slice(marker, MAX_TASK_OUTPUT_BYTES, tail);
+  const content = Buffer.byteLength(text) > remaining ? utf8Slice(text, remaining, tail) : text;
+  return tail ? marker + content : content + marker;
+}
+
 function commandTranscriptPage(path: string, page: TranscriptPage): string {
   const fd = openSync(path, 'r');
   try {
@@ -927,9 +1006,11 @@ function commandTranscriptPage(path: string, page: TranscriptPage): string {
         if (offset < 0) break;
       }
       const text = buffer.toString('utf8', offset + 1, end);
-      return start && offset < 0
-        ? `[Earlier output omitted: ${path}] ${text.replace(/^\uFFFD+/, '')}`
-        : text;
+      if (start && offset < 0) {
+        const marker = `[Earlier output omitted: ${path}] `;
+        return limitTranscriptPage(text.replace(/^\uFFFD+/, ''), marker, true);
+      }
+      return limitTranscriptPage(text, '', true);
     }
     // Scan for the requested line in bytes, without decoding the skipped prefix.
     let start = 0;
@@ -958,26 +1039,18 @@ function commandTranscriptPage(path: string, page: TranscriptPage): string {
       end = buffer.indexOf(0x0a, end + 1);
       if (end < 0) break;
     }
-    if (end >= 0) return buffer.toString('utf8', 0, end);
+    if (end >= 0) return limitTranscriptPage(buffer.toString('utf8', 0, end));
     const text = buffer.toString('utf8');
     return start + length < size
-      ? `${text.replace(/\uFFFD$/, '')} [Further output omitted: ${path}]`
-      : text;
+      ? limitTranscriptPage(text.replace(/\uFFFD$/, ''), ` [Further output omitted: ${path}]`)
+      : limitTranscriptPage(text);
   } finally {
     closeSync(fd);
   }
 }
 
 function taskTranscript(task: TaskRecord, page?: TranscriptPage): string {
-  const fallbackText = (text: string) => {
-    if (!page) return text;
-    const lines = text.split('\n');
-    return (
-      page.offset === undefined
-        ? lines.slice(-page.lines)
-        : lines.slice(page.offset, page.offset + page.lines)
-    ).join('\n');
-  };
+  const fallbackText = (text: string) => (page ? (transcriptPage([text], page) ?? '') : text);
   if (task.kind === 'command') {
     if (task.outputFile) {
       try {
@@ -996,68 +1069,32 @@ function taskTranscript(task: TaskRecord, page?: TranscriptPage): string {
   }
   try {
     const session = SessionManager.open(task.sessionFile, task.sessionDir);
-    const lines: string[] = [];
     const entries = session.buildContextEntries();
-    const tail = page !== undefined && page.offset === undefined;
-    let skip = page?.offset ?? 0;
-    let remaining = MAX_TASK_OUTPUT_BYTES;
-    let hasMessages = false;
-    for (let i = 0; i < entries.length; i++) {
-      const entry = entries[tail ? entries.length - i - 1 : i]!;
+    if (page) {
+      return (
+        transcriptPage(sessionTranscriptFragments(entries, page.offset === undefined), page) ??
+        'Child session has no messages yet.'
+      );
+    }
+
+    const lines: string[] = [];
+    for (const entry of entries) {
       if (entry.type !== 'message') continue;
       const message = entry.message as unknown;
       if (!isRecord(message) || typeof message.role !== 'string') continue;
-      if (page) {
-        const fragments = transcriptLineFragments(message, message.role, tail);
-        let fragment = fragments.next();
-        if (fragment.done) continue;
-        hasMessages = true;
-        if (skip > 0) {
-          skip--;
-          continue;
-        }
-
-        const parts: string[] = [];
-        let bytes = 0;
-        for (; !fragment.done; fragment = fragments.next()) {
-          const available = remaining - bytes;
-          let part = fragment.value;
-          // One extra UTF-16 code unit suffices to detect UTF-8 overflow.
-          if (part.length > available) {
-            part = tail ? part.slice(-available - 1) : part.slice(0, available + 1);
-          }
-          parts.push(part);
-          bytes += Buffer.byteLength(part);
-          if (bytes > remaining) break;
-        }
-        const line = (tail ? parts.reverse() : parts).join('');
-        if (bytes > remaining) {
-          lines.push(
-            tail
-              ? `…${utf8Slice(line, remaining - 3, true)}`
-              : `${utf8Slice(line, remaining - 3, false)}…`,
-          );
-          break;
-        }
-        lines.push(line);
-        remaining -= bytes + 1;
-        if (lines.length === page.lines || remaining < 3) break;
-        continue;
-      }
 
       const content = messageContentText(message);
       if (!content) continue;
-      hasMessages = true;
       const role =
         message.role === 'toolResult' && typeof message.toolName === 'string'
           ? `tool:${message.toolName}`
           : message.role;
       lines.push(`${role}: ${content}`);
     }
-    if (!hasMessages) return 'Child session has no messages yet.';
-    return (tail ? lines.reverse() : lines).join('\n');
+    return lines.length ? lines.join('\n') : 'Child session has no messages yet.';
   } catch (error) {
-    return `Could not read child session: ${formatError(error)}`;
+    const message = `Could not read child session: ${formatError(error)}`;
+    return page ? limitTranscriptPage(message) : message;
   }
 }
 

@@ -233,6 +233,11 @@ Open `/agents` or press Ctrl+Shift+T to see **Tasks**. Use `/agents <id>` to
 open a task log. A unique ID prefix also works. The `tasks` tool supports
 `list`, `inspect`, `steer`, and `cancel`.
 
+`tasks` inspection returns up to `lines` newline-delimited transcript lines
+(default 100, maximum 500), with up to 64 KiB of UTF-8 output per page. Use
+`offset` to start at a zero-based line from the beginning. Omit `offset` for the
+last lines. Continuation lines in a message count toward both parameters.
+
 - Press `/` to filter by description, agent, state, or ID. Enter applies the
   filter. Enter again opens the selected log. Press Esc to return to the list
   and again to clear the filter.
