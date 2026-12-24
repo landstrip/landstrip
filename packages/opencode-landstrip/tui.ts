@@ -707,7 +707,7 @@ const tui: TuiPlugin.Definition = {
       probe = controller;
       const selection = shields.join(' ');
       setHostReadiness({ selection });
-      void probeHostReadiness(shields, controller.signal).then((result) => {
+      void probeHostReadiness(shields, { signal: controller.signal }).then((result) => {
         if (!controller.signal.aborted) setHostReadiness({ selection, result });
       });
     };

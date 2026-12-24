@@ -104,7 +104,7 @@ impl Shield {
         Err(format!("expected one shield: {names}"))
     }
 
-    #[cfg(any(feature = "selftest", linux_supported, target_os = "macos", windows))]
+    #[cfg(feature = "selftest")]
     pub(crate) fn cli_args(&self) -> impl Iterator<Item = &str> {
         self.layers()
             .iter()
@@ -123,7 +123,6 @@ impl serde::Serialize for ShieldOrder {
     }
 }
 
-#[cfg(linux_supported)]
 impl<'de> serde::Deserialize<'de> for ShieldOrder {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::{Error as _, IgnoredAny, SeqAccess, Visitor};
@@ -134,14 +133,16 @@ impl<'de> serde::Deserialize<'de> for ShieldOrder {
             type Value = Option<Shield>;
 
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("zero to two distinct Linux shields")
+                f.write_str("an ordered array of distinct platform shields")
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let Some(first) = seq.next_element::<Shield>()? else {
+                let Some(first) = seq.next_element::<String>()? else {
                     return Ok(None);
                 };
-                let sandbox = if let Some(second) = seq.next_element::<Shield>()? {
+                let first = Shield::parse_layer(&first).map_err(A::Error::custom)?;
+                let sandbox = if let Some(second) = seq.next_element::<String>()? {
+                    let second = Shield::parse_layer(&second).map_err(A::Error::custom)?;
                     if seq.next_element::<IgnoredAny>()?.is_some() {
                         return Err(A::Error::invalid_length(3, &self));
                     }

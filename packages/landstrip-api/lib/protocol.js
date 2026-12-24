@@ -2,6 +2,16 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 'use strict';
 
+const MAX_PROBE_REPLY = 64 * 1024;
+const probeFields = new Set([
+  'platform',
+  'shields',
+  'ok',
+  'error',
+  'supported',
+  'available',
+  'placement',
+]);
 const selections = new Map([
   ['linux', [['container'], ['machine'], ['container', 'machine'], ['machine', 'container'], []]],
   ['macos', [['seatbelt'], []]],
@@ -49,7 +59,9 @@ function validateShields(platform, shields) {
 }
 
 function resolveShields(platform, shields) {
-  return shields === undefined ? [...allowedShields(platform)[0]] : validateShields(platform, shields);
+  return shields === undefined
+    ? [...allowedShields(platform)[0]]
+    : validateShields(platform, shields);
 }
 
 class VarlinkError extends Error {
@@ -105,6 +117,7 @@ function parseCommandReply(output) {
 function capabilities(value) {
   return (
     object(value) &&
+    Object.keys(value).length === 4 &&
     Array.isArray(value.filesystemTiers) &&
     value.filesystemTiers.every((tier) => filesystemTiers.has(tier)) &&
     typeof value.networkMediation === 'boolean' &&
@@ -113,38 +126,55 @@ function capabilities(value) {
   );
 }
 
-/** Validate the parameters shared by CLI and service Doctor replies. */
-function parseDoctorReply(output) {
-  const report = parseCommandReply(output);
+/** Validate the parameters shared by CLI and service Probe replies. */
+function parseProbeReply(output) {
+  if (output?.byteLength > MAX_PROBE_REPLY) throw new RangeError('Probe reply exceeds 64 KiB');
+  let report;
+  try {
+    report = parseCommandReply(output);
+  } catch (error) {
+    if (
+      error instanceof VarlinkError &&
+      error.error === 'io.github.landstrip.Diagnostics.ProbeFailed' &&
+      typeof error.parameters.message !== 'string'
+    ) {
+      throw new TypeError('Invalid Landstrip probe error');
+    }
+    throw error;
+  }
   const { platform, shields, ok, error, supported, available, placement } = report;
   checkShields(platform, shields);
   if (
+    Object.keys(report).some((key) => !probeFields.has(key)) ||
     (ok !== true && ok !== false) ||
     (ok ? error !== undefined : typeof error !== 'string' || error.length === 0) ||
     !capabilities(supported) ||
     !capabilities(available)
   ) {
-    throw new TypeError('Invalid Doctor health or capabilities');
+    throw new TypeError('Invalid Probe health or capabilities');
   }
   if (
     platform === 'linux'
       ? !object(placement) ||
+        Object.keys(placement).length !== 2 ||
         !placementTiers.has(placement.tier) ||
         !Array.isArray(placement.controllers) ||
+        new Set(placement.controllers).size !== placement.controllers.length ||
         !placement.controllers.every((controller) => controllers.has(controller))
       : placement !== undefined
   ) {
-    throw new TypeError('Invalid Doctor resource placement');
+    throw new TypeError('Invalid Probe resource placement');
   }
   return report;
 }
 
 module.exports = {
+  MAX_PROBE_REPLY,
   VarlinkError,
   decodeFrame,
   decodeJson,
   parseCommandReply,
-  parseDoctorReply,
+  parseProbeReply,
   shieldChoices,
   resolveShields,
   validateShields,

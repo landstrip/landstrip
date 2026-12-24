@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Jarkko Sakkinen
 #
-# Host diagnostics for landstrip serve. Connect to unix:/absolute/path on
-# Linux and macOS or pipe:NAME on Windows. Use org.varlink.service.GetInfo
-# to discover interfaces. Only Linux provides io.github.landstrip.Attestation.
+# Host diagnostics for landstrip serve.
 interface io.github.landstrip.Diagnostics
 
 type FilesystemTier (allowWrite, denyWrite, allowRead, denyRead, denyReadAlways, denyWriteAlways)
@@ -15,17 +13,15 @@ type Capabilities (
   processIsolation: bool
 )
 
-# The resource tier a launch would use and the controllers it offers. See
-# io.github.landstrip.Sandbox.Placement.
+# The resource tier a Linux launch would use and its controllers.
 type Placement (
   tier: (systemd, cgroup, pid),
   controllers: [](cpu, memory, pids)
 )
 
-# Return the same report as landstrip doctor for the service's shield selection.
-# An empty selection checks native supervision. An unhealthy host returns
-# ok=false and an error message. Linux also reports resource placement.
-method Doctor() -> (
+# Supply shields in activation order. An empty array checks native supervision.
+# An unhealthy host returns ok=false and an error message.
+method Probe(shields: []string) -> (
   ok: bool,
   platform: (linux, macos, windows),
   # Shield names in activation order. Empty for native supervision.
@@ -37,4 +33,4 @@ method Doctor() -> (
 )
 
 # The check timed out or otherwise could not produce a report.
-error DoctorFailed(message: string)
+error ProbeFailed(message: string)

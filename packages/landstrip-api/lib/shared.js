@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 'use strict';
 
-const { execFile } = require('node:child_process');
 const {
   chmodSync,
   lstatSync,
@@ -18,63 +17,72 @@ const {
 const { homedir, tmpdir } = require('node:os');
 const { basename, dirname, isAbsolute, join, relative, resolve, sep } = require('node:path');
 const { domainToASCII } = require('node:url');
-const { promisify, stripVTControlCharacters } = require('node:util');
+const { stripVTControlCharacters } = require('node:util');
 
 const ipaddr = require('ipaddr.js');
 const { compileRe, parse } = require('picomatch');
+const { exchange } = require('./client.js');
 const { binaryPath } = require('./index.js');
 const {
+  MAX_PROBE_REPLY,
   VarlinkError,
   parseCommandReply,
-  parseDoctorReply,
+  parseProbeReply,
   resolveShields,
   shieldChoices: sandboxShieldChoices,
   validateShields,
 } = require('./protocol.js');
 
-const execFileAsync = promisify(execFile);
-
-async function probeHostReadiness(shields, signal) {
-  let binary;
+async function probeHostReadiness(shields, options = {}) {
+  const local = {};
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  let signal;
+  let timer;
   try {
     const platform = sandboxPlatform();
     const selection = validateShields(platform, shields);
-    const args = ['doctor', ...selection.flatMap((name) => ['--shield', name])];
-    binary = binaryPath();
-    let status = 0;
-    let stdout;
-    try {
-      ({ stdout } = await execFileAsync(binary, args, {
-        encoding: 'buffer',
-        maxBuffer: 64 * 1024,
-        timeout: 10_000,
-        windowsHide: true,
-        signal,
-      }));
-    } catch (error) {
-      if (typeof error.code !== 'number' || !error.stdout?.length) throw error;
-      status = error.code;
-      stdout = error.stdout;
+    if (
+      !isRecord(options) ||
+      options instanceof AbortSignal ||
+      Object.keys(options).some((key) => key !== 'signal' && key !== 'endpoint')
+    ) {
+      throw new TypeError('Expected Landstrip probe options');
     }
-    const reply = parseDoctorReply(stdout);
+    const { endpoint } = options;
+    if (endpoint === undefined) local.binary = binaryPath();
+    signal = options.signal;
+    signal?.throwIfAborted();
+    signal?.addEventListener('abort', abort, { once: true });
+    timer = setTimeout(() => controller.abort(new Error('Landstrip probe timed out')), 10_000);
+    const frame = await exchange(
+      'io.github.landstrip.Diagnostics.Probe',
+      { shields: selection },
+      { endpoint },
+      { binary: local.binary, signal: controller.signal, maxReply: MAX_PROBE_REPLY },
+    );
+    const reply = parseProbeReply(frame);
     if (
       reply.platform !== platform ||
       reply.shields.length !== selection.length ||
       !selection.every((name, index) => reply.shields[index] === name)
     ) {
-      throw new TypeError('Doctor reply does not match the selected shields');
+      throw new TypeError('Probe reply does not match the selected shields');
     }
-    if (reply.ok === true && status === 0) return { status: 'ready', binary };
-    if (reply.ok === false && status === 1) {
-      return { status: 'unavailable', binary, reason: stripVTControlCharacters(reply.error) };
-    }
-    throw new TypeError(`Invalid doctor report (exit status ${status})`);
+    if (reply.ok) return { status: 'ready', ...local };
+    return { status: 'unavailable', ...local, reason: stripVTControlCharacters(reply.error) };
   } catch (error) {
+    const failure = controller.signal.reason ?? error;
     return {
       status: 'probe-failed',
-      binary,
-      reason: stripVTControlCharacters(error instanceof Error ? error.message : String(error)),
+      ...local,
+      reason: stripVTControlCharacters(
+        failure instanceof Error ? failure.message : String(failure),
+      ),
     };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener?.('abort', abort);
   }
 }
 
@@ -1718,7 +1726,7 @@ module.exports = {
   isRecord,
   VarlinkError,
   parseCommandReply,
-  parseDoctorReply,
+  parseProbeReply,
   probeHostReadiness,
   expandHomePath,
   expandPath,

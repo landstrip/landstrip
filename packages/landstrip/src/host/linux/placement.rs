@@ -22,7 +22,8 @@ const DISPOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The tier a launch would use, and the controllers it offers, as `doctor`
 /// reports them.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct PlacementReport {
     pub(crate) tier: Tier,
     controllers: ControllerNames,
@@ -65,7 +66,11 @@ impl PlacementReport {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, strum::EnumDiscriminants)]
 #[serde(tag = "tier", rename_all = "lowercase", deny_unknown_fields)]
-#[strum_discriminants(name(Tier), derive(Serialize), serde(rename_all = "lowercase"))]
+#[strum_discriminants(
+    name(Tier),
+    derive(Deserialize, Serialize),
+    serde(rename_all = "lowercase")
+)]
 pub(crate) enum PlacementRecord {
     /// A transient scope that the systemd service manager owns.
     Systemd { cgroup: Cgroup },

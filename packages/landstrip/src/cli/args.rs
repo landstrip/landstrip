@@ -4,7 +4,7 @@
 #[cfg(target_os = "windows")]
 use super::monitor_pipe::MonitorPipe;
 use crate::error::Error;
-use crate::host::{NativeSandbox, Shield};
+use crate::host::{NativeSandbox, Shield, ShieldOrder};
 #[cfg(target_os = "windows")]
 use crate::host::{RESTRICTED_USER_RUNNER, WindowsCommand};
 use crate::jobs::{Launch, Options};
@@ -13,7 +13,7 @@ use crate::policy::resources::ResourceLimits;
 use crate::policy::settings::{PolicyFormat, Settings};
 #[cfg(unix)]
 use crate::protocol::socket::Socket;
-use crate::protocol::{Endpoint, jobs::Request};
+use crate::protocol::{Endpoint, diagnostics::Probe, jobs::Request};
 #[cfg(feature = "selftest")]
 use crate::selftest::{SelftestArgs, WorkerArgs};
 use argh::{EarlyExit, FromArgs};
@@ -50,9 +50,10 @@ pub(super) enum Command {
     Job(Option<Box<Endpoint>>, Request),
     Check(Option<NativeSandbox>, PolicyRequest),
     Resolve(PolicyRequest),
-    Doctor(Option<NativeSandbox>),
+    Doctor(Option<Box<Endpoint>>, Probe),
+    ProbeWorker(Probe),
     #[cfg(any(linux_supported, target_os = "macos", windows))]
-    Serve(Option<NativeSandbox>, Option<Box<Endpoint>>),
+    Serve(Option<Box<Endpoint>>),
     #[cfg(feature = "selftest")]
     Selftest(NativeSandbox, SelftestArgs),
     #[cfg(feature = "selftest")]
@@ -372,10 +373,12 @@ struct ResolveArgs {
 #[argh(
     subcommand,
     name = "doctor",
-    usage = "[--shield <shield>]...",
+    usage = "[--endpoint <endpoint>] [--shield <shield>]...",
     help_triggers("-h", "--help", "help")
 )]
 struct DoctorArgs {
+    #[argh(option, description = "connect to a running Varlink service")]
+    endpoint: Option<String>,
     /// select a shield (repeat in activation order)
     #[argh(
         option,
@@ -392,19 +395,10 @@ struct DoctorArgs {
 #[argh(
     subcommand,
     name = "serve",
-    usage = "[--shield <shield>]... --stdio | --listen <endpoint>",
+    usage = "--stdio | --listen <endpoint>",
     help_triggers("-h", "--help", "help")
 )]
 struct ServeArgs {
-    /// select a shield (repeat in activation order)
-    #[argh(
-        option,
-        short = 's',
-        arg_name = "shield",
-        from_str_fn(Shield::parse_layer)
-    )]
-    shield: Vec<Shield>,
-
     #[argh(
         switch,
         description = "read requests on stdin and write replies on stdout"
@@ -522,6 +516,15 @@ impl ParseOutcome {
         let mut input = Argv(args.iter().map(OsString::as_os_str).collect());
         let strings = input.strings()?;
         let args: Vec<_> = strings.iter().map(AsRef::as_ref).collect();
+        if let [Probe::WORKER, request] = args.as_slice() {
+            let probe = serde_json::from_str(request).map_err(|error| Error::Usage {
+                message: format!("invalid probe request: {error}"),
+            })?;
+            return Ok(Self::Invocation(Invocation {
+                debug: false,
+                command: Command::ProbeWorker(probe),
+            }));
+        }
         #[cfg(feature = "selftest")]
         if let [WorkerArgs::SUBCOMMAND, rest @ ..] = args.as_slice() {
             let worker = WorkerArgs::from_args(&[PROGRAM_NAME, WorkerArgs::SUBCOMMAND], rest)
@@ -787,7 +790,9 @@ impl CliCommand {
                 args.tool,
             )?),
             Self::Doctor(args) => {
-                Command::Doctor(NativeSandbox::from_optional_layers(&args.shield)?)
+                let sandbox = NativeSandbox::from_optional_layers(&args.shield)?;
+                let shields = ShieldOrder(sandbox.map(|s| s.shield));
+                Command::Doctor(input.endpoint(args.endpoint)?, Probe { shields })
             }
             #[cfg(any(linux_supported, target_os = "macos", windows))]
             Self::Serve(args) => {
@@ -796,10 +801,7 @@ impl CliCommand {
                         message: "serve requires exactly one of --stdio or --listen".to_owned(),
                     });
                 }
-                Command::Serve(
-                    NativeSandbox::from_optional_layers(&args.shield)?,
-                    input.endpoint(args.listen)?,
-                )
+                Command::Serve(input.endpoint(args.listen)?)
             }
             #[cfg(feature = "selftest")]
             Self::Selftest(args) => Command::Selftest(args.validate()?, args),

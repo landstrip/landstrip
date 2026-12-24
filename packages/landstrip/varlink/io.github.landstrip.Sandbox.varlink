@@ -34,36 +34,8 @@ type PolicyViolation (
   selectorLimit
 )
 
-type FilesystemTier (allowWrite, denyWrite, allowRead, denyRead, denyReadAlways, denyWriteAlways)
-
-type Capabilities (
-  filesystemTiers: []FilesystemTier,
-  networkMediation: bool,
-  unixSocketFiltering: bool,
-  processIsolation: bool
-)
-
-# The resource tier a Linux launch would use and its controllers.
-# systemd: a transient scope managed by the caller's systemd instance.
-# cgroup: a cgroup created under one delegated to the caller.
-# pid: the PID namespace alone, without accounting or resource limits.
-type Placement (
-  tier: (systemd, cgroup, pid),
-  controllers: [](cpu, memory, pids)
-)
-
 method Check() -> ()
 method Resolve() -> (policy: object)
-method Doctor() -> (
-  ok: bool,
-  platform: (linux, macos, windows),
-  # Shield names in activation order, e.g. ["machine", "container"].
-  shields: []string,
-  placement: ?Placement,
-  supported: Capabilities,
-  available: Capabilities,
-  error: ?string
-)
 method Windows() -> (
   active: (appContainer, restrictedUser),
   installed: bool,

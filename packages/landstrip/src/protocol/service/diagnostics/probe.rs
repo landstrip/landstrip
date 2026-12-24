@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use crate::protocol::diagnostics::Probe;
 use anyhow::{Context, Result, ensure};
 use std::io::{self, Read};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const MAX_FRAME: u64 = 64 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 pub(super) fn capture(command: &mut Command, timeout: Duration) -> Result<(ExitStatus, Vec<u8>)> {
@@ -16,35 +16,35 @@ pub(super) fn capture(command: &mut Command, timeout: Duration) -> Result<(ExitS
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()
-        .context("run landstrip doctor")?;
+        .context("run probe worker")?;
     let result = collect(&mut child, deadline);
     // The stdout reader has been dropped, even if a descendant kept its end open.
     if let Err(error) = &result
         && let Err(cleanup) = kill_and_reap(&mut child)
     {
         return Err(
-            anyhow::Error::new(cleanup).context(format!("{error:#}; clean up landstrip doctor"))
+            anyhow::Error::new(cleanup).context(format!("{error:#}; clean up probe worker"))
         );
     }
     result
 }
 
 fn collect(child: &mut Child, deadline: Instant) -> Result<(ExitStatus, Vec<u8>)> {
-    let stdout = child.stdout.take().context("missing doctor stdout")?;
+    let stdout = child.stdout.take().context("missing probe stdout")?;
     let mut frame = Vec::new();
     DeadlinePipe { stdout, deadline }
-        .take(MAX_FRAME + 1)
+        .take(Probe::MAX_REPLY + 1)
         .read_to_end(&mut frame)
-        .context("read landstrip doctor reply")?;
+        .context("read probe reply")?;
     ensure!(
-        frame.len() as u64 <= MAX_FRAME,
-        "doctor reply exceeds the frame limit"
+        frame.len() as u64 <= Probe::MAX_REPLY,
+        "probe reply exceeds the frame limit"
     );
     loop {
-        if let Some(status) = child.try_wait().context("wait for landstrip doctor")? {
+        if let Some(status) = child.try_wait().context("wait for probe worker")? {
             return Ok((status, frame));
         }
-        pause(deadline).context("wait for landstrip doctor")?;
+        pause(deadline).context("wait for probe worker")?;
     }
 }
 
@@ -66,7 +66,7 @@ fn remaining(deadline: Instant) -> io::Result<Duration> {
     if left.is_zero() {
         return Err(io::Error::new(
             io::ErrorKind::TimedOut,
-            "doctor probe timed out",
+            "host probe timed out",
         ));
     }
     Ok(left)

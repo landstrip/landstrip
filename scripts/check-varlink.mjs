@@ -9,7 +9,7 @@ import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { VarlinkDecoder } from '../packages/landstrip-api/lib/monitor.js';
-import { parseDoctorReply } from '../packages/landstrip-api/lib/protocol.js';
+import { parseProbeReply } from '../packages/landstrip-api/lib/protocol.js';
 
 const [binary] = process.argv.slice(2);
 const timeout = 15_000;
@@ -21,14 +21,14 @@ const diagnostics = 'io.github.landstrip.Diagnostics';
 const jobs = 'io.github.landstrip.Jobs';
 const attestation = 'io.github.landstrip.Attestation';
 const info = { method: `${service}.GetInfo` };
-const doctor = { method: `${diagnostics}.Doctor` };
+const probe = { method: `${diagnostics}.Probe`, parameters: { shields: [] } };
 const describe = {
   method: `${service}.GetInterfaceDescription`,
   parameters: { interface: diagnostics },
 };
 const missing = { method: 'org.example.Missing.Ping' };
 const unknown = { method: `${service}.Unknown` };
-const invalid = { ...doctor, parameters: { unexpected: true } };
+const invalid = { ...probe, parameters: { unexpected: true } };
 const frame = (value) => `${JSON.stringify(value)}\0`;
 
 async function connect(path) {
@@ -68,18 +68,18 @@ async function checkIncompleteRequest(path) {
   }
 }
 
-async function check(path, expectedDoctor) {
+async function check(path, expectedProbe) {
   const socket = await connect(path);
   try {
     const decoder = new VarlinkDecoder();
     const request = frame(info);
-    const oneway = [doctor, missing, unknown, invalid].map((call) => ({ ...call, oneway: true }));
+    const oneway = [probe, missing, unknown, invalid].map((call) => ({ ...call, oneway: true }));
     const calls = [
       ...oneway,
       missing,
       unknown,
       invalid,
-      { ...doctor, more: true },
+      { ...probe, more: true },
       describe,
       { ...describe, parameters: { interface: jobs } },
       { method: `${jobs}.List` },
@@ -100,9 +100,9 @@ async function check(path, expectedDoctor) {
       }),
       (reply) => {
         assert.notEqual(reply.continues, true);
-        assert.deepEqual(reply.parameters, expectedDoctor);
+        assert.deepEqual(reply.parameters, expectedProbe);
       },
-      (reply) => assert.match(reply.parameters.description, /method Doctor\(/),
+      (reply) => assert.match(reply.parameters.description, /method Probe\(shields: \[\]string\)/),
       (reply) => {
         assert.deepEqual(
           [...reply.parameters.description.matchAll(/^method (\w+)\(/gm)].map((match) => match[1]),
@@ -131,8 +131,8 @@ async function check(path, expectedDoctor) {
 
 const cli = spawnSync(binary, ['doctor'], { env, timeout });
 assert.ifError(cli.error);
-const expectedDoctor = parseDoctorReply(cli.stdout);
-assert.equal(cli.status, Number(!expectedDoctor.ok));
+const expectedProbe = parseProbeReply(cli.stdout);
+assert.equal(cli.status, Number(!expectedProbe.ok));
 const dir = windows ? undefined : await mkdtemp('/tmp/ls-vl-');
 const name = `landstrip-ci-${process.pid}`;
 const path = windows ? `\\\\.\\pipe\\${name}` : join(dir, 's');
@@ -141,7 +141,7 @@ const child = spawn(binary, ['serve', '--listen', endpoint], { env, stdio: 'inhe
 const closed = once(child, 'close');
 try {
   await Promise.race([
-    checkIncompleteRequest(path).then(() => check(path, expectedDoctor)),
+    checkIncompleteRequest(path).then(() => check(path, expectedProbe)),
     closed.then(([code, signal]) => assert.fail(`service exited early (${code ?? signal})`)),
   ]);
 } finally {

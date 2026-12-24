@@ -23,7 +23,6 @@ use self::jobs::Jobs;
 #[cfg(linux_supported)]
 use self::rights::Attachments;
 use super::{Endpoint, MAX_REQUEST_BYTES};
-use crate::host::NativeSandbox;
 #[cfg(linux_supported)]
 use crate::host::linux::instance::Registry;
 use crate::jobs::Launcher;
@@ -97,7 +96,7 @@ fn write_frame(call: &mut Call, frame: &[u8]) -> varlink::Result<()> {
     call.writer.flush().map_err(varlink::map_context!())
 }
 
-pub(crate) fn serve(endpoint: Option<&Endpoint>, sandbox: Option<NativeSandbox>) -> Result<()> {
+pub(crate) fn serve(endpoint: Option<&Endpoint>) -> Result<()> {
     let launcher = Launcher::new()?;
     let Some(endpoint) = endpoint else {
         let jobs = Jobs {
@@ -106,7 +105,6 @@ pub(crate) fn serve(endpoint: Option<&Endpoint>, sandbox: Option<NativeSandbox>)
         };
         let mut connection = Connection::new(
             jobs,
-            sandbox,
             #[cfg(linux_supported)]
             None,
         );
@@ -124,7 +122,6 @@ pub(crate) fn serve(endpoint: Option<&Endpoint>, sandbox: Option<NativeSandbox>)
         };
         let mut connection = Connection::new(
             jobs,
-            sandbox,
             #[cfg(linux_supported)]
             Some(Registry::open().map_err(io::Error::other)?),
         );
@@ -160,13 +157,9 @@ struct Connection {
 }
 
 impl Connection {
-    fn new(
-        jobs: Jobs,
-        sandbox: Option<NativeSandbox>,
-        #[cfg(linux_supported)] registry: Option<Registry>,
-    ) -> Self {
+    fn new(jobs: Jobs, #[cfg(linux_supported)] registry: Option<Registry>) -> Self {
         let interfaces: Vec<Box<dyn varlink::Interface + Send + Sync>> =
-            vec![Box::new(Diagnostics(sandbox)), Box::new(jobs)];
+            vec![Box::new(Diagnostics), Box::new(jobs)];
         #[cfg(linux_supported)]
         let attachments = Attachments::default();
         #[cfg(linux_supported)]

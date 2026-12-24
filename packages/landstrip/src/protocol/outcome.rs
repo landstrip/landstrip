@@ -4,22 +4,38 @@
 #[cfg(linux_supported)]
 use crate::host::linux::placement::PlacementReport;
 use crate::host::{Shield, ShieldOrder};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::io::{self, Write};
 #[cfg(target_os = "windows")]
 use std::path::PathBuf;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct DoctorReport {
     pub(crate) ok: bool,
-    platform: &'static str,
+    platform: Cow<'static, str>,
     shields: ShieldOrder,
     #[cfg(linux_supported)]
     placement: PlacementReport,
     supported: FeatureCapabilities,
     available: FeatureCapabilities,
     #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
+    pub(super) error: Option<String>,
+}
+
+impl DoctorReport {
+    pub(super) fn validate(&self, shields: ShieldOrder) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.platform == std::env::consts::OS && self.shields == shields,
+            "probe returned an unexpected platform or shield selection"
+        );
+        anyhow::ensure!(
+            self.ok == self.error.is_none() && self.error.as_deref() != Some(""),
+            "inconsistent probe health"
+        );
+        Ok(())
+    }
 }
 
 #[cfg(any(linux_supported, target_os = "macos", windows))]
@@ -30,7 +46,7 @@ impl DoctorReport {
         probe: anyhow::Result<()>,
     ) -> Self {
         let supported = FeatureCapabilities {
-            filesystem_tiers: <FilesystemTier as strum::VariantArray>::VARIANTS,
+            filesystem_tiers: Cow::Borrowed(<FilesystemTier as strum::VariantArray>::VARIANTS),
             network_mediation: true,
             unix_socket_filtering: cfg!(unix),
             process_isolation: cfg!(linux_supported),
@@ -46,11 +62,11 @@ impl DoctorReport {
         let ok = probe.is_ok();
         Self {
             ok,
-            platform: std::env::consts::OS,
+            platform: Cow::Borrowed(std::env::consts::OS),
             shields: ShieldOrder(shield),
             #[cfg(linux_supported)]
             placement,
-            supported,
+            supported: supported.clone(),
             available: if ok {
                 supported
             } else {
@@ -61,17 +77,17 @@ impl DoctorReport {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[allow(clippy::struct_excessive_bools)]
 struct FeatureCapabilities {
-    filesystem_tiers: &'static [FilesystemTier],
+    filesystem_tiers: Cow<'static, [FilesystemTier]>,
     network_mediation: bool,
     unix_socket_filtering: bool,
     process_isolation: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, strum::VariantArray)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, strum::VariantArray)]
 #[serde(rename_all = "camelCase")]
 enum FilesystemTier {
     AllowWrite,

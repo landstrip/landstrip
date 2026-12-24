@@ -5,6 +5,7 @@
 //! only wire types own serialized diagnostics.
 
 mod client;
+pub(crate) mod diagnostics;
 mod failure;
 pub(crate) mod jobs;
 pub(crate) mod monitor;
@@ -67,6 +68,10 @@ impl ServiceFailure {
             "io.github.landstrip.Jobs.Failed"
         };
         Self::new(name, error)
+    }
+
+    pub(crate) fn probe(error: &anyhow::Error) -> Self {
+        Self::new("io.github.landstrip.Diagnostics.ProbeFailed", error)
     }
 
     fn new(name: &'static str, error: &anyhow::Error) -> Self {

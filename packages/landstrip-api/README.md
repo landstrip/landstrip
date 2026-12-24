@@ -139,22 +139,45 @@ for `io.github.landstrip.Jobs.NotFound`, `io.github.landstrip.Jobs.WaitTimeout`
 or `io.github.landstrip.Jobs.Failed` and `error.parameters.message` for details.
 Invalid parameters can produce `org.varlink.service.InvalidParameter`.
 
+## Check host readiness
+
+Use `probeHostReadiness(shields, options)` from [`/shared`] to check the host.
+Pass shield names in activation order or `[]` for native supervision.
+
+```js
+import {
+  probeHostReadiness,
+  sandboxShields,
+} from '@landstrip/landstrip-api/shared';
+
+const result = await probeHostReadiness(sandboxShields({}));
+if (result.status !== 'ready') console.error(result.status, result.reason);
+```
+
+By default, the probe starts `landstrip serve --stdio` and includes `binary` in
+its result once it resolves the executable path. Pass `{ endpoint }` to use a
+running service as for [Jobs](#jobs-transport). The client skips binary lookup
+and never falls back to a subprocess. Pass `signal` in the options to cancel.
+Both transports limit the probe to 10 seconds and the reply to 64 KiB including
+the final NUL.
+
+- `ready`: the host can run the selection.
+- `unavailable`: the probe completed with `ok: false`. `reason` gives the
+  reported error.
+- `probe-failed`: the client could not obtain a valid report for the selection.
+  `reason` describes the failure, including cancellation or timeout.
+
 ## Read a command reply
 
 `doctor`, `check`, and `resolve` write one NUL-terminated JSON reply. Pass the
 raw bytes (including the NUL) to `parseCommandReply()` from [`/shared`]. It
 returns the `parameters` object or throws `VarlinkError` for a named error.
 
-Use `parseDoctorReply()` to validate and return a typed [doctor report]. It
-lists `shields` in activation order. `ShieldSelection` also allows an empty list
-for native supervision. For example, `-s machine -s container` produces
-`["machine", "container"]`. `supported` describes platform capabilities and
-`available` reports the host's capabilities. When `ok` is false, `error` gives
-the reason. Linux also reports the resource tier and cgroup controllers in
-`placement`.
-
-Use `probeHostReadiness(shields)` from [`/shared`] to check asynchronously. It
-distinguishes an unavailable host from a probe that could not produce a report.
+Use `parseProbeReply()` for a `doctor` or `Diagnostics.Probe` reply. It returns
+the flat [`ProbeReport`] with `ok`, `platform` and the ordered `shields` list.
+`supported` describes platform capabilities and `available` reports the host's
+capabilities. Only Linux includes `placement`, with the resource tier and cgroup
+controllers. Only `ok: false` includes `error`.
 
 ## Monitor a run
 
@@ -197,10 +220,16 @@ or `\\.\pipe\NAME` on Windows. Send UTF-8 JSON followed by NUL, up to 64 KiB
 including the terminator:
 
 ```js
-socket.write('{"method":"io.github.landstrip.Diagnostics.Doctor"}\0');
+const method = 'io.github.landstrip.Diagnostics.Probe';
+socket.write(JSON.stringify({ method, parameters: { shields: [] } }) + '\0');
 ```
 
-Pass bytes through the first NUL to `parseDoctorReply()` and retain trailing
+`Probe` requires `shields`, an array of CLI names in activation order. Invalid
+selections produce `org.varlink.service.InvalidParameter`. If the service cannot
+run the probe, it returns `io.github.landstrip.Diagnostics.ProbeFailed` with a
+string `message`.
+
+Pass bytes through the first NUL to `parseProbeReply()` and retain trailing
 bytes for the next reply. The service does not reply to `oneway: true` requests.
 `org.varlink.service.GetInfo` lists the available [interfaces].
 
@@ -223,5 +252,5 @@ TCP access to that port on Linux, macOS, or Windows `restricted-user`.
 [`/shared`]: lib/shared.d.ts
 [`/monitor`]: lib/monitor.d.ts
 [`/proxy`]: lib/proxy.d.ts
-[doctor report]: lib/index.d.ts
+[`ProbeReport`]: lib/index.d.ts
 [interfaces]: ../landstrip/varlink

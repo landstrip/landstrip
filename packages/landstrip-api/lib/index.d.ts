@@ -120,7 +120,7 @@ export interface PlacementReport {
   controllers: (keyof LandstripResourceLimits)[];
 }
 
-export type DoctorReport = {
+export type ProbeReport = {
   supported: FeatureCapabilities;
   available: FeatureCapabilities;
 } & ({ ok: true; error?: never } | { ok: false; error: string }) &

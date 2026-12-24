@@ -78,10 +78,15 @@ program can still fail to start. The supervisor manages the job after the
 connection closes. Use `Get` with `parameters.job.id` as `id` to check its
 state, or `Wait` to get the final record.
 
-`start`, `list`, `get`, `stop` and `wait` start `serve --stdio` on demand and
-print one Varlink reply. The service inherits the client's environment and
-working directory. To use a persistent service, pass `--endpoint` after the
-command. For example, on Linux:
+`doctor` calls `Diagnostics.Probe`. Each request requires a `shields` array in
+activation order. Use `[]` for native supervision. The report includes `ok` and,
+if the host is unavailable, an `error` message. `Diagnostics.ProbeFailed` means
+the service could not produce a report.
+
+`doctor`, `start`, `list`, `get`, `stop` and `wait` start `serve --stdio` on
+demand and print one Varlink reply. The service inherits the client's
+environment and working directory. To use a persistent service, pass
+`--endpoint` after the command. For example, on Linux:
 
 ```sh
 landstrip serve --listen "unix:$XDG_RUNTIME_DIR/landstrip.sock"
@@ -91,6 +96,7 @@ In another terminal:
 
 ```sh
 endpoint="unix:$XDG_RUNTIME_DIR/landstrip.sock"
+landstrip doctor --endpoint "$endpoint" -s container
 landstrip list --endpoint "$endpoint"
 landstrip wait --endpoint "$endpoint" --timeout-ms 5000 JOB_ID
 ```

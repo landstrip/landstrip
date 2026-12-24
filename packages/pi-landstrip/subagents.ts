@@ -2380,11 +2380,13 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           const controller = new AbortController();
           probe = controller;
           readiness = undefined;
-          void probeHostReadiness(overview.shields, controller.signal).then((result) => {
-            if (controller.signal.aborted) return;
-            readiness = result;
-            tui.requestRender();
-          });
+          void probeHostReadiness(overview.shields, { signal: controller.signal }).then(
+            (result) => {
+              if (controller.signal.aborted) return;
+              readiness = result;
+              tui.requestRender();
+            },
+          );
         };
         if (tab === 'overview') refreshReadiness();
         const runSaving = (errorPrefix: string, action: () => Promise<void>): void => {

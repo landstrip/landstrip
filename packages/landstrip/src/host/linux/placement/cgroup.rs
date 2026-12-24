@@ -24,7 +24,8 @@ macro_rules! controller {
     ($($name:ident => $field:ident),+ $(,)?) => {
         #[enumflags2::bitflags]
         #[repr(u8)]
-        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+        #[serde(rename_all = "lowercase")]
         pub(crate) enum Controller {
             $($name,)+
         }
@@ -82,6 +83,17 @@ pub(super) struct ControllerNames(pub(super) Controllers);
 impl Serialize for ControllerNames {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_seq(self.0.iter().map(Controller::name))
+    }
+}
+
+impl<'de> Deserialize<'de> for ControllerNames {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let names = Vec::<Controller>::deserialize(deserializer)?;
+        let controllers: Controllers = names.iter().copied().collect();
+        if names.len() != controllers.len() {
+            return Err(serde::de::Error::custom("duplicate controller"));
+        }
+        Ok(Self(controllers))
     }
 }
 

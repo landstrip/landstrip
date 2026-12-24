@@ -94,6 +94,7 @@ landstrip \- supervise commands with resource limits and optional sandboxing
 .SY landstrip
 .OP \-\-debug
 .B doctor
+.OP \-\-endpoint endpoint
 .RB [ \-s
 .IR shield ]...\&
 .YS
@@ -105,8 +106,6 @@ landstrip \- supervise commands with resource limits and optional sandboxing
 .SY landstrip
 .OP \-\-debug
 .B serve
-.RB [ \-s
-.IR shield ]...\&
 .BI "\-\-listen " endpoint
 .YS
 .SY landstrip
@@ -136,6 +135,7 @@ Use
 to receive events from one run.
 .P
 The commands
+.BR doctor ,
 .BR start ,
 .BR list ,
 .BR get ,
@@ -207,7 +207,7 @@ cgroup controllers.
 .B serve
 Handle Varlink requests in the foreground over standard input and output,
 a Unix socket or a Windows named pipe.
-Diagnostic replies describe native supervision by default.
+Each diagnostic request selects its own shields.
 See
 .BR "Varlink service" .
 .TP
@@ -247,9 +247,8 @@ Select an isolation mechanism for
 .BR run ,
 .BR start ,
 .BR check ,
-.BR doctor ,
 or
-.BR serve .
+.BR doctor .
 Omit this option for native supervision.
 The development command
 .B selftest
@@ -420,7 +419,8 @@ See
 .TP
 .BI "\-\-endpoint " endpoint
 Connect
-a job command to a running
+.BR doctor ,
+or a job command to a running
 .B landstrip serve \-\-listen
 service at
 .BI unix: /absolute/path
@@ -941,7 +941,8 @@ A Varlink error reply contains an
 name and a
 .B parameters
 object.
-Job commands report errors from the Jobs interface. Other commands use
+Job and diagnostic commands report errors from their respective
+Varlink interfaces. Other commands use
 .BR io.github.landstrip.Sandbox .
 System errors include the operating system and error code.
 Help, version information, and command-line errors use plain text.
@@ -1025,19 +1026,19 @@ to list interfaces and
 .B \%org.varlink.service.GetInterfaceDescription
 to retrieve an interface definition.
 .P
-.B io.github.landstrip.Diagnostics.Doctor
-accepts an empty parameter object and returns the same report as
-.B doctor
-for the shields selected at service startup.
-If none are selected, the report checks native supervision and has an empty
+.B io.github.landstrip.Diagnostics.Probe
+requires a
 .B shields
-array.
+array in activation order. Pass an empty array for native supervision.
+Each call returns the same report as
+.B doctor
+with the requested shields.
 A failed host check returns
 .B ok=false
 and an error message.
 A probe that times out after 5 seconds or otherwise fails to produce a report
 returns
-.BR \%io.github.landstrip.Diagnostics.DoctorFailed .
+.BR \%io.github.landstrip.Diagnostics.ProbeFailed .
 .SS Jobs
 .B io.github.landstrip.Jobs
 provides the following methods.
@@ -1226,7 +1227,7 @@ In another terminal, check the host and list running jobs:
 .in +4n
 .EX
 $ \fBvarlinkctl call "$XDG_RUNTIME_DIR/landstrip.sock" \e\fR
-    \fBio.github.landstrip.Diagnostics.Doctor '{}'\fR
+    \fBio.github.landstrip.Diagnostics.Probe '{"shields":["container"]}'\fR
 $ \fBlandstrip list \-\-endpoint "unix:$XDG_RUNTIME_DIR/landstrip.sock"\fR
 .EE
 .in
@@ -1235,8 +1236,7 @@ Start the service on macOS:
 .P
 .in +4n
 .EX
-$ \fBlandstrip serve \-s seatbelt \e\fR
-    \fB\-\-listen "unix:${TMPDIR%/}/landstrip.sock"\fR
+$ \fBlandstrip serve \-\-listen "unix:${TMPDIR%/}/landstrip.sock"\fR
 .EE
 .in
 .P
@@ -1244,7 +1244,7 @@ Start the service on Windows:
 .P
 .in +4n
 .EX
-$ \fBlandstrip serve \-s appcontainer \-\-listen pipe:landstrip\fR
+$ \fBlandstrip serve \-\-listen pipe:landstrip\fR
 .EE
 .in
 .SH SEE ALSO

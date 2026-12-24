@@ -199,8 +199,9 @@ with a policy can also ask the monitor to approve an operation. Use a monitor
 client from the same release as `landstrip`.
 
 `start`, `list`, `get`, `stop` and `wait` use the [Varlink] `Jobs` interface.
-Each command prints one NUL-terminated JSON reply. By default, each starts
-`serve --stdio` on demand with the client's environment and working directory.
+`doctor` calls `Diagnostics.Probe` with the selected shields. Each command
+prints one NUL-terminated JSON reply. By default, each starts `serve --stdio` on
+demand with the client's environment and working directory.
 
 To use a persistent `serve --listen` service, put `--endpoint` after the
 command. Use `unix:/absolute/path` on Unix or `pipe:NAME` on Windows:
@@ -208,6 +209,7 @@ command. Use `unix:/absolute/path` on Unix or `pipe:NAME` on Windows:
 ```powershell
 npx landstrip serve --listen pipe:landstrip
 # In another terminal:
+npx landstrip doctor --endpoint pipe:landstrip -s appcontainer
 npx landstrip list --endpoint pipe:landstrip
 ```
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type {
-  DoctorReport,
+  ProbeReport,
   FeatureCapabilities,
   LandstripDarwinPolicy,
   LandstripFilesystemPolicy,
@@ -41,22 +41,22 @@ export class VarlinkError extends Error {
 /** Parse one NUL-terminated UTF-8 reply; throw VarlinkError on failure. */
 export function parseCommandReply(output: Uint8Array): Record<string, unknown>;
 
-/** Parse and validate a Doctor reply from either the CLI or the service. */
-export function parseDoctorReply(output: Uint8Array): DoctorReport;
+/** Parse and validate a Probe reply from either the CLI or the service. */
+export function parseProbeReply(output: Uint8Array): ProbeReport;
 
 export type HostReadiness =
-  | { status: 'ready'; binary: string }
+  | { status: 'ready'; binary?: string }
   | { status: 'unavailable' | 'probe-failed'; binary?: string; reason: string };
 
 export function probeHostReadiness(
   shields: ShieldSelection,
-  signal?: AbortSignal,
+  options?: { signal?: AbortSignal; endpoint?: string },
 ): Promise<HostReadiness>;
 
 export * from './monitor.js';
 
 export type {
-  DoctorReport,
+  ProbeReport,
   FeatureCapabilities,
   LandstripDarwinPolicy,
   LandstripPathSelector,

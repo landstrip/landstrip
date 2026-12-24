@@ -1,43 +1,23 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-//! `io.github.landstrip.Diagnostics`: the host check of `landstrip doctor`.
-
 mod probe;
 
 use super::{parameter, write_frame};
-use crate::host::NativeSandbox;
-use anyhow::{Context, Result, bail, ensure};
+use crate::host::ShieldOrder;
+use crate::protocol::ServiceFailure;
+use crate::protocol::diagnostics::Probe;
+use crate::protocol::outcome::DoctorReport;
+use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::process::Command;
 use std::time::Duration;
 use varlink::{Call, CallTrait, Interface, Reply};
 
-const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-
-#[derive(Deserialize)]
-struct ProbeReply {
-    continues: Option<bool>,
-    error: Option<String>,
-    parameters: Option<ProbeParameters>,
-}
-
-#[derive(Deserialize)]
-struct ProbeParameters {
-    ok: Option<bool>,
-    diagnostic: Option<Diagnostic>,
-    message: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Diagnostic {
-    message: String,
-}
-
-pub(super) struct Diagnostics(pub(super) Option<NativeSandbox>);
+pub(super) struct Diagnostics;
 
 impl Diagnostics {
-    fn probe(&self) -> Result<Vec<u8>> {
+    pub(super) fn probe(request: &Probe) -> Result<(Vec<u8>, DoctorReport)> {
         #[cfg(linux_supported)]
         let exe = "/proc/self/exe";
         #[cfg(not(linux_supported))]
@@ -45,39 +25,15 @@ impl Diagnostics {
         // Namespace probes require a fresh single-threaded process.
         let mut command = Command::new(exe);
         command
-            .arg("doctor")
-            .args(self.0.iter().flat_map(|sandbox| sandbox.shield.cli_args()));
-        let (status, output) = probe::capture(&mut command, PROBE_TIMEOUT)?;
-        let frame = output
+            .arg(Probe::WORKER)
+            .arg(serde_json::to_string(request)?);
+        let (status, output) = probe::capture(&mut command, Duration::from_secs(5))?;
+        ensure!(status.success(), "probe worker exited with {status}");
+        let body = output
             .strip_suffix(b"\0")
-            .with_context(|| format!("doctor returned no complete reply ({status})"))?;
-        let frame = std::str::from_utf8(frame).context("decode landstrip doctor reply as UTF-8")?;
-        let reply: ProbeReply =
-            serde_json::from_str(frame).context("decode landstrip doctor reply")?;
-        ensure!(
-            reply.continues != Some(true),
-            "doctor returned a non-final reply"
-        );
-        if let Some(error) = reply.error {
-            if let Some(message) = reply.parameters.and_then(|params| {
-                params
-                    .diagnostic
-                    .map(|diagnostic| diagnostic.message)
-                    .or(params.message)
-            }) {
-                bail!("{error}: {message}");
-            }
-            bail!("{error}");
-        }
-        let ok = reply
-            .parameters
-            .and_then(|params| params.ok)
-            .context("doctor reply has no health status")?;
-        ensure!(
-            status.code() == Some(i32::from(!ok)),
-            "doctor exited with unexpected status {status}"
-        );
-        Ok(output)
+            .context("incomplete probe reply")?;
+        let report = request.decode(body).context("invalid probe reply")?;
+        Ok((output, report))
     }
 
     pub(super) fn dispatch(&self, call: &mut Call) -> varlink::Result<()> {
@@ -87,20 +43,26 @@ impl Diagnostics {
         let Some(request) = call.get_request() else {
             return Ok(());
         };
-        if request.method.strip_prefix(self.get_name()) != Some(".Doctor") {
-            let method = request.method.to_string();
-            return call.reply_method_not_found(method);
+        if request.method.strip_prefix(self.get_name()) != Some(".Probe") {
+            return call.reply_method_not_found(request.method.to_string());
         }
-        if let Err(name) = parameter(request.parameters.as_ref(), None) {
-            return call.reply_invalid_parameter(name.to_owned());
-        }
-        match self.probe() {
-            // Forward the validated frame without building a second JSON tree.
-            Ok(frame) => write_frame(call, &frame),
-            Err(error) => call.reply_struct(Reply::error(
-                format!("{}.DoctorFailed", self.get_name()),
-                Some(serde_json::json!({ "message": format!("{error:#}") })),
-            )),
+        let shields = match parameter(request.parameters.as_ref(), Some("shields")) {
+            Ok(Some(value)) => ShieldOrder::deserialize(value).ok(),
+            Ok(None) => None,
+            Err(name) => return call.reply_invalid_parameter(name.to_owned()),
+        };
+        let Some(shields) = shields else {
+            return call.reply_invalid_parameter("shields".into());
+        };
+        match Self::probe(&Probe { shields }) {
+            Ok((frame, _)) => write_frame(call, &frame),
+            Err(error) => {
+                let failure = ServiceFailure::probe(&error);
+                call.reply_struct(Reply::error(
+                    failure.error.to_owned(),
+                    Some(failure.parameters),
+                ))
+            }
         }
     }
 }

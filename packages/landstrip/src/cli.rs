@@ -87,21 +87,20 @@ fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
         Command::Job(endpoint, request) => request.call(endpoint.as_deref()),
         Command::Check(sandbox, request) => check_policy(request, *sandbox),
         Command::Resolve(request) => resolve_policy(request),
-        Command::Doctor(sandbox) => {
-            let report = match sandbox {
-                Some(sandbox) => sandbox.doctor()?,
+        Command::Doctor(endpoint, probe) => probe.call(endpoint.as_deref()),
+        Command::ProbeWorker(probe) => {
+            let report = match probe.shields.0 {
+                Some(shield) => host::NativeSandbox { shield }.doctor()?,
                 #[cfg(any(linux_supported, target_os = "macos", windows))]
                 None => host::NativeLaunch::doctor(),
                 #[cfg(not(any(linux_supported, target_os = "macos", windows)))]
                 None => return Err(Error::PlatformUnsupported.into()),
             };
-            Ok(CommandOutcome::report(report.ok, report)?)
+            Ok(CommandOutcome::report(true, report)?)
         }
         #[cfg(any(linux_supported, target_os = "macos", windows))]
-        Command::Serve(sandbox, endpoint) => {
-            // Diagnostics must be available even when the selected shield fails its probe.
-            protocol::service::serve(endpoint.as_deref(), *sandbox)
-                .map(|()| CommandOutcome::Exit(0))
+        Command::Serve(endpoint) => {
+            protocol::service::serve(endpoint.as_deref()).map(|()| CommandOutcome::Exit(0))
         }
         #[cfg(feature = "selftest")]
         Command::Selftest(sandbox, args) => args.run(*sandbox),
@@ -273,7 +272,14 @@ fn exit_with_error(error: &anyhow::Error, invocation: Option<&Invocation>) -> ! 
                 eprintln!("landstrip: write job error: {write_error}");
             }
         }
-        Some(Command::Check(..) | Command::Resolve(_) | Command::Doctor(_)) => {
+        Some(Command::Doctor(..)) => {
+            if let Err(write_error) =
+                protocol::ServiceFailure::probe(error).write_to(io::stdout().lock())
+            {
+                eprintln!("landstrip: write probe error: {write_error}");
+            }
+        }
+        Some(Command::Check(..) | Command::Resolve(_)) => {
             if let Err(write_error) = protocol::write_failure(&mut io::stdout().lock(), error) {
                 eprintln!("landstrip: write error reply: {write_error}");
             }
