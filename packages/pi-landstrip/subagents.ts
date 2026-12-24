@@ -1151,9 +1151,11 @@ interface TaskRun {
   readonly result: Promise<string>;
 }
 
+type WorkerInput = { readonly type: 'steer' | 'follow_up'; readonly message: string };
+
 // Only starting and running workers accept input. Teardown keeps just the run.
 type ActiveWorker =
-  | { phase: 'starting'; prompts: string[]; steers: string[] }
+  | { phase: 'starting'; pending: WorkerInput[] }
   | { phase: 'running'; rpc: RpcProcess };
 
 type TaskLease =
@@ -3778,7 +3780,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     const run = this.runs.get(task.id);
     if (!worker || !run || run.controller.signal.aborted) throw new Error(inactiveMessage);
     if (worker.phase === 'running') await worker.rpc.steer(message);
-    else worker.steers.push(message);
+    else worker.pending.push({ type: 'steer', message });
   }
 
   async runBackgroundShellTask(
@@ -4174,7 +4176,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         if (worker.phase === 'running') {
           await waitFor(worker.rpc.request('follow_up', { message: input.prompt }));
         } else {
-          worker.prompts.push(input.prompt);
+          worker.pending.push({ type: 'follow_up', message: input.prompt });
         }
         if (input.background) {
           if (!task.background) {
@@ -4356,7 +4358,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
   ): Promise<string> {
     let worker: WorkerHandle | undefined;
     let started = false;
-    const starting: ActiveWorker = { phase: 'starting', prompts: [], steers: [] };
+    const starting: ActiveWorker = { phase: 'starting', pending: [] };
     this.workers.set(task.id, starting);
     try {
       const release = await this.semaphore.acquire(signal);
@@ -4376,11 +4378,12 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         this.handleWorkerRequest(task, rules, ctx, request, signal),
       );
       if (signal.aborted) throw new Error('Task cancelled');
+      const { rpc } = worker;
       let turns = 0;
       let streamedText = '';
       let streamedBytes = 0;
       let workerError: string | undefined;
-      const unsubscribe = worker.rpc.onEvent((event) => {
+      const unsubscribe = rpc.onEvent((event) => {
         if (
           event.type === 'message_start' &&
           isRecord(event.message) &&
@@ -4443,21 +4446,27 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         }
         if (event.type === 'turn_end') {
           turns += 1;
-          if (agent.steps && turns >= agent.steps) void worker?.rpc.abort().catch(() => undefined);
+          if (agent.steps && turns >= agent.steps) void rpc.abort().catch(() => undefined);
         }
       });
-      const abort = () => void worker?.rpc.stop().catch(() => undefined);
+      const abort = () => void rpc.stop().catch(() => undefined);
       signal.addEventListener('abort', abort, { once: true });
       try {
-        const { rpc } = worker;
+        if (signal.aborted) throw new Error('Task cancelled');
         const promptDone = rpc.prompt(prompt);
         const sendPending = async () => {
-          await Promise.resolve(); // Let the initial prompt reach RPC first.
-          this.workers.set(task.id, { phase: 'running', rpc });
-          for (const message of starting.steers) await rpc.steer(message);
-          for (const message of starting.prompts) await rpc.request('follow_up', { message });
-          starting.steers.length = 0;
-          starting.prompts.length = 0;
+          await Promise.resolve(); // The first rpc.prompt() queues its write in a microtask.
+          while (this.workers.get(task.id) === starting) {
+            if (signal.aborted) throw new Error('Task cancelled');
+            const input = starting.pending.shift();
+            if (!input) {
+              // Switch to direct dispatch without yielding after the empty check.
+              this.workers.set(task.id, { phase: 'running', rpc });
+              return;
+            }
+            if (input.type === 'steer') await rpc.steer(input.message);
+            else await rpc.request(input.type, { message: input.message });
+          }
         };
         await Promise.all([promptDone, sendPending()]);
         this.workers.delete(task.id);
@@ -4497,6 +4506,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       throw new Error(task.error);
     } finally {
       this.workers.delete(task.id);
+      starting.pending.length = 0;
       try {
         if (worker) await this.disposeWorker(task, ctx, worker.rpc, worker.dispose.bind(worker));
       } finally {
