@@ -446,21 +446,14 @@ pub(crate) struct SessionBus {
 /// `DBUS_SESSION_BUS_ADDRESS`, and `XDG_RUNTIME_DIR`; `network.supervisorSockets`
 /// replaces them.
 #[cfg(target_os = "linux")]
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
+#[serde(transparent)]
 pub(crate) struct SupervisorSocketSet {
     pub(crate) all: Vec<PathBuf>,
+    #[serde(skip)]
     pub(crate) system: Vec<PathBuf>,
+    #[serde(skip)]
     pub(crate) session_buses: Vec<SessionBus>,
-}
-
-#[cfg(target_os = "linux")]
-impl Serialize for SupervisorSocketSet {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        self.all.serialize(serializer)
-    }
 }
 
 #[cfg(target_os = "linux")]
