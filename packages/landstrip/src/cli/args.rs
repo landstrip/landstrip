@@ -1134,32 +1134,9 @@ fn parse_port(value: &str) -> Result<u16, String> {
         .ok_or_else(|| "proxy ports must be between 1 and 65535".to_owned())
 }
 
-impl TryFrom<&PolicyInput> for PolicyFormat {
-    type Error = Error;
-
-    fn try_from(input: &PolicyInput) -> Result<Self, Self::Error> {
-        let stdin_count = input
-            .paths
-            .iter()
-            .filter(|path| path.as_os_str() == "-")
-            .count();
-        if stdin_count > 1 {
-            return Err(Error::usage(
-                "standard input may be specified as a policy only once",
-            ));
-        }
-        if stdin_count == 1 && input.format.is_none() {
-            return Err(Error::usage(
-                "--policy-format is required when --policy - is used",
-            ));
-        }
-        Ok(input.format.unwrap_or_default())
-    }
-}
-
 impl PolicyRequest {
     pub(super) fn input(&self) -> Result<Input, Error> {
-        let format = PolicyFormat::try_from(&self.policy)?;
+        let format = self.policy.format()?;
         let sources = self
             .policy
             .paths
@@ -1185,13 +1162,32 @@ impl PolicyRequest {
 }
 
 impl PolicyInput {
+    fn format(&self) -> Result<PolicyFormat, Error> {
+        let stdin_count = self
+            .paths
+            .iter()
+            .filter(|path| path.as_os_str() == "-")
+            .count();
+        if stdin_count > 1 {
+            return Err(Error::usage(
+                "standard input may be specified as a policy only once",
+            ));
+        }
+        if stdin_count == 1 && self.format.is_none() {
+            return Err(Error::usage(
+                "--policy-format is required when --policy - is used",
+            ));
+        }
+        Ok(self.format.unwrap_or_default())
+    }
+
     pub(super) fn resolve(&self, cwd: &Path, tool: Option<&OsStr>) -> Result<AccessPolicy, Error> {
         self.load(cwd, tool)?
             .resolve(cwd, self.filesystem_root.as_deref())
     }
 
     pub(super) fn load(&self, cwd: &Path, tool: Option<&OsStr>) -> Result<Settings, Error> {
-        let format = PolicyFormat::try_from(self)?;
+        let format = self.format()?;
         tracing::debug!(cwd = %cwd.display(), "load policy");
         Settings::load(&self.paths, format, tool, cwd)
     }
