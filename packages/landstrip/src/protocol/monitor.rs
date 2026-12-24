@@ -64,6 +64,25 @@ impl Monitor for Stderr {
     }
 }
 
+#[derive(Default)]
+struct Frame(Vec<u8>);
+
+impl Write for Frame {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > MAX_CALL_BYTES - 1 - self.0.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "monitor call exceeds the frame limit",
+            ));
+        }
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 impl Call {
     pub(crate) fn encode(&self) -> io::Result<String> {
         #[derive(Serialize)]
@@ -74,41 +93,46 @@ impl Call {
             oneway: bool,
         }
 
-        let mut frame = match &self.0 {
+        let mut frame = Frame::default();
+        match &self.0 {
             #[cfg(linux_supported)]
-            Method::Filesystem(denial, id) => serde_json::to_string(&Request {
-                method: if id.is_some() {
-                    ASK_FILESYSTEM
-                } else {
-                    "io.github.landstrip.Monitor.ReportFilesystem"
+            Method::Filesystem(denial, id) => serde_json::to_writer(
+                &mut frame,
+                &Request {
+                    method: if id.is_some() {
+                        ASK_FILESYSTEM
+                    } else {
+                        "io.github.landstrip.Monitor.ReportFilesystem"
+                    },
+                    parameters: FilesystemParameters::new(denial, *id),
+                    oneway: id.is_none(),
                 },
-                parameters: FilesystemParameters::new(denial, *id),
-                oneway: id.is_none(),
-            }),
+            ),
             #[cfg(linux_supported)]
-            Method::Network(denial, id) => serde_json::to_string(&Request {
-                method: if id.is_some() {
-                    ASK_NETWORK
-                } else {
-                    "io.github.landstrip.Monitor.ReportNetwork"
+            Method::Network(denial, id) => serde_json::to_writer(
+                &mut frame,
+                &Request {
+                    method: if id.is_some() {
+                        ASK_NETWORK
+                    } else {
+                        "io.github.landstrip.Monitor.ReportNetwork"
+                    },
+                    parameters: NetworkParameters::new(denial, *id),
+                    oneway: id.is_none(),
                 },
-                parameters: NetworkParameters::new(denial, *id),
-                oneway: id.is_none(),
-            }),
-            Method::Fail(failure) => serde_json::to_string(&Request {
-                method: "io.github.landstrip.Monitor.Fail",
-                parameters: failure.body(),
-                oneway: true,
-            }),
+            ),
+            Method::Fail(failure) => serde_json::to_writer(
+                &mut frame,
+                &Request {
+                    method: "io.github.landstrip.Monitor.Fail",
+                    parameters: failure.body(),
+                    oneway: true,
+                },
+            ),
         }?;
-        if frame.len() >= MAX_CALL_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "monitor call exceeds the frame limit",
-            ));
-        }
-        frame.push('\0');
-        Ok(frame)
+        frame.0.push(0);
+        String::from_utf8(frame.0)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
     }
 
     #[cfg(unix)]
