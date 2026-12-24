@@ -26,13 +26,13 @@ inherit worker settings or proxy credentials.
 
 ## Check or change shields
 
-Open `/landstrip-sandbox`. **Overview** reports host support for the current
-selection. Press **R** to refresh. Select shields with Left or Right and press
-Enter to apply.
+Open `/sandbox`. **Overview** reports host support for the current selection.
+Press **R** to refresh. Select shields with Left or Right and press Enter to
+apply.
 
-On Linux, `/landstrip-sandbox shields machine container` selects both shields in
-that order. Use `shields none` for native supervision or `shields inherit` to
-remove the override in the current configuration scope.
+On Linux, `/sandbox shields machine container` selects both shields in that
+order. Use `/sandbox shields none` for native supervision or
+`/sandbox shields inherit` to remove the override in the current scope.
 
 In `@build:0D:2W`, `build` is the primary agent. The sandbox has no configured
 domains (`0D`) and two writable paths (`2W`). Session grants apply separately.
@@ -52,13 +52,13 @@ lists:
 2. User file: `~/.pi/agent/sandbox.json`
 3. Trusted project file: `.pi/sandbox.json`
 
-Unknown fields are ignored. Run `/landstrip-sandbox doctor` to see their names
-and source files. Invalid values for recognized fields still stop execution.
+Unknown fields are ignored. Run `/sandbox doctor` to see their names and source
+files. Invalid values for recognized fields still stop execution.
 
-Open `/landstrip-sandbox policy` to trace a rule to its source. Select a group
-with Up or Down and press Enter. Press `/` to filter by type, value, or source,
-then Enter to apply. Page Up and Page Down scroll. Esc clears the filter or
-returns to the group list.
+Open `/sandbox policy` to trace a rule to its source. Select a group with Up or
+Down and press Enter. Press `/` to filter by type, value, or source, then Enter
+to apply. Page Up and Page Down scroll. Esc clears the filter or returns to the
+group list.
 
 ### Choose shields
 
@@ -141,10 +141,9 @@ current permissions.
 
 ## Enable subagents
 
-Open **Settings** in `/landstrip-subagents` or run
-`/landstrip-subagents settings`. Set `maxSubagents` to an integer from `1` to
-`16` to enable `task` and limit concurrent workers. The default is `0` (primary
-agent only).
+Open **Settings** in `/agents` or run `/agents settings`. Set `maxSubagents` to
+an integer from `1` to `16` to enable `task` and limit concurrent workers. The
+default is `0` (primary agent only).
 
 Edit `~/.pi/agent/landstrip.json` for user settings or `.pi/landstrip.json` for
 trusted project overrides. To allow two concurrent `scout` workers only:
@@ -160,10 +159,12 @@ Agent definitions can override model, prompt, mode, options, and permissions. Pi
 applies catalog rules first, then agent rules. The last match wins. Pi prompts
 by default.
 
-Open `/landstrip-subagents agents` to list agents. Append `@name` to switch the
-primary agent or press Ctrl+Shift+A while idle to cycle through primary agents.
-In **Primary** or **Subagent**, press `D` to inspect the model, source, full
-prompt, and permission order. Esc restores the selection and filter.
+Use `/agents primary` to list primary agents and `/agents subagent` to list
+subagents. In either tab, press `D` to inspect the model, source, full prompt,
+and permission order. Esc restores the selection and filter.
+
+Run `/agents primary @name` to switch the primary agent. Press Ctrl+Shift+A
+while idle to cycle through primary agents.
 
 ### Prepare workers
 
@@ -216,9 +217,9 @@ Thinking levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, and
 
 ### Manage tasks and search logs
 
-Open `/landstrip-subagents tasks` or press Ctrl+Shift+T. Append a task ID or
-unique prefix to open its log. The `tasks` tool supports `list`, `inspect`,
-`steer`, and `cancel`.
+Open `/agents` or press Ctrl+Shift+T to see **Tasks**. Use `/agents <id>` to
+open a task log. A unique ID prefix also works. The `tasks` tool supports
+`list`, `inspect`, `steer`, and `cancel`.
 
 - Press `/` to filter by description, agent, state, or ID. Enter applies the
   filter. Enter again opens the selected log. Press Esc to return to the list
@@ -226,11 +227,10 @@ unique prefix to open its log. The `tasks` tool supports `list`, `inspect`,
 - Navigate with Up, Down, Page Up, Page Down, Home, and End. Space toggles
   selection. Filtering keeps only visible selections.
 - Press `S` in **Tasks** or Enter in an active subagent log to send a message.
-- Use `/landstrip-subagents tasks cancel <id>` to stop a task. Clear the filter
-  first to review all affected child tasks.
-- Save worktree changes before cleanup. `/landstrip-subagents tasks delete <id>`
-  removes a finished session and its worktree. `R` clears matching finished
-  sessions.
+- Use `/agents tasks cancel <id>` to stop a task. Clear the filter first to
+  review all affected child tasks.
+- Save worktree changes before cleanup. `/agents tasks delete <id>` removes a
+  finished session and its worktree. `R` clears matching finished sessions.
 
 Landstrip keeps task artifacts when their parent session is missing.
 

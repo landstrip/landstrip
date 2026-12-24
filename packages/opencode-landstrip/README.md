@@ -20,7 +20,7 @@ OpenCode starts the command only after Landstrip setup succeeds.
 
 ## Check or change shields
 
-Open `/landstrip` to review the policy and check host support for the current
+Open `/sandbox` to review the policy and check host support for the current
 selection. Press **R** to refresh. Select shields with Left or Right and press
 Enter to apply. Confirm **none** with Enter for native supervision. Esc cancels
 the confirmation or closes the pane.
@@ -39,7 +39,7 @@ lists:
 3. Project file: `.opencode/sandbox.json`
 4. Plugin options
 
-Unknown fields are ignored. Open `/landstrip` to see their names and sources
+Unknown fields are ignored. Open `/sandbox` to see their names and sources
 alongside host readiness. Invalid values for recognized fields stop execution.
 
 An absolute `XDG_CONFIG_HOME` replaces `~/.config`. The plugin creates the user

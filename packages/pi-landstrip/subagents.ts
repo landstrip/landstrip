@@ -1920,8 +1920,8 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       handler: async (ctx) => this.cyclePrimaryAgent(ctx),
     });
     this.pi.registerShortcut('ctrl+shift+t', {
-      description: 'Open Landstrip task sessions dashboard',
-      handler: async (ctx) => this.openLandstrip('tasks', ctx, 'subagents'),
+      description: 'Open the Tasks tab in /agents',
+      handler: async (ctx) => this.openLandstrip('tasks', ctx, 'agents'),
     });
     this.pi.on('session_start', async (_event, ctx) => {
       this.activeSessionId = undefined;
@@ -2050,7 +2050,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
   async openLandstrip(
     args: string,
     ctx: ExtensionContext,
-    viewScope: 'sandbox' | 'subagents',
+    viewScope: 'sandbox' | 'agents',
   ): Promise<void> {
     if (ctx.mode !== 'tui') {
       ctx.ui.notify('Agent management is available in TUI mode', 'warning');
@@ -2117,15 +2117,15 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     let selectedTask = 0;
     let follow = false;
 
-    if (requested === 'agents' || requested === 'primary') {
+    if (requested === 'primary') {
       tab = 'primary';
     } else if (requested === 'settings') {
       tab = 'settings';
-    } else if (requested === 'overview' || requested === 'status') {
+    } else if (viewScope === 'sandbox' && (requested === 'overview' || requested === 'status')) {
       tab = 'overview';
-    } else if (requested === 'policy') {
+    } else if (viewScope === 'sandbox' && requested === 'policy') {
       tab = 'policy';
-    } else if (requested === 'subagent' || requested === 'subagents') {
+    } else if (requested === 'subagent') {
       tab = 'subagent';
     } else if (requested === 'tasks') {
       tab = 'tasks';
@@ -3416,7 +3416,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               : undefined;
             const pane = (lines: string[]) => {
               const rows = [
-                paneTop(theme, width, 'Landstrip'),
+                paneTop(theme, width, viewScope === 'sandbox' ? 'Sandbox' : 'Agents'),
                 ...lines.map((line) => paneRow(theme, width, line)),
               ];
               if (paneHeight === undefined) return rows;
@@ -3746,9 +3746,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               expanded,
               previewLines: 5,
               expandHint: formatExpandHint(context),
-              footerLines: [
-                theme.fg('dim', `↳ /landstrip-subagents ${details.taskId.slice(0, 8)} to inspect`),
-              ],
+              footerLines: [theme.fg('dim', `↳ /agents ${details.taskId.slice(0, 8)} to inspect`)],
               theme,
             });
           }
@@ -3928,7 +3926,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             `Task ID: ${taskId}`,
             `Output file: ${outputFile}`,
             BACKGROUND_LAUNCH_GUIDANCE,
-            'Use /landstrip-subagents tasks to view live progress or cancel.',
+            'Use /agents tasks to view live progress or cancel.',
           ].join('\n'),
         },
       ],
@@ -4055,9 +4053,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           expanded,
           previewLines: 3,
           expandHint: formatExpandHint(context),
-          footerLines: [
-            theme.fg('dim', `↳ /landstrip-subagents ${details.taskId.slice(0, 8)} to inspect`),
-          ],
+          footerLines: [theme.fg('dim', `↳ /agents ${details.taskId.slice(0, 8)} to inspect`)],
           theme,
         });
       },
@@ -5077,9 +5073,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         expanded: Boolean(options?.expanded),
         previewLines: 5,
         expandHint: formatExpandHint(options),
-        footerLines: taskId
-          ? [theme.fg('dim', `↳ /landstrip-subagents ${taskId.slice(0, 8)} to inspect`)]
-          : [],
+        footerLines: taskId ? [theme.fg('dim', `↳ /agents ${taskId.slice(0, 8)} to inspect`)] : [],
         theme,
       }),
     );

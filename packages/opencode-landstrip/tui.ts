@@ -739,12 +739,12 @@ const tui: TuiPlugin.Definition = {
         setSandboxRevision((revision) => revision + 1);
         refreshReadiness(shields);
         context.ui.toast.show({
-          title: 'Landstrip',
+          title: 'Sandbox',
           message: `Shields: ${shields.join(', ') || 'none'} (${scope} config)`,
           variant: shields.length > 0 ? 'success' : 'warning',
         });
       } catch (error) {
-        context.ui.toast.show({ title: 'Landstrip', message: String(error), variant: 'error' });
+        context.ui.toast.show({ title: 'Sandbox', message: String(error), variant: 'error' });
       }
     };
     const cancelLandstrip = () => {
@@ -831,7 +831,7 @@ const tui: TuiPlugin.Definition = {
                 paddingBottom: 1,
                 justifyContent: 'space-between',
                 children: [
-                  jsx('text', { fg: theme.primary, children: 'Landstrip' }),
+                  jsx('text', { fg: theme.primary, children: 'Sandbox' }),
                   jsx('text', {
                     fg: shields.length > 0 ? theme.primary : theme.warning,
                     children: status,
@@ -905,12 +905,12 @@ const tui: TuiPlugin.Definition = {
       mode: 'global',
       commands: [
         {
-          id: 'landstrip',
-          title: 'Landstrip',
-          description: 'Manage the Landstrip sandbox',
+          id: 'sandbox',
+          title: 'Sandbox',
+          description: 'Check host support, select shields, and inspect sandbox policy',
           palette: true,
           suggested: true,
-          slash: { name: 'landstrip' },
+          slash: { name: 'sandbox' },
           run: showLandstrip,
         },
       ],
@@ -927,7 +927,7 @@ const tui: TuiPlugin.Definition = {
       }
       const shields = sandboxShields(config);
       if (!shields.length) {
-        return jsx('text', { fg: theme.textMuted, children: 'landstrip · no shields' });
+        return jsx('text', { fg: theme.textMuted, children: 'sandbox · no shields' });
       }
 
       const network = SandboxConfigStore.networkMode(config, shields);
@@ -971,7 +971,7 @@ const tui: TuiPlugin.Definition = {
         }).catch(() => undefined);
         context.ui.toast.show({
           title: 'Sandbox active',
-          message: 'Landstrip sandbox is on. Run /landstrip to inspect it.',
+          message: 'Run /sandbox to inspect the policy and shields.',
           variant: 'info',
           duration: 8000,
         });

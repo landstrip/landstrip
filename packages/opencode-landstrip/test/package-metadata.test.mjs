@@ -74,12 +74,12 @@ test('package metadata matches the Landstrip release', () => {
   );
 });
 
-test('registers the Landstrip pane without intercepting commands', () => {
+test('registers the Sandbox pane without intercepting commands', () => {
   const tuiSource = readFileSync(new URL('../tui.ts', import.meta.url), 'utf8');
   const serverSource = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
 
-  assert.match(tuiSource, /slash: \{ name: 'landstrip' \}/);
-  assert.doesNotMatch(tuiSource, /slash: \{ name: 'sandbox' \}/);
+  assert.match(tuiSource, /slash: \{ name: 'sandbox' \}/);
+  assert.doesNotMatch(tuiSource, /slash: \{ name: 'landstrip' \}/);
   assert.doesNotMatch(tuiSource, /DialogConfirm|ui\.dialog/);
   assert.match(tuiSource, /render: \(\) => jsx\(LandstripPane/);
   assert.match(tuiSource, /position: 'absolute',[\s\S]*bottom: 0,[\s\S]*left: 0,[\s\S]*right: 0/);

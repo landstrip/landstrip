@@ -12,7 +12,7 @@ import {
   sandboxPlatform,
   sandboxShieldChoices,
 } from '@landstrip/landstrip-api/shared';
-import type { AgentCatalog } from './agents.ts';
+import { type AgentCatalog, agentSupportsMode, availableAgents, isPrimaryAgent } from './agents.ts';
 import { isProjectTrusted, loadMaxSubagentsSettings } from './config.ts';
 import type { LandstripIntegration } from './index.ts';
 
@@ -22,7 +22,7 @@ export interface CommandSubagentRuntime {
   selectPrimaryAgent(name: string, ctx: ExtensionContext): Promise<boolean>;
   cancelTasks(taskIds: readonly string[], ctx: ExtensionContext): Promise<number>;
   deleteTasks(taskIds: readonly string[], ctx: ExtensionContext): Promise<number>;
-  openLandstrip(args: string, ctx: ExtensionContext, scope: 'sandbox' | 'subagents'): Promise<void>;
+  openLandstrip(args: string, ctx: ExtensionContext, scope: 'sandbox' | 'agents'): Promise<void>;
   primaryAgentName(): string | undefined;
 }
 
@@ -227,17 +227,17 @@ const settingsSubcommand: Subcommand = {
   },
 };
 
-const agentsSubcommand: Subcommand = {
-  name: 'agents',
-  summary: 'Inspect catalog or switch active primary agent',
+const primarySubcommand: Subcommand = {
+  name: 'primary',
+  summary: 'Inspect or switch primary agents',
   pane: (argv) => (argv.rest ? undefined : 'primary'),
   complete: (_argv, { runtime, ctx }) => {
     if (!runtime || !ctx) return [];
     try {
-      return [...runtime.getAgentCatalog(ctx).agents.values()]
-        .filter((agent) => !agent.hidden)
+      return availableAgents(runtime.getAgentCatalog(ctx))
+        .filter(isPrimaryAgent)
         .map((agent) => ({
-          value: `agents @${agent.name}`,
+          value: `primary @${agent.name}`,
           label: `@${agent.name}`,
           description:
             agent.description ?? (agent.model ? `Model: ${agent.model}` : 'Primary agent'),
@@ -248,11 +248,11 @@ const agentsSubcommand: Subcommand = {
   },
   run: async (argv, { ctx, runtime }) => {
     if (!argv.rest) {
-      const names = [...runtime.getAgentCatalog(ctx).agents.values()]
-        .filter((agent) => !agent.hidden)
+      const names = availableAgents(runtime.getAgentCatalog(ctx))
+        .filter(isPrimaryAgent)
         .map((agent) => `@${agent.name}`)
         .join(', ');
-      ctx.ui.notify(`Available agents: ${names || 'none'}`, 'info');
+      ctx.ui.notify(`Primary agents: ${names || 'none'}`, 'info');
       return;
     }
     const target = argv.rest.replace(/^@/, '');
@@ -262,14 +262,13 @@ const agentsSubcommand: Subcommand = {
   },
 };
 
-const subagentsSubcommand: Subcommand = {
-  name: 'subagents',
-  summary: 'Inspect configured process subagents',
+const subagentSubcommand: Subcommand = {
+  name: 'subagent',
+  summary: 'Inspect configured subagents',
   pane: (argv) => (argv.rest ? undefined : 'subagent'),
   run: (_argv, { ctx, runtime }) => {
     const names = [...runtime.getAgentCatalog(ctx).agents.values()]
-      .filter((agent) => !agent.hidden)
-      .filter((agent) => agent.mode === 'subagent')
+      .filter((agent) => !agent.hidden && agentSupportsMode(agent, 'subagent'))
       .map((agent) => `@${agent.name}`)
       .join(', ');
     ctx.ui.notify(`Subagents: ${names || 'none'}`, 'info');
@@ -303,7 +302,7 @@ const tasksSubcommand: Subcommand = {
     const [rawAction = '', rawTaskId = ''] = argv.words;
     const action = rawAction.toLowerCase();
     if (!action || action === 'list' || (action === 'inspect' && !rawTaskId)) {
-      await runtime.openLandstrip('tasks', ctx, 'subagents');
+      await runtime.openLandstrip('tasks', ctx, 'agents');
       return;
     }
     const taskId = ['cancel', 'delete', 'inspect'].includes(action) ? rawTaskId : action;
@@ -328,7 +327,7 @@ const tasksSubcommand: Subcommand = {
       const deleted = await runtime.deleteTasks([task.id], ctx);
       ctx.ui.notify(`Deleted ${deleted} task${deleted === 1 ? '' : 's'}`, 'info');
     } else {
-      await runtime.openLandstrip(task.id, ctx, 'subagents');
+      await runtime.openLandstrip(task.id, ctx, 'agents');
     }
   },
 };
@@ -354,30 +353,30 @@ const SANDBOX_SUBCOMMANDS: readonly Subcommand[] = [
   shieldsSubcommand,
   {
     name: 'help',
-    summary: 'Show Landstrip sandbox commands and shortcuts',
+    summary: 'Show sandbox commands and shortcuts',
     pane: () => 'help',
     run: (_argv, { ctx }) => {
       ctx.ui.notify(
-        `Commands: /landstrip-sandbox [${SANDBOX_SUBCOMMANDS.map((command) => command.name).join('|')}]`,
+        `Commands: /sandbox [${SANDBOX_SUBCOMMANDS.map((command) => command.name).join('|')}]`,
         'info',
       );
     },
   },
 ];
 
-const SUBAGENTS_SUBCOMMANDS: readonly Subcommand[] = [
+const AGENTS_SUBCOMMANDS: readonly Subcommand[] = [
   tasksSubcommand,
   logsSubcommand,
-  subagentsSubcommand,
-  agentsSubcommand,
+  subagentSubcommand,
+  primarySubcommand,
   settingsSubcommand,
   {
     name: 'help',
-    summary: 'Show Landstrip subagents commands and shortcuts',
+    summary: 'Show agent commands and shortcuts',
     pane: () => 'help',
     run: (_argv, { ctx }) => {
       ctx.ui.notify(
-        `Commands: /landstrip-subagents [${SUBAGENTS_SUBCOMMANDS.map((command) => command.name).join('|')}]`,
+        `Commands: /agents [${AGENTS_SUBCOMMANDS.map((command) => command.name).join('|')}]`,
         'info',
       );
     },
@@ -429,25 +428,18 @@ export function getLandstripSandboxArgumentCompletions(
   );
 }
 
-export function getLandstripSubagentsArgumentCompletions(
+export function getLandstripAgentsArgumentCompletions(
   argumentPrefix: string,
   runtime?: CommandSubagentRuntime,
   contextProvider?: () => ExtensionContext | undefined,
 ): AutocompleteItem[] {
-  return getCompletionsForTable(
-    SUBAGENTS_SUBCOMMANDS,
-    true,
-    argumentPrefix,
-    runtime,
-    contextProvider,
-  );
+  return getCompletionsForTable(AGENTS_SUBCOMMANDS, true, argumentPrefix, runtime, contextProvider);
 }
 
 async function dispatchCommandTable(
   commands: readonly Subcommand[],
   defaultName: string,
-  commandLabel: string,
-  scope: 'sandbox' | 'subagents',
+  scope: 'sandbox' | 'agents',
   args: string,
   ctx: CommandContext,
   runtime: CommandSubagentRuntime,
@@ -462,7 +454,7 @@ async function dispatchCommandTable(
       await runtime.openLandstrip(argv.raw, ctx, scope);
       return;
     }
-    ctx.ui.notify(`Unknown Landstrip command: ${argv.raw}. Type /${commandLabel} help.`, 'error');
+    ctx.ui.notify(`Unknown /${scope} command: ${argv.raw}. Type /${scope} help.`, 'error');
     return;
   }
 
@@ -486,7 +478,6 @@ export async function handleLandstripSandboxCommand(
   await dispatchCommandTable(
     SANDBOX_SUBCOMMANDS,
     'status',
-    'landstrip-sandbox',
     'sandbox',
     args,
     ctx,
@@ -495,17 +486,16 @@ export async function handleLandstripSandboxCommand(
   );
 }
 
-export async function handleLandstripSubagentsCommand(
+export async function handleLandstripAgentsCommand(
   args: string,
   ctx: CommandContext,
   runtime: CommandSubagentRuntime,
   integration: LandstripIntegration,
 ): Promise<void> {
   await dispatchCommandTable(
-    SUBAGENTS_SUBCOMMANDS,
+    AGENTS_SUBCOMMANDS,
     'tasks',
-    'landstrip-subagents',
-    'subagents',
+    'agents',
     args,
     ctx,
     runtime,
@@ -518,20 +508,20 @@ export function registerLandstripCommands(
   runtime: CommandSubagentRuntime,
   integration: LandstripIntegration,
 ): void {
-  pi.registerCommand('landstrip-sandbox', {
-    description: 'Inspect and configure Landstrip OS sandbox status and policy',
+  pi.registerCommand('sandbox', {
+    description: 'Check host support, select shields, and inspect sandbox policy',
     getArgumentCompletions: (prefix) =>
       getLandstripSandboxArgumentCompletions(prefix, runtime, () =>
         integration.getExtensionContext(),
       ),
     handler: async (args, ctx) => handleLandstripSandboxCommand(args, ctx, runtime, integration),
   });
-  pi.registerCommand('landstrip-subagents', {
-    description: 'Manage Landstrip subagents, primary agents, tasks, logs, and settings',
+  pi.registerCommand('agents', {
+    description: 'Manage primary agents, subagents, tasks, logs, and settings',
     getArgumentCompletions: (prefix) =>
-      getLandstripSubagentsArgumentCompletions(prefix, runtime, () =>
+      getLandstripAgentsArgumentCompletions(prefix, runtime, () =>
         integration.getExtensionContext(),
       ),
-    handler: async (args, ctx) => handleLandstripSubagentsCommand(args, ctx, runtime, integration),
+    handler: async (args, ctx) => handleLandstripAgentsCommand(args, ctx, runtime, integration),
   });
 }

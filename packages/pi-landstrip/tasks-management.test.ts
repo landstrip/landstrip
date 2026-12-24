@@ -28,7 +28,7 @@ import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 import type { AgentCatalog } from './agents.ts';
 import {
   getLandstripSandboxArgumentCompletions,
-  getLandstripSubagentsArgumentCompletions,
+  getLandstripAgentsArgumentCompletions,
   matchingTasksById,
 } from './commands.ts';
 import {
@@ -382,8 +382,8 @@ describe('Sandboxed Background Process Execution in Bash Tool', () => {
   });
 });
 
-describe('Landstrip Split Views (/landstrip-sandbox and /landstrip-subagents)', () => {
-  test('renders dedicated Overview and Policy tabs in /landstrip-sandbox and scoped tabs in /landstrip-subagents', async () => {
+describe('Sandbox and Agents views', () => {
+  test('shows separate tabs for /sandbox and /agents', async () => {
     const root = mkdtempSync(join(homedir(), '.pi-landstrip-test-'));
     try {
       vi.stubEnv('PI_CODING_AGENT_DIR', root);
@@ -434,12 +434,9 @@ describe('Landstrip Split Views (/landstrip-sandbox and /landstrip-subagents)', 
         } as any,
       } as unknown as ExtensionContext;
 
-      expect([...mockApi.commands.keys()].sort()).toEqual([
-        'landstrip-sandbox',
-        'landstrip-subagents',
-      ]);
-      const sandboxCommand = mockApi.commands.get('landstrip-sandbox')!;
-      const subagentsCommand = mockApi.commands.get('landstrip-subagents')!;
+      expect([...mockApi.commands.keys()].sort()).toEqual(['agents', 'sandbox']);
+      const sandboxCommand = mockApi.commands.get('sandbox')!;
+      const agentsCommand = mockApi.commands.get('agents')!;
 
       expect(getLandstripSandboxArgumentCompletions('').map((item) => item.value)).toEqual([
         'status',
@@ -448,9 +445,14 @@ describe('Landstrip Split Views (/landstrip-sandbox and /landstrip-subagents)', 
         'shields',
         'help',
       ]);
-      expect(
-        getLandstripSubagentsArgumentCompletions('', runtime).map((item) => item.value),
-      ).toEqual(['tasks', 'logs', 'subagents', 'agents', 'settings', 'help']);
+      expect(getLandstripAgentsArgumentCompletions('', runtime).map((item) => item.value)).toEqual([
+        'tasks',
+        'logs',
+        'subagent',
+        'primary',
+        'settings',
+        'help',
+      ]);
 
       await sandboxCommand.handler('doctor', ctx);
       expect(ctx.ui.notify).toHaveBeenCalledWith(
@@ -461,6 +463,7 @@ describe('Landstrip Split Views (/landstrip-sandbox and /landstrip-subagents)', 
       expect(capturedComponent).toBeDefined();
 
       const initialFrame = capturedComponent.render(100).join('\n');
+      expect(initialFrame).toMatch(/^ Sandbox ─/);
       expect(initialFrame).toContain('[Overview]  Policy  Help');
       expect(initialFrame).not.toContain('Subagent');
       expect(initialFrame).toContain('Read rules           8 · Workers only');
@@ -492,10 +495,11 @@ describe('Landstrip Split Views (/landstrip-sandbox and /landstrip-subagents)', 
       expect(bottomPolicyFrame).toContain('Session grants');
 
       terminalRows = 30;
-      await subagentsCommand.handler('', ctx);
-      const subagentsFrame = capturedComponent.render(100).join('\n');
-      expect(subagentsFrame).toContain('[Tasks]  Log  Subagent  Primary  Settings  Help');
-      expect(subagentsFrame).not.toContain('Overview');
+      await agentsCommand.handler('', ctx);
+      const agentsFrame = capturedComponent.render(100).join('\n');
+      expect(agentsFrame).toMatch(/^ Agents ─/);
+      expect(agentsFrame).toContain('[Tasks]  Log  Subagent  Primary  Settings  Help');
+      expect(agentsFrame).not.toContain('Overview');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -603,7 +607,7 @@ describe('Foreground vs Background Task Differentiation', () => {
         .render(100)
         .join('\n');
       expect(renderedResult).toContain('[bg]');
-      expect(renderedResult).toContain('↳ /landstrip-subagents bg-task- to inspect');
+      expect(renderedResult).toContain('↳ /agents bg-task- to inspect');
 
       let capturedComponent: any;
       const tuiCtx = {
@@ -622,8 +626,8 @@ describe('Foreground vs Background Task Differentiation', () => {
 
       bgTask.output = Array.from({ length: 30 }, (_, i) => `Line ${i + 1}`).join('\n');
 
-      const subagentsCommand = mockApi.commands.get('landstrip-subagents');
-      await subagentsCommand.handler('tasks', tuiCtx);
+      const agentsCommand = mockApi.commands.get('agents');
+      await agentsCommand.handler('tasks', tuiCtx);
       const tasksFrame = capturedComponent.render(100).join('\n');
       expect(tasksFrame).toContain('[bg] @explore Background repo scan · 3 calls');
       expect(tasksFrame).toContain('[fg] @scout Foreground symbol check');
@@ -1085,7 +1089,7 @@ describe('Pi client task model', () => {
     const checkpoint = () => new Promise<void>((resolve) => setImmediate(resolve));
     const execute = (tool: string, args: object) =>
       host.tools.get(tool).execute('model-call', args, undefined, undefined, ctx);
-    const command = (args: string) => host.commands.get('landstrip-subagents').handler(args, ctx);
+    const command = (args: string) => host.commands.get('agents').handler(args, ctx);
     const expectClient = async () => {
       const list = await execute('tasks', { action: 'list' });
       expect(list.details.count).toBe(model.size);
@@ -1208,7 +1212,7 @@ describe('Pi client task model', () => {
               else if (level === 'error') reject(new Error(message));
             };
           });
-          const closed = command('agents');
+          const closed = command('primary');
           expect(input).toBeDefined();
           input!('e');
           expect(editor).toHaveBeenCalledOnce();
@@ -1387,7 +1391,7 @@ describe('Subagent Markdown Report and Log Formatting', () => {
       expect(collapsed).toContain(fgSpan('mdCode', 'packages/landstrip'));
       expect(collapsed).toContain('… Ctrl+O to expand');
       expect(collapsed).not.toContain('let cleaned = path.clean();');
-      expect(collapsed).toContain('↳ /landstrip-subagents md-task- to inspect');
+      expect(collapsed).toContain('↳ /agents md-task- to inspect');
 
       const expandedComp = taskTool.renderResult(
         { content: [{ type: 'text', text: report }], details },
@@ -1447,7 +1451,7 @@ describe('Subagent Markdown Report and Log Formatting', () => {
     }
   });
 
-  test('renders landstrip.task.result custom messages without XML tags and formats subagent logs in /landstrip-subagents and tasks inspect', async () => {
+  test('renders landstrip.task.result without XML tags and formats logs in /agents and tasks inspect', async () => {
     const root = mkdtempSync(join(homedir(), '.pi-landstrip-test-'));
     try {
       vi.stubEnv('PI_CODING_AGENT_DIR', root);
@@ -1565,9 +1569,9 @@ describe('Subagent Markdown Report and Log Formatting', () => {
       expect(renderedMsg).toContain('\x1b[38;5;201m');
       expect(renderedMsg).toContain(fgSpan('mdCode', 'denyWrite'));
       expect(renderedMsg).toContain(fgSpan('mdCode', '</task_result>'));
-      expect(renderedMsg).toContain('↳ /landstrip-subagents log-task to inspect');
+      expect(renderedMsg).toContain('↳ /agents log-task to inspect');
 
-      // 2. /landstrip-subagents Log tab formats session messages and truncates noisy tool outputs
+      // 2. /agents Log tab formats session messages and truncates noisy tool outputs
       let capturedDialog: any;
       const tuiCtx = {
         ...ctx,
@@ -1583,8 +1587,8 @@ describe('Subagent Markdown Report and Log Formatting', () => {
         } as any,
       } as unknown as ExtensionContext;
 
-      const subagentsCommand = mockApi.commands.get('landstrip-subagents');
-      await subagentsCommand.handler(sessionTask.id, tuiCtx);
+      const agentsCommand = mockApi.commands.get('agents');
+      await agentsCommand.handler(sessionTask.id, tuiCtx);
       const bottomLogView = capturedDialog.render(100).join('\n');
       expect(bottomLogView).toContain(boldSpan('@scout'));
       expect(bottomLogView).toContain('tool:readSeek_show');
@@ -1613,7 +1617,7 @@ describe('Subagent Markdown Report and Log Formatting', () => {
         .join('\n');
       expect(renderedInspect).toContain('@scout');
       expect(renderedInspect).toContain(fgSpan('mdCode', 'denyWrite'));
-      expect(renderedInspect).toContain('↳ /landstrip-subagents log-task to inspect');
+      expect(renderedInspect).toContain('↳ /agents log-task to inspect');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
