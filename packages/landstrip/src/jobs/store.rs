@@ -105,6 +105,10 @@ impl Store {
         Ok(())
     }
 
+    fn is_job_directory(entry: &fs::DirEntry) -> io::Result<bool> {
+        Ok(JobId::valid(&entry.file_name().to_string_lossy()) && entry.file_type()?.is_dir())
+    }
+
     fn collect(root: &Path) -> Result<()> {
         let stamp = root.join("cleanup");
         match stamp.symlink_metadata() {
@@ -128,7 +132,7 @@ impl Store {
         }
         for entry in fs::read_dir(root)? {
             let entry = entry?;
-            if !JobId::valid(&entry.file_name().to_string_lossy()) || !entry.file_type()?.is_dir() {
+            if !Self::is_job_directory(&entry)? {
                 continue;
             }
             let path = entry.path();
@@ -145,10 +149,8 @@ impl Store {
                         _ => Err(error),
                     })?
             {
-                match lease.try_lock_shared() {
-                    Ok(()) => (),
-                    Err(TryLockError::WouldBlock) => continue,
-                    Err(TryLockError::Error(error)) => return Err(error.into()),
+                if Self::active(&lease)? {
+                    continue;
                 }
                 if path.metadata()?.modified()?.elapsed().unwrap_or_default()
                     < Duration::from_hours(24)
@@ -208,7 +210,7 @@ impl Store {
         let mut jobs = Vec::new();
         for entry in fs::read_dir(Self::directory()?)? {
             let entry = entry?;
-            if !JobId::valid(&entry.file_name().to_string_lossy()) || !entry.file_type()?.is_dir() {
+            if !Self::is_job_directory(&entry)? {
                 continue;
             }
             match Self(entry.path()).running() {
