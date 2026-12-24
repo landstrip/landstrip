@@ -5,7 +5,7 @@ use super::probe::Probe;
 use crate::host::Shield;
 #[cfg(unix)]
 use crate::protocol::monitor::{Decision, ReplyAction};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Error, Result, ensure};
 use serde::Deserialize;
 use serde_json::Value;
 use std::io::{Read, Write};
@@ -431,20 +431,12 @@ impl SandboxContext {
         }
         let (status, stdin, stdout, stderr) = output?;
         if let Some(writer) = stdin {
-            writer
-                .join()
-                .map_err(|_| anyhow::anyhow!("stdin writer failed"))??;
+            Self::join_io(writer, "stdin writer failed")?;
         }
-        let stdout = stdout
-            .join()
-            .map_err(|_| anyhow::anyhow!("stdout reader failed"))??;
-        let stderr = stderr
-            .join()
-            .map_err(|_| anyhow::anyhow!("stderr reader failed"))??;
+        let stdout = Self::join_io(stdout, "stdout reader failed")?;
+        let stderr = Self::join_io(stderr, "stderr reader failed")?;
         let traps = match trap_collector {
-            Some(handle) => handle
-                .join()
-                .map_err(|_| anyhow::anyhow!("monitor reader failed"))??,
+            Some(handle) => Self::join_io(handle, "monitor reader failed")?,
             None => Vec::new(),
         };
         Ok(RunResult {
@@ -454,6 +446,16 @@ impl SandboxContext {
                 .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()),
             traps,
         })
+    }
+
+    fn join_io<T>(
+        handle: JoinHandle<Result<T, impl Into<Error>>>,
+        failure: &'static str,
+    ) -> Result<T> {
+        handle
+            .join()
+            .map_err(|_| Error::msg(failure))?
+            .map_err(Into::into)
     }
 
     fn drain_pipe(
