@@ -273,6 +273,10 @@ impl Control {
                 } else {
                     return Ok(None);
                 };
+                if self.grace.is_zero() {
+                    self.phase = Phase::Killing;
+                    return Ok(Some(Action::Kill));
+                }
                 self.phase = Phase::Stopping(now + self.grace);
                 Ok(Some(Action::Terminate))
             }
