@@ -20,13 +20,26 @@ pub(crate) use store::Store;
 pub(crate) struct NoSuchJob(String);
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub(crate) enum State {
     Running,
-    Exited,
-    Stopped,
-    TimedOut,
-    Failed,
+    Exited {
+        exit_code: i32,
+    },
+    Stopped {
+        exit_code: i32,
+    },
+    TimedOut {
+        exit_code: i32,
+    },
+    Failed {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -34,9 +47,8 @@ pub(crate) enum State {
 pub(crate) struct Job {
     pub(crate) id: String,
     pub(crate) program: String,
+    #[serde(flatten)]
     pub(crate) state: State,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) exit_code: Option<i32>,
     pub(crate) started_usec: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) owner_pid: Option<u32>,
@@ -154,7 +166,6 @@ impl Control {
             },
             program: program.to_string_lossy().into_owned(),
             state: State::Running,
-            exit_code: None,
             started_usec: SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)?
                 .as_micros()
@@ -189,18 +200,19 @@ impl Control {
             Ok(_) => control.reason,
             Err(_) => Some(EndReason::Failed),
         };
-        job.state = match reason {
-            None => State::Exited,
-            Some(EndReason::Stopped) => State::Stopped,
-            Some(EndReason::TimedOut) => State::TimedOut,
-            Some(EndReason::Failed) => State::Failed,
-        };
-        let code = match job.state {
-            State::TimedOut => 124,
-            State::Stopped => 143,
+        let code = match reason {
+            Some(EndReason::TimedOut) => 124,
+            Some(EndReason::Stopped) => 143,
             _ => result.as_ref().copied().unwrap_or(1),
         };
-        job.exit_code = Some(code);
+        job.state = match reason {
+            None => State::Exited { exit_code: code },
+            Some(EndReason::Stopped) => State::Stopped { exit_code: code },
+            Some(EndReason::TimedOut) => State::TimedOut { exit_code: code },
+            Some(EndReason::Failed) => State::Failed {
+                exit_code: Some(code),
+            },
+        };
         store.save(&job)?;
         result.map(|_| code)
     }

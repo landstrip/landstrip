@@ -163,7 +163,7 @@ impl Store {
             "inconsistent job id"
         );
         if !active && job.state == State::Running {
-            job.state = State::Failed;
+            job.state = State::Failed { exit_code: None };
         }
         Ok(job)
     }
