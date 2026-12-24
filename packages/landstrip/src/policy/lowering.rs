@@ -323,8 +323,7 @@ impl ResolvedDenyPaths {
         });
         if !self.expanded.is_empty() {
             self.concrete.append(&mut self.expanded);
-            self.concrete.sort_unstable();
-            self.concrete.dedup();
+            self.concrete.sort_and_dedup();
         }
         let patterns = self.carveout_patterns(allow_patterns);
         Carveouts { roots, patterns }
@@ -334,8 +333,7 @@ impl ResolvedDenyPaths {
         allow.retain(|path| !always.matches(path));
         if !always.concrete.is_empty() {
             self.concrete.extend(always.concrete.iter().cloned());
-            self.concrete.sort_unstable();
-            self.concrete.dedup();
+            self.concrete.sort_and_dedup();
         }
         if !always.patterns.is_empty() {
             self.patterns.extend(always.patterns.iter().cloned());
@@ -584,8 +582,7 @@ impl PolicyResolver {
         denied_roots.retain_windows_deny_roots();
         if !resolved_always.concrete.is_empty() {
             denied_roots.extend(resolved_always.concrete.iter().cloned());
-            denied_roots.sort_unstable();
-            denied_roots.dedup();
+            denied_roots.sort_and_dedup();
         }
 
         Ok(ResolvedReadPolicy {
