@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) Jarkko Sakkinen 2026
 
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { extname, join, relative, sep } from 'node:path';
 
 import { parse as parseYaml } from 'yaml';
@@ -22,15 +22,19 @@ export interface MarkdownAgentLoadResult {
 }
 
 function listMarkdownFiles(root: string): string[] {
-  if (!existsSync(root)) return [];
   const results: string[] = [];
+  const ancestry = new Set<string>();
   const visit = (dir: string): void => {
+    let canonical: string;
     let entries: string[];
     try {
+      canonical = realpathSync(dir);
+      if (ancestry.has(canonical)) return;
       entries = readdirSync(dir);
     } catch {
       return;
     }
+    ancestry.add(canonical);
     for (const entry of entries) {
       const path = join(dir, entry);
       let stats;
@@ -42,6 +46,7 @@ function listMarkdownFiles(root: string): string[] {
       if (stats.isDirectory()) visit(path);
       else if (stats.isFile() && extname(entry).toLowerCase() === '.md') results.push(path);
     }
+    ancestry.delete(canonical);
   };
   visit(root);
   return results;
