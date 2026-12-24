@@ -2289,7 +2289,7 @@ function createLandstripIntegrationWithPrompts(
                 if (
                   code === 124 &&
                   timeoutMs !== undefined &&
-                  (await job.info()).state === 'timedOut'
+                  (await job.get()).state === 'timedOut'
                 ) {
                   reject(new Error(`timeout:${timeout}`));
                   return;

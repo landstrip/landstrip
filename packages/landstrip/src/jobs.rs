@@ -6,6 +6,7 @@ mod owner;
 mod store;
 
 use anyhow::{Context, Result, ensure};
+pub(crate) use launch::Launcher;
 use owner::Owner;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -18,6 +19,10 @@ pub(crate) use store::Store;
 #[derive(Debug, thiserror::Error)]
 #[error("no such job: {0}")]
 pub(crate) struct NoSuchJob(String);
+
+#[derive(Debug, thiserror::Error)]
+#[error("timed out waiting for job {0}")]
+pub(crate) struct WaitTimeout(String);
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
@@ -56,19 +61,25 @@ pub(crate) struct Job {
     pub(crate) output: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Launch {
     pub(crate) program: String,
     #[serde(default)]
     pub(crate) args: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cwd: Option<String>,
     #[serde(default)]
     pub(crate) shields: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) policy: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) timeout_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) grace_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) owner_pid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) output: Option<String>,
 }
 

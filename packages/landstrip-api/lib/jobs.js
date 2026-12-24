@@ -2,16 +2,44 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 'use strict';
 
-const { execFile, spawn } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const { once } = require('node:events');
 const { setTimeout: delay } = require('node:timers/promises');
-const { promisify } = require('node:util');
+const { exchange } = require('./client.js');
 const { binaryPath } = require('./index.js');
 const { parseCommandReply, VarlinkError } = require('./protocol.js');
 
-const execFileAsync = promisify(execFile);
-const states = new Set(['running', 'exited', 'stopped', 'timedOut', 'failed']);
+const INTERFACE = 'io.github.landstrip.Jobs';
+const launchFields = new Set([
+  'program',
+  'args',
+  'cwd',
+  'shields',
+  'policy',
+  'timeoutMs',
+  'graceMs',
+  'ownerPid',
+  'output',
+]);
+const jobFields = new Set([
+  'id',
+  'program',
+  'state',
+  'exitCode',
+  'startedUsec',
+  'ownerPid',
+  'output',
+]);
+const contextFields = new Set(['endpoint', 'cwd', 'env', 'uid', 'gid']);
+const jobErrors = new Set([
+  `${INTERFACE}.NotFound`,
+  `${INTERFACE}.WaitTimeout`,
+  `${INTERFACE}.Failed`,
+]);
+const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const text = (value) => typeof value === 'string' && !value.includes('\0');
+const pid = (value) => Number.isInteger(value) && value > 0 && value <= 0xffffffff;
 
 function jobId(id) {
   if (typeof id !== 'string' || !/^[0-9a-f]{32}$/.test(id)) {
@@ -20,16 +48,32 @@ function jobId(id) {
   return id;
 }
 
+function validExitCode({ state, exitCode }) {
+  switch (state) {
+    case 'running':
+      return exitCode === undefined;
+    case 'failed':
+      return exitCode === undefined || Number.isSafeInteger(exitCode);
+    case 'exited':
+    case 'stopped':
+    case 'timedOut':
+      return Number.isSafeInteger(exitCode);
+    default:
+      return false;
+  }
+}
+
 function parseJob(job, id) {
   if (
-    !job ||
-    typeof job.program !== 'string' ||
-    !states.has(job.state) ||
+    !object(job) ||
+    Object.keys(job).some((key) => !jobFields.has(key)) ||
+    !text(job.program) ||
+    !job.program ||
+    !validExitCode(job) ||
     !Number.isSafeInteger(job.startedUsec) ||
     job.startedUsec < 0 ||
-    (job.exitCode !== undefined && !Number.isSafeInteger(job.exitCode)) ||
-    (job.ownerPid !== undefined && (!Number.isSafeInteger(job.ownerPid) || job.ownerPid <= 0)) ||
-    (job.output !== undefined && typeof job.output !== 'string') ||
+    (job.ownerPid !== undefined && !pid(job.ownerPid)) ||
+    (job.output !== undefined && !text(job.output)) ||
     (id !== undefined && job.id !== id)
   ) {
     throw new TypeError('Invalid Landstrip job reply');
@@ -38,85 +82,93 @@ function parseJob(job, id) {
   return job;
 }
 
-function launchArgs(command, args, id, options) {
-  const { timeoutMs, graceMs } = options;
-  const ownerPid =
-    command === 'start' ? options.ownerPid : options.detached ? undefined : process.pid;
-  if (!Array.isArray(args) || args[0] !== command) {
-    throw new TypeError(`Expected Landstrip ${command} arguments`);
+function checkTimeout(name, value, minimum) {
+  if (value !== undefined && (!Number.isSafeInteger(value) || value < minimum)) {
+    const range = minimum === 0 ? 'non-negative' : 'positive';
+    throw new RangeError(`${name} must be a ${range} integer`);
   }
-  const flags = id === undefined ? [command] : [command, '--job-id', id];
-  if (ownerPid !== undefined) {
-    if (!Number.isSafeInteger(ownerPid) || ownerPid <= 0) {
-      throw new RangeError('ownerPid must be a positive integer');
-    }
-    flags.push('--owner-pid', String(ownerPid));
-  } else if (command === 'run') {
-    flags.push('--detached');
-  }
-  if (timeoutMs !== undefined) {
-    if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
-      throw new RangeError('timeoutMs must be a positive integer');
-    }
-    flags.push('--timeout-ms', String(timeoutMs));
-  }
-  if (graceMs !== undefined) {
-    if (!Number.isSafeInteger(graceMs) || graceMs < 0) {
-      throw new RangeError('graceMs must be a non-negative integer');
-    }
-    flags.push('--grace-ms', String(graceMs));
-  }
-  return flags;
 }
 
-async function command(args, { cwd, env, uid, gid } = {}) {
-  let stdout;
+async function call(method, parameters, context = {}) {
+  if (!object(context) || Object.keys(context).some((key) => !contextFields.has(key))) {
+    throw new TypeError('Expected a Landstrip job context');
+  }
+  const frame = await exchange(`${INTERFACE}.${method}`, parameters, context);
+  let reply;
   try {
-    ({ stdout } = await execFileAsync(binaryPath(), args, {
-      cwd,
-      env,
-      uid,
-      gid,
-      encoding: 'buffer',
-      windowsHide: true,
-    }));
+    reply = parseCommandReply(frame);
   } catch (error) {
-    if (typeof error.code === 'number' && error.stdout?.length) parseCommandReply(error.stdout);
+    if (
+      error instanceof VarlinkError &&
+      jobErrors.has(error.error) &&
+      typeof error.parameters.message !== 'string'
+    ) {
+      throw new TypeError('Invalid Landstrip job error');
+    }
     throw error;
   }
-  return parseCommandReply(stdout);
+  const keys = Object.keys(reply);
+  if (method === 'Stop') {
+    if (keys.length) throw new TypeError('Invalid Landstrip Stop reply');
+    return;
+  }
+  if (keys.length !== 1) throw new TypeError('Invalid Landstrip job reply');
+  if (method === 'List') {
+    if (!Array.isArray(reply.jobs)) throw new TypeError('Invalid Landstrip job list');
+    for (const job of reply.jobs) {
+      if (parseJob(job).state !== 'running') {
+        throw new TypeError('Expected a running job from List');
+      }
+    }
+    return reply.jobs;
+  }
+  const job = parseJob(reply.job, parameters.id);
+  if (method === 'Wait' && job.state === 'running') {
+    throw new TypeError('Expected a terminal job from Wait');
+  }
+  return job;
 }
 
-async function jobInfo(id, context) {
-  const { job } = await command(['info', jobId(id)], context);
-  return parseJob(job, id);
+async function getJob(id, context) {
+  return call('Get', { id: jobId(id) }, context);
 }
 
-async function waitJob(id, context) {
-  const { job } = await command(['wait', jobId(id)], context);
-  return parseJob(job, id);
+async function waitJob(id, timeoutMs, context) {
+  checkTimeout('timeoutMs', timeoutMs, 0);
+  return call('Wait', { id: jobId(id), timeoutMs }, context);
 }
 
 async function stopJob(id, context) {
-  await command(['stop', jobId(id)], context);
+  return call('Stop', { id: jobId(id) }, context);
 }
 
-async function listJobs(context) {
-  const { jobs } = await command(['list'], context);
-  if (!Array.isArray(jobs)) throw new TypeError('Invalid Landstrip job list');
-  return jobs.map((job) => parseJob(job));
+function listJobs(context) {
+  return call('List', {}, context);
 }
 
-async function startJob(args, options = {}) {
-  const flags = launchArgs('start', args, undefined, options);
-  if (options.output !== undefined) {
-    if (typeof options.output !== 'string' || !options.output) {
-      throw new TypeError('output must be a nonempty path');
-    }
-    flags.push('--output', options.output);
+async function startJob(launch, context) {
+  if (!object(launch) || Object.keys(launch).some((key) => !launchFields.has(key))) {
+    throw new TypeError('Expected a Landstrip job launch object');
   }
-  const { job } = await command([...flags, ...args.slice(1)], options);
-  return parseJob(job);
+  if (!text(launch.program) || !launch.program) throw new TypeError('Expected a nonempty program');
+  for (const key of ['args', 'shields']) {
+    const values = launch[key];
+    if (values === undefined) continue;
+    if (!Array.isArray(values) || values.includes(undefined) || !values.every(text)) {
+      throw new TypeError(`${key} must be an array of strings`);
+    }
+  }
+  for (const key of ['cwd', 'policy', 'output']) {
+    if (launch[key] !== undefined && (!text(launch[key]) || !launch[key])) {
+      throw new TypeError(`${key} must be a nonempty path`);
+    }
+  }
+  if (launch.ownerPid !== undefined && !pid(launch.ownerPid)) {
+    throw new RangeError('ownerPid must be a positive 32-bit integer');
+  }
+  checkTimeout('timeoutMs', launch.timeoutMs, 1);
+  checkTimeout('graceMs', launch.graceMs, 0);
+  return call('Start', launch, context);
 }
 
 function runJob(args, options = {}) {
@@ -124,7 +176,18 @@ function runJob(args, options = {}) {
   if (options.detached !== undefined && typeof options.detached !== 'boolean') {
     throw new TypeError('detached must be a boolean');
   }
-  const flags = launchArgs('run', args, id, options);
+  if (options.endpoint !== undefined) throw new TypeError('runJob does not accept an endpoint');
+  if (!Array.isArray(args) || args[0] !== 'run') {
+    throw new TypeError('Expected Landstrip run arguments');
+  }
+  const { timeoutMs, graceMs } = options;
+  checkTimeout('timeoutMs', timeoutMs, 1);
+  checkTimeout('graceMs', graceMs, 0);
+  const flags = ['run', '--job-id', id];
+  if (options.detached) flags.push('--detached');
+  else flags.push('--owner-pid', String(process.pid));
+  if (timeoutMs !== undefined) flags.push('--timeout-ms', String(timeoutMs));
+  if (graceMs !== undefined) flags.push('--grace-ms', String(graceMs));
   const { cwd, uid, gid, payloadEnv, windowsHide } = options;
   let { stdio } = options;
   let payload;
@@ -174,18 +237,18 @@ function runJob(args, options = {}) {
   const running = () =>
     child.pid !== undefined && child.exitCode === null && child.signalCode === null;
 
-  async function control(operation) {
+  async function control(operation, ...args) {
     for (let attempt = 0; ; attempt++) {
       const live = running();
       if (!live && operation === stopJob) return;
       try {
-        return await operation(id, context);
+        return await operation(id, ...args, context);
       } catch (error) {
         if (
           !live ||
           attempt >= 20 ||
           !(error instanceof VarlinkError) ||
-          error.error !== 'io.github.landstrip.Jobs.NoSuchJob'
+          error.error !== `${INTERFACE}.NotFound`
         ) {
           throw error;
         }
@@ -203,8 +266,8 @@ function runJob(args, options = {}) {
   return {
     id,
     child,
-    info: () => control(jobInfo),
-    wait: () => control(waitJob),
+    get: () => control(getJob),
+    wait: (timeoutMs) => control(waitJob, timeoutMs),
     stop() {
       stopping ??= stop().catch((error) => {
         stopping = undefined;
@@ -215,4 +278,4 @@ function runJob(args, options = {}) {
   };
 }
 
-module.exports = { runJob, startJob, jobInfo, waitJob, stopJob, listJobs };
+module.exports = { runJob, startJob, getJob, waitJob, stopJob, listJobs };

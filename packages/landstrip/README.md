@@ -61,12 +61,53 @@ Set `DESTDIR` to stage a package. Use the same settings for `make uninstall`.
 
 The [interface definitions](varlink) describe the wire format for clients in any
 language. `Sandbox` defines command replies and errors. `Monitor` defines
-per-run messages. Both interfaces work directly with the CLI.
+per-run messages.
 
-`serve` provides `Diagnostics` and `Jobs` on all platforms. Linux also provides
-`Attestation` for PID namespace and cgroup inspection. Call
-`org.varlink.service.GetInterfaceDescription` to read a service interface from
-the running executable.
+`serve --stdio` reads NUL-terminated UTF-8 JSON requests from standard input and
+writes replies in the same format to standard output. For example, start a job
+on Unix by passing the launch fields directly in `parameters`:
+
+```sh
+printf '%s\0' '{"method":"io.github.landstrip.Jobs.Start",
+  "parameters":{"program":"uname","args":["-s"],"output":"host.log"}}' |
+  landstrip serve --stdio
+```
+
+`Start` returns `parameters.job` when the supervisor registers the job. The
+program can still fail to start. The supervisor manages the job after the
+connection closes. Use `Get` with `parameters.job.id` as `id` to check its
+state, or `Wait` to get the final record.
+
+`start`, `list`, `get`, `stop` and `wait` start `serve --stdio` on demand and
+print one Varlink reply. The service inherits the client's environment and
+working directory. To use a persistent service, pass `--endpoint` after the
+command. For example, on Linux:
+
+```sh
+landstrip serve --listen "unix:$XDG_RUNTIME_DIR/landstrip.sock"
+```
+
+In another terminal:
+
+```sh
+endpoint="unix:$XDG_RUNTIME_DIR/landstrip.sock"
+landstrip list --endpoint "$endpoint"
+landstrip wait --endpoint "$endpoint" --timeout-ms 5000 JOB_ID
+```
+
+In this example, `wait` gives the job five seconds to finish. If it is still
+running, `wait` returns `Jobs.WaitTimeout` without stopping it. Use
+`--timeout-ms 0` to check immediately or omit the option to wait indefinitely.
+
+Use `unix:/absolute/path` on Unix or `pipe:NAME` on Windows. The client never
+falls back to `--stdio`. Jobs inherit the service's environment and resolve
+relative paths from its working directory. The listener serves multiple clients
+concurrently, with one outstanding call per connection. Use a second connection
+to call `Stop` while `Wait` is pending.
+
+Both transports provide `Jobs` and `Diagnostics`. Only Unix socket listeners on
+Linux provide `Attestation` for PID namespace and cgroup inspection. Call
+`org.varlink.service.GetInterfaceDescription` to read an interface definition.
 
 Change `Sandbox` errors in `src/protocol/failure/schema.rs`, then regenerate the
 interface from `packages/landstrip`:

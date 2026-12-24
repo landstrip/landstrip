@@ -57,10 +57,10 @@ shielded run. Pi and OpenCode merge each limit separately.
 
 ## Manage jobs
 
-Pass the full CLI argument list, starting with `run` or `start`, to the
-[`/jobs`](lib/jobs.d.ts) module. Both functions generate a random job ID and
-accept `timeoutMs` (a positive integer) and `graceMs` (a nonnegative integer).
-Landstrip enforces the deadline and stops the process tree.
+Use [`/jobs`](lib/jobs.d.ts) to run a foreground process with `runJob()` or
+start a background job with `startJob()`. Both accept a positive `timeoutMs` and
+a nonnegative `graceMs` in whole milliseconds. Landstrip enforces the deadline
+and stops the process tree.
 
 ```js
 import { once } from 'node:events';
@@ -71,22 +71,24 @@ const run = runJob(['run', '--', 'cksum', 'README.md'], {
   timeoutMs: 30_000,
 });
 const [code] = await once(run.child, 'close');
-if (code === 124 && (await run.info()).state === 'timedOut') {
+if (code === 124 && (await run.get()).state === 'timedOut') {
   console.error('cksum timed out');
 }
 
-const job = await startJob(['start', '--', 'cksum', 'README.md'], {
+const job = await startJob({
+  program: 'cksum',
+  args: ['README.md'],
   output: 'checksum.log',
 });
 console.log(await waitJob(job.id));
 ```
 
-`runJob()` returns a handle with `id` and the Node `child` process. Use `child`
-for streams and events. Call `await run.stop()` to stop the job. It is safe to
-call again or after exit. `run.info()` reads the current record and `run.wait()`
-waits for the final record. The handle uses the launch environment for these
-calls. The job stops when the Node process exits unless you set
-`detached: true`.
+`runJob()` takes the full CLI argument list starting with `run`. It returns a
+handle with `id` and the Node `child` process. Use `child` for streams and
+events. `run.get()` reads the current record and `run.wait()` waits for the
+final record. `await run.stop()` stops the job and is safe to call again or
+after exit. These calls use the launch environment. The job stops when Node
+exits unless you set `detached: true`.
 
 On Linux, set `payloadEnv` to replace the environment of the command in a native
 or `container` job. Use an absolute command path. `env` still sets the launcher
@@ -94,18 +96,48 @@ and job-control environment. Pass `payloadEnv: {}` for an empty command
 environment. Landstrip reads the values from a separate descriptor and closes it
 before starting the command.
 
-`startJob()` returns a promise for the job record. Background jobs are detached
-by default. Set `ownerPid: process.pid` to attach one to Node. Standard streams
+`startJob(launch, context)` returns a promise for the job record. Pass `program`
+and optional `args`, `cwd`, `shields`, `policy` (a file path), `timeoutMs`,
+`graceMs`, `ownerPid` and `output` in `launch`. Background jobs are detached by
+default. Set `ownerPid: process.pid` to attach one to Node. Standard streams
 default to the null device. `output` directs stdout and stderr to a new file.
 
-Use `jobInfo(id)`, `waitJob(id)` and `stopJob(id)` to manage jobs by ID.
-`listJobs()` returns running jobs only, oldest first. If you specified a custom
-`env` or `cwd`, pass the same options as the last argument so the CLI finds the
-same registry. These functions reject with `VarlinkError` on a named CLI error.
+Use `getJob(id)`, `waitJob(id, timeoutMs)` and `stopJob(id)` to manage jobs by
+ID. `listJobs()` returns running jobs only, oldest first. `waitJob()` and
+`run.wait()` return a terminal record. Omit the wait limit to wait indefinitely
+or pass a nonnegative integer in milliseconds. Zero checks immediately. A wait
+timeout rejects the promise without stopping the job.
 
-The job state is `running`, `exited`, `stopped`, `timedOut` or `failed`. A
-stopped job exits with code 143 and a timed-out job with 124. A program can also
-exit with those codes, so check the state before reporting a stop or timeout.
+A `running` record has no `exitCode`. An `exited`, `stopped` or `timedOut`
+record always has one. A `failed` record may have one. Check `state` to tell a
+stop (143) or timeout (124) from a program that returned the same code.
+
+### Jobs transport
+
+By default, each Jobs request starts `landstrip serve --stdio`, writes one
+Varlink request, closes stdin and reads one reply. The optional final `context`
+argument sets `cwd`, `env`, `uid` and `gid` for that local service process. Use
+the same context for subsequent calls so they find the same registry.
+
+To use a running service, pass `{ endpoint: 'unix:/absolute/path' }` on Linux or
+macOS or `{ endpoint: 'pipe:NAME' }` on Windows. The client connects directly
+and never falls back to a subprocess. The service uses its own working
+directory, environment and credentials. Do not combine `endpoint` with `cwd`,
+`env`, `uid` or `gid` in the context. The launch object's `cwd` sets the
+command's working directory. Relative policy and output paths resolve from the
+service directory.
+
+```js
+const context = { endpoint: 'unix:/run/user/1000/landstrip.sock' };
+const job = await startJob({ program: 'pwd', cwd: '/tmp' }, context);
+console.log(await waitJob(job.id, undefined, context));
+```
+
+Requests are limited to 64 KiB and replies to 16 MiB, including the final NUL.
+Named errors reject with `VarlinkError` from [`/shared`]. Check `error.error`
+for `io.github.landstrip.Jobs.NotFound`, `io.github.landstrip.Jobs.WaitTimeout`
+or `io.github.landstrip.Jobs.Failed` and `error.parameters.message` for details.
+Invalid parameters can produce `org.varlink.service.InvalidParameter`.
 
 ## Read a command reply
 

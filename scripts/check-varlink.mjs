@@ -83,7 +83,7 @@ async function check(path, expectedDoctor) {
       describe,
       { ...describe, parameters: { interface: jobs } },
       { method: `${jobs}.List` },
-      { method: `${jobs}.Start`, parameters: { request: { program: 42 } } },
+      { method: `${jobs}.Start`, parameters: { program: 42 } },
     ];
     if (linux) calls.push({ method: `${attestation}.List` });
     socket.write(request.slice(0, 12));
@@ -104,9 +104,10 @@ async function check(path, expectedDoctor) {
       },
       (reply) => assert.match(reply.parameters.description, /method Doctor\(/),
       (reply) => {
-        for (const method of ['List', 'Info', 'Stop', 'Wait', 'Start', 'Run']) {
-          assert.ok(reply.parameters.description.includes(`method ${method}(`));
-        }
+        assert.deepEqual(
+          [...reply.parameters.description.matchAll(/^method (\w+)\(/gm)].map((match) => match[1]),
+          ['Start', 'List', 'Get', 'Stop', 'Wait'],
+        );
       },
       (reply) => assert.ok(Array.isArray(reply.parameters.jobs)),
       (reply) => assert.equal(reply.error, `${service}.InvalidParameter`),

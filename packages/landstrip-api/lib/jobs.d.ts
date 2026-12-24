@@ -2,42 +2,73 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
+import type { ShieldSelection } from './index.js';
 
-export type JobState = 'running' | 'exited' | 'stopped' | 'timedOut' | 'failed';
-
-export interface JobInfo {
+interface JobRecord {
   readonly id: string;
   readonly program: string;
-  readonly state: JobState;
-  readonly exitCode?: number;
   readonly startedUsec: number;
   readonly ownerPid?: number;
   readonly output?: string;
 }
 
+export type TerminalJob = JobRecord &
+  (
+    | {
+        readonly state: 'exited' | 'stopped' | 'timedOut';
+        readonly exitCode: number;
+      }
+    | { readonly state: 'failed'; readonly exitCode?: number }
+  );
+
+export type RunningJob = JobRecord & {
+  readonly state: 'running';
+  readonly exitCode?: never;
+};
+
+export type JobInfo = RunningJob | TerminalJob;
+
+export type JobState = JobInfo['state'];
+
 export interface ManagedJob {
   readonly id: string;
   readonly child: ChildProcess;
-  info(): Promise<JobInfo>;
-  wait(): Promise<JobInfo>;
+  get(): Promise<JobInfo>;
+  wait(timeoutMs?: number): Promise<TerminalJob>;
   stop(): Promise<void>;
 }
 
-export type JobContext = Pick<SpawnOptions, 'cwd' | 'env' | 'uid' | 'gid'>;
+type LocalContext = Pick<SpawnOptions, 'cwd' | 'env' | 'uid' | 'gid'> & {
+  endpoint?: never;
+};
 
-interface JobOptions extends JobContext {
+export type JobContext =
+  | LocalContext
+  | {
+      endpoint: string;
+      cwd?: never;
+      env?: never;
+      uid?: never;
+      gid?: never;
+    };
+
+export interface RunJobOptions extends LocalContext {
   timeoutMs?: number;
   graceMs?: number;
-}
-
-export interface RunJobOptions extends JobOptions {
   detached?: boolean;
   payloadEnv?: NodeJS.ProcessEnv;
   stdio?: SpawnOptions['stdio'];
   windowsHide?: boolean;
 }
 
-export interface StartJobOptions extends JobOptions {
+export interface JobLaunch {
+  program: string;
+  args?: readonly string[];
+  cwd?: string;
+  shields?: ShieldSelection;
+  policy?: string;
+  timeoutMs?: number;
+  graceMs?: number;
   ownerPid?: number;
   output?: string;
 }
@@ -47,10 +78,14 @@ export function runJob(
   options?: RunJobOptions,
 ): ManagedJob;
 export function startJob(
-  args: readonly string[],
-  options?: StartJobOptions,
+  launch: JobLaunch,
+  context?: JobContext,
 ): Promise<JobInfo>;
-export function jobInfo(id: string, context?: JobContext): Promise<JobInfo>;
-export function waitJob(id: string, context?: JobContext): Promise<JobInfo>;
+export function getJob(id: string, context?: JobContext): Promise<JobInfo>;
+export function waitJob(
+  id: string,
+  timeoutMs?: number,
+  context?: JobContext,
+): Promise<TerminalJob>;
 export function stopJob(id: string, context?: JobContext): Promise<void>;
-export function listJobs(context?: JobContext): Promise<JobInfo[]>;
+export function listJobs(context?: JobContext): Promise<RunningJob[]>;

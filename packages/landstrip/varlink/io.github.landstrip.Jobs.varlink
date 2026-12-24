@@ -15,7 +15,7 @@ type Job (
   output: ?string
 )
 
-type Launch (
+method Start(
   program: string,
   args: ?[]string,
   cwd: ?string,
@@ -25,14 +25,12 @@ type Launch (
   graceMs: ?int,
   ownerPid: ?int,
   output: ?string
-)
-
+) -> (job: Job)
 method List() -> (jobs: []Job)
-method Info(id: string) -> (job: Job)
+method Get(id: string) -> (job: Job)
 method Stop(id: string) -> ()
-method Wait(id: string) -> (job: Job)
-method Start(request: Launch) -> (job: Job)
-method Run(request: Launch) -> (job: Job)
+method Wait(id: string, timeoutMs: ?int) -> (job: Job)
 
-error JobFailed(message: string)
-error NoSuchJob(message: string)
+error NotFound(message: string)
+error WaitTimeout(message: string)
+error Failed(message: string)

@@ -11,7 +11,7 @@ mod monitor_pipe;
 use self::args::{Command, Invocation, ParseOutcome, PolicyRequest, RunCommand};
 use crate::error::Error;
 use crate::host::{self, Sandbox};
-use crate::jobs::{Control, Store};
+use crate::jobs::Control;
 use crate::protocol;
 use crate::protocol::monitor::Call;
 #[cfg(target_os = "windows")]
@@ -84,26 +84,7 @@ fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
             })
             .map(CommandOutcome::Exit)
         }
-        Command::Start(request) => Ok(CommandOutcome::report(
-            true,
-            serde_json::json!({"job": Store::start(request)?}),
-        )?),
-        Command::List => Ok(CommandOutcome::report(
-            true,
-            serde_json::json!({"jobs": Store::list()?}),
-        )?),
-        Command::Info(id) => Ok(CommandOutcome::report(
-            true,
-            serde_json::json!({"job": Store::info(id)?}),
-        )?),
-        Command::Wait(id) => Ok(CommandOutcome::report(
-            true,
-            serde_json::json!({"job": Store::wait(id)?}),
-        )?),
-        Command::Stop(id) => {
-            Store::stop(id)?;
-            Ok(CommandOutcome::report(true, serde_json::json!({}))?)
-        }
+        Command::Job(endpoint, request) => request.call(endpoint.as_deref()),
         Command::Check(sandbox, request) => check_policy(request, *sandbox),
         Command::Resolve(request) => resolve_policy(request),
         Command::Doctor(sandbox) => {
@@ -119,7 +100,8 @@ fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
         #[cfg(any(linux_supported, target_os = "macos", windows))]
         Command::Serve(sandbox, endpoint) => {
             // Diagnostics must be available even when the selected shield fails its probe.
-            protocol::service::serve(endpoint, *sandbox).map(|()| CommandOutcome::Exit(0))
+            protocol::service::serve(endpoint.as_deref(), *sandbox)
+                .map(|()| CommandOutcome::Exit(0))
         }
         #[cfg(feature = "selftest")]
         Command::Selftest(sandbox, args) => args.run(*sandbox),
@@ -284,14 +266,9 @@ fn exit_with_error(error: &anyhow::Error, invocation: Option<&Invocation>) -> ! 
                 monitor.emit_to(None);
             }
         }
-        Some(
-            Command::Start(_)
-            | Command::List
-            | Command::Info(_)
-            | Command::Wait(_)
-            | Command::Stop(_),
-        ) => {
-            if let Err(write_error) = protocol::JobFailure::new(error).write_to(io::stdout().lock())
+        Some(Command::Job(..)) => {
+            if let Err(write_error) =
+                protocol::ServiceFailure::job(error).write_to(io::stdout().lock())
             {
                 eprintln!("landstrip: write job error: {write_error}");
             }

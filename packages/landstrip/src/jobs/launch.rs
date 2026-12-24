@@ -2,22 +2,18 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::{Job, Launch, Store};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use std::fs::File;
 use std::io;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 impl Launch {
-    fn command(&self, id: &str) -> Result<Command> {
-        ensure!(!self.program.is_empty(), "missing program");
-        ensure!(self.timeout_ms != Some(0), "timeout must be positive");
-        ensure!(
-            self.policy.as_deref() != Some("-"),
-            "background jobs require a policy file"
-        );
-        let mut command = Command::new(std::env::current_exe()?);
+    fn command(&self, executable: &Path, id: &str) -> Result<Command> {
+        let mut command = Command::new(executable);
         command.args(["run", "--job-id", id]);
         for shield in &self.shields {
             command.arg("--shield").arg(shield);
@@ -66,7 +62,59 @@ impl Launch {
     }
 }
 
-impl Store {
+#[derive(Clone)]
+pub(crate) struct Launcher {
+    executable: Arc<Path>,
+    #[cfg(unix)]
+    children: Arc<std::sync::Mutex<Vec<Child>>>,
+}
+
+impl Launcher {
+    pub(crate) fn new() -> io::Result<Self> {
+        Ok(Self {
+            executable: std::env::current_exe()?.into(),
+            #[cfg(unix)]
+            children: Arc::default(),
+        })
+    }
+
+    #[cfg(unix)]
+    fn track(&self, child: Child) -> Result<()> {
+        use std::sync::PoisonError;
+
+        let mut children = self.children.lock().unwrap_or_else(PoisonError::into_inner);
+        if children.is_empty() {
+            let active = Arc::clone(&self.children);
+            let reaper = thread::Builder::new()
+                .name("job-reaper".into())
+                .spawn(move || {
+                    loop {
+                        let mut running = active.lock().unwrap_or_else(PoisonError::into_inner);
+                        running.retain_mut(|child| match child.try_wait() {
+                            Ok(status) => status.is_none(),
+                            Err(error) => {
+                                tracing::error!(pid = child.id(), %error, "reap supervisor");
+                                false
+                            }
+                        });
+                        if running.is_empty() {
+                            break;
+                        }
+                        drop(running);
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                });
+            if let Err(error) = reaper {
+                drop(children);
+                let mut child = child;
+                Self::kill_and_reap(&mut child)?;
+                return Err(error).context("start supervisor reaper");
+            }
+        }
+        children.push(child);
+        Ok(())
+    }
+
     fn spawn(mut command: Command) -> io::Result<Child> {
         #[cfg(unix)]
         {
@@ -106,14 +154,18 @@ impl Store {
         command.spawn()
     }
 
-    pub(crate) fn start(request: &Launch) -> Result<Job> {
-        let id = Self::generate_id()?;
-        let mut child = Self::spawn(request.command(&id)?).context("launch supervisor")?;
-        Self::registered(&id, &mut child).inspect_err(|_| {
+    pub(crate) fn start(&self, request: &Launch) -> Result<Job> {
+        let id = Store::generate_id()?;
+        let mut child =
+            Self::spawn(request.command(&self.executable, &id)?).context("launch supervisor")?;
+        let job = Self::registered(&id, &mut child).inspect_err(|_| {
             if let Err(cleanup) = Self::kill_and_reap(&mut child) {
                 tracing::error!(%id, error = %format_args!("{cleanup:#}"), "clean up supervisor");
             }
-        })
+        })?;
+        #[cfg(unix)]
+        self.track(child)?;
+        Ok(job)
     }
 
     fn kill_and_reap(child: &mut Child) -> Result<()> {
@@ -138,13 +190,13 @@ impl Store {
     fn registered(id: &str, child: &mut Child) -> Result<Job> {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            match Self::info(id) {
+            match Store::info(id) {
                 Ok(job) => return Ok(job),
                 Err(error) if error.is::<super::NoSuchJob>() => {}
                 Err(error) => return Err(error),
             }
             if let Some(status) = child.try_wait()? {
-                return match Self::info(id) {
+                return match Store::info(id) {
                     Err(error) if error.is::<super::NoSuchJob>() => {
                         bail!("supervisor exited before registration: {status}");
                     }

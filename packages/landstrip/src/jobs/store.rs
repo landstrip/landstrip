@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tempfile::NamedTempFile;
 
 pub(crate) struct Store(PathBuf);
@@ -18,7 +18,7 @@ impl Store {
         Ok(hex::encode(bytes))
     }
 
-    fn valid(id: &str) -> bool {
+    pub(crate) fn valid(id: &str) -> bool {
         id.len() == 32
             && id
                 .bytes()
@@ -145,14 +145,25 @@ impl Store {
         Ok(())
     }
 
-    fn load(&self) -> Result<Job> {
+    fn lease(&self) -> Result<File> {
         ensure!(self.0.symlink_metadata()?.is_dir(), "invalid job directory");
-        let lease = File::open(self.0.join("lease"))?;
-        let active = match lease.try_lock_shared() {
-            Ok(()) => false,
-            Err(TryLockError::WouldBlock) => true,
-            Err(TryLockError::Error(error)) => return Err(error.into()),
-        };
+        Ok(File::open(self.0.join("lease"))?)
+    }
+
+    fn active(lease: &File) -> io::Result<bool> {
+        match lease.try_lock_shared() {
+            Ok(()) => Ok(false),
+            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::Error(error)) => Err(error),
+        }
+    }
+
+    fn load(&self) -> Result<Job> {
+        let active = Self::active(&self.lease()?)?;
+        self.read_job(active).map(|(job, _)| job)
+    }
+
+    fn read_job(&self, active: bool) -> Result<(Job, usize)> {
         let mut bytes = Vec::new();
         File::open(self.0.join("state"))?
             .take(1024 * 1024)
@@ -165,19 +176,32 @@ impl Store {
         if !active && job.state == State::Running {
             job.state = State::Failed { exit_code: None };
         }
-        Ok(job)
+        Ok((job, bytes.len()))
     }
 
-    pub(crate) fn list() -> Result<Vec<Job>> {
+    fn running(&self) -> Result<Option<(Job, usize)>> {
+        if !Self::active(&self.lease()?)? {
+            return Ok(None);
+        }
+        let record = self.read_job(true)?;
+        Ok((record.0.state == State::Running).then_some(record))
+    }
+
+    pub(crate) fn list(mut budget: u64) -> Result<Vec<Job>> {
         let mut jobs = Vec::new();
         for entry in fs::read_dir(Self::directory()?)? {
             let entry = entry?;
             if !Self::valid(&entry.file_name().to_string_lossy()) || !entry.file_type()?.is_dir() {
                 continue;
             }
-            match Self(entry.path()).load() {
-                Ok(job) if job.state == State::Running => jobs.push(job),
-                Ok(_) => (),
+            match Self(entry.path()).running() {
+                Ok(Some((job, bytes))) => {
+                    budget = budget
+                        .checked_sub(bytes as u64)
+                        .context("job list exceeds the frame limit")?;
+                    jobs.push(job);
+                }
+                Ok(None) => (),
                 Err(error)
                     if error
                         .downcast_ref::<io::Error>()
@@ -221,11 +245,32 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn wait(id: &str) -> Result<Job> {
+    pub(crate) fn wait(
+        id: &str,
+        timeout: Option<Duration>,
+        disconnected: &dyn Fn() -> io::Result<bool>,
+    ) -> Result<Job> {
+        let started = Instant::now();
         let store = Self::open(id)?;
-        let lease = File::open(store.0.join("lease"))
-            .map_err(|error| Self::lookup_error(id, error.into()))?;
-        lease.lock_shared()?;
-        store.load().map_err(|error| Self::lookup_error(id, error))
+        let lease = store
+            .lease()
+            .map_err(|error| Self::lookup_error(id, error))?;
+        while Self::active(&lease)? {
+            let interval = Duration::from_millis(50);
+            let delay = timeout.map_or(interval, |limit| {
+                limit.saturating_sub(started.elapsed()).min(interval)
+            });
+            if delay.is_zero() {
+                return Err(super::WaitTimeout(id.to_owned()).into());
+            }
+            if disconnected()? {
+                return Err(io::Error::from(io::ErrorKind::ConnectionAborted).into());
+            }
+            std::thread::sleep(delay);
+        }
+        store
+            .read_job(false)
+            .map(|(job, _)| job)
+            .map_err(|error| Self::lookup_error(id, error))
     }
 }

@@ -7,8 +7,10 @@ use crate::sync::MutexExt;
 use anyhow::{Context, Result};
 use std::io::{self, Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_NOT_FOUND, ERROR_PIPE_CONNECTED,
@@ -23,13 +25,21 @@ use windows_sys::Win32::System::Console::{CTRL_C_EVENT, SetConsoleCtrlHandler};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, PeekNamedPipe,
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
 
 const IDLE_MS: u32 = 5_000;
+const MAX_CLIENTS: u32 = 64;
+
+fn peer_closed(error: &io::Error) -> bool {
+    matches!(
+        OsStatus::code(error),
+        Some(ERROR_BROKEN_PIPE | ERROR_NO_DATA | ERROR_PIPE_NOT_CONNECTED)
+    )
+}
 
 fn event() -> io::Result<OwnedHandle> {
     // SAFETY: create an unnamed manual-reset event without inheritance.
@@ -105,31 +115,46 @@ impl Drop for Shutdown {
 pub(crate) struct Pipe {
     handle: OwnedHandle,
     ready: OwnedHandle,
-    shutdown: Shutdown,
+    shutdown: Arc<Shutdown>,
     read_deadline: Instant,
     last_write: Option<Instant>,
 }
 
-impl Pipe {
-    fn bind(name: &str) -> io::Result<Self> {
+struct Listener {
+    name: Vec<u16>,
+    descriptor: OwnedSecurityDescriptor,
+    shutdown: Arc<Shutdown>,
+}
+
+impl Listener {
+    fn new(name: &str) -> io::Result<Self> {
         let sid = ProcessToken::current(TOKEN_QUERY)?.user_sid_string()?;
-        let descriptor = OwnedSecurityDescriptor::from_sddl(format!("D:P(A;;GA;;;{sid})"))?;
+        Ok(Self {
+            name: format!(r"\\.\pipe\{name}").to_wide_nul(),
+            descriptor: OwnedSecurityDescriptor::from_sddl(format!("D:P(A;;GA;;;{sid})"))?,
+            shutdown: Arc::new(Shutdown::register()?),
+        })
+    }
+
+    fn open(&self, first: bool) -> io::Result<Pipe> {
         let attributes = SECURITY_ATTRIBUTES {
             nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>()).map_err(io::Error::other)?,
-            lpSecurityDescriptor: descriptor.as_ptr(),
+            lpSecurityDescriptor: self.descriptor.as_ptr(),
             bInheritHandle: 0,
         };
-        let name = format!(r"\\.\pipe\{name}").to_wide_nul();
-        let shutdown = Shutdown::register()?;
+        let mut mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
+        if first {
+            mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+        }
         let ready = event()?;
         // SAFETY: the NUL-terminated name and the security descriptor behind
         // attributes remain live for the duration of CreateNamedPipeW.
         let handle = unsafe {
             CreateNamedPipeW(
-                name.as_ptr(),
-                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+                self.name.as_ptr(),
+                mode,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                1,
+                MAX_CLIENTS + 1,
                 64 * 1024,
                 64 * 1024,
                 0,
@@ -139,13 +164,55 @@ impl Pipe {
         if handle == INVALID_HANDLE_VALUE {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self {
+        Ok(Pipe {
             // SAFETY: the checked pipe handle has not been transferred.
             handle: unsafe { OwnedHandle::from_raw_handle(handle) },
             ready,
-            shutdown,
+            shutdown: Arc::clone(&self.shutdown),
             read_deadline: Instant::now(),
             last_write: None,
+        })
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        if unsafe { SetEvent(self.shutdown.0.as_raw_handle()) } == 0 {
+            tracing::warn!(error = %io::Error::last_os_error(), "stop pipe clients");
+        }
+    }
+}
+
+impl Pipe {
+    pub(crate) fn disconnect_probe(
+        &self,
+    ) -> io::Result<impl Fn() -> io::Result<bool> + Send + Sync + 'static> {
+        let handle = self.handle.try_clone()?;
+        let shutdown = Arc::clone(&self.shutdown);
+        Ok(move || {
+            if shutdown.requested()? {
+                return Ok(true);
+            }
+            let mut available = 0;
+            if unsafe {
+                PeekNamedPipe(
+                    handle.as_raw_handle(),
+                    ptr::null_mut(),
+                    0,
+                    ptr::null_mut(),
+                    &raw mut available,
+                    ptr::null_mut(),
+                )
+            } != 0
+            {
+                return Ok(false);
+            }
+            let error = io::Error::last_os_error();
+            if peer_closed(&error) {
+                Ok(true)
+            } else {
+                Err(error)
+            }
         })
     }
 
@@ -196,12 +263,7 @@ impl Pipe {
         match self.transfer(timeout, |handle, operation| unsafe {
             ReadFile(handle, data.as_mut_ptr(), size, ptr::null_mut(), operation)
         }) {
-            Err(error)
-                if matches!(
-                    OsStatus::code(&error),
-                    Some(ERROR_BROKEN_PIPE | ERROR_NO_DATA | ERROR_PIPE_NOT_CONNECTED)
-                ) =>
-            {
+            Err(error) if peer_closed(&error) => {
                 self.last_write = None;
                 Ok(0)
             }
@@ -275,31 +337,56 @@ impl Write for Pipe {
     }
 }
 
-/// Serve one client at a time on a validated bare pipe name until Ctrl+C.
+/// Serve a validated bare pipe name until Ctrl+C.
 pub(crate) fn serve_pipe(
     name: &str,
-    mut handle: impl FnMut(&mut Pipe) -> io::Result<()>,
+    handle: impl Fn(&mut Pipe) -> io::Result<()> + Send + Sync + 'static,
 ) -> Result<()> {
-    let mut pipe = Pipe::bind(name).with_context(|| format!("listen on pipe {name}"))?;
-    loop {
-        // SAFETY: transfer owns the operation until the connection completes.
-        let connected = pipe.transfer(INFINITE, |handle, operation| unsafe {
-            ConnectNamedPipe(handle, operation)
-        });
-        if pipe.shutdown.requested()? {
-            return Ok(());
-        }
-        match connected {
-            Err(error) if OsStatus::code(&error) == Some(ERROR_NO_DATA) => {}
-            Err(error) if OsStatus::code(&error) != Some(ERROR_PIPE_CONNECTED) => {
-                return Err(error).context("accept a pipe client");
+    thread::scope(|scope| {
+        let listener = Listener::new(name)?;
+        let mut pipe = listener
+            .open(true)
+            .with_context(|| format!("listen on pipe {name}"))?;
+        let mut clients: Vec<thread::ScopedJoinHandle<'_, ()>> = Vec::new();
+        loop {
+            // SAFETY: transfer owns the operation until the connection completes.
+            let connected = pipe.transfer(INFINITE, |handle, operation| unsafe {
+                ConnectNamedPipe(handle, operation)
+            });
+            if pipe.shutdown.requested()? {
+                return Ok(());
             }
-            _ => {
-                if let Err(error) = handle(&mut pipe) {
-                    tracing::debug!(%error, "service client failed");
+            if let Err(error) = connected {
+                if peer_closed(&error) {
+                    pipe.disconnect().context("disconnect a pipe client")?;
+                    continue;
+                }
+                if OsStatus::code(&error) != Some(ERROR_PIPE_CONNECTED) {
+                    return Err(error).context("accept a pipe client");
                 }
             }
+            clients.retain(|client| !client.is_finished());
+            if clients.len() == MAX_CLIENTS as usize {
+                pipe.disconnect().context("disconnect a pipe client")?;
+                continue;
+            }
+            let next = listener.open(false).context("create a pipe instance")?;
+            let mut client = std::mem::replace(&mut pipe, next);
+            let handle = &handle;
+            let worker = thread::Builder::new().spawn_scoped(scope, move || {
+                match catch_unwind(AssertUnwindSafe(|| handle(&mut client))) {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => tracing::debug!(%error, "service client failed"),
+                    Err(_) => tracing::error!("service client panicked"),
+                }
+                if let Err(error) = client.disconnect() {
+                    tracing::debug!(%error, "disconnect a pipe client");
+                }
+            });
+            match worker {
+                Ok(client) => clients.push(client),
+                Err(error) => tracing::warn!(%error, "start service client"),
+            }
         }
-        pipe.disconnect().context("disconnect a pipe client")?;
-    }
+    })
 }

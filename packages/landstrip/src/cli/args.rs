@@ -13,6 +13,7 @@ use crate::policy::resources::ResourceLimits;
 use crate::policy::settings::{PolicyFormat, Settings};
 #[cfg(unix)]
 use crate::protocol::socket::Socket;
+use crate::protocol::{Endpoint, jobs::Request};
 #[cfg(feature = "selftest")]
 use crate::selftest::{SelftestArgs, WorkerArgs};
 use argh::{EarlyExit, FromArgs};
@@ -46,18 +47,12 @@ pub(super) enum ParseOutcome {
 #[derive(Debug)]
 pub(super) enum Command {
     Run(Option<NativeSandbox>, Box<RunCommand>, Options),
-    Start(Launch),
-    List,
-    Info(String),
-    Wait(String),
-    Stop(String),
+    Job(Option<Box<Endpoint>>, Request),
     Check(Option<NativeSandbox>, PolicyRequest),
     Resolve(PolicyRequest),
     Doctor(Option<NativeSandbox>),
-    #[cfg(any(linux_supported, target_os = "macos"))]
-    Serve(Option<NativeSandbox>, PathBuf),
-    #[cfg(windows)]
-    Serve(Option<NativeSandbox>, String),
+    #[cfg(any(linux_supported, target_os = "macos", windows))]
+    Serve(Option<NativeSandbox>, Option<Box<Endpoint>>),
     #[cfg(feature = "selftest")]
     Selftest(NativeSandbox, SelftestArgs),
     #[cfg(feature = "selftest")]
@@ -136,7 +131,7 @@ enum CliCommand {
     Run(RunArgs),
     Start(StartArgs),
     List(ListArgs),
-    Info(InfoArgs),
+    Get(GetArgs),
     Wait(WaitArgs),
     Stop(StopArgs),
     Check(CheckArgs),
@@ -157,6 +152,8 @@ enum CliCommand {
     description = "start a background job and return its id"
 )]
 struct StartArgs {
+    #[argh(option, description = "connect to a running Varlink service")]
+    endpoint: Option<String>,
     #[argh(
         option,
         short = 's',
@@ -184,11 +181,16 @@ struct StartArgs {
 
 #[derive(FromArgs)]
 #[argh(subcommand, name = "list", description = "list running jobs")]
-struct ListArgs {}
+struct ListArgs {
+    #[argh(option, description = "connect to a running Varlink service")]
+    endpoint: Option<String>,
+}
 
 #[derive(FromArgs)]
-#[argh(subcommand, name = "info", description = "inspect a job")]
-struct InfoArgs {
+#[argh(subcommand, name = "get", description = "inspect a job")]
+struct GetArgs {
+    #[argh(option, description = "connect to a running Varlink service")]
+    endpoint: Option<String>,
     #[argh(positional)]
     id: String,
 }
@@ -196,6 +198,8 @@ struct InfoArgs {
 #[derive(FromArgs)]
 #[argh(subcommand, name = "stop", description = "request job cancellation")]
 struct StopArgs {
+    #[argh(option, description = "connect to a running Varlink service")]
+    endpoint: Option<String>,
     #[argh(positional)]
     id: String,
 }
@@ -203,6 +207,13 @@ struct StopArgs {
 #[derive(FromArgs)]
 #[argh(subcommand, name = "wait", description = "wait for a job to finish")]
 struct WaitArgs {
+    #[argh(option, description = "connect to a running Varlink service")]
+    endpoint: Option<String>,
+    #[argh(
+        option,
+        description = "limit the wait in milliseconds (default: unlimited)"
+    )]
+    timeout_ms: Option<u64>,
     #[argh(positional)]
     id: String,
 }
@@ -381,7 +392,7 @@ struct DoctorArgs {
 #[argh(
     subcommand,
     name = "serve",
-    usage = "[--shield <shield>]... --listen <endpoint>",
+    usage = "[--shield <shield>]... --stdio | --listen <endpoint>",
     help_triggers("-h", "--help", "help")
 )]
 struct ServeArgs {
@@ -394,15 +405,17 @@ struct ServeArgs {
     )]
     shield: Vec<Shield>,
 
-    #[cfg(unix)]
-    /// listen at `unix:/absolute/path`
-    #[argh(option, arg_name = "endpoint")]
-    listen: String,
-
-    #[cfg(windows)]
-    /// listen at `pipe:NAME`
-    #[argh(option, arg_name = "endpoint", from_str_fn(parse_pipe_endpoint))]
-    listen: String,
+    #[argh(
+        switch,
+        description = "read requests on stdin and write replies on stdout"
+    )]
+    stdio: bool,
+    #[argh(
+        option,
+        arg_name = "endpoint",
+        description = "listen on a local socket or named pipe"
+    )]
+    listen: Option<String>,
 }
 
 #[cfg(target_os = "windows")]
@@ -582,7 +595,7 @@ impl<'a> Argv<'a> {
                     break;
                 }
                 "--debug" => tokens.insert(0, arg),
-                "--help" | "-h" | "-V" | "--version" | "--detached" => tokens.push(arg),
+                "--help" | "-h" | "-V" | "--version" | "--detached" | "--stdio" => tokens.push(arg),
                 flag if flag.starts_with('-') => {
                     tokens.push(arg);
                     if let Some(value) = args.next().map(token) {
@@ -670,6 +683,24 @@ impl<'a> Argv<'a> {
         })
     }
 
+    fn endpoint(&self, value: Option<String>) -> Result<Option<Box<Endpoint>>, Error> {
+        value
+            .map(|value| {
+                let value = self.native(value);
+                #[cfg(unix)]
+                let endpoint = parse_listen_endpoint(&value);
+                #[cfg(windows)]
+                let endpoint = value
+                    .to_str()
+                    .ok_or_else(|| "invalid pipe name".to_owned())
+                    .and_then(parse_pipe_endpoint);
+                endpoint
+                    .map(Into::into)
+                    .map_err(|message| Error::Usage { message })
+            })
+            .transpose()
+    }
+
     fn cwd(&self, value: Option<String>) -> Result<PathBuf, Error> {
         let cwd = value.map_or_else(|| OsString::from("."), |s| self.native(s));
         std::path::absolute(cwd).map_err(|error| Error::Usage {
@@ -708,22 +739,36 @@ impl CliCommand {
                 let program = words.next().ok_or_else(|| Error::Usage {
                     message: "start requires a program".to_owned(),
                 })?;
-                Command::Start(Launch {
-                    program,
-                    args: words.collect(),
-                    cwd: args.cwd,
-                    shields: args.shield,
-                    policy: args.policy,
-                    output: args.output,
-                    owner_pid: args.owner_pid,
-                    timeout_ms: args.timeout_ms,
-                    grace_ms: args.grace_ms,
-                })
+                Command::Job(
+                    input.endpoint(args.endpoint)?,
+                    Request::Start(Launch {
+                        program,
+                        args: words.collect(),
+                        cwd: args.cwd,
+                        shields: args.shield,
+                        policy: args.policy,
+                        output: args.output,
+                        owner_pid: args.owner_pid,
+                        timeout_ms: args.timeout_ms,
+                        grace_ms: args.grace_ms,
+                    }),
+                )
             }
-            Self::List(_) => Command::List,
-            Self::Info(args) => Command::Info(args.id),
-            Self::Wait(args) => Command::Wait(args.id),
-            Self::Stop(args) => Command::Stop(args.id),
+            Self::List(args) => Command::Job(input.endpoint(args.endpoint)?, Request::List),
+            Self::Get(args) => {
+                Command::Job(input.endpoint(args.endpoint)?, Request::Get { id: args.id })
+            }
+            Self::Wait(args) => Command::Job(
+                input.endpoint(args.endpoint)?,
+                Request::Wait {
+                    id: args.id,
+                    timeout_ms: args.timeout_ms,
+                },
+            ),
+            Self::Stop(args) => Command::Job(
+                input.endpoint(args.endpoint)?,
+                Request::Stop { id: args.id },
+            ),
             Self::Check(args) => Command::Check(
                 NativeSandbox::from_optional_layers(&args.shield)?,
                 request(
@@ -744,17 +789,18 @@ impl CliCommand {
             Self::Doctor(args) => {
                 Command::Doctor(NativeSandbox::from_optional_layers(&args.shield)?)
             }
-            #[cfg(windows)]
-            Self::Serve(args) => Command::Serve(
-                NativeSandbox::from_optional_layers(&args.shield)?,
-                args.listen,
-            ),
-            #[cfg(any(linux_supported, target_os = "macos"))]
-            Self::Serve(args) => Command::Serve(
-                NativeSandbox::from_optional_layers(&args.shield)?,
-                parse_listen_endpoint(&input.native(args.listen))
-                    .map_err(|message| Error::Usage { message })?,
-            ),
+            #[cfg(any(linux_supported, target_os = "macos", windows))]
+            Self::Serve(args) => {
+                if args.stdio == args.listen.is_some() {
+                    return Err(Error::Usage {
+                        message: "serve requires exactly one of --stdio or --listen".to_owned(),
+                    });
+                }
+                Command::Serve(
+                    NativeSandbox::from_optional_layers(&args.shield)?,
+                    input.endpoint(args.listen)?,
+                )
+            }
             #[cfg(feature = "selftest")]
             Self::Selftest(args) => Command::Selftest(args.validate()?, args),
             #[cfg(target_os = "windows")]
@@ -963,10 +1009,10 @@ fn parse_monitor_socket(value: &OsStr) -> Result<SocketTarget, String> {
         .ok_or_else(|| "monitor endpoint must be unix:/absolute/path or fd:N".to_owned())
 }
 
-#[cfg(any(linux_supported, target_os = "macos"))]
+#[cfg(unix)]
 fn parse_listen_endpoint(value: &OsStr) -> Result<PathBuf, String> {
     parse_unix_endpoint(value.as_bytes())
-        .ok_or_else(|| "listen endpoint must be unix:/absolute/path".to_owned())
+        .ok_or_else(|| "endpoint must be unix:/absolute/path".to_owned())
 }
 
 #[cfg(unix)]

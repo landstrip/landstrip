@@ -69,19 +69,24 @@ child processes, then returns the command's exit status.
 npx landstrip run -- node --version
 ```
 
-Use `start` to launch a background job that survives its caller. The reply
-contains the job ID in `parameters.job.id`. Job commands return NUL-terminated
-Varlink replies. They work without a running `serve` process.
+Use `start` to launch a background job. It returns `parameters.job.id` when the
+supervisor registers the job. The program can still fail to start. The
+supervisor manages the job even after the client exits.
 
 ```sh
 npx landstrip start --output build.log -- npm run build
 npx landstrip list
-npx landstrip wait JOB_ID
+npx landstrip get JOB_ID
+npx landstrip wait --timeout-ms 5000 JOB_ID
 ```
 
-Use `info JOB_ID` to inspect a job or `stop JOB_ID` to cancel it. `run` tracks
-its parent by default. Both `run` and `start` accept `--owner-pid`,
-`--timeout-ms` and `--grace-ms`.
+`list` shows running jobs. `get` returns the current job record. Use
+`stop JOB_ID` to request cancellation and `wait JOB_ID` to get the final record.
+`wait` waits indefinitely by default. Set `--timeout-ms 0` to check immediately.
+If the wait expires, `wait` returns `Jobs.WaitTimeout` without stopping the job.
+
+For `run` and `start`, `--timeout-ms` limits the job's runtime. Both accept
+`--owner-pid` and `--grace-ms`. Only `run` tracks its parent by default.
 
 The job registry reports these states. `exited` includes nonzero exit codes.
 
@@ -193,8 +198,25 @@ host supports and starts the command even if some limits are unavailable.
 with a policy can also ask the monitor to approve an operation. Use a monitor
 client from the same release as `landstrip`.
 
-`serve --listen ENDPOINT` exposes `Doctor` over [Varlink]. On Linux, it also
-lists, inspects, identifies, and stops managed runs. See the [service examples].
+`start`, `list`, `get`, `stop` and `wait` use the [Varlink] `Jobs` interface.
+Each command prints one NUL-terminated JSON reply. By default, each starts
+`serve --stdio` on demand with the client's environment and working directory.
+
+To use a persistent `serve --listen` service, put `--endpoint` after the
+command. Use `unix:/absolute/path` on Unix or `pipe:NAME` on Windows:
+
+```powershell
+npx landstrip serve --listen pipe:landstrip
+# In another terminal:
+npx landstrip list --endpoint pipe:landstrip
+```
+
+Jobs use the service's environment and resolve relative paths from its working
+directory. If the endpoint is unavailable, the command fails without falling
+back to `--stdio`.
+
+Both transports expose `Jobs` and `Diagnostics`. Only a Unix socket listener on
+Linux also exposes `Attestation`. See the [service examples].
 
 ## Packages
 
@@ -223,4 +245,4 @@ Plex Mono ([SIL OFL 1.1]).
 [Varlink interfaces]: packages/landstrip/varlink
 [landstrip(1)]: packages/landstrip/man/man1/landstrip.1
 [Varlink]: https://varlink.org/
-[service examples]: packages/landstrip-cli/README.md#varlink-service
+[service examples]: packages/landstrip/README.md#varlink-interfaces

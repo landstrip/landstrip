@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 //! Foreground Varlink service. Only Linux accepts descriptors and advertises
-//! the instance registry. Diagnostics use the sandbox selected by the CLI.
+//! the instance registry.
 
 #[cfg(linux_supported)]
 #[path = "../host/linux/protocol/service/attestation.rs"]
@@ -22,9 +22,11 @@ use self::diagnostics::Diagnostics;
 use self::jobs::Jobs;
 #[cfg(linux_supported)]
 use self::rights::Attachments;
+use super::{Endpoint, MAX_REQUEST_BYTES};
 use crate::host::NativeSandbox;
 #[cfg(linux_supported)]
 use crate::host::linux::instance::Registry;
+use crate::jobs::Launcher;
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::Value;
@@ -32,8 +34,11 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::time::{Duration, Instant};
 use varlink::{Call, ConnectionHandler, VarlinkService};
 
-/// Includes the terminating NUL.
-const MAX_REQUEST_BYTES: u64 = 64 * 1024;
+#[cfg(windows)]
+use crate::host::Pipe as Client;
+#[cfg(unix)]
+use unix::Client;
+
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 macro_rules! interface {
@@ -71,8 +76,6 @@ struct RequestFlags {
     oneway: Option<bool>,
 }
 
-/// Each method accepts at most one named parameter. Return the first
-/// unexpected name for the error reply.
 fn parameter<'a>(
     parameters: Option<&'a Value>,
     known: Option<&str>,
@@ -94,61 +97,147 @@ fn write_frame(call: &mut Call, frame: &[u8]) -> varlink::Result<()> {
     call.writer.flush().map_err(varlink::map_context!())
 }
 
-pub(crate) fn serve(
-    #[cfg(unix)] path: &std::path::Path,
-    #[cfg(windows)] name: &str,
-    sandbox: Option<NativeSandbox>,
-) -> Result<()> {
-    #[cfg(linux_supported)]
-    let attachments = Attachments::default();
-    #[cfg(linux_supported)]
-    let attestation = Attestation::new(Registry::open()?, attachments.clone());
-    let service = VarlinkService::new(
-        "Landstrip",
-        "landstrip",
-        env!("CARGO_PKG_VERSION"),
-        env!("CARGO_PKG_HOMEPAGE"),
-        vec![
-            Box::new(Diagnostics(sandbox)),
-            Box::new(Jobs),
+pub(crate) fn serve(endpoint: Option<&Endpoint>, sandbox: Option<NativeSandbox>) -> Result<()> {
+    let launcher = Launcher::new()?;
+    let Some(endpoint) = endpoint else {
+        let jobs = Jobs {
+            launcher,
+            disconnected: Box::new(Connection::stdout_closed),
+        };
+        let mut connection = Connection::new(
+            jobs,
+            sandbox,
             #[cfg(linux_supported)]
-            Box::new(attestation),
-        ],
-    );
+            None,
+        );
+        let mut input = io::stdin().lock();
+        let mut output = io::stdout().lock();
+        while connection.read(&mut input)? {
+            connection.dispatch(&mut output)?;
+        }
+        return Ok(());
+    };
+    let handle = move |client: &mut Client| {
+        let jobs = Jobs {
+            launcher: launcher.clone(),
+            disconnected: Box::new(client.disconnect_probe()?),
+        };
+        let mut connection = Connection::new(
+            jobs,
+            sandbox,
+            #[cfg(linux_supported)]
+            Some(Registry::open().map_err(io::Error::other)?),
+        );
+        let mut reader = BufReader::new(client);
+        loop {
+            reader
+                .get_mut()
+                .set_read_deadline(Instant::now() + REQUEST_TIMEOUT);
+            if !connection.read(&mut reader)? {
+                return Ok(());
+            }
+            let client = reader.get_mut();
+            #[cfg(linux_supported)]
+            connection
+                .attachments
+                .replace(std::mem::take(&mut client.rights));
+            connection.dispatch(client)?;
+            #[cfg(linux_supported)]
+            connection.attachments.clear();
+        }
+    };
     #[cfg(unix)]
-    return unix::serve(path, |client| {
-        handle(
-            &service,
-            client,
-            #[cfg(linux_supported)]
-            &attachments,
-        )
-    });
+    return unix::serve(endpoint, handle);
     #[cfg(windows)]
-    crate::host::serve_pipe(name, |client| handle(&service, client))
+    crate::host::serve_pipe(endpoint, handle)
 }
 
-fn handle(
-    service: &VarlinkService,
-    #[cfg(unix)] client: &mut unix::Client<'_>,
-    #[cfg(windows)] client: &mut crate::host::Pipe,
-    #[cfg(linux_supported)] attachments: &Attachments,
-) -> io::Result<()> {
-    let mut reader = BufReader::new(client);
-    let mut frame = Vec::new();
-    loop {
-        frame.clear();
-        reader
-            .get_mut()
-            .set_read_deadline(Instant::now() + REQUEST_TIMEOUT);
-        let count = reader
-            .by_ref()
-            .take(MAX_REQUEST_BYTES)
-            .read_until(0, &mut frame)?;
-        if count == 0 {
-            return Ok(());
+struct Connection {
+    service: VarlinkService,
+    frame: Vec<u8>,
+    #[cfg(linux_supported)]
+    attachments: Attachments,
+}
+
+impl Connection {
+    fn new(
+        jobs: Jobs,
+        sandbox: Option<NativeSandbox>,
+        #[cfg(linux_supported)] registry: Option<Registry>,
+    ) -> Self {
+        let interfaces: Vec<Box<dyn varlink::Interface + Send + Sync>> =
+            vec![Box::new(Diagnostics(sandbox)), Box::new(jobs)];
+        #[cfg(linux_supported)]
+        let attachments = Attachments::default();
+        #[cfg(linux_supported)]
+        let interfaces = {
+            let mut interfaces = interfaces;
+            if let Some(registry) = registry {
+                interfaces.push(Box::new(Attestation::new(registry, attachments.clone())));
+            }
+            interfaces
+        };
+        Self {
+            service: VarlinkService::new(
+                "Landstrip",
+                "landstrip",
+                env!("CARGO_PKG_VERSION"),
+                env!("CARGO_PKG_HOMEPAGE"),
+                interfaces,
+            ),
+            frame: Vec::new(),
+            #[cfg(linux_supported)]
+            attachments,
         }
-        if frame.last() != Some(&0) {
+    }
+
+    #[cfg(unix)]
+    fn stdout_closed() -> io::Result<bool> {
+        use nix::poll::{PollFd, PollFlags, poll};
+        use std::os::fd::AsFd;
+
+        let stdout = io::stdout();
+        let mut fd = [PollFd::new(stdout.as_fd(), PollFlags::empty())];
+        Ok(poll(&mut fd, 0u8)? != 0)
+    }
+
+    #[cfg(windows)]
+    fn stdout_closed() -> io::Result<bool> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType, WriteFile};
+        let output = io::stdout();
+        let handle = output.as_raw_handle();
+        let mut written = 0;
+        if unsafe { GetFileType(handle) } == FILE_TYPE_PIPE
+            && unsafe {
+                WriteFile(
+                    handle,
+                    b"".as_ptr(),
+                    0,
+                    &raw mut written,
+                    std::ptr::null_mut(),
+                )
+            } == 0
+        {
+            let error = io::Error::last_os_error();
+            return if error.kind() == io::ErrorKind::BrokenPipe {
+                Ok(true)
+            } else {
+                Err(error)
+            };
+        }
+        Ok(false)
+    }
+
+    fn read(&mut self, input: &mut impl BufRead) -> io::Result<bool> {
+        self.frame.clear();
+        let count = input
+            .take(MAX_REQUEST_BYTES)
+            .read_until(0, &mut self.frame)?;
+        if count == 0 {
+            return Ok(false);
+        }
+        if self.frame.last() != Some(&0) {
             return Err(if count as u64 == MAX_REQUEST_BYTES {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -158,21 +247,20 @@ fn handle(
                 io::Error::new(io::ErrorKind::UnexpectedEof, "request is truncated")
             });
         }
-        // The library also writes replies for oneway dispatch errors. Read only
-        // the flag here and let its dispatcher decode the method and parameters.
-        let flags: RequestFlags = serde_json::from_slice(&frame[..count - 1])?;
-        let client = reader.get_mut();
-        #[cfg(linux_supported)]
-        attachments.replace(std::mem::take(&mut client.rights));
+        Ok(true)
+    }
+
+    fn dispatch(&self, output: &mut dyn Write) -> io::Result<()> {
+        let flags: RequestFlags = serde_json::from_slice(&self.frame[..self.frame.len() - 1])?;
         let mut sink = io::sink();
-        let writer: &mut dyn Write = if flags.oneway == Some(true) {
+        let writer = if flags.oneway == Some(true) {
             &mut sink
         } else {
-            client
+            output
         };
-        let handled = service.handle(&mut frame.as_slice(), writer, None);
-        #[cfg(linux_supported)]
-        attachments.clear();
-        handled.map_err(io::Error::other)?;
+        self.service
+            .handle(&mut self.frame.as_slice(), writer, None)
+            .map_err(io::Error::other)?;
+        Ok(())
     }
 }

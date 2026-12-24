@@ -3,10 +3,12 @@
 export type {
   JobState,
   JobInfo,
+  RunningJob,
+  TerminalJob,
   ManagedJob,
   JobContext,
   RunJobOptions,
-  StartJobOptions,
+  JobLaunch,
 } from './jobs.js';
 
 export type {

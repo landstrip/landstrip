@@ -4,7 +4,9 @@
 //! The Varlink boundary. Domain errors retain their sources until this point;
 //! only wire types own serialized diagnostics.
 
+mod client;
 mod failure;
+pub(crate) mod jobs;
 pub(crate) mod monitor;
 pub(crate) mod outcome;
 #[cfg(any(linux_supported, target_os = "macos", windows))]
@@ -16,6 +18,18 @@ pub(crate) mod socket;
 use failure::Failure;
 use serde::Serialize;
 use std::io::{self, Write};
+
+#[cfg(unix)]
+pub(crate) type Endpoint = std::path::Path;
+#[cfg(windows)]
+pub(crate) type Endpoint = str;
+
+const MAX_REQUEST_BYTES: u64 = 64 * 1024;
+const MAX_REPLY_BYTES: u64 = 16 * 1024 * 1024;
+
+#[derive(serde::Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Empty {}
 
 fn reply_frame(reply: impl Serialize) -> serde_json::Result<Vec<u8>> {
     let mut frame = serde_json::to_vec(&reply)?;
@@ -38,18 +52,24 @@ pub(crate) fn write_failure(output: &mut impl Write, error: &anyhow::Error) -> i
 }
 
 #[derive(Serialize)]
-pub(crate) struct JobFailure {
+pub(crate) struct ServiceFailure {
     pub(crate) error: &'static str,
     pub(crate) parameters: serde_json::Value,
 }
 
-impl JobFailure {
-    pub(crate) fn new(error: &anyhow::Error) -> Self {
+impl ServiceFailure {
+    pub(crate) fn job(error: &anyhow::Error) -> Self {
         let name = if error.is::<crate::jobs::NoSuchJob>() {
-            "io.github.landstrip.Jobs.NoSuchJob"
+            "io.github.landstrip.Jobs.NotFound"
+        } else if error.is::<crate::jobs::WaitTimeout>() {
+            "io.github.landstrip.Jobs.WaitTimeout"
         } else {
-            "io.github.landstrip.Jobs.JobFailed"
+            "io.github.landstrip.Jobs.Failed"
         };
+        Self::new(name, error)
+    }
+
+    fn new(name: &'static str, error: &anyhow::Error) -> Self {
         Self {
             error: name,
             parameters: serde_json::json!({"message": format!("{error:#}")}),

@@ -2,107 +2,145 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::{parameter, write_frame};
-use crate::jobs::{Job, Launch, State, Store};
-use crate::protocol::success_frame;
-use anyhow::Result;
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use crate::jobs::{Launch, Launcher, Store};
+use crate::protocol::jobs::{JobReply, ListReply, Request};
+use crate::protocol::{Empty, MAX_REPLY_BYTES, ServiceFailure, success_frame};
+use anyhow::{Result, ensure};
+use serde::Deserialize;
+use serde_json::Value;
+use std::io;
+use std::time::Duration;
 use varlink::{Call, CallTrait, Interface, Reply};
 
-const WAIT_TIMEOUT: Duration = Duration::from_millis(100);
-const POLL_INTERVAL: Duration = Duration::from_millis(10);
-
-enum Request<'a> {
-    List,
-    Info(&'a str),
-    Stop(&'a str),
-    Wait(&'a str),
-    Start(Launch),
-    Run(Launch),
-}
-
-impl<'a> Request<'a> {
-    fn bind(method: &str, parameters: Option<&'a Value>) -> Result<Option<Self>, &'a str> {
+impl Request {
+    fn bind<'a>(method: &str, parameters: Option<&'a Value>) -> Result<Option<Self>, &'a str> {
         let id = || {
-            parameter(parameters, Some("id"))?
+            parameters
+                .and_then(|p| p.get("id"))
                 .and_then(Value::as_str)
+                .filter(|id| Store::valid(id))
+                .map(str::to_owned)
                 .ok_or("id")
         };
-        let launch = || {
-            let request = parameter(parameters, Some("request"))?
-                .filter(|value| value.is_object())
-                .ok_or("request")?;
-            Launch::deserialize(request).map_err(|_| "request")
-        };
         Ok(Some(match method {
+            ".Start" => {
+                let params = parameters.ok_or("program")?;
+                let launch = Launch::deserialize(params).map_err(|_| "parameters")?;
+                launch.validate()?;
+                Self::Start(launch)
+            }
             ".List" => {
                 parameter(parameters, None)?;
                 Self::List
             }
-            ".Info" => Self::Info(id()?),
-            ".Stop" => Self::Stop(id()?),
-            ".Wait" => Self::Wait(id()?),
-            ".Start" => Self::Start(launch()?),
-            ".Run" => Self::Run(launch()?),
+            ".Get" => {
+                parameter(parameters, Some("id"))?;
+                Self::Get { id: id()? }
+            }
+            ".Stop" => {
+                parameter(parameters, Some("id"))?;
+                Self::Stop { id: id()? }
+            }
+            ".Wait" => {
+                let params = parameters.and_then(Value::as_object).ok_or("id")?;
+                if let Some(key) = params
+                    .keys()
+                    .find(|k| !matches!(k.as_str(), "id" | "timeoutMs"))
+                {
+                    return Err(key);
+                }
+                let timeout_ms = params
+                    .get("timeoutMs")
+                    .map(|v| {
+                        v.as_u64()
+                            .filter(|ms| i64::try_from(*ms).is_ok())
+                            .ok_or("timeoutMs")
+                    })
+                    .transpose()?;
+                Self::Wait {
+                    id: id()?,
+                    timeout_ms,
+                }
+            }
             _ => return Ok(None),
         }))
     }
+}
 
-    fn execute(self) -> Result<Vec<u8>> {
-        let job = match self {
-            Self::List => {
-                let jobs = Store::list()?;
-                return Ok(success_frame(ListReply { jobs })?);
+impl Launch {
+    fn validate(&self) -> Result<(), &'static str> {
+        for (name, value) in [
+            ("program", Some(&self.program)),
+            ("cwd", self.cwd.as_ref()),
+            ("policy", self.policy.as_ref()),
+            ("output", self.output.as_ref()),
+        ] {
+            if value.is_some_and(|v| v.is_empty() || v.contains('\0')) {
+                return Err(name);
             }
-            Self::Info(id) => Store::info(id)?,
-            Self::Stop(id) => {
-                Store::stop(id)?;
-                return Ok(success_frame(json!({}))?);
+        }
+        if self.args.iter().any(|arg| arg.contains('\0')) {
+            return Err("args");
+        }
+        if self
+            .shields
+            .iter()
+            .any(|s| s.is_empty() || s.contains('\0'))
+        {
+            return Err("shields");
+        }
+        if self.policy.as_deref() == Some("-") {
+            return Err("policy");
+        }
+        if self.owner_pid == Some(0) {
+            return Err("ownerPid");
+        }
+        if self
+            .timeout_ms
+            .is_some_and(|ms| ms == 0 || i64::try_from(ms).is_err())
+        {
+            return Err("timeoutMs");
+        }
+        if self.grace_ms.is_some_and(|ms| i64::try_from(ms).is_err()) {
+            return Err("graceMs");
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Jobs {
+    pub(super) launcher: Launcher,
+    pub(super) disconnected: Box<dyn Fn() -> io::Result<bool> + Send + Sync>,
+}
+
+impl Jobs {
+    fn execute(&self, request: Request) -> Result<Vec<u8>> {
+        let job = match request {
+            Request::Start(launch) => self.launcher.start(&launch)?,
+            Request::List => {
+                let frame = success_frame(ListReply {
+                    jobs: Store::list(MAX_REPLY_BYTES)?,
+                })?;
+                ensure!(
+                    frame.len() as u64 <= MAX_REPLY_BYTES,
+                    "job list exceeds the frame limit"
+                );
+                return Ok(frame);
             }
-            Self::Wait(id) => Jobs::wait(Store::info(id)?)?,
-            Self::Start(request) => Store::start(&request)?,
-            Self::Run(request) => Jobs::wait(Store::start(&request)?)?,
+            Request::Get { id } => Store::info(&id)?,
+            Request::Stop { id } => {
+                Store::stop(&id)?;
+                return Ok(success_frame(Empty {})?);
+            }
+            Request::Wait { id, timeout_ms } => Store::wait(
+                &id,
+                timeout_ms.map(Duration::from_millis),
+                &self.disconnected,
+            )?,
         };
         Ok(success_frame(JobReply { job })?)
     }
 
-    fn oneway(self) -> Result<()> {
-        match self {
-            Self::Stop(id) => Store::stop(id),
-            Self::Start(request) | Self::Run(request) => Store::start(&request).map(drop),
-            Self::List | Self::Info(_) | Self::Wait(_) => Ok(()),
-        }
-    }
-}
-
-impl Jobs {
-    fn wait(mut job: Job) -> Result<Job> {
-        let deadline = Instant::now() + WAIT_TIMEOUT;
-        while matches!(job.state, State::Running) {
-            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-                break;
-            };
-            std::thread::sleep(left.min(POLL_INTERVAL));
-            job = Store::info(&job.id)?;
-        }
-        Ok(job)
-    }
-}
-
-#[derive(Serialize)]
-struct ListReply {
-    jobs: Vec<Job>,
-}
-
-#[derive(Serialize)]
-struct JobReply {
-    job: Job,
-}
-
-pub(super) struct Jobs;
-
-impl Jobs {
     pub(super) fn dispatch(&self, call: &mut Call) -> varlink::Result<()> {
         let Some(request) = call.get_request() else {
             return Ok(());
@@ -117,15 +155,17 @@ impl Jobs {
             Some(Err(name)) => return call.reply_invalid_parameter(name.to_owned()),
         };
         if call.is_oneway() {
-            if let Err(error) = request.oneway() {
+            if matches!(request, Request::Start(_) | Request::Stop { .. })
+                && let Err(error) = self.execute(request)
+            {
                 tracing::warn!(%error, "oneway job request failed");
             }
             return Ok(());
         }
-        match request.execute() {
+        match self.execute(request) {
             Ok(frame) => write_frame(call, &frame),
             Err(error) => {
-                let failure = crate::protocol::JobFailure::new(&error);
+                let failure = ServiceFailure::job(&error);
                 call.reply_struct(Reply::error(
                     failure.error.to_owned(),
                     Some(failure.parameters),
