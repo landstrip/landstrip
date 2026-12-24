@@ -88,12 +88,10 @@ npx landstrip get JOB_ID
 npx landstrip wait --timeout-ms 5000 JOB_ID
 ```
 
-Use the returned job ID in place of `JOB_ID`. The example waits up to five
-seconds for a final record. The job's own deadline is one minute. Use
-`stop JOB_ID` to request cancellation. See the [Jobs reference] for states and
-wait errors and [job ownership] for what happens on client exit.
-
-The job registry reports these states. `exited` includes nonzero exit codes.
+Replace `JOB_ID` with the returned ID. The five-second wait timeout is separate
+from the job's one-minute deadline. Use `stop JOB_ID` to request cancellation.
+See [Jobs reference] for states and wait errors and [job ownership] for what
+happens on client exit. `exited` includes nonzero exit codes.
 
 ![A running job ends as exited when the command exits, stopped on request or
 owner exit, timedOut at the deadline, or failed on a Landstrip
@@ -112,6 +110,8 @@ The CLI reads JSON policies by default. For YAML, add `--policy-format yaml`.
 | Windows  | `appcontainer`    | Windows AppContainer                     |
 | Windows  | `restricted-user` | Separate local account                   |
 
+See [Linux shields] for prerequisites and layering order.
+
 ### Linux and macOS
 
 Save this policy as `policy.json` in a project directory:
@@ -128,11 +128,9 @@ Save this policy as `policy.json` in a project directory:
 }
 ```
 
-The command can write in the project tree. The policy protects `.env` and
-`*.pem` files from writes, limits reads under `~/.ssh` to `config`, and blocks
-direct TCP and UDP traffic.
-
-Check the host and the policy, then write a checksum inside the sandbox:
+The policy permits project writes except to `.env` and `*.pem` files, limits
+reads under `~/.ssh` to `config`, and blocks direct TCP and UDP traffic. Check
+the host and policy, then write a checksum inside the sandbox:
 
 ```sh
 # Linux
@@ -152,19 +150,11 @@ See the manual for [path matching], [policy merging], and [exit codes].
 
 ### Windows
 
-```powershell
-npx landstrip doctor -s appcontainer
-```
-
-See [Windows file access] for policy requirements. For `restricted-user`, run
+See the [Windows walkthrough](packages/landstrip-cli/README.md#windows) and
+[Windows file access] for policy requirements. For `restricted-user`, run
 `npx landstrip windows install` and approve elevation as the requesting user.
 Set `windows.allowAdditiveGrants` to `true` only if you accept that policy
 grants add to the account's existing rights.
-
-## Linux isolation
-
-See [Linux shields] for `container` and `machine` prerequisites and the effect
-of repeating `--shield` in either order.
 
 ## Resource limits
 

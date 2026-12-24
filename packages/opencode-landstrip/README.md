@@ -58,10 +58,9 @@ without shields. The defaults are `linux.shields: ["container"]`,
 `macos.shields: ["seatbelt"]`, and `windows.shields: ["appcontainer"]` (`lpac`
 mode). See [Linux shields] for `machine` prerequisites and layering order.
 
-For `restricted-user`, run `landstrip windows install` and approve elevation as
-the requesting user. Set `windows.shields` to `["restricted-user"]` and
-`windows.allowAdditiveGrants` to `true`. File grants add to the account's
-existing rights, including those of the Windows Users group.
+For `restricted-user`, follow the [Windows setup] and set `windows.shields` to
+`["restricted-user"]`. Set `windows.allowAdditiveGrants` to `true` only if you
+accept that grants add to the account's existing rights.
 
 ### Configure launches
 
@@ -123,6 +122,7 @@ The Acme demo material in the screenshot is © 2026 Jarkko Sakkinen ([CC BY-SA
 
 [CC BY-SA 4.0]: https://creativecommons.org/licenses/by-sa/4.0/
 [Linux shields]: https://landstrip.github.io/landstrip.1.html#Linux
+[Windows setup]: https://www.npmjs.com/package/@landstrip/landstrip#windows
 [launch settings]: https://landstrip.github.io/landstrip.1.html#LAUNCH
 [resource limits]: https://landstrip.github.io/landstrip.1.html#Resource_limits
 [landstrip(1)]: https://landstrip.github.io/landstrip.1.html#POLICY

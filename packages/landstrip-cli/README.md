@@ -33,8 +33,9 @@ npx landstrip check -s appcontainer -p policy.json
 npx landstrip run -s appcontainer -p policy.json -- .\tool.exe
 ```
 
-See [Windows shields] to set up `restricted-user`. Its grants add to the
-account's existing rights.
+For `restricted-user`, run `npx landstrip windows install` and approve elevation
+as the requesting user. Set `windows.allowAdditiveGrants` to `true` only if you
+accept that grants add to the account's existing rights. See [Windows shields].
 
 ## Inspect a policy
 
