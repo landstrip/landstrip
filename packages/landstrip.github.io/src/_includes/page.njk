@@ -55,5 +55,22 @@
   </head>
   <body>
     {{ content | safe }}
+    <footer>
+      {% if showManualCredit %}
+      <div>
+        <a href="{{ repo }}/blob/{{ version }}/packages/landstrip/man/man1/landstrip.1">Manual source</a>
+        © 2026 Jarkko Sakkinen
+        (<a href="{{ repo }}/blob/{{ version }}/packages/landstrip/LICENSE">LGPL-2.1-or-later</a>).
+      </div>
+      {% endif %}
+      <div>
+        <a href="logo.png">Landstrip wordmark</a> and
+        <a href="landstrip.png">Vieras</a> © 2026 Jarkko Sakkinen
+        (<a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>).
+        The wordmark uses <a href="https://www.nerdfonts.com/">BlexMono Nerd Font</a>,
+        based on <a href="https://github.com/IBM/plex">IBM Plex Mono</a> © 2017 IBM Corp.
+        (<a href="https://openfontlicense.org/open-font-license-official-text/">SIL OFL 1.1</a>).
+      </div>
+    </footer>
   </body>
 </html>
