@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, BufWriter, Read};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A name unique to one sandbox, for its record, scope, or cgroup.
@@ -69,7 +69,7 @@ pub(super) enum LaunchMode<'a> {
 }
 
 pub(super) trait HostPayload {
-    fn exec(self, child: NamespaceChild, startup: io::PipeWriter) -> !;
+    fn exec(self, child: NamespaceChild, startup: io::PipeWriter, inherited_fds: &[RawFd]) -> !;
     fn supervise(self, launch: HostLaunch<'_>) -> Result<i32>;
 }
 
@@ -80,18 +80,20 @@ pub(super) struct HostRequest<'a> {
 }
 
 impl HostRequest<'_> {
-    pub(super) fn run(self, payload: impl HostPayload) -> Result<i32> {
+    pub(super) fn run(self, inherited_fds: Vec<OwnedFd>, payload: impl HostPayload) -> Result<i32> {
         let setup_error = |error: anyhow::Error| Error::sandbox_setup(error.into_boxed_dyn_error());
         let launch = Launch::new().map_err(setup_error)?;
         let isolate_ipc = self.shield.is_some();
         let (reader, writer) = io::pipe().map_err(Error::supervise)?;
+        let raw_fds: Vec<_> = inherited_fds.iter().map(AsRawFd::as_raw_fd).collect();
         match unsafe { launch.fork_with_ipc(isolate_ipc) }.map_err(setup_error)? {
             ForkResult::Child(child) => {
                 drop(reader);
-                payload.exec(child, writer)
+                payload.exec(child, writer, &raw_fds)
             }
             ForkResult::Parent(init) => {
                 drop(writer);
+                drop(inherited_fds);
                 let code = payload.supervise(HostLaunch {
                     request: self,
                     init,

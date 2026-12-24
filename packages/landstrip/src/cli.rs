@@ -149,12 +149,6 @@ fn run(command: &mut RunCommand, sandbox: Option<host::NativeSandbox>) -> Result
     } else {
         None
     };
-    #[cfg(unix)]
-    let inherited_fds = command
-        .inherited_fds
-        .iter()
-        .map(std::os::fd::AsRawFd::as_raw_fd)
-        .collect::<Vec<_>>();
     let mut launch = host::NativeLaunch {
         cwd: &command.cwd,
         tool: &command.tool,
@@ -162,8 +156,8 @@ fn run(command: &mut RunCommand, sandbox: Option<host::NativeSandbox>) -> Result
         limits: None,
         #[cfg(any(linux_supported, target_os = "macos"))]
         monitor: &mut command.monitor_socket,
-        #[cfg(any(linux_supported, target_os = "macos"))]
-        inherited_fds: &inherited_fds,
+        #[cfg(unix)]
+        inherited_fds: std::mem::take(&mut command.inherited_fds),
         #[cfg(linux_supported)]
         environment: environment.as_ref(),
     };
@@ -176,7 +170,7 @@ fn run(command: &mut RunCommand, sandbox: Option<host::NativeSandbox>) -> Result
     let policy = command.policy.resolve(launch.cwd, Some(launch.tool))?;
     sandbox.validate(&policy)?;
     #[cfg(linux_supported)]
-    let result = sandbox.execute(&policy, &mut launch);
+    let result = sandbox.execute(&policy, launch);
     #[cfg(not(linux_supported))]
     let result = sandbox.execute(
         &policy,
@@ -188,7 +182,7 @@ fn run(command: &mut RunCommand, sandbox: Option<host::NativeSandbox>) -> Result
         #[cfg(all(unix, not(target_os = "macos")))]
         &mut command.monitor_socket,
         #[cfg(unix)]
-        &inherited_fds,
+        launch.inherited_fds,
     );
     result.map(CommandOutcome::Exit)
 }

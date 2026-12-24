@@ -15,6 +15,7 @@ use nix::sys::wait::{WaitStatus, waitpid};
 use nix::unistd::{ForkResult, Pid, fork, setsid};
 use std::ffi::OsStr;
 use std::io;
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
@@ -49,7 +50,7 @@ impl NativeLaunch<'_> {
             args: &[],
             limits: None,
             monitor: &mut None,
-            inherited_fds: &[],
+            inherited_fds: Vec::new(),
         }
         .execute()?;
         ensure!(
@@ -96,17 +97,20 @@ impl NativeLaunch<'_> {
                 previous.push((signal, unsafe { sigaction(signal, &action) }?));
             }
             let (reader, writer) = io::pipe()?;
+            let inherited_fds: Vec<_> = self.inherited_fds.iter().map(AsRawFd::as_raw_fd).collect();
             match unsafe { fork() }? {
                 ForkResult::Parent { child } => {
                     drop(writer);
                     drop(self.monitor.take());
+                    drop(self.inherited_fds);
                     let code = ProcessGroup(child).supervise(signals, &queue, &mut events)?;
                     Control::check_startup(reader)?;
                     Ok(code)
                 }
                 ForkResult::Child => {
                     drop(reader);
-                    let error = self.exec_tool(old_mask, &previous, profile, &writer);
+                    let error =
+                        self.exec_tool(old_mask, &previous, profile, &writer, &inherited_fds);
                     Control::report_failure(writer);
                     Call::from(&error).emit_with_fd(self.monitor.as_ref());
                     unsafe { libc::_exit(1) }
@@ -125,13 +129,14 @@ impl NativeLaunch<'_> {
         previous: &[(Signal, SigAction)],
         profile: Option<&SeatbeltProfile>,
         writer: &io::PipeWriter,
+        inherited_fds: &[RawFd],
     ) -> anyhow::Error {
         let result = (|| {
             setsid()?;
             if let Some(limits) = self.limits {
                 limits.apply_to_child();
             }
-            self.prepare_fds(writer)?;
+            self.prepare_fds(writer, inherited_fds)?;
             Ok::<_, anyhow::Error>(())
         })();
         let reset = Self::restore_signals(previous, old_mask);

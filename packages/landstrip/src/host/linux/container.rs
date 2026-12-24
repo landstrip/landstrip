@@ -195,7 +195,6 @@ pub(super) struct Container<'a> {
     cwd: &'a Path,
     tool: &'a OsStr,
     monitor_socket: Option<&'a Socket>,
-    inherited_fds: &'a [RawFd],
     layer: Layer<'a>,
 }
 
@@ -235,7 +234,7 @@ impl Container<'_> {
         policy: &AccessPolicy,
         cwd: &Path,
         monitor_socket: Option<&Socket>,
-        inherited_fds: &[RawFd],
+        inherited_fds: Vec<OwnedFd>,
         payload: impl FnOnce() -> Result<i32>,
     ) -> Result<i32> {
         let (host, layer) = Layer::prepare(policy, monitor_socket.is_some(), false)?;
@@ -244,16 +243,20 @@ impl Container<'_> {
                 cwd,
                 tool: request.program,
                 monitor_socket,
-                inherited_fds,
                 layer,
             },
             payload,
             host,
         };
-        request.run(shield)
+        request.run(inherited_fds, shield)
     }
 
-    fn enforce(&mut self, child: NamespaceChild, startup: RawFd) -> Result<()> {
+    fn enforce(
+        &mut self,
+        child: NamespaceChild,
+        startup: RawFd,
+        inherited_fds: &[RawFd],
+    ) -> Result<()> {
         child
             .spawn_tool(&[], || namespace::mount_procfs("/proc", MsFlags::MS_RDONLY))
             .map_err(|error| LandstripError::sandbox_setup(error.into_boxed_dyn_error()))?;
@@ -265,7 +268,7 @@ impl Container<'_> {
             Some(monitor_socket) => &[socket, startup, monitor_socket.as_raw_fd()],
             None => &[socket, startup],
         };
-        close_inherited_fds(excluded, self.inherited_fds).map_err(LandstripError::supervise)?;
+        close_inherited_fds(excluded, inherited_fds).map_err(LandstripError::supervise)?;
         self.layer.activate()
     }
 }
@@ -340,10 +343,13 @@ pub(super) struct ContainerHost<'a> {
 }
 
 impl<F: FnOnce() -> Result<i32>> HostPayload for ContainerLaunch<'_, F> {
-    fn exec(mut self, child: NamespaceChild, startup: PipeWriter) -> ! {
+    fn exec(mut self, child: NamespaceChild, startup: PipeWriter, inherited_fds: &[RawFd]) -> ! {
         drop(self.host.parent);
         let monitor_socket = self.container.monitor_socket;
-        if let Err(error) = self.container.enforce(child, startup.as_raw_fd()) {
+        if let Err(error) = self
+            .container
+            .enforce(child, startup.as_raw_fd(), inherited_fds)
+        {
             Control::report_failure(startup);
             let monitor = Call::from(&error);
             if self.container.layer.socket.send_call(&monitor).is_err() {

@@ -66,13 +66,14 @@ impl NativeSandbox {
     pub(crate) fn execute(
         self,
         policy: &AccessPolicy,
-        launch: &mut NativeLaunch<'_>,
+        mut launch: NativeLaunch<'_>,
     ) -> Result<i32> {
         let request = HostRequest {
             shield: Some(self.shield),
             program: launch.tool,
             limits: policy.resources.as_ref(),
         };
+        let inherited_fds = std::mem::take(&mut launch.inherited_fds);
         let layer = match self.shield {
             Shield::Container => {
                 return Container::execute(
@@ -80,7 +81,7 @@ impl NativeSandbox {
                     policy,
                     launch.cwd,
                     launch.monitor.as_ref(),
-                    launch.inherited_fds,
+                    inherited_fds,
                     || {
                         let error = launch.command().exec();
                         Err(Error::launch(launch.tool, error).into())
@@ -91,15 +92,17 @@ impl NativeSandbox {
             Shield::ContainerMachine => Some(container::Activation::BeforeVm),
             Shield::MachineContainer => Some(container::Activation::AfterVm),
         };
-        request.run(MachineLaunch::prepare(
-            policy,
-            launch.cwd,
-            launch.tool,
-            launch.args,
-            launch.monitor.as_mut(),
-            launch.inherited_fds,
-            layer,
-        )?)
+        request.run(
+            inherited_fds,
+            MachineLaunch::prepare(
+                policy,
+                launch.cwd,
+                launch.tool,
+                launch.args,
+                launch.monitor.as_mut(),
+                layer,
+            )?,
+        )
     }
 }
 

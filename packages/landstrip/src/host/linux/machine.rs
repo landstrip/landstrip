@@ -103,7 +103,6 @@ impl<'a> MachineLaunch<'a> {
         tool: &OsStr,
         args: &[OsString],
         monitor_socket: Option<&'a mut Socket>,
-        inherited: &'a [RawFd],
         activation: Option<Activation>,
     ) -> Result<Self> {
         let path = Self::resolve(cwd, tool)?;
@@ -175,7 +174,6 @@ impl<'a> MachineLaunch<'a> {
                     loaded,
                     policy,
                     monitor_socket,
-                    inherited,
                     layer,
                 },
             },
@@ -184,6 +182,7 @@ impl<'a> MachineLaunch<'a> {
 
     pub(super) fn with_payload(
         mut self,
+        inherited: &[RawFd],
         start: impl FnOnce(PreparedPayload<'_>) -> Result<i32>,
     ) -> i32 {
         drop(self.reader);
@@ -197,7 +196,7 @@ impl<'a> MachineLaunch<'a> {
         }
         let writer = self.writer;
         // Keep the original channel until we can report failures on the relocated one.
-        let channel = fds::GuestFd::init_limits(self.payload.program.inherited).and_then(|()| {
+        let channel = fds::GuestFd::init_limits(inherited).and_then(|()| {
             fds::BrokerHandle::duplicate_above(&writer).context("relocate payload error channel")
         });
         let channel = match channel {
@@ -273,9 +272,9 @@ impl HostEvents for MachineEvents {
 }
 
 impl HostPayload for MachineLaunch<'_> {
-    fn exec(self, child: NamespaceChild, startup: io::PipeWriter) -> ! {
+    fn exec(self, child: NamespaceChild, startup: io::PipeWriter, inherited: &[RawFd]) -> ! {
         drop(startup);
-        let code = self.with_payload(|payload| {
+        let code = self.with_payload(inherited, |payload| {
             child.spawn_tool(&[payload.writer.as_raw_fd()], || {
                 let flags = if payload.program.layer.is_some() {
                     MsFlags::MS_RDONLY
@@ -284,7 +283,7 @@ impl HostPayload for MachineLaunch<'_> {
                 };
                 namespace::mount_procfs("/proc", flags)
             })?;
-            payload.run()
+            payload.run(inherited)
         });
         unsafe { libc::_exit(code) }
     }
@@ -331,7 +330,6 @@ struct MachineProgram<'a> {
     loaded: payload::LoadedProgram,
     policy: &'a AccessPolicy,
     monitor_socket: Option<&'a mut Socket>,
-    inherited: &'a [RawFd],
     layer: Option<(Activation, Layer<'a>)>,
 }
 
@@ -374,7 +372,7 @@ pub(super) struct PreparedPayload<'a> {
 }
 
 impl PreparedPayload<'_> {
-    pub(super) fn run(self) -> Result<i32> {
+    pub(super) fn run(self, inherited: &[RawFd]) -> Result<i32> {
         let MachineProgram {
             target_cwd,
             cwd,
@@ -382,7 +380,6 @@ impl PreparedPayload<'_> {
             loaded,
             policy,
             monitor_socket,
-            inherited,
             layer,
         } = self.program;
         let exe_path = if loaded.executable.as_os_str().is_empty() {

@@ -35,6 +35,8 @@ use anyhow::Result;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 #[cfg(unix)]
+use std::os::fd::OwnedFd;
+#[cfg(any(linux_supported, target_os = "macos"))]
 use std::os::fd::RawFd;
 use std::path::Path;
 use strum::VariantArray;
@@ -198,22 +200,26 @@ pub(crate) struct NativeLaunch<'a> {
     pub(crate) limits: Option<crate::policy::resources::ResourceLimits>,
     #[cfg(any(linux_supported, target_os = "macos"))]
     pub(crate) monitor: &'a mut Option<Socket>,
-    #[cfg(any(linux_supported, target_os = "macos"))]
-    pub(crate) inherited_fds: &'a [RawFd],
+    #[cfg(unix)]
+    pub(crate) inherited_fds: Vec<OwnedFd>,
     #[cfg(linux_supported)]
     pub(crate) environment: Option<&'a BTreeMap<String, String>>,
 }
 
 #[cfg(any(linux_supported, target_os = "macos"))]
 impl NativeLaunch<'_> {
-    fn prepare_fds(&self, writer: &std::io::PipeWriter) -> std::io::Result<()> {
+    fn prepare_fds(
+        &self,
+        writer: &std::io::PipeWriter,
+        inherited_fds: &[RawFd],
+    ) -> std::io::Result<()> {
         use std::os::fd::AsRawFd;
         let startup = writer.as_raw_fd();
         let excluded: &[_] = match self.monitor.as_ref() {
             Some(socket) => &[startup, socket.as_raw_fd()],
             None => &[startup],
         };
-        posix::fd::close_inherited_fds(excluded, self.inherited_fds)
+        posix::fd::close_inherited_fds(excluded, inherited_fds)
     }
 }
 
@@ -259,6 +265,6 @@ pub(crate) trait Sandbox: Sync {
         tool: &OsStr,
         args: &[OsString],
         #[cfg(unix)] monitor_socket: &mut Option<Socket>,
-        #[cfg(unix)] inherited_fds: &[RawFd],
+        #[cfg(unix)] inherited_fds: Vec<OwnedFd>,
     ) -> Result<i32>;
 }

@@ -76,7 +76,7 @@ impl Sandbox for NativeSandbox {
         tool: &OsStr,
         args: &[OsString],
         monitor_socket: &mut Option<Socket>,
-        inherited_fds: &[std::os::fd::RawFd],
+        inherited_fds: Vec<std::os::fd::OwnedFd>,
     ) -> Result<i32> {
         NativeLaunch {
             cwd,
