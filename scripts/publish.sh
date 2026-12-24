@@ -317,24 +317,36 @@ if ! git merge-base --is-ancestor "$tag_commit" "$head_commit"; then
   die "tag $version is not an ancestor of HEAD"
 fi
 
-if [[ "$tag_commit" != "$head_commit" ]]; then
+check_packaged_sources() {
   # Provenance refers to the tagged source: never package a newer tip
   # tree with different content than the tag.
-  if ! git diff --quiet "$tag_commit" "$head_commit" -- \
-    npm packages package-lock.json; then
+  if [[ "$tag_commit" != "$head_commit" ]] &&
+    ! git diff --quiet "$tag_commit" "$head_commit" -- \
+      npm packages package-lock.json "$@"; then
     die "packaged sources changed since tag $version"
   fi
-fi
+}
 
 workdir="$(mktemp -d)"
 mkdir -p "$workdir/packages" "$workdir/release"
 if github_release_exists; then
+  # The integrity update may have been committed before finalization failed.
+  lock_excludes=()
+  for lock_file in "${lock_files[@]}"; do
+    if [[ -f "$lock_file" && ! -L "$lock_file" ]] &&
+      [[ "$(git cat-file -t "$tag_commit:$lock_file" 2>/dev/null)" == blob ]]; then
+      lock_excludes+=(":(exclude,literal)$lock_file")
+    fi
+  done
+  check_packaged_sources "${lock_excludes[@]}"
   printf 'verifying staged landstrip %s\n' "$version"
   github_retry "$GH" release download "$version" --pattern '*.tgz' \
     --pattern '*.tgz.sha256' --pattern '*.AppImage*' --dir "$workdir/release"
   complete_release
   exit 0
 fi
+
+check_packaged_sources
 
 remote_commit="$(git ls-remote origin "refs/tags/$version^{}" | awk '{print $1}')"
 [[ -n "$remote_commit" && "$remote_commit" == "$tag_commit" ]] \
