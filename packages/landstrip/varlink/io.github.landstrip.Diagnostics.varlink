@@ -3,7 +3,7 @@
 #
 # Host diagnostics for landstrip serve. Connect to unix:/absolute/path on
 # Linux and macOS or pipe:NAME on Windows. Use org.varlink.service.GetInfo
-# to discover interfaces. Only Linux provides io.github.landstrip.Instances.
+# to discover interfaces. Only Linux provides io.github.landstrip.Attestation.
 interface io.github.landstrip.Diagnostics
 
 type FilesystemTier (allowWrite, denyWrite, allowRead, denyRead, denyReadAlways, denyWriteAlways)

@@ -18,7 +18,7 @@ const linux = process.platform === 'linux';
 const env = { ...process.env, RUST_LOG: 'off' };
 const service = 'org.varlink.service';
 const diagnostics = 'io.github.landstrip.Diagnostics';
-const instances = 'io.github.landstrip.Instances';
+const attestation = 'io.github.landstrip.Attestation';
 const info = { method: `${service}.GetInfo` };
 const doctor = { method: `${diagnostics}.Doctor` };
 const describe = {
@@ -74,13 +74,14 @@ async function check(path, expectedDoctor) {
     const request = frame(info);
     const oneway = [doctor, missing, unknown, invalid].map((call) => ({ ...call, oneway: true }));
     const calls = [...oneway, missing, unknown, invalid, { ...doctor, more: true }, describe];
-    if (linux) calls.push({ method: `${instances}.List` });
+    if (linux) calls.push({ method: `${attestation}.List` });
     socket.write(request.slice(0, 12));
     socket.write(request.slice(12) + calls.map(frame).join(''));
     const checkReply = [
       (reply) => {
         assert.ok(reply.parameters.interfaces.includes(diagnostics));
-        assert.equal(reply.parameters.interfaces.includes(instances), linux);
+        assert.equal(reply.parameters.interfaces.includes(attestation), linux);
+        assert.ok(!reply.parameters.interfaces.includes('io.github.landstrip.Instances'));
       },
       ...['InterfaceNotFound', 'MethodNotFound', 'InvalidParameter'].map((error) => (reply) => {
         assert.equal(reply.error, `${service}.${error}`);
@@ -92,7 +93,7 @@ async function check(path, expectedDoctor) {
       (reply) => assert.match(reply.parameters.description, /method Doctor\(/),
     ];
     if (linux) {
-      checkReply.push((reply) => assert.ok(Array.isArray(reply.parameters.instances)));
+      checkReply.push((reply) => assert.ok(Array.isArray(reply.parameters.records)));
     }
     let received = 0;
     for await (const chunk of socket) {

@@ -4,10 +4,10 @@
 //! Foreground Varlink service. Only Linux accepts descriptors and advertises
 //! the instance registry. Diagnostics use the sandbox selected by the CLI.
 
-mod diagnostics;
 #[cfg(linux_supported)]
-#[path = "../host/linux/protocol/service/instances.rs"]
-mod instances;
+#[path = "../host/linux/protocol/service/attestation.rs"]
+mod attestation;
+mod diagnostics;
 #[cfg(linux_supported)]
 #[path = "../host/linux/protocol/service/rights.rs"]
 mod rights;
@@ -15,9 +15,9 @@ mod rights;
 #[path = "../host/posix/protocol/service/unix.rs"]
 mod unix;
 
-use self::diagnostics::Diagnostics;
 #[cfg(linux_supported)]
-use self::instances::Instances;
+use self::attestation::Attestation;
+use self::diagnostics::Diagnostics;
 #[cfg(linux_supported)]
 use self::rights::Attachments;
 use crate::host::NativeSandbox;
@@ -60,7 +60,7 @@ macro_rules! interface {
 interface! {
     Diagnostics,
     #[cfg(linux_supported)]
-    Instances,
+    Attestation,
 }
 
 #[derive(Deserialize)]
@@ -99,7 +99,7 @@ pub(crate) fn serve(
     #[cfg(linux_supported)]
     let attachments = Attachments::default();
     #[cfg(linux_supported)]
-    let instances = Instances::new(Registry::open()?, attachments.clone());
+    let attestation = Attestation::new(Registry::open()?, attachments.clone());
     let service = VarlinkService::new(
         "Landstrip",
         "landstrip",
@@ -108,7 +108,7 @@ pub(crate) fn serve(
         vec![
             Box::new(Diagnostics(sandbox)),
             #[cfg(linux_supported)]
-            Box::new(instances),
+            Box::new(attestation),
         ],
     );
     #[cfg(unix)]

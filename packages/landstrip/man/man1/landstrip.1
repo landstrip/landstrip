@@ -817,8 +817,8 @@ and an error message.
 A probe that times out after 5 seconds or otherwise fails to produce a report
 returns
 .BR \%io.github.landstrip.Diagnostics.DoctorFailed .
-.SS Linux instances
-.B io.github.landstrip.Instances
+.SS Linux attestation
+.B io.github.landstrip.Attestation
 covers shielded and unshielded runs for launchers that share the service's
 user and PID namespace.
 The
@@ -916,7 +916,7 @@ In another terminal, check the host and list managed runs:
 $ \fBvarlinkctl call "$XDG_RUNTIME_DIR/landstrip.sock" \e\fR
     \fBio.github.landstrip.Diagnostics.Doctor '{}'\fR
 $ \fBvarlinkctl call "$XDG_RUNTIME_DIR/landstrip.sock" \e\fR
-    \fBio.github.landstrip.Instances.List '{}'\fR
+    \fBio.github.landstrip.Attestation.List '{}'\fR
 .EE
 .in
 .P

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-//! Linux descriptor passing for io.github.landstrip.Instances.Identify.
+//! Linux descriptor passing for io.github.landstrip.Attestation.Identify.
 
 use crate::sync::MutexExt;
 use rustix::net::{

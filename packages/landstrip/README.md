@@ -63,7 +63,7 @@ The [interface definitions](varlink) describe the wire format for clients in any
 language. `Sandbox` defines command replies and errors. `Monitor` defines
 per-run messages. Both interfaces work directly with the CLI.
 
-`serve` provides `Diagnostics` on all platforms and `Instances` on Linux. Call
+`serve` provides `Diagnostics` on all platforms and `Attestation` on Linux. Call
 `org.varlink.service.GetInterfaceDescription` to read a service interface from
 the running executable.
 

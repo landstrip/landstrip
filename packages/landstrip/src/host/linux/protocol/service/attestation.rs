@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-//! `io.github.landstrip.Instances`: the running sandboxes of the calling
+//! `io.github.landstrip.Attestation`: the running sandboxes of the calling
 //! user.
 
 use super::{Attachments, parameter, write_frame};
@@ -45,28 +45,28 @@ impl<'a> Request<'a> {
 
 #[derive(Serialize)]
 struct ListReply {
-    instances: Vec<InstanceRecord>,
+    records: Vec<InstanceRecord>,
 }
 
 #[derive(Serialize)]
 struct InfoReply<'a> {
-    instance: &'a InstanceRecord,
+    record: &'a InstanceRecord,
     #[serde(skip_serializing_if = "Option::is_none")]
     usage: Option<Usage>,
 }
 
 #[derive(Serialize)]
 struct IdentifyReply<'a> {
-    instance: &'a InstanceRecord,
+    record: &'a InstanceRecord,
 }
 
 /// Serves the registry, with the descriptors of the call being handled.
-pub(super) struct Instances {
+pub(super) struct Attestation {
     registry: Registry,
     attachments: Attachments,
 }
 
-impl Instances {
+impl Attestation {
     pub(super) const fn new(registry: Registry, attachments: Attachments) -> Self {
         Self {
             registry,
@@ -76,14 +76,14 @@ impl Instances {
 
     fn list(&self) -> Result<Vec<u8>, LookupError> {
         Self::encode(&ListReply {
-            instances: self.registry.list()?,
+            records: self.registry.list()?,
         })
     }
 
     fn info(&self, id: &str) -> Result<Vec<u8>, LookupError> {
         let running = self.registry.find(id)?;
         Self::encode(&InfoReply {
-            instance: running.record(),
+            record: running.record(),
             usage: running.usage(),
         })
     }
@@ -95,7 +95,7 @@ impl Instances {
             .ok_or(LookupError::NotProcess)?;
         let running = self.registry.identify(pidfd)?;
         Self::encode(&IdentifyReply {
-            instance: running.record(),
+            record: running.record(),
         })
     }
 
@@ -109,7 +109,7 @@ impl Instances {
 
     fn error_reply(&self, error: LookupError) -> Reply {
         let (error, parameters) = match error {
-            LookupError::NoSuchInstance(id) => ("NoSuchInstance", Some(json!({ "id": id }))),
+            LookupError::NoSuchInstance(id) => ("NoSuchRecord", Some(json!({ "id": id }))),
             LookupError::NotSandboxed => ("NotSandboxed", None),
             LookupError::NotProcess => ("InvalidPidfd", None),
             LookupError::Exited => ("ProcessExited", None),
