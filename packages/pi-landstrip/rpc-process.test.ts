@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) Jarkko Sakkinen 2026
 
-import { spawn } from 'node:child_process';
-
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, parse } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { binaryPath } from '@landstrip/landstrip-api';
+import { runJob } from '@landstrip/landstrip-api/jobs';
 import { expect, it } from 'vitest';
 
-import { RpcProcess, type RpcChildProcess } from './rpc-process.ts';
+import { RpcProcess } from './rpc-process.ts';
 
 it.runIf(['linux', 'darwin', 'win32'].includes(process.platform))(
   'starts a real Pi RPC worker inside Landstrip',
@@ -49,7 +48,7 @@ it.runIf(['linux', 'darwin', 'win32'].includes(process.platform))(
     ).toString('base64url');
     // Windows AppContainer setup and teardown propagate ACLs through the package tree.
     const rpc = new RpcProcess({
-      spawn: (command, args, options) => spawn(command, [...args], options) as RpcChildProcess,
+      spawn: (_command, args, options) => runJob(args, options),
       command: binaryPath(),
       args: [
         'run',

@@ -1,20 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) Jarkko Sakkinen 2026
 
-import { spawn } from 'node:child_process';
-
 import { copyFileSync, cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 
 import type { Model } from '@earendil-works/pi-ai';
+import { runJob } from '@landstrip/landstrip-api/jobs';
 import { expect, test } from 'vitest';
 
-import { RpcProcess, type RpcChildProcess } from './rpc-process.ts';
+import { RpcProcess } from './rpc-process.ts';
 import { resolvePiPackage } from './subagents.ts';
 import { temporaryDirectory } from './test-util.ts';
-import { serveWorkerAuth } from './worker-auth-channel.ts';
+import { serveWorkerAuth, WORKER_AUTH_FD } from './worker-auth-channel.ts';
 import { workerEnvironment } from './worker-environment.ts';
 
 // Authenticated workers use inherited Unix file descriptors, not Windows pipes.
@@ -84,7 +83,8 @@ test.runIf(process.platform !== 'win32')(
       };
       let authRequests = 0;
       rpc = new RpcProcess({
-        spawn: (command, args, options) => spawn(command, [...args], options) as RpcChildProcess,
+        spawn: (command, args, options) =>
+          runJob(['run', '--inherit', String(WORKER_AUTH_FD), '--', command, ...args], options),
         command: process.execPath,
         args: [
           '--experimental-import-meta-resolve',

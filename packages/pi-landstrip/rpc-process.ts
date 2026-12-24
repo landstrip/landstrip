@@ -5,6 +5,8 @@ import type { SpawnOptions } from 'node:child_process';
 import { Duplex } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 
+import type { ManagedJob } from '@landstrip/landstrip-api/jobs';
+
 import { DiagnosticTail, DIAGNOSTIC_LIMIT_BYTES, formatError, isRecord } from './util.ts';
 import type { LandstripRpcChildProcess } from './api.ts';
 import { WORKER_AUTH_FD } from './worker-auth-channel.ts';
@@ -60,7 +62,7 @@ export type RpcSpawn = (
   command: string,
   args: readonly string[],
   options: SpawnOptions,
-) => RpcChildProcess;
+) => ManagedJob;
 
 export interface RpcProcessOptions {
   readonly command: string;
@@ -76,7 +78,6 @@ export interface RpcProcessOptions {
   readonly requestTimeoutMs?: number;
   readonly settleTimeoutMs?: number;
   readonly stopTimeoutMs?: number;
-  readonly killTimeoutMs?: number;
   readonly stderrLimitBytes?: number;
   readonly stdoutFrameLimitBytes?: number;
 }
@@ -94,6 +95,7 @@ interface SettledWaiter {
 }
 
 interface ChildSession {
+  readonly job: ManagedJob;
   readonly child: RpcChildProcess;
   readonly started: Promise<void>;
   readonly exited: Promise<void>;
@@ -102,14 +104,12 @@ interface ChildSession {
   phase: 'starting' | 'running' | 'draining' | 'settled';
   promptQueue: Promise<void>;
   settledWaiter?: SettledWaiter;
-  stopped: boolean;
   disposeAuthPipe?: () => void;
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_SETTLE_TIMEOUT_MS = 60_000;
 const DEFAULT_STOP_TIMEOUT_MS = 1_000;
-const DEFAULT_KILL_TIMEOUT_MS = 1_000;
 const DEFAULT_DRAIN_TIMEOUT_MS = 100;
 const DEFAULT_STDOUT_FRAME_LIMIT_BYTES = 64 * 1024 * 1024;
 
@@ -125,7 +125,8 @@ export class RpcProcess {
   private readonly errorListeners = new Set<(error: Error) => void>();
   private stderr: DiagnosticTail;
   private fatalError: Error | null = null;
-  private stopping: Promise<void> | null = null;
+  // Teardown must still observe a failed stop after the abort listener returns.
+  private stopResult: Promise<void> | null = null;
 
   public constructor(options: RpcProcessOptions) {
     if (!options.command) throw new Error('RPC command must not be empty');
@@ -142,15 +143,18 @@ export class RpcProcess {
   }
 
   public async start(): Promise<void> {
-    if (this.session) throw new Error('RPC process is already started');
-    if (this.stopping) throw new Error('RPC process is stopping');
+    if (this.session) {
+      throw new Error(
+        this.stopResult ? 'RPC process is stopping' : 'RPC process is already started',
+      );
+    }
     if (this.options.onAuthPipe && process.platform === 'win32') {
       throw new Error('Authenticated subagent workers require inherited Unix file descriptors');
     }
 
-    let child: RpcChildProcess;
+    let job: ManagedJob;
     try {
-      child = this.options.spawn(this.options.command, this.options.args ?? [], {
+      job = this.options.spawn(this.options.command, this.options.args ?? [], {
         cwd: this.options.cwd,
         env: this.options.env,
         stdio: this.options.onAuthPipe
@@ -162,15 +166,20 @@ export class RpcProcess {
     }
 
     this.fatalError = null;
+    this.stopResult = null;
     this.stderr = new DiagnosticTail(this.options.stderrLimitBytes);
-    const session = this.createSession(child);
+    const session = this.createSession(job);
     this.session = session;
 
     await session.started;
-    if (session.stopped || session.phase !== 'running') {
+    const stopResult = this.session === session ? this.stopResult : null;
+    if (stopResult || session.phase !== 'running') {
       const error = await session.settled;
-      if (this.stopping) await this.stopping;
-      if (session.stopped) throw this.fatalError ?? new Error('RPC process stopped during startup');
+      const stop = stopResult ?? (this.session === session ? this.stopResult : null);
+      if (stop) {
+        await stop;
+        throw this.fatalError ?? new Error('RPC process stopped during startup');
+      }
       throw error;
     }
     if (this.fatalError) {
@@ -180,7 +189,7 @@ export class RpcProcess {
     }
     if (this.options.onAuthPipe) {
       try {
-        const pipe = this.authPipe(child);
+        const pipe = this.authPipe(session.child);
         if (!(pipe instanceof Duplex)) {
           throw new Error('Worker launcher does not support private authentication pipes');
         }
@@ -206,12 +215,14 @@ export class RpcProcess {
     return this.stderr.toString();
   }
 
-  public async request(...[type, fields]: RpcRequest): Promise<unknown> {
-    if (!type) throw new Error('RPC request type must not be empty');
+  public async request(...request: RpcRequest): Promise<unknown> {
+    if (!request[0]) throw new Error('RPC request type must not be empty');
     const session = this.session;
-    if (!this.canWrite(session)) throw this.notRunningError();
-    if (this.fatalError) throw this.fatalError;
+    if (!this.acceptsRequests(session)) throw this.notRunningError();
+    return this.sendRequest(session, request);
+  }
 
+  private async sendRequest(session: ChildSession, [type, fields]: RpcRequest): Promise<unknown> {
     const id = `rpc-${++this.nextRequestId}`;
     const record = { ...fields, id, type };
     const response = await new Promise<RpcResponse>((resolve, reject) => {
@@ -221,7 +232,7 @@ export class RpcProcess {
           writing ? `Timed out writing ${type} request` : `Timed out waiting for ${type} response`,
         );
         this.takePending(id)?.reject(error);
-        if (writing && this.session === session && this.canWrite(session)) {
+        if (writing && this.acceptsRequests(session)) {
           // A request timeout does not cancel its buffered write. Close the
           // pipe to discard queued data and reject further writes.
           session.child.stdin.destroy();
@@ -229,7 +240,7 @@ export class RpcProcess {
         }
       }, this.options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
       this.pending.set(id, { command: type, resolve, reject, timer });
-      this.write(record, (error) => {
+      this.write(session, record, (error) => {
         writing = false;
         if (!error) return;
         this.takePending(id)?.reject(this.asError(error, `Failed to write ${type} request`));
@@ -259,9 +270,9 @@ export class RpcProcess {
 
   public prompt(message: string): Promise<void> {
     const session = this.session;
-    if (!session) return Promise.reject(this.notRunningError());
+    if (!this.acceptsRequests(session)) return Promise.reject(this.notRunningError());
     const prompt = session.promptQueue.then(() => {
-      if (this.session !== session || session.stopped) throw this.notRunningError();
+      if (!this.acceptsRequests(session)) throw this.notRunningError();
       return this.runPrompt(session, message);
     });
     session.promptQueue = prompt.catch(() => undefined);
@@ -284,7 +295,7 @@ export class RpcProcess {
     }, this.options.settleTimeoutMs ?? DEFAULT_SETTLE_TIMEOUT_MS);
     try {
       await this.request('prompt', { message });
-      if (this.session !== session || session.stopped) throw this.notRunningError();
+      if (!this.acceptsRequests(session)) throw this.notRunningError();
       const state = await this.getState();
       if (state.isStreaming) await settled;
     } finally {
@@ -306,39 +317,37 @@ export class RpcProcess {
   }
 
   public async stop(): Promise<void> {
+    if (this.stopResult) return this.stopResult;
     const session = this.session;
-    if (session) this.disposeAuthPipe(session);
-    if (this.stopping) return this.stopping;
     if (!session) return;
 
-    const stopping = this.stopChild(session).finally(() => {
-      if (this.stopping === stopping) this.stopping = null;
-    });
-    this.stopping = stopping;
-    await stopping;
+    // Close ordinary writes before disposing auth or attempting the shutdown abort.
+    this.stopResult = Promise.resolve()
+      .then(() => this.stopChild(session))
+      .finally(() => {
+        this.session = null;
+      });
+    this.disposeAuthPipe(session);
+    return this.stopResult;
   }
 
   private async stopChild(session: ChildSession): Promise<void> {
-    session.stopped = true;
     const stopTimeout = this.options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
-    const killTimeout = this.options.killTimeoutMs ?? DEFAULT_KILL_TIMEOUT_MS;
 
     if (session.phase === 'starting' || session.phase === 'running') {
-      const abort = this.abort().catch(() => undefined);
+      const abort = this.sendRequest(session, ['abort']).catch(() => undefined);
       await this.waitWithin(abort, stopTimeout);
       session.child.stdin.end();
     }
     if (!(await this.waitWithin(session.exited, stopTimeout))) {
-      session.child.kill('SIGTERM');
-      if (!(await this.waitWithin(session.exited, killTimeout))) {
-        session.child.kill('SIGKILL');
-        if (!(await this.waitWithin(session.exited, killTimeout))) {
-          const error = this.withStderr('RPC process did not exit after SIGKILL');
-          this.fatalError = error;
-          session.abort(error);
-          this.reportError(error);
-          throw error;
-        }
+      try {
+        await session.job.stop();
+      } catch (cause) {
+        const error = this.asError(cause, 'Failed to stop RPC job');
+        this.fatalError = error;
+        session.abort(error);
+        this.reportError(error);
+        throw error;
       }
     }
     await session.settled;
@@ -358,7 +367,8 @@ export class RpcProcess {
     }
   }
 
-  private createSession(child: RpcChildProcess): ChildSession {
+  private createSession(job: ManagedJob): ChildSession {
+    const child = job.child as RpcChildProcess;
     let resolveStarted!: () => void;
     let resolveExited!: () => void;
     let resolveSettled!: (error: Error) => void;
@@ -368,6 +378,7 @@ export class RpcProcess {
     let exitStatus: string;
 
     const session: ChildSession = {
+      job,
       child,
       started: new Promise<void>((resolve) => {
         resolveStarted = resolve;
@@ -380,7 +391,6 @@ export class RpcProcess {
       }),
       phase: 'starting',
       promptQueue: Promise.resolve(),
-      stopped: false,
       abort: (error) => {
         if (session.phase === 'settled') return;
         markExited();
@@ -407,7 +417,7 @@ export class RpcProcess {
       child.stderr.off('close', onStderrEnd);
       if (this.session === session) {
         this.failAll(error);
-        this.session = null;
+        if (!this.stopResult) this.session = null;
       }
       resolveSettled(error);
     };
@@ -598,11 +608,11 @@ export class RpcProcess {
   }
 
   private async handleExtensionUiRequest(session: ChildSession, event: RpcRecord): Promise<void> {
+    if (!this.acceptsRequests(session)) return;
     if (!isExtensionUiRequest(event)) {
       this.fail(this.withStderr('Invalid extension_ui_request'));
       return;
     }
-    if (this.session !== session || !this.canWrite(session) || session.stopped) return;
     let result: ExtensionUiResult;
     try {
       result = await this.options.onExtensionUiRequest?.(event);
@@ -614,9 +624,9 @@ export class RpcProcess {
       if (!['select', 'confirm', 'input', 'editor'].includes(event.method)) return;
       result = { cancelled: true };
     }
-    if (this.session !== session || !this.canWrite(session) || session.stopped) return;
-    this.write({ ...result, type: 'extension_ui_response', id: event.id }, (error) => {
-      if (error && !session.stopped && !this.fatalError) {
+    if (!this.acceptsRequests(session)) return;
+    this.write(session, { ...result, type: 'extension_ui_response', id: event.id }, (error) => {
+      if (error && this.acceptsRequests(session)) {
         this.handleChildError(session, error, 'Failed to write extension UI response');
       }
     });
@@ -643,6 +653,12 @@ export class RpcProcess {
     if (pipe instanceof Duplex) pipe.destroy();
   }
 
+  private acceptsRequests(session: ChildSession | null): session is ChildSession {
+    return (
+      this.session === session && !this.stopResult && !this.fatalError && this.canWrite(session)
+    );
+  }
+
   private canWrite(session: ChildSession | null): session is ChildSession {
     return (
       !!session &&
@@ -652,8 +668,11 @@ export class RpcProcess {
     );
   }
 
-  private write(record: RpcRecord, callback: (error?: Error | null) => void): void {
-    const session = this.session;
+  private write(
+    session: ChildSession,
+    record: RpcRecord,
+    callback: (error?: Error | null) => void,
+  ): void {
     if (!this.canWrite(session) || this.fatalError) {
       callback(this.notRunningError());
       return;

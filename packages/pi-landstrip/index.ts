@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) Jarkko Sakkinen 2026
 
-import {
-  type ChildProcess,
-  execFileSync,
-  spawn,
-  spawnSync,
-  type StdioOptions,
-} from 'node:child_process';
+import { execFileSync, spawnSync, type StdioOptions } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -20,6 +14,7 @@ import {
 } from 'node:fs';
 import { type Socket as NetSocket } from 'node:net';
 import { createMonitorPair, MonitorPipe } from '@landstrip/landstrip-api/monitor';
+import { type ManagedJob, runJob } from '@landstrip/landstrip-api/jobs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -118,7 +113,6 @@ import {
   type LandstripShellInvocation,
   type LandstripShellPrepareOptions,
   type LandstripShellProvider,
-  type LandstripSpawn,
   type LandstripWorkerExtension,
   LANDSTRIP_RUNTIME_VERSION,
   type PiLandstripRuntimeV3,
@@ -771,61 +765,6 @@ function hasTuiStatus(ctx: ExtensionContext): boolean {
   if (!ctx.hasUI) return false;
   const mode = ctx.mode;
   return mode === undefined || mode === 'tui';
-}
-
-function patchProcessGroupKill(child: ChildProcess): void {
-  const kill = child.kill.bind(child);
-  child.kill = (signal?: NodeJS.Signals | number): boolean => {
-    if (signal === 0 || child.pid === undefined) return kill(signal);
-    if (process.platform === 'win32') {
-      const result = spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {
-        stdio: 'ignore',
-        windowsHide: true,
-      });
-      if (result.status === 0) return true;
-    } else {
-      try {
-        process.kill(-child.pid, signal);
-        return true;
-      } catch {
-        // Fall back when the process exited before its group was signalled.
-      }
-    }
-    return kill(signal);
-  };
-}
-
-async function stopChild(child: ChildProcess | undefined): Promise<void> {
-  if (!child || child.pid === undefined || child.exitCode !== null || child.signalCode !== null) {
-    return;
-  }
-
-  const waitForExit = (timeoutMs: number): Promise<void> => {
-    if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
-    return new Promise<void>((resolveExit) => {
-      const settleTimer = setTimeout(() => {
-        child.off('exit', onExit);
-        resolveExit();
-      }, timeoutMs);
-      const onExit = (): void => {
-        clearTimeout(settleTimer);
-        resolveExit();
-      };
-      child.once('exit', onExit);
-    });
-  };
-
-  if (process.platform !== 'win32') {
-    child.kill('SIGTERM');
-    await waitForExit(200);
-    if (child.exitCode !== null || child.signalCode !== null) return;
-  }
-
-  child.kill('SIGKILL');
-  await waitForExit(1_000);
-  if (child.exitCode === null && child.signalCode === null) {
-    throw new Error(`Process ${child.pid} did not exit after SIGKILL`);
-  }
 }
 
 // Write the full environment to a temporary shell file.
@@ -1876,7 +1815,7 @@ function createLandstripIntegrationWithPrompts(
   }
   async function prepareManagedProcess(
     options: LandstripRpcWorkerOptions,
-  ): Promise<LandstripPreparedProcess> {
+  ): Promise<LandstripRpcWorkerLaunch> {
     if (options.signal?.aborted) throw new Error('Task cancelled');
     const config = ensureManaged(options.ctx);
     const shields = sandboxShields(config);
@@ -1969,12 +1908,12 @@ function createLandstripIntegrationWithPrompts(
     let monitorSocket: NetSocket | undefined;
     let childEnd: NetSocket | undefined;
     let monitorPipe: MonitorPipe | undefined;
-    let preparedChild: ChildProcess | undefined;
+    let preparedJob: ManagedJob | undefined;
     let disposed = false;
     const cleanup = async (): Promise<unknown[]> => {
       const errors: unknown[] = [];
       for (const release of [
-        () => stopChild(preparedChild),
+        () => preparedJob?.stop(),
         () => monitorPipe?.close(),
         () => monitorSocket?.destroy(),
         () => childEnd?.destroy(),
@@ -2039,7 +1978,7 @@ function createLandstripIntegrationWithPrompts(
       : options.env;
     let spawned = false;
     let disposePromise: Promise<void> | undefined;
-    const spawnWorker: LandstripSpawn = (_command, _args, spawnOptions) => {
+    const spawnWorker: RpcSpawn = (_command, _args, spawnOptions) => {
       if (disposed) throw new Error('Prepared process has been disposed');
       if (spawned) throw new Error('Prepared process can only be spawned once');
       spawned = true;
@@ -2064,20 +2003,21 @@ function createLandstripIntegrationWithPrompts(
           ...(workerMonitorPipe ? { monitorPipe: workerMonitorPipe } : {}),
         },
       );
-      const child = spawn(binaryPath(), landstripArgs, {
-        ...spawnOptions,
+      const job = runJob(landstripArgs, {
         cwd: options.cwd,
-        env: createLandstripLauncherEnvironment(workerEnv ?? process.env),
-        detached: true,
+        env: createLandstripLauncherEnvironment(workerEnv),
+        uid: spawnOptions.uid,
+        gid: spawnOptions.gid,
+        windowsHide: spawnOptions.windowsHide,
+        timeoutMs: spawnOptions.timeout === 0 ? undefined : spawnOptions.timeout,
         stdio,
       });
-      preparedChild = child;
-      patchProcessGroupKill(child);
+      preparedJob = job;
       workerChildEnd?.destroy();
       // Landstrip connects before it starts the command, so stop accepting
       // once it is gone.
-      child.once('exit', () => workerMonitorPipe?.close());
-      return child;
+      job.child.once('exit', () => workerMonitorPipe?.close());
+      return job;
     };
 
     return {
@@ -2099,27 +2039,31 @@ function createLandstripIntegrationWithPrompts(
     };
   }
 
-  async function prepareRpcWorker(
-    options: LandstripRpcWorkerOptions,
-  ): Promise<LandstripRpcWorkerLaunch> {
-    const prepared = await prepareManagedProcess(options);
-    return {
-      ...prepared,
-      spawn(command, args, spawnOptions) {
-        return prepared.spawn(command, args, spawnOptions) as ReturnType<RpcSpawn>;
-      },
-    };
-  }
-
   async function prepareProcess(
     options: LandstripProcessOptions,
   ): Promise<LandstripPreparedProcess> {
-    return prepareManagedProcess({
-      ...options,
-      env: options.env ?? process.env,
-      readPaths: options.readPaths ?? [],
-      writePaths: options.writePaths ?? [],
-    });
+    const prepared = await prepareManagedProcess(
+      {
+        ...options,
+        env: options.env ?? process.env,
+        readPaths: options.readPaths ?? [],
+        writePaths: options.writePaths ?? [],
+      },
+    );
+    return {
+      ...prepared,
+      spawn(command, args, spawnOptions) {
+        const { signal } = spawnOptions;
+        signal?.throwIfAborted();
+        const job = prepared.spawn(command, args, spawnOptions);
+        if (signal) {
+          const abort = () => void job.stop().catch((error) => job.child.emit('error', error));
+          signal.addEventListener('abort', abort, { once: true });
+          job.child.once('close', () => signal.removeEventListener('abort', abort));
+        }
+        return job.child;
+      },
+    };
   }
 
   async function rethrowAfterCleanup(error: unknown, cleanup: () => unknown): Promise<never> {
@@ -2232,8 +2176,6 @@ function createLandstripIntegrationWithPrompts(
         return new Promise((resolvePromise, reject) => {
           let pendingSocketPair: [NetSocket, NetSocket] | undefined;
           (async () => {
-            let timeoutHandle: NodeJS.Timeout | undefined;
-            let timedOut = false;
             let cleaned = false;
             let monitorSocket: NetSocket | undefined;
             let childEnd: NetSocket | undefined;
@@ -2245,7 +2187,6 @@ function createLandstripIntegrationWithPrompts(
             const cleanup = async () => {
               if (cleaned) return;
               cleaned = true;
-              if (timeoutHandle) clearTimeout(timeoutHandle);
               signal?.removeEventListener('abort', onAbort);
               monitorSocket?.destroy();
               await teardownResources();
@@ -2254,33 +2195,23 @@ function createLandstripIntegrationWithPrompts(
             const stdio: StdioOptions = childEnd
               ? ['ignore', 'pipe', 'pipe', childEnd]
               : ['ignore', 'pipe', 'pipe'];
-            const child: ChildProcess = spawn(binaryPath(), landstripArgs, {
+            const timeoutMs =
+              timeout !== undefined && timeout > 0 ? Math.ceil(timeout * 1000) : undefined;
+            const job = runJob(landstripArgs, {
               cwd,
               env: createLandstripLauncherEnvironment(invocation.launcherEnv),
-              detached: true,
+              timeoutMs,
               stdio,
             });
-            patchProcessGroupKill(child);
+            const { child } = job;
 
             // Child has dup'd its end; parent can close its copy.
             childEnd?.destroy();
             pendingSocketPair = undefined;
 
-            function killChild(): void {
-              void stopChild(child).catch(onChildError);
-            }
-
             function onAbort(): void {
               execAbort.abort();
-              killChild();
-            }
-
-            if (timeout !== undefined && timeout > 0) {
-              timeoutHandle = setTimeout(() => {
-                timedOut = true;
-                execAbort.abort();
-                killChild();
-              }, timeout * 1000);
+              void job.stop().catch(onChildError);
             }
 
             signal?.addEventListener('abort', onAbort, { once: true });
@@ -2338,7 +2269,11 @@ function createLandstripIntegrationWithPrompts(
                   reject(new Error('aborted'));
                   return;
                 }
-                if (timedOut) {
+                if (
+                  code === 124 &&
+                  timeoutMs !== undefined &&
+                  (await job.info()).state === 'timedOut'
+                ) {
                   reject(new Error(`timeout:${timeout}`));
                   return;
                 }
@@ -2492,7 +2427,6 @@ function createLandstripIntegrationWithPrompts(
             child.on('error', onChildError);
 
             child.once('exit', (code) => {
-              clearTimeout(timeoutHandle);
               // Landstrip connects before it starts the command.
               monitorPipe?.close();
               childExited = true;
@@ -2504,7 +2438,6 @@ function createLandstripIntegrationWithPrompts(
               }
             });
             child.once('close', (code) => {
-              clearTimeout(timeoutHandle);
               childExited = true;
               childExitCode ??= code;
               stdoutEnded = true;
@@ -2883,7 +2816,7 @@ function createLandstripIntegrationWithPrompts(
     registerPermissionAskProvider,
     resolvePermissionAsk,
     prepareProcess,
-    prepareRpcWorker,
+    prepareRpcWorker: prepareManagedProcess,
     authorizeFilesystemToolAccess,
     registerWorkerExtension,
     getWorkerExtensions,

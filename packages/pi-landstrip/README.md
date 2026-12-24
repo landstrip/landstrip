@@ -15,6 +15,11 @@ pi install npm:pi-landstrip
 
 Pi starts the command only after Landstrip setup succeeds.
 
+Landstrip enforces shell timeouts and stops jobs when Pi exits. Background tasks
+stay attached to Pi to stream output and request permissions. When you cancel a
+subagent, Pi sends an RPC abort and closes its input. Landstrip stops the job if
+the worker does not exit.
+
 ## Check or change shields
 
 Open `/landstrip-sandbox`. **Overview** reports host support for the current

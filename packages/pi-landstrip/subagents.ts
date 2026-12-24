@@ -4223,9 +4223,11 @@ export class SubagentRuntime implements CommandSubagentRuntime {
 
     const controller = new AbortController();
     const abort = () => controller.abort();
-    if (!input.background && signal?.aborted) controller.abort();
-    if (!input.background) signal?.addEventListener('abort', abort, { once: true });
-    if (!input.background) this.claimForeground(task.id);
+    if (!input.background) {
+      if (signal?.aborted) controller.abort();
+      else signal?.addEventListener('abort', abort, { once: true });
+      this.claimForeground(task.id);
+    }
     const run = this.runTask(
       task,
       agent,
@@ -4717,10 +4719,14 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         requestTimeoutMs: 120_000,
         settleTimeoutMs: 24 * 60 * 60 * 1000,
       });
-      signal.addEventListener('abort', abortWorker, { once: true });
       if (signal.aborted) throw new Error('Task cancelled');
-      await rpc.start();
+      signal.addEventListener('abort', abortWorker, { once: true });
+      const started = rpc.start();
+      // The launcher can cancel synchronously before RpcProcess has a child to stop.
+      if (signal.aborted) abortWorker();
+      await started;
       const state = await rpc.getState();
+      if (signal.aborted) throw new Error('Task cancelled');
       if (state.sessionFile) {
         task.sessionFile = state.sessionFile;
         this.persist(task);
@@ -5170,12 +5176,6 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     });
   }
 
-  private abortTaskProcess(taskId: string): void {
-    const worker = this.workers.get(taskId);
-    if (worker?.phase === 'running') void worker.rpc.abort().catch(() => undefined);
-    this.runs.get(taskId)?.controller.abort();
-  }
-
   private cancellationTargets(taskIds: readonly string[]): TaskRecord[] {
     const children = new Map<string, string[]>();
     for (const { id, parentTaskId } of this.tasks.values()) {
@@ -5207,8 +5207,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     for (const task of targets) {
       task.state = 'cancelled';
       task.finishedAt = Date.now();
-
-      this.abortTaskProcess(task.id);
+      this.runs.get(task.id)?.controller.abort();
       this.persist(task);
     }
     if (targets.length > 0) {
@@ -5229,7 +5228,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         if (isActive(task)) {
           task.state = 'cancelled';
           task.finishedAt = Date.now();
-          this.abortTaskProcess(taskId);
+          this.runs.get(taskId)?.controller.abort();
         }
         const run = this.runs.get(taskId);
         if (run) await Promise.allSettled([run.result]);
