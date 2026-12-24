@@ -1201,6 +1201,8 @@ function createLandstripIntegrationWithPrompts(
     };
   }
 
+  type FilesystemAllowLists = Partial<Record<FilesystemToolAccess['operation'], string[]>>;
+
   async function askFilesystem(
     ctx: ExtensionContext,
     cwd: string,
@@ -1209,6 +1211,7 @@ function createLandstripIntegrationWithPrompts(
     signal: AbortSignal,
     options: {
       allowances?: ExecutionAllowances;
+      allowLists?: FilesystemAllowLists;
       scope?: string;
       onceOnly?: boolean;
       note?: string;
@@ -1222,8 +1225,10 @@ function createLandstripIntegrationWithPrompts(
     const effectiveDenyRead = explicit
       ? mergeArray(denyRead, [...explicit.patterns, ...[...explicit.globRoots.values()].flat()])
       : denyRead;
-    const reads = sessionGrants.effectiveAllowRead(config, cwd, allowances);
-    const writes = sessionGrants.effectiveAllowWrite(config, allowances);
+    const reads =
+      options.allowLists?.read ?? sessionGrants.effectiveAllowRead(config, cwd, allowances);
+    const writes =
+      options.allowLists?.write ?? sessionGrants.effectiveAllowWrite(config, allowances);
     const requests = accesses.map(({ operation, path }) => {
       const scopes =
         operation === 'read'
@@ -1284,29 +1289,17 @@ function createLandstripIntegrationWithPrompts(
       ).values(),
     ];
 
-    const blockedAccesses = (config: SandboxConfig): FilesystemToolAccess[] => {
-      const enforceReads = enforcesShellReadPolicy(config.shell.readAccess);
-      return normalized.filter((access) =>
-        access.operation === 'read'
-          ? enforceReads &&
-            !readAllowed(
-              access.path,
-              sessionGrants.effectiveAllowRead(config, ctx.cwd),
-              getEffectiveDenyRead(config, ctx.cwd),
-              ctx.cwd,
-            )
-          : shouldPromptForWrite(
-              access.path,
-              sessionGrants.effectiveAllowWrite(config),
-              config.filesystem.denyWrite,
-              ctx.cwd,
-            ),
-      );
+    let pending: {
+      config: SandboxConfig;
+      accesses: FilesystemToolAccess[];
+      allowLists: FilesystemAllowLists;
     };
-
     const current = (): FilesystemToolAuthorization | undefined => {
       const config = loadConfig(ctx);
       if (sandboxShields(config).length === 0) return { allowed: true, prompted: false };
+
+      const allowLists: FilesystemAllowLists = {};
+      const allowWrite = () => (allowLists.write ??= sessionGrants.effectiveAllowWrite(config));
       for (const access of normalized) {
         const denied =
           access.operation === 'read'
@@ -1315,7 +1308,7 @@ function createLandstripIntegrationWithPrompts(
                 access.path,
                 config.filesystem.denyWriteAlways,
                 ctx.cwd,
-                sessionGrants.effectiveAllowWrite(config),
+                allowWrite(),
               );
         if (denied) {
           return {
@@ -1326,7 +1319,21 @@ function createLandstripIntegrationWithPrompts(
         }
       }
 
-      return blockedAccesses(config).length === 0 ? { allowed: true, prompted: false } : undefined;
+      const enforceReads = enforcesShellReadPolicy(config.shell.readAccess);
+      let denyRead: string[] | undefined;
+      const blocked = normalized.filter((access) =>
+        access.operation === 'read'
+          ? enforceReads &&
+            !readAllowed(
+              access.path,
+              (allowLists.read ??= sessionGrants.effectiveAllowRead(config, ctx.cwd)),
+              (denyRead ??= getEffectiveDenyRead(config, ctx.cwd)),
+              ctx.cwd,
+            )
+          : shouldPromptForWrite(access.path, allowWrite(), config.filesystem.denyWrite, ctx.cwd),
+      );
+      if (blocked.length === 0) return { allowed: true, prompted: false };
+      pending = { config, accesses: blocked, allowLists };
     };
 
     if (!ctx.hasUI) {
@@ -1341,14 +1348,15 @@ function createLandstripIntegrationWithPrompts(
     return permissionPrompts.resolve(
       current,
       async (promptSignal) => {
-        const config = loadConfig(ctx);
+        // The queue rechecks current() immediately before requesting approval.
         const allowed = await askFilesystem(
           ctx,
           ctx.cwd,
-          config,
-          blockedAccesses(config),
+          pending.config,
+          pending.accesses,
           promptSignal,
           {
+            allowLists: pending.allowLists,
             note: options.authorizationNote,
           },
         );
