@@ -1962,10 +1962,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       this.broker.reset();
       this.restore(ctx);
       await this.restorePrimaryAgent(ctx);
-      const activeTools = this.pi.getActiveTools();
-      const withoutTask = activeTools.filter((tool) => tool !== 'task');
-      const nextTools = this.maxSubagents > 0 ? [...withoutTask, 'task'] : withoutTask;
-      if (nextTools.join('\0') !== activeTools.join('\0')) this.pi.setActiveTools(nextTools);
+      this.syncTaskTool();
     });
     this.pi.on('turn_start', async (_event, ctx) => {
       this.recentCompletions.clear();
@@ -2071,9 +2068,14 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         if (this.tasks.get(id)?.state === 'queued') this.runs.get(id)?.controller.abort();
       }
     }
+    this.syncTaskTool(maxSubagents);
+  }
+
+  private syncTaskTool(maxSubagents?: number): void {
     const activeTools = this.pi.getActiveTools();
     const withoutTask = activeTools.filter((tool) => tool !== 'task');
-    const nextTools = maxSubagents > 0 ? [...withoutTask, 'task'] : withoutTask;
+    const nextTools =
+      (maxSubagents ?? this.maxSubagents) > 0 ? [...withoutTask, 'task'] : withoutTask;
     if (nextTools.join('\0') !== activeTools.join('\0')) this.pi.setActiveTools(nextTools);
   }
 
