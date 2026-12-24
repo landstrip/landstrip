@@ -30,6 +30,7 @@ import type {
   SandboxWindowsConfigFile,
   ShellReadAccess,
 } from './index.js';
+import type { ProxyPortRange } from './proxy.js';
 
 /** A named Varlink failure with its structured parameters intact. */
 export class VarlinkError extends Error {
@@ -52,6 +53,10 @@ export function probeHostReadiness(
   shields: ShieldSelection,
   options?: { signal?: AbortSignal; endpoint?: string },
 ): Promise<HostReadiness>;
+
+export function restrictedUserProxyPortRange(
+  signal?: AbortSignal,
+): Promise<ProxyPortRange>;
 
 export * from './monitor.js';
 

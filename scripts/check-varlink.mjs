@@ -9,7 +9,7 @@ import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { VarlinkDecoder } from '../packages/landstrip-api/lib/monitor.js';
-import { parseProbeReply } from '../packages/landstrip-api/lib/protocol.js';
+import { parseCommandReply, parseProbeReply } from '../packages/landstrip-api/lib/protocol.js';
 
 const [binary] = process.argv.slice(2);
 const timeout = 15_000;
@@ -21,6 +21,7 @@ const diagnostics = 'io.github.landstrip.Diagnostics';
 const jobs = 'io.github.landstrip.Jobs';
 const policy = 'io.github.landstrip.Policy';
 const attestation = 'io.github.landstrip.Attestation';
+const windowsInterface = 'io.github.landstrip.Windows';
 const info = { method: `${service}.GetInfo` };
 const probe = { method: `${diagnostics}.Probe`, parameters: { shields: [] } };
 const input = { cwd: process.cwd(), sources: [{ format: 'json', document: '{}' }] };
@@ -95,6 +96,13 @@ async function check(path, expectedProbe) {
       { ...resolvePolicy, parameters: { input, shields: [] } },
     ];
     if (linux) calls.push({ method: `${attestation}.List` });
+    if (windows) {
+      calls.push(
+        { ...describe, parameters: { interface: windowsInterface } },
+        { method: `${windowsInterface}.Status` },
+        { method: `${windowsInterface}.Status`, parameters: { unexpected: true } },
+      );
+    }
     socket.write(request.slice(0, 12));
     socket.write(request.slice(12) + calls.map(frame).join(''));
     const checkReply = [
@@ -103,6 +111,8 @@ async function check(path, expectedProbe) {
         assert.ok(reply.parameters.interfaces.includes(jobs));
         assert.ok(reply.parameters.interfaces.includes(policy));
         assert.equal(reply.parameters.interfaces.includes(attestation), linux);
+        assert.equal(reply.parameters.interfaces.includes(windowsInterface), windows);
+        assert.ok(!reply.parameters.interfaces.includes('io.github.landstrip.Sandbox'));
         assert.ok(!reply.parameters.interfaces.includes('io.github.landstrip.Instances'));
       },
       ...['InterfaceNotFound', 'MethodNotFound', 'InvalidParameter'].map((error) => (reply) => {
@@ -132,6 +142,28 @@ async function check(path, expectedProbe) {
     ];
     if (linux) {
       checkReply.push((reply) => assert.ok(Array.isArray(reply.parameters.records)));
+    }
+    if (windows) {
+      checkReply.push(
+        (reply) => {
+          assert.deepEqual(
+            [...reply.parameters.description.matchAll(/^method (\w+)\(/gm)].map((match) => match[1]),
+            ['Status'],
+          );
+        },
+        (reply) => {
+          const status = reply.parameters.restrictedUser ?? reply.parameters.appContainer;
+          assert.equal(Object.keys(reply.parameters).length, 1);
+          assert.ok(status);
+          for (const args of [[], ['--endpoint', endpoint]]) {
+            const cli = spawnSync(binary, ['windows', 'status', ...args], { env, timeout });
+            assert.ifError(cli.error);
+            assert.equal(cli.status, Number(status.error !== undefined));
+            assert.deepEqual(parseCommandReply(cli.stdout), reply.parameters);
+          }
+        },
+        (reply) => assert.equal(reply.error, `${service}.InvalidParameter`),
+      );
     }
     let received = 0;
     for await (const chunk of socket) {

@@ -86,6 +86,48 @@ async function probeHostReadiness(shields, options = {}) {
   }
 }
 
+async function restrictedUserProxyPortRange(signal) {
+  const timeout = AbortSignal.timeout(10_000);
+  const frame = await exchange(
+    'io.github.landstrip.Windows.Status',
+    {},
+    {},
+    { signal: signal ? AbortSignal.any([signal, timeout]) : timeout, maxReply: MAX_PROBE_REPLY },
+  );
+  const parameters = parseCommandReply(frame);
+  const status = parameters.restrictedUser;
+  if (Object.keys(parameters).length !== 1 || !isRecord(status)) {
+    throw new TypeError('Expected Windows restricted-user status');
+  }
+  const { proxyPortLow: low, proxyPortHigh: high } = status;
+  if (
+    Object.keys(status).length !== 9 ||
+    'error' in status ||
+    !Number.isSafeInteger(status.version) ||
+    status.version < 0 ||
+    status.version > 0xffffffff ||
+    status.complete !== true ||
+    !Number.isSafeInteger(status.restrictedAccounts) ||
+    status.restrictedAccounts < 0 ||
+    !Number.isSafeInteger(status.unrestrictedAccounts) ||
+    status.unrestrictedAccounts < 0 ||
+    typeof status.runner !== 'string' ||
+    status.runnerHealthy !== true ||
+    status.accountsHealthy !== true ||
+    !Number.isInteger(low) ||
+    !Number.isInteger(high) ||
+    low < 1 ||
+    high < low ||
+    high > 65535 ||
+    high - low > 64
+  ) {
+    throw new Error(
+      'The Windows restricted-user installation is unhealthy. Run "landstrip windows status".',
+    );
+  }
+  return { low, high };
+}
+
 function isRecord(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -1728,6 +1770,7 @@ module.exports = {
   parseCommandReply,
   parseProbeReply,
   probeHostReadiness,
+  restrictedUserProxyPortRange,
   expandHomePath,
   expandPath,
   canonicalizePath,

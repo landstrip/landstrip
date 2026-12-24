@@ -9,7 +9,7 @@ use crate::host::windows::process::{
 };
 use crate::host::windows::win32::OwnedSecurityDescriptor;
 use crate::policy::settings::AppContainerMode;
-use crate::protocol::outcome::WindowsStatusReport;
+use crate::protocol::windows::Status;
 use anyhow::{Context, Result, anyhow, bail};
 use std::io;
 use std::mem;
@@ -29,8 +29,10 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::System::WindowsProgramming::PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
 
-pub(in crate::host::windows) fn status() -> WindowsStatusReport {
-    WindowsStatusReport::app_container(probe_null_device().err().map(|error| format!("{error:#}")))
+pub(in crate::host::windows) fn status() -> Status {
+    Status::AppContainer {
+        error: probe_null_device().err().map(|error| format!("{error:#}")),
+    }
 }
 
 pub(in crate::host::windows) fn probe_null_device() -> Result<()> {

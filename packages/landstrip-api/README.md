@@ -169,15 +169,21 @@ the final NUL.
 
 ## Read a command reply
 
-`doctor`, `check`, and `resolve` write one NUL-terminated JSON reply. Pass the
-raw bytes (including the NUL) to `parseCommandReply()` from [`/shared`]. It
-returns the `parameters` object or throws `VarlinkError` for a named error.
+`doctor`, `check`, `resolve` and `windows status` write one NUL-terminated JSON
+reply. Pass the raw bytes (including the NUL) to `parseCommandReply()` from
+[`/shared`]. It returns the `parameters` object or throws `VarlinkError` for a
+named error.
 
 Use `parseProbeReply()` for a `doctor` or `Diagnostics.Probe` reply. It returns
 the flat [`ProbeReport`] with `ok`, `platform` and the ordered `shields` list.
 `supported` describes platform capabilities and `available` reports the host's
 capabilities. Only Linux includes `placement`, with the resource tier and cgroup
 controllers. Only `ok: false` includes `error`.
+
+On Windows, `await restrictedUserProxyPortRange(signal)` from [`/shared`] calls
+`Windows.Status` over standard I/O. It returns `{ low, high }` for a healthy
+restricted-user installation and rejects if only AppContainer is available or
+the installation is unhealthy.
 
 ## Monitor a run
 

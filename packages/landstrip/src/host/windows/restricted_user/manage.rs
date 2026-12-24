@@ -10,8 +10,7 @@ use super::account;
 use super::lease::Lease;
 use super::state::{INSTALLATION_VERSION, Installation, NetworkMode, StateStore};
 use super::wfp;
-use crate::host::Shield;
-use crate::protocol::outcome::WindowsStatusReport;
+use crate::protocol::windows::Status;
 use anyhow::{Context, Result, bail};
 use std::env;
 use std::fs;
@@ -74,42 +73,36 @@ pub(in crate::host::windows) fn uninstall() -> Result<()> {
     remove_installation(&store)
 }
 
-pub(in crate::host::windows) fn status() -> Result<Option<WindowsStatusReport>> {
+pub(in crate::host::windows) fn status() -> Result<Option<Status>> {
     let Some(installation) = Installation::load_optional()? else {
         return Ok(None);
     };
 
     let (accounts_healthy, runner_healthy) = installation.health();
-    let readiness_error = installation.ensure_ready().err();
-    let healthy = readiness_error.is_none() && accounts_healthy && runner_healthy;
-    Ok(Some(WindowsStatusReport {
-        active: Shield::RestrictedUser,
-        installed: true,
-        healthy,
-        version: Some(installation.version),
-        complete: Some(installation.complete),
-        restricted_accounts: Some(
-            installation
-                .accounts
-                .iter()
-                .filter(|account| account.network_mode == NetworkMode::Restricted)
-                .count(),
-        ),
-        unrestricted_accounts: Some(
-            installation
-                .accounts
-                .iter()
-                .filter(|account| account.network_mode == NetworkMode::Unrestricted)
-                .count(),
-        ),
-        proxy_port_low: Some(installation.proxy_port_low),
-        proxy_port_high: Some(installation.proxy_port_high),
-        runner: Some(installation.runner_path),
-        runner_healthy: Some(runner_healthy),
-        accounts_healthy: Some(accounts_healthy),
-        error: readiness_error
-            .map(|error| error.to_string())
-            .or_else(|| (!healthy).then(|| "restricted-user installation is unhealthy".to_owned())),
+    let error = installation
+        .ensure_ready()
+        .err()
+        .map(|error| error.to_string())
+        .or_else(|| {
+            (!accounts_healthy || !runner_healthy)
+                .then(|| "restricted-user installation is unhealthy".to_owned())
+        });
+    let restricted_accounts = installation
+        .accounts
+        .iter()
+        .filter(|account| account.network_mode == NetworkMode::Restricted)
+        .count();
+    Ok(Some(Status::RestrictedUser {
+        version: installation.version,
+        complete: installation.complete,
+        restricted_accounts,
+        unrestricted_accounts: installation.accounts.len() - restricted_accounts,
+        proxy_port_low: installation.proxy_port_low,
+        proxy_port_high: installation.proxy_port_high,
+        runner: installation.runner_path,
+        runner_healthy,
+        accounts_healthy,
+        error,
     }))
 }
 

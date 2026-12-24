@@ -7,8 +7,6 @@ use crate::host::{Shield, ShieldOrder};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::io::{self, Write};
-#[cfg(target_os = "windows")]
-use std::path::PathBuf;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -98,56 +96,6 @@ enum FilesystemTier {
     DenyReadAlways,
     #[cfg(unix)]
     DenyWriteAlways,
-}
-
-#[cfg(target_os = "windows")]
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct WindowsStatusReport {
-    pub(crate) active: Shield,
-    pub(crate) installed: bool,
-    pub(crate) healthy: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) version: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) complete: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) restricted_accounts: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) unrestricted_accounts: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) proxy_port_low: Option<u16>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) proxy_port_high: Option<u16>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) runner: Option<PathBuf>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) runner_healthy: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) accounts_healthy: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) error: Option<String>,
-}
-
-#[cfg(target_os = "windows")]
-impl WindowsStatusReport {
-    pub(crate) fn app_container(error: Option<String>) -> Self {
-        Self {
-            active: Shield::AppContainer,
-            installed: false,
-            healthy: error.is_none(),
-            version: None,
-            complete: None,
-            restricted_accounts: None,
-            unrestricted_accounts: None,
-            proxy_port_low: None,
-            proxy_port_high: None,
-            runner: None,
-            runner_healthy: None,
-            accounts_healthy: None,
-            error,
-        }
-    }
 }
 
 #[derive(Debug)]

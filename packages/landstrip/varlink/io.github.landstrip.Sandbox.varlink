@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Jarkko Sakkinen
 #
-# CLI commands emit one final Varlink reply on stdout. Their arguments are
-# supplied through the command line; this interface describes their results
-# and the failures also reported by io.github.landstrip.Monitor.Fail.
+# Execution errors reported by io.github.landstrip.Monitor.Fail.
 interface io.github.landstrip.Sandbox
 
 type SystemError (
@@ -32,22 +30,6 @@ type PolicyViolation (
   traversalDepth,
   globTooLong,
   selectorLimit
-)
-
-method Windows() -> (
-  active: (appContainer, restrictedUser),
-  installed: bool,
-  healthy: bool,
-  version: ?int,
-  complete: ?bool,
-  restrictedAccounts: ?int,
-  unrestrictedAccounts: ?int,
-  proxyPortLow: ?int,
-  proxyPortHigh: ?int,
-  runner: ?string,
-  runnerHealthy: ?bool,
-  accountsHealthy: ?bool,
-  error: ?string
 )
 
 error InvalidArgument(message: string)

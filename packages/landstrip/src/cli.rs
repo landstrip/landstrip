@@ -115,9 +115,11 @@ fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
         #[cfg(feature = "selftest")]
         Command::SelftestWorker(args) => Ok(args.run()),
         #[cfg(target_os = "windows")]
+        Command::WindowsStatus(endpoint) => protocol::windows::Status::call(endpoint.as_deref()),
+        #[cfg(windows)]
         Command::Windows(command) => {
             let report = host::manage_windows(command)?;
-            Ok(CommandOutcome::report(report.healthy, report)?)
+            Ok(CommandOutcome::report(report.error().is_none(), report)?)
         }
         #[cfg(target_os = "windows")]
         Command::Worker { request } => host::run_worker(request).map(CommandOutcome::Exit),
@@ -263,8 +265,10 @@ fn exit_with_error(error: &anyhow::Error, invocation: Option<&Invocation>) -> ! 
             }
         }
         #[cfg(target_os = "windows")]
-        Some(Command::Windows(_)) => {
-            if let Err(write_error) = protocol::write_failure(&mut io::stdout().lock(), error) {
+        Some(Command::Windows(_) | Command::WindowsStatus(_)) => {
+            if let Err(write_error) =
+                protocol::ServiceFailure::windows(error).write_to(io::stdout().lock())
+            {
                 eprintln!("landstrip: write error reply: {write_error}");
             }
         }

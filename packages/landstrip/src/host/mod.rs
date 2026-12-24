@@ -23,6 +23,7 @@ pub(crate) use linux::resume_if_requested;
 #[cfg(target_os = "windows")]
 pub(crate) use windows::{
     Pipe, RESTRICTED_USER_RUNNER, manage as manage_windows, run_worker, serve_pipe,
+    status as windows_status,
 };
 
 use crate::error::Error;
@@ -235,7 +236,6 @@ pub(crate) enum WindowsCommand {
         requesting_sid: Option<String>,
     },
     PrepareAppContainer,
-    Status,
     Uninstall,
 }
 

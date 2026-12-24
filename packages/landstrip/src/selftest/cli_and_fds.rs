@@ -14,14 +14,11 @@ use crate::protocol;
 use crate::protocol::outcome::CommandOutcome;
 #[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
 use crate::protocol::outcome::DoctorReport;
-#[cfg(target_os = "windows")]
-use crate::protocol::outcome::WindowsStatusReport;
+use crate::protocol::windows::Status;
 use anyhow::{Context, ensure};
 use fastrand::Rng;
 use serde_json::{Value, json};
-use std::path::Path;
-#[cfg(target_os = "windows")]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use strum::VariantArray;
 
@@ -39,7 +36,6 @@ sandbox! {
     #[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
     doctor_reply,
     check_reply,
-    #[cfg(target_os = "windows")]
     windows_status_reply,
     #[cfg(unix)]
     invalid_cli_usage,
@@ -157,36 +153,35 @@ impl CliAndFds {
         Ok(())
     }
 
-    #[cfg(target_os = "windows")]
     fn windows_status_reply(_state: &mut SandboxState, rng: &mut Rng) -> anyhow::Result<()> {
         let error = rng.bool().then(|| "access denied".to_owned());
         let healthy = error.is_none();
         let report = if rng.bool() {
-            WindowsStatusReport {
-                active: crate::host::Shield::RestrictedUser,
-                installed: true,
-                healthy,
-                version: Some(3),
-                complete: Some(true),
-                restricted_accounts: Some(4),
-                unrestricted_accounts: Some(1),
-                proxy_port_low: Some(40000),
-                proxy_port_high: Some(40015),
-                runner: Some(PathBuf::from(r"C:\landstrip\runner.exe")),
-                runner_healthy: Some(true),
-                accounts_healthy: Some(healthy),
-                error: error.clone(),
+            Status::RestrictedUser {
+                version: 3,
+                complete: true,
+                restricted_accounts: 4,
+                unrestricted_accounts: 1,
+                proxy_port_low: 40000,
+                proxy_port_high: 40015,
+                runner: PathBuf::from(r"C:\landstrip\runner.exe"),
+                runner_healthy: true,
+                accounts_healthy: healthy,
+                error,
             }
         } else {
-            WindowsStatusReport::app_container(error.clone())
+            Status::AppContainer { error }
         };
-        let expected = serde_json::to_value(&report).context("Windows status parameters")?;
-        let outcome = CommandOutcome::report(healthy, report).context("Windows status reply")?;
+        let outcome = CommandOutcome::report(report.error().is_none(), report)
+            .context("Windows status reply")?;
         let mut bytes = Vec::new();
         outcome
             .write_to(&mut bytes)
             .context("encode Windows status reply")?;
-        ensure!(Self::reply_parameters(&bytes)? == expected);
+        let body = bytes
+            .strip_suffix(b"\0")
+            .context("incomplete Windows reply")?;
+        ensure!(Status::validate_reply(body)? == healthy);
         ensure!(outcome.exit_code() == i32::from(!healthy));
         Ok(())
     }

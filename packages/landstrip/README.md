@@ -60,7 +60,7 @@ Set `DESTDIR` to stage a package. Use the same settings for `make uninstall`.
 ## Varlink interfaces
 
 The [interface definitions](varlink) describe the wire format for clients in any
-language. `Sandbox` defines Windows management replies and run failures.
+language. `Sandbox` defines execution errors reported by `Monitor.Fail`.
 `Monitor` defines per-run messages.
 
 `serve --stdio` reads NUL-terminated UTF-8 JSON requests from standard input and
@@ -134,6 +134,13 @@ Both transports provide `Jobs`, `Policy` and `Diagnostics`. Only Unix socket
 listeners on Linux provide `Attestation` for PID namespace and cgroup
 inspection. Call `org.varlink.service.GetInterfaceDescription` to read an
 interface definition.
+
+On Windows, `windows status` calls `Windows.Status` over standard I/O or a named
+pipe. The reply contains either `parameters.appContainer` or
+`parameters.restrictedUser`. An unhealthy result has an `error` string inside
+that object. The restricted-user result includes account counts, proxy ports and
+runner details. `windows install`, `windows prepare-appcontainer` and
+`windows uninstall` run locally and return the resulting status.
 
 Change `Sandbox` errors in `src/protocol/failure/schema.rs`, then regenerate the
 interface from `packages/landstrip`:

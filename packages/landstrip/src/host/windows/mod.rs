@@ -17,7 +17,8 @@ pub(crate) use restricted_user::run_worker;
 use super::{NativeLaunch, NativeSandbox, Sandbox, Shield, WindowsCommand};
 use crate::error::PolicyViolation;
 use crate::policy::{AccessPolicy, ReadAccess};
-use crate::protocol::outcome::{DoctorReport, WindowsStatusReport};
+use crate::protocol::outcome::DoctorReport;
+use crate::protocol::windows::Status;
 use anyhow::{Context, Result, bail};
 use process::SpawnedProcess;
 use std::ffi::{OsStr, OsString};
@@ -26,9 +27,8 @@ use win32::ProcessToken;
 
 pub(crate) const RESTRICTED_USER_RUNNER: &str = "landstrip-restricted-user-runner.exe";
 
-pub(crate) fn manage(command: &WindowsCommand) -> Result<WindowsStatusReport> {
+pub(crate) fn manage(command: &WindowsCommand) -> Result<Status> {
     match command {
-        WindowsCommand::Status => status(),
         WindowsCommand::PrepareAppContainer => {
             if ProcessToken::is_current_elevated()? {
                 null_device::prepare()?;
@@ -37,7 +37,6 @@ pub(crate) fn manage(command: &WindowsCommand) -> Result<WindowsStatusReport> {
                 SpawnedProcess::elevate("windows prepare-appcontainer")?;
             }
             appcontainer::probe_null_device()?;
-            status()
         }
         WindowsCommand::Install {
             restricted_accounts,
@@ -45,24 +44,19 @@ pub(crate) fn manage(command: &WindowsCommand) -> Result<WindowsStatusReport> {
             proxy_port_low,
             proxy_port_high,
             requesting_sid,
-        } => {
-            restricted_user::install(
-                *restricted_accounts,
-                *unrestricted_accounts,
-                *proxy_port_low,
-                *proxy_port_high,
-                requesting_sid.as_deref(),
-            )?;
-            status()
-        }
-        WindowsCommand::Uninstall => {
-            restricted_user::uninstall()?;
-            status()
-        }
+        } => restricted_user::install(
+            *restricted_accounts,
+            *unrestricted_accounts,
+            *proxy_port_low,
+            *proxy_port_high,
+            requesting_sid.as_deref(),
+        )?,
+        WindowsCommand::Uninstall => restricted_user::uninstall()?,
     }
+    status()
 }
 
-fn status() -> Result<WindowsStatusReport> {
+pub(crate) fn status() -> Result<Status> {
     Ok(restricted_user::status()?.unwrap_or_else(appcontainer::status))
 }
 
@@ -83,8 +77,8 @@ impl Sandbox for NativeSandbox {
             Shield::RestrictedUser => {
                 let report = restricted_user::status()?
                     .context(restricted_user::Installation::NOT_INSTALLED)?;
-                if let Some(error) = report.error {
-                    bail!(error);
+                if let Some(error) = report.error() {
+                    bail!("{error}");
                 }
                 Ok(())
             }

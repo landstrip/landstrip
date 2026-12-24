@@ -61,6 +61,8 @@ pub(super) enum Command {
     SelftestWorker(WorkerArgs),
     #[cfg(target_os = "windows")]
     Windows(WindowsCommand),
+    #[cfg(windows)]
+    WindowsStatus(Option<Box<Endpoint>>),
     #[cfg(target_os = "windows")]
     Worker {
         request: PathBuf,
@@ -450,7 +452,10 @@ struct PrepareAppContainerArgs {}
 /// Report isolation status.
 #[derive(FromArgs)]
 #[argh(subcommand, name = "status", help_triggers("-h", "--help", "help"))]
-struct StatusArgs {}
+struct StatusArgs {
+    #[argh(option, description = "connect to a running Varlink service")]
+    endpoint: Option<String>,
+}
 
 #[cfg(target_os = "windows")]
 /// Restore `AppContainer` isolation.
@@ -815,8 +820,29 @@ impl CliCommand {
             #[cfg(feature = "selftest")]
             Self::Selftest(args) => Command::Selftest(args.validate()?, args),
             #[cfg(target_os = "windows")]
-            Self::Windows(args) => Command::Windows(args.into()),
+            Self::Windows(args) => args.command.into_command(input)?,
         })
+    }
+}
+
+#[cfg(windows)]
+impl WindowsAction {
+    fn into_command(self, input: &Argv<'_>) -> Result<Command, Error> {
+        let command = match self {
+            Self::Status(args) => {
+                return Ok(Command::WindowsStatus(input.endpoint(args.endpoint)?));
+            }
+            Self::Install(args) => WindowsCommand::Install {
+                restricted_accounts: args.restricted_accounts,
+                unrestricted_accounts: args.unrestricted_accounts,
+                proxy_port_low: args.proxy_port_range.low,
+                proxy_port_high: args.proxy_port_range.high,
+                requesting_sid: args.requesting_sid,
+            },
+            Self::PrepareAppContainer(_) => WindowsCommand::PrepareAppContainer,
+            Self::Uninstall(_) => WindowsCommand::Uninstall,
+        };
+        Ok(Command::Windows(command))
     }
 }
 
@@ -953,24 +979,6 @@ fn take_env_fd(
     }
     // SAFETY: parse_fd validated the descriptor and no other option takes ownership of it.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-}
-
-#[cfg(target_os = "windows")]
-impl From<WindowsArgs> for WindowsCommand {
-    fn from(args: WindowsArgs) -> Self {
-        match args.command {
-            WindowsAction::Install(args) => Self::Install {
-                restricted_accounts: args.restricted_accounts,
-                unrestricted_accounts: args.unrestricted_accounts,
-                proxy_port_low: args.proxy_port_range.low,
-                proxy_port_high: args.proxy_port_range.high,
-                requesting_sid: args.requesting_sid,
-            },
-            WindowsAction::PrepareAppContainer(_) => Self::PrepareAppContainer,
-            WindowsAction::Status(_) => Self::Status,
-            WindowsAction::Uninstall(_) => Self::Uninstall,
-        }
-    }
 }
 
 #[cfg(target_os = "windows")]

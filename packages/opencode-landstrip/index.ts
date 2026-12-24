@@ -4,7 +4,6 @@
 import type { Plugin } from '@opencode/plugin';
 
 import { randomBytes } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
 import { basename, win32 } from 'node:path';
@@ -16,7 +15,6 @@ import {
   startFilterProxy,
   type FilterProxyHandle,
   type ProxyCredentials,
-  type ProxyPortRange,
 } from '@landstrip/landstrip-api/proxy';
 
 import type { MonitorEvent } from '@landstrip/landstrip-api';
@@ -41,9 +39,9 @@ import {
   sandboxShields,
   isRecord,
   monitorEvents,
-  parseCommandReply,
   normalizeBlockedPath,
   querySeatbeltDenials,
+  restrictedUserProxyPortRange,
   writeLandstripPolicyFile,
 } from '@landstrip/landstrip-api/shared';
 
@@ -116,38 +114,6 @@ function commandDenial(command: string, config: SandboxConfig): string | undefin
       return `Sandbox: network access denied for "${domain}". Add it to network.allowedDomains in the sandbox configuration to permit access.`;
     }
   }
-}
-
-// "windows status" writes a Varlink reply. AppContainer has no per-port policy;
-// restricted-user mode requires ports from its installed WFP range.
-function windowsProxyPortRange(): ProxyPortRange {
-  const result = spawnSync(landstripBinaryPath(), ['windows', 'status'], {
-    windowsHide: true,
-  });
-  if (result.error) throw result.error;
-  const failure = () =>
-    new Error(
-      result.stderr.toString('utf8').trim() ||
-        'Windows sandbox status check failed. Run "landstrip windows status".',
-    );
-  const status = parseCommandReply(result.stdout);
-  if (result.status !== 0 || status.healthy !== true) throw failure();
-
-  const { proxyPortLow: low, proxyPortHigh: high } = status;
-  if (
-    status.active !== 'restrictedUser' ||
-    status.installed !== true ||
-    typeof low !== 'number' ||
-    typeof high !== 'number' ||
-    !Number.isInteger(low) ||
-    !Number.isInteger(high) ||
-    low < 1 ||
-    high < low ||
-    high > 65535
-  ) {
-    throw failure();
-  }
-  return { low, high };
 }
 
 function applyBashSandbox(
@@ -602,7 +568,10 @@ const plugin: Plugin.Plugin = {
         const handle = await startFilterProxy({
           isDomainAllowed: (domain) => isDomainAllowed(domain, network),
           authorization,
-          ...(windowsShield === 'restricted-user' ? { portRange: windowsProxyPortRange() } : {}),
+          portRange:
+            windowsShield === 'restricted-user'
+              ? await restrictedUserProxyPortRange(shellEventsAbort.signal)
+              : undefined,
         });
         proxy = { ...handle, token };
       }

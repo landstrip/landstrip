@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) Jarkko Sakkinen 2026
 
-import { execFileSync, spawnSync, type StdioOptions } from 'node:child_process';
+import { execFileSync, type StdioOptions } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -64,8 +64,8 @@ import {
   matchesPathPattern,
   matchesWriteDenyPattern,
   mergeArray,
-  parseCommandReply,
   parseSandboxConfig,
+  restrictedUserProxyPortRange,
   sandboxPlatform,
   sandboxShields,
   canonicalizeGlobPattern,
@@ -90,7 +90,6 @@ import {
   extractNativeWriteDeniedPath,
 } from '@landstrip/landstrip-api/shared';
 import {
-  type ProxyPortRange,
   createProxyCredentials,
   createProxyEnvironment,
   startFilterProxy,
@@ -586,34 +585,6 @@ class SessionGrants {
 function shouldStartProxy(config: SandboxConfig, shields: ShieldSelection): boolean {
   if (shields.length === 0 || config.network.allowNetwork) return false;
   return shields[0] !== 'appcontainer' || config.windows.allowLoopback;
-}
-
-function restrictedUserProxyPortRange(): ProxyPortRange {
-  const result = spawnSync(binaryPath(), ['windows', 'status'], {
-    windowsHide: true,
-  });
-  if (result.error) throw result.error;
-
-  const status = parseCommandReply(result.stdout);
-  const { proxyPortLow: low, proxyPortHigh: high } = status;
-  if (
-    result.status !== 0 ||
-    status.active !== 'restrictedUser' ||
-    status.healthy !== true ||
-    status.installed !== true ||
-    typeof low !== 'number' ||
-    typeof high !== 'number' ||
-    !Number.isInteger(low) ||
-    !Number.isInteger(high) ||
-    low < 1 ||
-    high < low ||
-    high > 65535
-  ) {
-    throw new Error(
-      'The Windows restricted-user installation is unhealthy. Run "landstrip windows status".',
-    );
-  }
-  return { low, high };
 }
 
 export function matchesPattern(
@@ -1492,12 +1463,12 @@ function createLandstripIntegrationWithPrompts(
     );
   }
 
-  function startProxy(
+  async function startProxy(
     ctx: ExtensionContext,
     allowances: ExecutionAllowances,
+    shields: ShieldSelection,
     signal?: AbortSignal,
     authorization?: string,
-    portRange?: ProxyPortRange,
   ): Promise<{ port: number; stop: () => Promise<void> }> {
     return startFilterProxy({
       isDomainAllowed: async (domain, clientSignal?: AbortSignal) => {
@@ -1509,7 +1480,8 @@ function createLandstripIntegrationWithPrompts(
         return ensureDomainAllowed(ctx, domain, allowances, requestSignal);
       },
       authorization,
-      portRange,
+      portRange:
+        shields[0] === 'restricted-user' ? await restrictedUserProxyPortRange(signal) : undefined,
     });
   }
 
@@ -1900,9 +1872,9 @@ function createLandstripIntegrationWithPrompts(
         ? await startProxy(
             options.ctx,
             processAllowances,
+            shields,
             options.signal,
             proxyAuthorization,
-            shields[0] === 'restricted-user' ? restrictedUserProxyPortRange() : undefined,
           )
         : null;
     let policy: ReturnType<typeof writePolicyFile> | undefined;
@@ -2110,13 +2082,7 @@ function createLandstripIntegrationWithPrompts(
         const execAbort = new AbortController();
         const querySignal = signal ? AbortSignal.any([signal, execAbort.signal]) : execAbort.signal;
         const proxy = shouldStartProxy(config, shields)
-          ? await startProxy(
-              ctx,
-              allowances,
-              querySignal,
-              proxyAuthorization,
-              shields[0] === 'restricted-user' ? restrictedUserProxyPortRange() : undefined,
-            )
+          ? await startProxy(ctx, allowances, shields, querySignal, proxyAuthorization)
           : null;
 
         let policy: ReturnType<typeof writePolicyFile> | undefined;

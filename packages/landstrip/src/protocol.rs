@@ -16,9 +16,9 @@ pub(crate) mod service;
 #[cfg(unix)]
 #[path = "host/posix/protocol/socket.rs"]
 pub(crate) mod socket;
+#[cfg(any(windows, feature = "selftest"))]
+pub(crate) mod windows;
 
-#[cfg(windows)]
-use failure::Failure;
 use serde::Serialize;
 use std::io::{self, Write};
 
@@ -50,11 +50,6 @@ pub(crate) fn success_frame(parameters: impl Serialize) -> serde_json::Result<Ve
     reply_frame(Success { parameters })
 }
 
-#[cfg(windows)]
-pub(crate) fn write_failure(output: &mut impl Write, error: &anyhow::Error) -> io::Result<()> {
-    output.write_all(&reply_frame(Failure::from(error).body())?)
-}
-
 #[derive(Serialize)]
 pub(crate) struct ServiceFailure {
     pub(crate) error: &'static str,
@@ -75,6 +70,14 @@ impl ServiceFailure {
 
     pub(crate) fn probe(error: &anyhow::Error) -> Self {
         Self::new("io.github.landstrip.Diagnostics.ProbeFailed", error)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn windows(error: &anyhow::Error) -> Self {
+        Self {
+            error: "io.github.landstrip.Windows.Failed",
+            parameters: serde_json::json!({"diagnostic": failure::Diagnostic::from(error)}),
+        }
     }
 
     fn new(name: &'static str, error: &anyhow::Error) -> Self {

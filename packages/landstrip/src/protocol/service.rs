@@ -16,6 +16,8 @@ mod rights;
 #[cfg(unix)]
 #[path = "../host/posix/protocol/service/unix.rs"]
 mod unix;
+#[cfg(windows)]
+mod windows;
 
 #[cfg(linux_supported)]
 use self::attestation::Attestation;
@@ -24,6 +26,8 @@ use self::jobs::Jobs;
 use self::policy::Policy;
 #[cfg(linux_supported)]
 use self::rights::Attachments;
+#[cfg(windows)]
+use self::windows::Windows;
 use super::{Endpoint, MAX_REQUEST_BYTES};
 #[cfg(linux_supported)]
 use crate::host::linux::instance::Registry;
@@ -69,6 +73,8 @@ interface! {
     Diagnostics,
     Jobs,
     Policy,
+    #[cfg(windows)]
+    Windows,
     #[cfg(linux_supported)]
     Attestation,
 }
@@ -161,8 +167,13 @@ struct Connection {
 
 impl Connection {
     fn new(jobs: Jobs, #[cfg(linux_supported)] registry: Option<Registry>) -> Self {
-        let interfaces: Vec<Box<dyn varlink::Interface + Send + Sync>> =
-            vec![Box::new(Diagnostics), Box::new(jobs), Box::new(Policy)];
+        let interfaces: Vec<Box<dyn varlink::Interface + Send + Sync>> = vec![
+            Box::new(Diagnostics),
+            Box::new(jobs),
+            Box::new(Policy),
+            #[cfg(windows)]
+            Box::new(Windows),
+        ];
         #[cfg(linux_supported)]
         let attachments = Attachments::default();
         #[cfg(linux_supported)]

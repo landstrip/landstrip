@@ -138,6 +138,9 @@ to receive events from one run.
 .P
 The commands
 .BR doctor ,
+.BR check ,
+.BR resolve ,
+.BR "windows status" ,
 .BR start ,
 .BR list ,
 .BR get ,
@@ -228,6 +231,9 @@ This command requires elevation.
 .B windows status
 Report the status of the restricted-user installation, or AppContainer
 health on hosts using AppContainer alone.
+Use
+.B \-\-endpoint pipe:NAME
+to query a running Windows service instead of starting one over standard I/O.
 .TP
 .B windows uninstall
 Remove the restricted-user installation.
@@ -424,6 +430,7 @@ Connect
 .BR doctor ,
 .BR check ,
 .BR resolve ,
+.BR "windows status" ,
 or a job command to a running
 .B landstrip serve \-\-listen
 service at
@@ -939,15 +946,23 @@ Return an empty
 object after requesting cancellation. Use
 .B wait
 to confirm termination.
+.TP
+.B windows
+Return the current status after the requested operation. Exactly one of
+.B parameters.appContainer
+or
+.B parameters.restrictedUser
+is present. An unhealthy result includes an
+.B error
+string in that object and the command exits with status 1.
 .P
 A Varlink error reply contains an
 .B error
 name and a
 .B parameters
 object.
-Job, policy and diagnostic commands report errors from their respective
-Varlink interfaces. Windows management commands use
-.BR io.github.landstrip.Sandbox .
+Job, policy, diagnostic and Windows commands report errors from their
+respective Varlink interfaces.
 System errors include the operating system and error code.
 Help, version information, and command-line errors use plain text.
 .SS Monitor protocol
@@ -1000,7 +1015,8 @@ nonzero status.
 .SS Varlink service
 .B landstrip serve
 provides Jobs, Policy and Diagnostics over standard I/O and local listeners.
-Only a Unix socket listener on Linux also provides Attestation.
+Windows also provides Windows.Status on both transports.
+Linux provides Attestation only on Unix socket listeners.
 The listener serves multiple clients concurrently.
 Allow only one outstanding call per connection.
 For example, use a second connection to stop a job while waiting for it.
@@ -1043,6 +1059,21 @@ and an error message.
 A probe that times out after 5 seconds or otherwise fails to produce a report
 returns
 .BR \%io.github.landstrip.Diagnostics.ProbeFailed .
+.SS Windows status
+.B io.github.landstrip.Windows.Status
+accepts no arguments and returns the same report as
+.BR "windows status" .
+The restricted-user report includes the installation version, completion
+state, account counts, proxy port range, runner path and health checks.
+If the service cannot obtain a report, it returns
+.BR \%io.github.landstrip.Windows.Failed .
+.P
+.BR install ,
+.B prepare\-appcontainer
+and
+.B uninstall
+run locally and do not accept
+.BR \-\-endpoint .
 .SS Policy
 .B io.github.landstrip.Policy.Check
 validates a policy with the requested
@@ -1294,11 +1325,12 @@ $ \fBlandstrip serve \-\-listen "unix:${TMPDIR%/}/landstrip.sock"\fR
 .EE
 .in
 .P
-Start the service on Windows:
+On Windows, start the service and query its status from another terminal:
 .P
 .in +4n
 .EX
 $ \fBlandstrip serve \-\-listen pipe:landstrip\fR
+$ \fBlandstrip windows status \-\-endpoint pipe:landstrip\fR
 .EE
 .in
 .SH SEE ALSO

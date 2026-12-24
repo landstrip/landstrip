@@ -211,6 +211,7 @@ command. Use `unix:/absolute/path` on Unix or `pipe:NAME` on Windows:
 npx landstrip serve --listen pipe:landstrip
 # In another terminal:
 npx landstrip doctor --endpoint pipe:landstrip -s appcontainer
+npx landstrip windows status --endpoint pipe:landstrip
 npx landstrip list --endpoint pipe:landstrip
 ```
 
@@ -218,8 +219,9 @@ Jobs use the service's environment and resolve relative paths from its working
 directory. If the endpoint is unavailable, the command fails without falling
 back to `--stdio`.
 
-Both transports expose `Jobs`, `Policy` and `Diagnostics`. Only a Unix socket
-listener on Linux also exposes `Attestation`. See the [service examples].
+Both transports expose `Jobs`, `Policy` and `Diagnostics`. Windows also exposes
+`Windows.Status`. Linux exposes `Attestation` only on Unix sockets. See the
+[service examples].
 
 ## Packages
 

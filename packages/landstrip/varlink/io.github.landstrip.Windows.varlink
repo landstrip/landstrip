@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Jarkko Sakkinen
+
+interface io.github.landstrip.Windows
+
+type AppContainer (error: ?string)
+
+type RestrictedUser (
+  version: int,
+  complete: bool,
+  restrictedAccounts: int,
+  unrestrictedAccounts: int,
+  proxyPortLow: int,
+  proxyPortHigh: int,
+  runner: string,
+  runnerHealthy: bool,
+  accountsHealthy: bool,
+  error: ?string
+)
+
+# Exactly one result is present. An unhealthy installation includes error.
+method Status() -> (appContainer: ?AppContainer, restrictedUser: ?RestrictedUser)
+
+type SystemError (origin: (linux, macos, windows, other), code: int)
+type Diagnostic (message: string, system: ?SystemError)
+error Failed(diagnostic: Diagnostic)

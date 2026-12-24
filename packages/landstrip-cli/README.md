@@ -112,12 +112,13 @@ npx landstrip serve --listen pipe:landstrip
 Use a private directory for Unix sockets. On Windows, `pipe:landstrip` creates
 `\\.\pipe\landstrip` for the current user. Press Ctrl+C to stop the service.
 
-Pass `--endpoint` to `doctor`, `check`, `resolve` or a job command to use that
-listener. For example, in another Windows terminal:
+Pass `--endpoint` to `doctor`, `check`, `resolve`, `windows status` or a job
+command to use that listener. For example, in another Windows terminal:
 
 ```powershell
 npx landstrip doctor --endpoint pipe:landstrip -s appcontainer
 npx landstrip list --endpoint pipe:landstrip
+npx landstrip windows status --endpoint pipe:landstrip
 ```
 
 Each `doctor` call selects its own shields. Omit `-s` for native supervision. If
