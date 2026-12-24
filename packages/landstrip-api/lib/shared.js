@@ -934,62 +934,33 @@ function parseSandboxConfig(value, onUnknownField) {
 
   if (value.network !== undefined) {
     requireSandboxObject(value.network, 'network');
-    validateBooleanFields(
-      value.network,
-      ['allowNetwork', 'allowLocalBinding', 'allowAllUnixSockets'],
-      'network.',
-    );
-    validateStringArrayFields(
-      value.network,
-      ['allowUnixSockets', 'allowedDomains', 'deniedDomains'],
-      'network.',
-    );
+    const booleanFields = ['allowNetwork', 'allowLocalBinding', 'allowAllUnixSockets'];
+    const arrayFields = ['allowUnixSockets', 'allowedDomains', 'deniedDomains'];
+    validateBooleanFields(value.network, booleanFields, 'network.');
+    validateStringArrayFields(value.network, arrayFields, 'network.');
     config.network = {};
-    if (value.network.allowNetwork !== undefined) {
-      config.network.allowNetwork = value.network.allowNetwork;
+    for (const field of booleanFields) {
+      if (value.network[field] !== undefined) config.network[field] = value.network[field];
     }
-    if (value.network.allowLocalBinding !== undefined) {
-      config.network.allowLocalBinding = value.network.allowLocalBinding;
-    }
-    if (value.network.allowAllUnixSockets !== undefined) {
-      config.network.allowAllUnixSockets = value.network.allowAllUnixSockets;
-    }
-    if (value.network.allowUnixSockets !== undefined) {
-      config.network.allowUnixSockets = [...value.network.allowUnixSockets];
-    }
-    if (value.network.allowedDomains !== undefined) {
-      config.network.allowedDomains = [...value.network.allowedDomains];
-    }
-    if (value.network.deniedDomains !== undefined) {
-      config.network.deniedDomains = [...value.network.deniedDomains];
+    for (const field of arrayFields) {
+      if (value.network[field] !== undefined) config.network[field] = [...value.network[field]];
     }
   }
 
   if (value.filesystem !== undefined) {
     requireSandboxObject(value.filesystem, 'filesystem');
-    validateStringArrayFields(
-      value.filesystem,
-      ['denyRead', 'denyReadAlways', 'allowRead', 'allowWrite', 'denyWrite', 'denyWriteAlways'],
-      'filesystem.',
-    );
+    const fields = [
+      'denyRead',
+      'denyReadAlways',
+      'allowRead',
+      'allowWrite',
+      'denyWrite',
+      'denyWriteAlways',
+    ];
+    validateStringArrayFields(value.filesystem, fields, 'filesystem.');
     config.filesystem = {};
-    if (value.filesystem.denyRead !== undefined) {
-      config.filesystem.denyRead = [...value.filesystem.denyRead];
-    }
-    if (value.filesystem.denyReadAlways !== undefined) {
-      config.filesystem.denyReadAlways = [...value.filesystem.denyReadAlways];
-    }
-    if (value.filesystem.allowRead !== undefined) {
-      config.filesystem.allowRead = [...value.filesystem.allowRead];
-    }
-    if (value.filesystem.allowWrite !== undefined) {
-      config.filesystem.allowWrite = [...value.filesystem.allowWrite];
-    }
-    if (value.filesystem.denyWrite !== undefined) {
-      config.filesystem.denyWrite = [...value.filesystem.denyWrite];
-    }
-    if (value.filesystem.denyWriteAlways !== undefined) {
-      config.filesystem.denyWriteAlways = [...value.filesystem.denyWriteAlways];
+    for (const field of fields) {
+      if (value.filesystem[field] !== undefined) config.filesystem[field] = [...value.filesystem[field]];
     }
   }
 
