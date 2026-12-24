@@ -112,7 +112,14 @@ cargo_version="$(
   || die "package.json version $version does not match Cargo.toml $cargo_version"
 printf 'packaging landstrip %s (%s)\n' "$version" "${head_commit:0:12}"
 
-package_target_root="${CARGO_TARGET_DIR:-$repo_root/packages/landstrip/target/package}"
+# Resolve relative CARGO_TARGET_DIR from packages/landstrip, where Cargo runs.
+package_target_root="$(
+  "$NODE" -e '
+    const [root, target] = process.argv.slice(1);
+    const { isAbsolute } = require("node:path");
+    process.stdout.write(isAbsolute(target) ? target : root + "/" + target);
+  ' "$cargo_root" "${CARGO_TARGET_DIR:-target/package}"
+)"
 
 # Release outputs produced on another host (e.g. ad-hoc signed Mach-O binaries
 # exported from macOS) are staged as-is instead of being rebuilt here.
