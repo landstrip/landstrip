@@ -6,7 +6,7 @@ mod owner;
 mod store;
 
 use crate::launch::{Launch, Ownership, Supervision};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 pub(crate) use launch::Launcher;
 use owner::Owner;
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,8 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::{Duration, Instant, SystemTime};
 pub(crate) use store::Store;
+
+const CAPTURE_READY: u8 = 1;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(try_from = "String")]
@@ -196,6 +198,20 @@ impl Control {
         program: &OsStr,
         execute: impl FnOnce() -> Result<i32>,
     ) -> Result<i32> {
+        if options.output.is_some() {
+            use std::io::Read;
+
+            // The launcher publishes the capture before allowing the job to run.
+            let mut ready = [0];
+            io::stdin()
+                .lock()
+                .read_exact(&mut ready)
+                .context("wait for job output")?;
+            ensure!(
+                ready == [CAPTURE_READY],
+                "invalid job output acknowledgement"
+            );
+        }
         let owner_pid = match options.supervision.owner {
             None | Some(Ownership::Parent {}) => Some(Owner::parent()?),
             Some(Ownership::Detached {}) => None,

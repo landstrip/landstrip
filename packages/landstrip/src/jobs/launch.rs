@@ -1,19 +1,82 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::{Job, JobId, Start, Store};
+use super::{CAPTURE_READY, Job, JobId, Start, Store};
 use crate::launch::Ownership;
 use anyhow::{Context, Result, bail};
 use std::fs::File;
-use std::io;
-use std::path::Path;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
+use tempfile::TempPath;
+
+struct Capture {
+    destination: PathBuf,
+    staged: TempPath,
+}
+
+impl Capture {
+    fn stage(command: &mut Command, output: String) -> Result<Self> {
+        let destination = std::path::absolute(output)?;
+        let directory = destination
+            .parent()
+            .context("missing job output directory")?;
+        let mut options = File::options();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        // Keep the inherited handles write-only. Windows also needs the default
+        // delete sharing to publish the capture while the supervisor holds them.
+        let file = tempfile::Builder::new()
+            .prefix(".landstrip-output-")
+            .make_in(directory, |path| options.open(path))
+            .context("stage job output")?;
+        let stdout = match file.as_file().try_clone() {
+            Ok(stdout) => stdout,
+            Err(error) => {
+                // Close the Windows file handle before removing the staging path.
+                if let Err(cleanup) = file.close() {
+                    tracing::warn!(%cleanup, "remove staged job output");
+                }
+                return Err(error).context("clone job output");
+            }
+        };
+        let (stderr, staged) = file.into_parts();
+        command
+            .arg("--capture-path")
+            .arg(&destination)
+            .stdin(Stdio::piped())
+            .stdout(stdout)
+            .stderr(stderr);
+        Ok(Self {
+            destination,
+            staged,
+        })
+    }
+
+    fn publish(self, child: &mut Child) -> Result<()> {
+        // Never roll back the destination: another process may claim it first.
+        self.staged
+            .persist_noclobber(&self.destination)
+            .map_err(io::Error::from)
+            .context("publish job output")?;
+        child
+            .stdin
+            .take()
+            .context("missing supervisor input")?
+            .write_all(&[CAPTURE_READY])
+            .context("release supervisor after publishing job output")
+    }
+}
 
 impl Start {
-    fn command(mut self, executable: &Path, id: &JobId) -> Result<Command> {
+    fn command(mut self, executable: &Path, id: &JobId) -> Result<(Command, Option<Capture>)> {
         let mut command = Command::new(executable);
         command.args(["run", "--job-id", id.as_str()]);
         for shield in &self.shields {
@@ -30,30 +93,15 @@ impl Start {
         command
             .arg("--launch")
             .arg(format!("json:{}", serde_json::to_string(&self.launch)?));
-        command.stdin(Stdio::null());
-        if let Some(output) = output {
-            let path = std::path::absolute(output)?;
-            let mut options = File::options();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let file = options
-                .write(true)
-                .create_new(true)
-                .open(&path)
-                .context("create job output")?;
-            command
-                .arg("--capture-path")
-                .arg(path)
-                .stdout(file.try_clone()?)
-                .stderr(file);
-        } else {
-            command.stdout(Stdio::null()).stderr(Stdio::null());
-        }
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let capture = output
+            .map(|path| Capture::stage(&mut command, path))
+            .transpose()?;
         command.arg("--").arg(&self.program).args(&self.args);
-        Ok(command)
+        Ok((command, capture))
     }
 }
 
@@ -151,9 +199,15 @@ impl Launcher {
 
     pub(crate) fn start(&self, request: Start) -> Result<Job> {
         let id = JobId::generate()?;
-        let mut child =
-            Self::spawn(request.command(&self.executable, &id)?).context("launch supervisor")?;
-        let job = Self::registered(&id, &mut child).inspect_err(|_| {
+        let (command, capture) = request.command(&self.executable, &id)?;
+        let mut child = Self::spawn(command).context("launch supervisor")?;
+        let job = (|| {
+            if let Some(capture) = capture {
+                capture.publish(&mut child)?;
+            }
+            Self::registered(&id, &mut child)
+        })()
+        .inspect_err(|_| {
             if let Err(cleanup) = Self::kill_and_reap(&mut child) {
                 tracing::error!(%id, error = %format_args!("{cleanup:#}"), "clean up supervisor");
             }
