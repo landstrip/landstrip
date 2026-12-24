@@ -171,9 +171,10 @@ Agent definitions can override model, prompt, mode, options, and permissions. Pi
 applies catalog rules first, then agent rules. The last match wins. Pi prompts
 by default.
 
-Use `/agents primary` to list primary agents and `/agents subagent` to list
-subagents. In either tab, press `D` to inspect the model, source, full prompt,
-and permission order. Esc restores the selection and filter.
+Use `/agents primary` to choose a primary agent or `/agents subagent` to inspect
+and manage subagents. Each opens a separate dialog. Press `D` to inspect the
+model, source, full prompt, and permission order. Esc returns to the list with
+the selection and filter intact.
 
 Run `/agents primary @name` to switch the primary agent. Press Ctrl+Shift+A
 while idle to cycle through primary agents.

@@ -2090,6 +2090,15 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     const projectTrusted = isProjectTrusted(ctx);
     let tasks = [...this.tasks.values()];
     const requested = args.trim();
+    const agentDialog =
+      viewScope === 'agents' && (requested === 'primary' || requested === 'subagent')
+        ? requested
+        : undefined;
+    const title = agentDialog
+      ? { primary: 'Primary Agents', subagent: 'Subagents' }[agentDialog]
+      : viewScope === 'sandbox'
+        ? 'Sandbox'
+        : 'Agents';
     let catalog = this.getAgentCatalog(ctx);
     for (const diagnostic of catalog.diagnostics) ctx.ui.notify(diagnostic, 'warning');
     let agents = [...catalog.agents.values()]
@@ -2147,16 +2156,14 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     let selectedTask = 0;
     let follow = false;
 
-    if (requested === 'primary') {
-      tab = 'primary';
+    if (agentDialog) {
+      tab = agentDialog;
     } else if (requested === 'settings') {
       tab = 'settings';
     } else if (viewScope === 'sandbox' && (requested === 'overview' || requested === 'status')) {
       tab = 'overview';
     } else if (viewScope === 'sandbox' && requested === 'policy') {
       tab = 'policy';
-    } else if (requested === 'subagent') {
-      tab = 'subagent';
     } else if (requested === 'tasks') {
       tab = 'tasks';
     } else if (requested === 'help') {
@@ -2460,16 +2467,19 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         let agentInspector: AgentInspector | undefined;
         const renderAgentsTab = (frame: TabFrame): string[] => {
           const { tabs, pane, contentWidth, pad, paneHeight } = frame;
+          const header = agentDialog ? [] : [tabs];
           if (agentInspector) {
-            const height = paneHeight === undefined ? INSPECTOR_BODY_LINES : paneHeight - 2;
-            return pane([tabs, ...agentInspector.render(contentWidth, height)]);
+            const height =
+              paneHeight === undefined ? INSPECTOR_BODY_LINES : paneHeight - 1 - header.length;
+            return pane([...header, ...agentInspector.render(contentWidth, height)]);
           }
           const listedAgents = agentsForTab();
           const diagnostics = catalog.diagnostics.length;
+          const chromeRows = AGENT_TAB_CHROME_ROWS - (agentDialog ? 1 : 0);
           const agentRows =
             paneHeight === undefined
               ? AGENT_LIST_ROWS
-              : Math.max(1, paneHeight - AGENT_TAB_CHROME_ROWS - (diagnostics ? 1 : 0));
+              : Math.max(1, paneHeight - chromeRows - (diagnostics ? 1 : 0));
           const { shown, start, status } = listWindow(listedAgents, selectedAgent, agentRows);
           let nameWidth = 5;
           for (const agent of listedAgents) {
@@ -2505,7 +2515,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             parts.push(rules > 0 ? `${rules} rules` : 'ask by default');
             return parts.join(' · ');
           };
-          const lines = [tabs];
+          const lines = header;
           if (filteringAgents || agentFilter) {
             lines.push(
               `${theme.fg('accent', 'Filter')} ${agentFilter}${
@@ -2553,12 +2563,11 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             lines.push(selected ? theme.bg('userMessageBg', row) : row);
           }
           if (listedAgents.length === 0) {
+            const role = tab === 'primary' ? 'primary agents' : 'subagents';
             lines.push(
               theme.fg(
                 'muted',
-                agentFilter
-                  ? `  No ${tab} agents match ${agentFilter}`
-                  : `  No ${tab} agents configured.`,
+                agentFilter ? `  No ${role} match ${agentFilter}` : `  No ${role} configured.`,
               ),
             );
           }
@@ -3456,7 +3465,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               ? Math.max(1, Math.floor(terminalRows * OVERLAY_HEIGHT_RATIO))
               : undefined;
             const pane = (lines: string[]) => {
-              const label = theme.bold(viewScope === 'sandbox' ? 'Sandbox' : 'Agents');
+              const label = theme.bold(title);
               const brand = theme.fg('muted', 'Landstrip');
               const gap = contentWidth - visibleWidth(label) - visibleWidth(brand);
               const heading = gap > 1 ? label + ' '.repeat(gap) + brand : label;
@@ -3473,11 +3482,13 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             };
             refreshTasks();
             if (tab !== 'log') cachedTaskLog = undefined;
-            const tabs = dialogTabs(
-              theme,
-              TAB_ORDER.map((key) => TAB_LABELS[key]),
-              TAB_LABELS[tab],
-            );
+            const tabs = agentDialog
+              ? ''
+              : dialogTabs(
+                  theme,
+                  TAB_ORDER.map((key) => TAB_LABELS[key]),
+                  TAB_LABELS[tab],
+                );
             return renderTab[tab]({ contentWidth, paneHeight, tabs, pane, pad });
           },
           handleInput: (data: string) => {
@@ -3512,6 +3523,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               return;
             }
             if (matchesKey(data, 'tab')) {
+              if (agentDialog) return;
               const selectedName =
                 tab === 'primary' || tab === 'subagent'
                   ? agentsForTab()[selectedAgent]?.name

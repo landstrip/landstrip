@@ -383,7 +383,7 @@ describe('Sandboxed Background Process Execution in Bash Tool', () => {
 });
 
 describe('Sandbox and Agents views', () => {
-  test('shows separate tabs for /sandbox and /agents', async () => {
+  test('keeps sandbox, agent management, and role dialogs distinct', async () => {
     const root = mkdtempSync(join(homedir(), '.pi-landstrip-test-'));
     try {
       vi.stubEnv('PI_CODING_AGENT_DIR', root);
@@ -502,6 +502,24 @@ describe('Sandbox and Agents views', () => {
       expect(agentsFrame).toMatch(/^┃ Agents +Landstrip /);
       expect(agentsFrame).toContain(' Tasks   Log  Subagent  Primary  Settings  Help');
       expect(agentsFrame).not.toContain('Overview');
+
+      await agentsCommand.handler('primary', ctx);
+      const primaryFrame = capturedComponent.render(100).join('\n');
+      expect(primaryFrame).toMatch(/^┃ Primary Agents +Landstrip /);
+      expect(primaryFrame).toContain('@build');
+      expect(primaryFrame).toContain('Enter set primary');
+      expect(primaryFrame).not.toContain('@scout');
+      capturedComponent.handleInput('\t');
+      expect(capturedComponent.render(100).join('\n')).toBe(primaryFrame);
+
+      await agentsCommand.handler('subagent', ctx);
+      const subagentFrame = capturedComponent.render(100).join('\n');
+      expect(subagentFrame).toMatch(/^┃ Subagents +Landstrip /);
+      expect(subagentFrame).toContain('@scout');
+      expect(subagentFrame).not.toContain('@build');
+      expect(subagentFrame).not.toContain('Enter set primary');
+      capturedComponent.handleInput('\t');
+      expect(capturedComponent.render(100).join('\n')).toBe(subagentFrame);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
