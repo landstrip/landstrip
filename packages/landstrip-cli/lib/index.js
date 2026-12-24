@@ -68,11 +68,19 @@ function binaryPath(platform = process.platform, arch = process.arch) {
 
   const resolved = path.join(path.dirname(manifest), value.binary);
 
-  if (!fs.statSync(resolved).isFile()) {
-    throw new Error(`landstrip binary not found at ${resolved}`);
+  let filePath;
+  let missing;
+  try {
+    if (fs.statSync(resolved).isFile()) filePath = fs.realpathSync.native(resolved);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    missing = error;
   }
-
-  const filePath = fs.realpathSync.native(resolved);
+  if (filePath === undefined) {
+    const error = new Error(`landstrip binary not found at ${resolved}`, { cause: missing });
+    if (missing !== undefined) error.code = missing.code;
+    throw error;
+  }
   let probe = path.dirname(filePath);
   while (true) {
     let owner;
