@@ -222,11 +222,15 @@ stage_prebuilt() {
   [[ "$(<"$source_artifact.commit")" == "$head_commit" ]] \
     || die "prebuilt $platform artifact was built from another commit"
 
-  mkdir -p "$stage_package_dir/bin"
-  cp "$source_binary" "$stage_package_dir/bin/$binary"
-  chmod 755 "$stage_package_dir/bin/$binary"
+  mkdir -p "$stage_package_dir/bin" \
+    || die "cannot create prebuilt $platform staging directory"
+  cp "$source_binary" "$stage_package_dir/bin/$binary" \
+    || die "cannot stage prebuilt $platform binary"
+  chmod 755 "$stage_package_dir/bin/$binary" \
+    || die "cannot make prebuilt $platform binary executable"
   cp "$source_artifact" "$source_artifact.sha256" "$source_artifact.commit" \
-    "$stage_root/artifacts/"
+    "$stage_root/artifacts/" \
+    || die "cannot stage prebuilt $platform artifact and receipts"
   printf '==> %s (prebuilt)\n' "$platform"
 }
 
