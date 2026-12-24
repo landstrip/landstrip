@@ -312,7 +312,6 @@ interface ExecutionAllowances {
 // waiting, as Pi does, so a background process cannot keep the tool open.
 const EXIT_STDIO_GRACE_MS = 100;
 
-const packageDir = dirname(fileURLToPath(import.meta.url));
 type NotificationLevel = Parameters<ExtensionContext['ui']['notify']>[1];
 
 type LoadedSandboxConfig = SandboxConfig & {
@@ -373,7 +372,7 @@ class SandboxConfigStore {
 
   snapshot(includeProject: boolean, ignored?: string[]) {
     const bundled = JSON.parse(
-      readFileSync(join(packageDir, 'sandbox.json'), 'utf-8'),
+      readFileSync(join(import.meta.dirname, 'sandbox.json'), 'utf-8'),
     ) as SandboxConfig;
     bundled.filesystem.denyWrite = mergeArray(bundled.filesystem.denyWrite, [
       join(dirname(this.globalPath), 'launch.json'),
