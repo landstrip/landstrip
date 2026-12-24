@@ -347,7 +347,6 @@ dependencies = [
  "anyhow",
  "argh",
  "bitflags 2.13.2",
- "cfg_aliases",
  "chacha20",
  "clear-cache",
  "debus",

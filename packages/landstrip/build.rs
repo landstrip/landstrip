@@ -2,9 +2,14 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 fn main() {
-    cfg_aliases::cfg_aliases! {
-        linux_supported: {
-            all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
-        },
+    println!("cargo::rerun-if-changed=build.rs");
+    println!("cargo::rustc-check-cfg=cfg(linux_supported)");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
+        && matches!(
+            std::env::var("CARGO_CFG_TARGET_ARCH").as_deref(),
+            Ok("aarch64" | "x86_64")
+        )
+    {
+        println!("cargo::rustc-cfg=linux_supported");
     }
 }

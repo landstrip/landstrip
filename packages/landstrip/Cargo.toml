@@ -22,9 +22,6 @@ default = []
 appimage = []
 selftest = ["dep:fastrand"]
 
-[build-dependencies]
-cfg_aliases = "0.2.1"
-
 [dependencies]
 anyhow = "1.0"
 argh = { version = "0.1.19", default-features = false, features = ["help"] }
