@@ -6,15 +6,9 @@ import { dirname, join } from 'node:path';
 
 import { getAgentDir, withFileMutationQueue } from '@earendil-works/pi-coding-agent';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
-import {
-  applyEdits,
-  modify,
-  parse as parseJsonc,
-  printParseErrorCode,
-  type ParseError,
-} from 'jsonc-parser';
 
-import { expandFileReferences, formatError, isRecord } from './util.ts';
+import { editJsonDocument, parseJsonDocument } from './jsonc.ts';
+import { ensureFinalNewline, expandFileReferences, formatError, isRecord } from './util.ts';
 
 const BUILT_IN_LANDSTRIP_CONFIG = {
   maxSubagents: 0,
@@ -131,11 +125,6 @@ interface LandstripConfigSource extends LandstripConfigTarget {
 }
 
 const LANDSTRIP_KEYS = ['maxSubagents', 'agent', 'permission'] as const;
-const JSON_FORMAT = { formattingOptions: { insertSpaces: true, tabSize: 2, eol: '\n' } };
-
-function ensureFinalNewline(content: string): string {
-  return content.endsWith('\n') ? content : `${content}\n`;
-}
 
 function readJsonObject(path: string): ConfigObject {
   let content: string;
@@ -144,14 +133,7 @@ function readJsonObject(path: string): ConfigObject {
   } catch (error) {
     throw new Error(`${path}: ${formatError(error)}`);
   }
-  const errors: ParseError[] = [];
-  const value: unknown = parseJsonc(content, errors, { allowTrailingComma: true });
-  if (errors.length > 0) {
-    const error = errors[0]!;
-    throw new Error(`${path}: ${printParseErrorCode(error.error)} at offset ${error.offset}`);
-  }
-  if (!isRecord(value)) throw new Error(`${path} must contain a JSON object`);
-  return value;
+  return parseJsonDocument(content, path);
 }
 
 function expandAgentPromptReferences(config: LandstripConfigFile, path: string): void {
@@ -274,7 +256,7 @@ async function updateLandstripConfigForScope(
     let content = existsSync(source.path) ? readFileSync(source.path, 'utf8') : '{}\n';
     for (const key of LANDSTRIP_KEYS) {
       if (source.config[key] === landstrip[key]) continue;
-      content = applyEdits(content, modify(content, [key], landstrip[key], JSON_FORMAT));
+      content = editJsonDocument(content, [key], landstrip[key]);
     }
     mkdirSync(dirname(source.path), { recursive: true });
     writeFileSync(source.path, ensureFinalNewline(content), { mode: 0o600 });

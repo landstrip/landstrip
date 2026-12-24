@@ -5,24 +5,13 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from '
 import { dirname, join, relative, sep } from 'node:path';
 
 import { getAgentDir, withFileMutationQueue } from '@earendil-works/pi-coding-agent';
-import {
-  applyEdits,
-  modify,
-  parse as parseJsonc,
-  printParseErrorCode,
-  type ParseError,
-} from 'jsonc-parser';
+import type { JSONPath } from 'jsonc-parser';
 
 import { type AgentDefinition, validateAgentRaw } from './agents.ts';
 import { type ConfigObject, getLandstripConfigTarget } from './config.ts';
+import { editJsonDocument, parseJsonDocument } from './jsonc.ts';
 import { parseMarkdownAgentRaw } from './opencode-agents.ts';
-import { expandFileReferences, isRecord } from './util.ts';
-
-const JSON_FORMAT = {
-  formattingOptions: { insertSpaces: true, tabSize: 2, eol: '\n' },
-};
-
-type JsonPath = (string | number)[];
+import { ensureFinalNewline, expandFileReferences, isRecord } from './util.ts';
 
 export interface AgentEditorDocument {
   readonly title: string;
@@ -30,18 +19,7 @@ export interface AgentEditorDocument {
   save(content: string): Promise<void>;
 }
 
-function parseJsonDocument(content: string, label: string): ConfigObject {
-  const errors: ParseError[] = [];
-  const value: unknown = parseJsonc(content, errors, { allowTrailingComma: true });
-  if (errors.length > 0) {
-    const error = errors[0]!;
-    throw new Error(`${label}: ${printParseErrorCode(error.error)} at offset ${error.offset}`);
-  }
-  if (!isRecord(value)) throw new Error(`${label} must contain a JSON object`);
-  return value;
-}
-
-function valueAtPath(root: unknown, path: JsonPath): unknown {
+function valueAtPath(root: unknown, path: JSONPath): unknown {
   let value = root;
   for (const segment of path) {
     if (typeof segment !== 'string' || !isRecord(value)) return undefined;
@@ -50,7 +28,7 @@ function valueAtPath(root: unknown, path: JsonPath): unknown {
   return value;
 }
 
-function agentJsonPath(name: string): JsonPath {
+function agentJsonPath(name: string): JSONPath {
   return ['agent', name];
 }
 
@@ -68,15 +46,11 @@ function parseEditorSnippet(content: string, name: string): ConfigObject {
   return container[name];
 }
 
-function ensureFinalNewline(content: string): string {
-  return content.endsWith('\n') ? content : `${content}\n`;
-}
-
-async function writeJsonNode(path: string, nodePath: JsonPath, value: ConfigObject): Promise<void> {
+async function writeJsonNode(path: string, nodePath: JSONPath, value: ConfigObject): Promise<void> {
   await withFileMutationQueue(path, async () => {
     const content = existsSync(path) ? readFileSync(path, 'utf8') : '{}\n';
     parseJsonDocument(content, path);
-    const edited = applyEdits(content, modify(content, nodePath, value, JSON_FORMAT));
+    const edited = editJsonDocument(content, nodePath, value);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, ensureFinalNewline(edited), { mode: 0o600 });
   });
@@ -84,8 +58,8 @@ async function writeJsonNode(path: string, nodePath: JsonPath, value: ConfigObje
 
 async function deleteJsonNode(
   path: string,
-  nodePath: JsonPath,
-  containerPaths: readonly JsonPath[],
+  nodePath: JSONPath,
+  containerPaths: readonly JSONPath[],
   removeEmptyFile = false,
 ): Promise<boolean> {
   if (!existsSync(path)) return false;
@@ -94,12 +68,12 @@ async function deleteJsonNode(
     let content = readFileSync(path, 'utf8');
     const root = parseJsonDocument(content, path);
     if (valueAtPath(root, nodePath) === undefined) return;
-    content = applyEdits(content, modify(content, nodePath, undefined, JSON_FORMAT));
+    content = editJsonDocument(content, nodePath, undefined);
     for (const containerPath of containerPaths) {
       const parsed = parseJsonDocument(content, path);
       const container = valueAtPath(parsed, containerPath);
       if (isRecord(container) && Object.keys(container).length === 0) {
-        content = applyEdits(content, modify(content, containerPath, undefined, JSON_FORMAT));
+        content = editJsonDocument(content, containerPath, undefined);
       }
     }
     if (removeEmptyFile && Object.keys(parseJsonDocument(content, path)).length === 0) {

@@ -8,6 +8,10 @@ import { isAbsolute, join, resolve } from 'node:path';
 import type { Theme } from '@earendil-works/pi-coding-agent';
 export { expandHomePath, isRecord } from '@landstrip/landstrip-api/shared';
 
+export function ensureFinalNewline(content: string): string {
+  return content.endsWith('\n') ? content : `${content}\n`;
+}
+
 /** Expand OpenCode-style `{file:path}` tokens. Relative paths use baseDir. */
 export function expandFileReferences(text: string, baseDir: string): string {
   if (!text.includes('{file:')) return text;
