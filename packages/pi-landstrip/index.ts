@@ -365,7 +365,11 @@ class SandboxConfigStore {
   load(includeProject: boolean): LoadedSandboxConfig {
     if (!existsSync(this.globalPath)) {
       mkdirSync(dirname(this.globalPath), { recursive: true });
-      writeFileSync(this.globalPath, '{}\n', 'utf-8');
+      try {
+        writeFileSync(this.globalPath, '{}\n', { flag: 'wx' });
+      } catch (error) {
+        if (!isRecord(error) || error.code !== 'EEXIST') throw error;
+      }
     }
     return this.snapshot(includeProject).config;
   }
