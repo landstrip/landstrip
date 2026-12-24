@@ -92,13 +92,25 @@ async function probeHostReadiness(shields, options = {}) {
 }
 
 async function restrictedUserProxyPortRange(signal) {
+  signal?.throwIfAborted();
   const timeout = AbortSignal.timeout(10_000);
-  const frame = await exchange(
-    'io.github.landstrip.Windows.Status',
-    {},
-    {},
-    { signal: signal ? AbortSignal.any([signal, timeout]) : timeout, maxReply: MAX_PROBE_REPLY },
-  );
+  const controller = new AbortController();
+  const abort = () => controller.abort(signal.reason);
+  const expire = () => controller.abort(timeout.reason);
+  signal?.addEventListener('abort', abort, { once: true });
+  timeout.addEventListener('abort', expire, { once: true });
+  let frame;
+  try {
+    frame = await exchange(
+      'io.github.landstrip.Windows.Status',
+      {},
+      {},
+      { signal: controller.signal, maxReply: MAX_PROBE_REPLY },
+    );
+  } finally {
+    signal?.removeEventListener('abort', abort);
+    timeout.removeEventListener('abort', expire);
+  }
   const parameters = parseCommandReply(frame);
   const status = parameters.restrictedUser;
   if (Object.keys(parameters).length !== 1 || !isRecord(status)) {
