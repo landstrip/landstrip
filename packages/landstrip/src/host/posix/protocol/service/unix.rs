@@ -4,6 +4,7 @@
 //! Private Unix stream listener. Wait for shutdown both between clients and
 //! during reads, so an idle or continuously writing client cannot pin it.
 
+use super::MAX_CLIENTS;
 use anyhow::{Context, Result};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::signal::Signal;
@@ -20,7 +21,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_CLIENTS: usize = 64;
 const SIGNALS: [Signal; 3] = [Signal::SIGINT, Signal::SIGTERM, Signal::SIGHUP];
 
 fn wait(
@@ -212,7 +212,7 @@ pub(super) fn serve(
                 Err(error) => return Err(error).context("accept a client"),
             };
             clients.retain(|client| !client.is_finished());
-            if clients.len() == MAX_CLIENTS {
+            if clients.len() == usize::from(MAX_CLIENTS) {
                 continue;
             }
             let shutdown = Arc::clone(&shutdown);

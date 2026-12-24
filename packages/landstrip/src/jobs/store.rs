@@ -6,8 +6,39 @@ use anyhow::{Context, Result, ensure};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tempfile::NamedTempFile;
+
+pub(crate) struct WaitSlots {
+    available: AtomicUsize,
+}
+
+impl WaitSlots {
+    pub(crate) fn new(capacity: usize) -> Self {
+        Self {
+            available: AtomicUsize::new(capacity),
+        }
+    }
+
+    fn acquire(&self) -> Result<WaitSlot<'_>> {
+        self.available
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |slots| {
+                slots.checked_sub(1)
+            })
+            .ok()
+            .context("job wait capacity is full; retry the request")?;
+        Ok(WaitSlot(self))
+    }
+}
+
+struct WaitSlot<'a>(&'a WaitSlots);
+
+impl Drop for WaitSlot<'_> {
+    fn drop(&mut self) {
+        self.0.available.fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 pub(crate) struct Store(PathBuf);
 
@@ -235,12 +266,14 @@ impl Store {
         id: &JobId,
         timeout: Option<Duration>,
         disconnected: &dyn Fn() -> io::Result<bool>,
+        slots: &WaitSlots,
     ) -> Result<Job> {
         let started = Instant::now();
         let store = Self::open(id)?;
         let lease = store
             .lease()
             .map_err(|error| Self::lookup_error(id, error))?;
+        let mut slot = None;
         while Self::active(&lease)? {
             let interval = Duration::from_millis(50);
             let delay = timeout.map_or(interval, |limit| {
@@ -252,8 +285,12 @@ impl Store {
             if disconnected()? {
                 return Err(io::Error::from(io::ErrorKind::ConnectionAborted).into());
             }
+            if slot.is_none() {
+                slot = Some(slots.acquire()?);
+            }
             std::thread::sleep(delay);
         }
+        drop(slot);
         store
             .read_job(false)
             .map(|(job, _)| job)

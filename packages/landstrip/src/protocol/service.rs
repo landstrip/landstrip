@@ -31,11 +31,12 @@ use self::windows::Windows;
 use super::{Endpoint, MAX_REQUEST_BYTES};
 #[cfg(linux_supported)]
 use crate::host::linux::instance::Registry;
-use crate::jobs::Launcher;
+use crate::jobs::{Launcher, WaitSlots};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::Value;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use varlink::{Call, ConnectionHandler, VarlinkService};
 
@@ -45,6 +46,7 @@ use crate::host::Pipe as Client;
 use unix::Client;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const MAX_CLIENTS: u16 = 64;
 
 macro_rules! interface {
     ($($(#[cfg($guard:meta)])? $name:ident),+ $(,)?) => {$(
@@ -110,6 +112,7 @@ pub(crate) fn serve(endpoint: Option<&Endpoint>) -> Result<()> {
     let Some(endpoint) = endpoint else {
         let jobs = Jobs {
             launcher,
+            wait_slots: Arc::new(WaitSlots::new(1)),
             disconnected: Box::new(Connection::stdout_closed),
         };
         let mut connection = Connection::new(
@@ -124,9 +127,12 @@ pub(crate) fn serve(endpoint: Option<&Endpoint>) -> Result<()> {
         }
         return Ok(());
     };
+    // Leave half the connection workers available for requests such as Stop.
+    let wait_slots = Arc::new(WaitSlots::new(usize::from(MAX_CLIENTS / 2)));
     let handle = move |client: &mut Client| {
         let jobs = Jobs {
             launcher: launcher.clone(),
+            wait_slots: Arc::clone(&wait_slots),
             disconnected: Box::new(client.disconnect_probe()?),
         };
         let mut connection = Connection::new(

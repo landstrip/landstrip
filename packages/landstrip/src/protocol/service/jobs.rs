@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::{parameter, write_frame};
-use crate::jobs::{JobId, Launcher, Start, Store};
+use crate::jobs::{JobId, Launcher, Start, Store, WaitSlots};
 use crate::launch::Ownership;
 use crate::protocol::jobs::{JobReply, ListReply, Request};
 use crate::protocol::{Empty, MAX_REPLY_BYTES, ServiceFailure, success_frame};
@@ -10,6 +10,7 @@ use anyhow::{Result, ensure};
 use serde::Deserialize;
 use serde_json::Value;
 use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 use varlink::{Call, CallTrait, Interface, Reply};
 
@@ -105,6 +106,7 @@ impl Start {
 
 pub(super) struct Jobs {
     pub(super) launcher: Launcher,
+    pub(super) wait_slots: Arc<WaitSlots>,
     pub(super) disconnected: Box<dyn Fn() -> io::Result<bool> + Send + Sync>,
 }
 
@@ -131,6 +133,7 @@ impl Jobs {
                 &id,
                 timeout_ms.map(Duration::from_millis),
                 &self.disconnected,
+                &self.wait_slots,
             )?,
         };
         Ok(success_frame(JobReply { job })?)

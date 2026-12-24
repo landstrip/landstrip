@@ -2,7 +2,9 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 //! Per-user Varlink listener with cancellable, overlapped pipe I/O.
+
 use super::win32::{OsStatus, OwnedSecurityDescriptor, ProcessToken, ToWideNul};
+use crate::protocol::service::MAX_CLIENTS;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result};
 use std::io::{self, Read, Write};
@@ -32,7 +34,6 @@ use windows_sys::Win32::System::Threading::{
 };
 
 const IDLE_MS: u32 = 5_000;
-const MAX_CLIENTS: u32 = 64;
 
 fn peer_closed(error: &io::Error) -> bool {
     matches!(
@@ -154,7 +155,7 @@ impl Listener {
                 self.name.as_ptr(),
                 mode,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                MAX_CLIENTS + 1,
+                u32::from(MAX_CLIENTS) + 1,
                 64 * 1024,
                 64 * 1024,
                 0,
@@ -366,7 +367,7 @@ pub(crate) fn serve_pipe(
                 }
             }
             clients.retain(|client| !client.is_finished());
-            if clients.len() == MAX_CLIENTS as usize {
+            if clients.len() == usize::from(MAX_CLIENTS) {
                 pipe.disconnect().context("disconnect a pipe client")?;
                 continue;
             }

@@ -17,7 +17,7 @@ use std::io;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::{Duration, Instant, SystemTime};
-pub(crate) use store::Store;
+pub(crate) use store::{Store, WaitSlots};
 
 const CAPTURE_READY: u8 = 1;
 
