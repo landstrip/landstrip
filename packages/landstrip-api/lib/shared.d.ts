@@ -181,6 +181,12 @@ export function parseSandboxConfig(
   onUnknownField?: (field: string) => void,
 ): SandboxConfigFile;
 
+/** Replace a sandbox config file atomically, following symlinks. No writer lock is taken. */
+export function writeSandboxConfigFile(
+  filePath: string,
+  config: SandboxConfigFile,
+): void;
+
 /** An omitted selection uses the platform's default shield; [] selects native supervision. */
 export function sandboxShields<P extends SandboxPlatform>(
   config: Pick<SandboxConfigFile, SandboxPlatform>,

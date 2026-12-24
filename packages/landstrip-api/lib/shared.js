@@ -3,11 +3,14 @@
 
 const { execFile } = require('node:child_process');
 const {
+  chmodSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   opendirSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -832,6 +835,53 @@ function parseSandboxConfig(value, onUnknownField) {
     }
   }
   return config;
+}
+
+function sandboxConfigWriteTarget(filePath) {
+  try {
+    return realpathSync.native(filePath);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  // Follow dangling links without normalizing away path components before lookup.
+  for (let links = 0; lstatSync(filePath, { throwIfNoEntry: false })?.isSymbolicLink(); links++) {
+    if (links === 40) throw new Error(`Too many symlinks resolving ${filePath}`);
+    const target = readlinkSync(filePath);
+    filePath = isAbsolute(target) ? target : `${dirname(filePath)}${sep}${target}`;
+  }
+  return filePath;
+}
+
+function writeSandboxConfigFile(filePath, config) {
+  const contents = JSON.stringify(config, null, 2) + '\n';
+  mkdirSync(dirname(filePath), { recursive: true });
+  const target = sandboxConfigWriteTarget(filePath);
+  const stat = lstatSync(target, { throwIfNoEntry: false });
+  if (stat && !stat.isFile())
+    throw new Error(`Sandbox config target is not a regular file: ${target}`);
+
+  const directory = realpathSync.native(dirname(target));
+  const tempDir = mkdtempSync(join(directory, '.sandbox-'));
+  const tempPath = join(tempDir, 'sandbox.json');
+  try {
+    // The umask applies to new config files, but must not block staging.
+    chmodSync(tempDir, 0o700);
+    writeFileSync(tempPath, contents, { mode: stat ? 0o600 : 0o666 });
+    if (stat) chmodSync(tempPath, stat.mode & 0o7777);
+    renameSync(tempPath, target);
+  } catch (error) {
+    try {
+      rmSync(tempDir, { recursive: true, force: true });
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [error, cleanupError],
+        `Sandbox config write failed for "${filePath}": ${error.message}; could not remove "${tempDir}": ${cleanupError.message}`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+  rmSync(tempDir, { recursive: true, force: true });
 }
 
 function sandboxPlatform(platform = process.platform) {
@@ -1701,6 +1751,7 @@ module.exports = {
   writeLandstripPolicyFile,
   mergeArray,
   parseSandboxConfig,
+  writeSandboxConfigFile,
   sandboxPlatform,
   sandboxShieldChoices,
   sandboxShields,

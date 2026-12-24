@@ -88,6 +88,7 @@ import {
   type SeatbeltDenial,
   serializeMonitorEvent,
   writeLandstripPolicyFile,
+  writeSandboxConfigFile,
   shouldPromptForWrite,
   writeGrantScopesFor,
   readGrantScopesFor,
@@ -357,11 +358,6 @@ class SandboxConfigStore {
     }
   }
 
-  private static write(configPath: string, config: SandboxConfigFile): void {
-    mkdirSync(dirname(configPath), { recursive: true });
-    writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, 'utf-8');
-  }
-
   private static grantList(config: SandboxConfigFile, field: SandboxGrantField): string[] {
     if (field === 'allowedDomains' || field === 'allowUnixSockets') {
       config.network ??= {};
@@ -417,11 +413,11 @@ class SandboxConfigStore {
       const section = config[platform];
       if (shields === undefined) {
         if (section) delete section.shields;
-        SandboxConfigStore.write(path, config);
+        writeSandboxConfigFile(path, config);
       } else {
         const next = { ...config, [platform]: { ...section, shields } };
         parseSandboxConfig(next);
-        SandboxConfigStore.write(path, next);
+        writeSandboxConfigFile(path, next);
       }
     });
   }
@@ -449,7 +445,7 @@ class SandboxConfigStore {
         for (const value of values) {
           if (!grants.includes(value)) grants.push(value);
         }
-        if (grants.length !== previousLength) SandboxConfigStore.write(configPath, config);
+        if (grants.length !== previousLength) writeSandboxConfigFile(configPath, config);
       });
     } catch (error) {
       throw new Error(

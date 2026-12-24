@@ -8,6 +8,7 @@ import {
   mergeArray,
   parseSandboxConfig,
   sandboxPlatform,
+  writeSandboxConfigFile,
 } from '@landstrip/landstrip-api/shared';
 import type {
   SandboxConfig,
@@ -142,8 +143,7 @@ export class SandboxConfigStore {
       next[key] = section;
     }
 
-    mkdirSync(dirname(configPath), { recursive: true });
-    writeFileSync(configPath, JSON.stringify(next, null, 2) + '\n');
+    writeSandboxConfigFile(configPath, next);
   }
 
   get shieldsManagedByOptions(): boolean {
