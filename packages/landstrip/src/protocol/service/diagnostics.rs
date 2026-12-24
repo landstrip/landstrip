@@ -3,7 +3,7 @@
 
 mod probe;
 
-use super::{parameter, write_frame};
+use super::{parameter, write_reply};
 use crate::host::ShieldOrder;
 use crate::protocol::ServiceFailure;
 use crate::protocol::diagnostics::Probe;
@@ -12,7 +12,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::process::Command;
 use std::time::Duration;
-use varlink::{Call, CallTrait, Interface, Reply};
+use varlink::{Call, CallTrait, Interface};
 
 pub(super) struct Diagnostics;
 
@@ -54,15 +54,7 @@ impl Diagnostics {
         let Some(shields) = shields else {
             return call.reply_invalid_parameter("shields".into());
         };
-        match Self::probe(&Probe { shields }) {
-            Ok((frame, _)) => write_frame(call, &frame),
-            Err(error) => {
-                let failure = ServiceFailure::probe(&error);
-                call.reply_struct(Reply::error(
-                    failure.error.to_owned(),
-                    Some(failure.parameters),
-                ))
-            }
-        }
+        let reply = Self::probe(&Probe { shields }).map(|(frame, _)| frame);
+        write_reply(call, reply, ServiceFailure::probe)
     }
 }

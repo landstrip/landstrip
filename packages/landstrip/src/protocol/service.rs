@@ -28,7 +28,7 @@ use self::policy::Policy;
 use self::rights::Attachments;
 #[cfg(windows)]
 use self::windows::Windows;
-use super::{Endpoint, MAX_REQUEST_BYTES};
+use super::{Endpoint, MAX_REQUEST_BYTES, ServiceFailure};
 #[cfg(linux_supported)]
 use crate::host::linux::instance::Registry;
 use crate::jobs::{Launcher, WaitSlots};
@@ -38,7 +38,7 @@ use serde_json::Value;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use varlink::{Call, ConnectionHandler, VarlinkService};
+use varlink::{Call, CallTrait, ConnectionHandler, Reply, VarlinkService};
 
 #[cfg(windows)]
 use crate::host::Pipe as Client;
@@ -98,6 +98,20 @@ fn parameter<'a>(
         return Err(name);
     }
     Ok(known.and_then(|name| object.get(name)))
+}
+
+fn write_reply(
+    call: &mut Call,
+    reply: Result<Vec<u8>>,
+    failure: fn(&anyhow::Error) -> ServiceFailure,
+) -> varlink::Result<()> {
+    match reply {
+        Ok(frame) => write_frame(call, &frame),
+        Err(cause) => {
+            let ServiceFailure { error, parameters } = failure(&cause);
+            call.reply_struct(Reply::error(error.to_owned(), Some(parameters)))
+        }
+    }
 }
 
 fn write_frame(call: &mut Call, frame: &[u8]) -> varlink::Result<()> {

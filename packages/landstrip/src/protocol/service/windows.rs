@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::{parameter, write_frame};
+use super::{parameter, write_reply};
 use crate::host;
 use crate::protocol::{ServiceFailure, success_frame};
-use varlink::{Call, CallTrait, Interface, Reply};
+use varlink::{Call, CallTrait, Interface};
 
 pub(super) struct Windows;
 
@@ -22,15 +22,7 @@ impl Windows {
         if let Err(name) = parameter(request.parameters.as_ref(), None) {
             return call.reply_invalid_parameter(name.to_owned());
         }
-        match host::windows_status().and_then(|status| Ok(success_frame(status)?)) {
-            Ok(frame) => write_frame(call, &frame),
-            Err(error) => {
-                let failure = ServiceFailure::windows(&error);
-                call.reply_struct(Reply::error(
-                    failure.error.to_owned(),
-                    Some(failure.parameters),
-                ))
-            }
-        }
+        let reply = host::windows_status().and_then(|status| Ok(success_frame(status)?));
+        write_reply(call, reply, ServiceFailure::windows)
     }
 }

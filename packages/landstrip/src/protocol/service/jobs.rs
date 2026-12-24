@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::{parameter, write_frame};
+use super::{parameter, write_reply};
 use crate::jobs::{JobId, Launcher, Start, Store, WaitSlots};
 use crate::launch::Ownership;
 use crate::protocol::jobs::{JobReply, ListReply, Request};
@@ -12,7 +12,7 @@ use serde_json::Value;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
-use varlink::{Call, CallTrait, Interface, Reply};
+use varlink::{Call, CallTrait, Interface};
 
 impl Request {
     fn bind<'a>(method: &str, parameters: Option<&'a Value>) -> Result<Option<Self>, &'a str> {
@@ -160,15 +160,6 @@ impl Jobs {
             }
             return Ok(());
         }
-        match self.execute(request) {
-            Ok(frame) => write_frame(call, &frame),
-            Err(error) => {
-                let failure = ServiceFailure::job(&error);
-                call.reply_struct(Reply::error(
-                    failure.error.to_owned(),
-                    Some(failure.parameters),
-                ))
-            }
-        }
+        write_reply(call, self.execute(request), ServiceFailure::job)
     }
 }
