@@ -20,7 +20,7 @@ required-features = ["appimage"]
 [features]
 default = []
 appimage = []
-selftest = ["dep:fastrand", "dep:tempfile"]
+selftest = ["dep:fastrand"]
 
 [build-dependencies]
 cfg_aliases = "0.2.1"
@@ -30,14 +30,16 @@ anyhow = "1.0"
 argh = { version = "0.1.19", default-features = false, features = ["help"] }
 dirs = "7.0.0"
 fastrand = { version = "2.5", optional = true }
+getrandom = { version = "0.4", features = ["std"] }
 globset = "0.4.21"
+hex = "0.4"
 libc = "0.2"
 path-clean = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_norway = "0.9"
 strum = { version = "0.28", features = ["derive"] }
-tempfile = { version = "3.27", optional = true }
+tempfile = "3.27"
 thiserror = "2.0"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = [
@@ -48,10 +50,6 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 varlink = "13.0"
 walkdir = "2.5"
 which = "8.0"
-
-[target.'cfg(any(target_os = "linux", windows))'.dependencies]
-getrandom = { version = "0.4", features = ["std"] }
-hex = "0.4"
 
 [target.'cfg(unix)'.dependencies]
 nix = "0.32"
@@ -122,6 +120,7 @@ windows-sys = { version = "0.101", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Environment",
     "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
     "Win32_System_JobObjects",
     "Win32_System_Memory",

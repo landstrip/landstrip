@@ -15,6 +15,7 @@ use super::placement::{Placement, PlacementRecord};
 use super::supervision::HostSupervisor;
 use crate::error::Error;
 use crate::host::{Shield, ShieldOrder};
+use crate::jobs::Control;
 use crate::policy::resources::ResourceLimits;
 use anyhow::{Context, Result, ensure};
 use nix::fcntl::{FcntlArg, SealFlag, fcntl};
@@ -23,7 +24,7 @@ use nix::unistd::{Pid, getpid};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{BufWriter, Read};
+use std::io::{self, BufWriter, Read};
 use std::os::fd::OwnedFd;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -68,7 +69,7 @@ pub(super) enum LaunchMode<'a> {
 }
 
 pub(super) trait HostPayload {
-    fn exec(self, child: NamespaceChild) -> !;
+    fn exec(self, child: NamespaceChild, startup: io::PipeWriter) -> !;
     fn supervise(self, launch: HostLaunch<'_>) -> Result<i32>;
 }
 
@@ -83,12 +84,21 @@ impl HostRequest<'_> {
         let setup_error = |error: anyhow::Error| Error::sandbox_setup(error.into_boxed_dyn_error());
         let launch = Launch::new().map_err(setup_error)?;
         let isolate_ipc = self.shield.is_some();
+        let (reader, writer) = io::pipe().map_err(Error::supervise)?;
         match unsafe { launch.fork_with_ipc(isolate_ipc) }.map_err(setup_error)? {
-            ForkResult::Child(child) => payload.exec(child),
-            ForkResult::Parent(init) => payload.supervise(HostLaunch {
-                request: self,
-                init,
-            }),
+            ForkResult::Child(child) => {
+                drop(reader);
+                payload.exec(child, writer)
+            }
+            ForkResult::Parent(init) => {
+                drop(writer);
+                let code = payload.supervise(HostLaunch {
+                    request: self,
+                    init,
+                })?;
+                Control::check_startup(reader).map_err(Error::supervise)?;
+                Ok(code)
+            }
         }
     }
 }

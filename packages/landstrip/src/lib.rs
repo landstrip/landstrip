@@ -17,10 +17,10 @@ mod cli;
 pub use cli::execute;
 pub(crate) mod error;
 pub(crate) mod host;
+pub(crate) mod jobs;
 pub(crate) mod paths;
 pub(crate) mod policy;
 pub(crate) mod protocol;
-#[cfg(any(linux_supported, windows))]
 mod random;
 #[cfg(feature = "selftest")]
 pub(crate) mod selftest;

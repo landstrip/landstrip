@@ -21,9 +21,10 @@ pub(crate) use self::private::PrivateLaunch;
 use super::errno::ErrnoExt;
 use super::instance::{HostLaunch, HostPayload, HostRequest};
 use super::namespace::{self, NamespaceChild};
-use super::supervision::HostEvents;
+use super::supervision::{HostEvents, HostSupervisor};
 use crate::error::Error as LandstripError;
 use crate::host::posix::fd::close_inherited_fds;
+use crate::jobs::Control;
 use crate::policy::{AccessPolicy, ReadAccess};
 use crate::protocol::monitor::Call;
 use crate::protocol::socket::Socket;
@@ -38,7 +39,7 @@ use notify::NotificationChannel;
 use process::TargetProcess;
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{IoSliceMut, Read, Write};
+use std::io::{IoSliceMut, PipeWriter, Read, Write};
 use std::mem;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
@@ -49,7 +50,7 @@ use supervise::{NamespaceId, Supervisor};
 enum NotifyStartup {
     Ready(OwnedFd, NamespaceId),
     Call(String),
-    Closed,
+    Closed { cancelled: bool },
 }
 
 struct NotifySocket {
@@ -109,7 +110,11 @@ impl NotifySocket {
         Ok(())
     }
 
-    fn receive(&mut self) -> Result<NotifyStartup> {
+    fn receive(&mut self, host: Option<&mut HostSupervisor>) -> Result<NotifyStartup> {
+        let cancelled = match host {
+            Some(host) => host.wait_readable(self.socket.as_fd())?,
+            None => false,
+        };
         let mut marker = [0_u8];
         let mut iov = [IoSliceMut::new(&mut marker)];
         let mut control = nix::cmsg_space!(libc::ucred);
@@ -131,7 +136,7 @@ impl NotifySocket {
                 }
             }
             if message.bytes == 0 {
-                return Ok(NotifyStartup::Closed);
+                return Ok(NotifyStartup::Closed { cancelled });
             }
             break sender;
         };
@@ -215,10 +220,10 @@ impl Container<'_> {
                     tracing::debug!(error = %format_args!("{error:#}"), "seccomp listener probe child");
                 }
             },
-            move || match parent.receive()? {
+            move || match parent.receive(None)? {
                 NotifyStartup::Ready(..) => Ok(()),
                 NotifyStartup::Call(monitor) => Err(anyhow::anyhow!("{monitor}")),
-                NotifyStartup::Closed => Err(LandstripError::supervise("notify: unexpected eof").into()),
+                NotifyStartup::Closed { .. } => Err(LandstripError::supervise("notify: unexpected eof").into()),
             },
         )
         .map_err(|error| LandstripError::sandbox_setup(error.into_boxed_dyn_error()))?
@@ -248,7 +253,7 @@ impl Container<'_> {
         request.run(shield)
     }
 
-    fn enforce(&mut self, child: NamespaceChild) -> Result<()> {
+    fn enforce(&mut self, child: NamespaceChild, startup: RawFd) -> Result<()> {
         child
             .spawn_tool(&[], || namespace::mount_procfs("/proc", MsFlags::MS_RDONLY))
             .map_err(|error| LandstripError::sandbox_setup(error.into_boxed_dyn_error()))?;
@@ -257,8 +262,8 @@ impl Container<'_> {
 
         let socket = self.layer.as_raw_fd();
         let excluded: &[RawFd] = match self.monitor_socket {
-            Some(monitor_socket) => &[socket, monitor_socket.as_raw_fd()],
-            None => &[socket],
+            Some(monitor_socket) => &[socket, startup, monitor_socket.as_raw_fd()],
+            None => &[socket, startup],
         };
         close_inherited_fds(excluded, self.inherited_fds).map_err(LandstripError::supervise)?;
         self.layer.activate()
@@ -335,10 +340,11 @@ pub(super) struct ContainerHost<'a> {
 }
 
 impl<F: FnOnce() -> Result<i32>> HostPayload for ContainerLaunch<'_, F> {
-    fn exec(mut self, child: NamespaceChild) -> ! {
+    fn exec(mut self, child: NamespaceChild, startup: PipeWriter) -> ! {
         drop(self.host.parent);
         let monitor_socket = self.container.monitor_socket;
-        if let Err(error) = self.container.enforce(child) {
+        if let Err(error) = self.container.enforce(child, startup.as_raw_fd()) {
+            Control::report_failure(startup);
             let monitor = Call::from(&error);
             if self.container.layer.socket.send_call(&monitor).is_err() {
                 monitor.emit_with_fd(monitor_socket);
@@ -349,6 +355,7 @@ impl<F: FnOnce() -> Result<i32>> HostPayload for ContainerLaunch<'_, F> {
         let status = match (self.payload)() {
             Ok(status) => status,
             Err(error) => {
+                Control::report_failure(startup);
                 Call::from(&error).emit_with_fd(monitor_socket);
                 1
             }
@@ -373,7 +380,7 @@ impl ContainerHost<'_> {
         relay: Option<UnixStream>,
     ) -> Result<i32> {
         self.subreaper.track_descendants();
-        let result = launch.admit(|host| match self.parent.receive()? {
+        let result = launch.admit(|mut host| match self.parent.receive(Some(&mut host))? {
             NotifyStartup::Ready(notify, namespace) => {
                 let notify = self.subreaper.retain_listener(notify);
                 let mut supervisor = Supervisor::new(
@@ -390,7 +397,14 @@ impl ContainerHost<'_> {
                 };
                 Ok(supervisor.finish(status))
             }
-            NotifyStartup::Closed => {
+            NotifyStartup::Closed { cancelled: true } => {
+                let status = match machine {
+                    Some(events) => host.wait([events])?,
+                    None => host.wait([])?,
+                };
+                Ok(HostSupervisor::exit_code(status))
+            }
+            NotifyStartup::Closed { cancelled: false } => {
                 let events =
                     machine.ok_or_else(|| LandstripError::supervise("notify: unexpected eof"))?;
                 host.wait([events])?;

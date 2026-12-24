@@ -5,7 +5,7 @@
 
 mod native;
 
-use super::{NativeSandbox, Sandbox, Shield, posix::fd::close_inherited_fds};
+use super::{NativeLaunch, NativeSandbox, Sandbox, Shield};
 use crate::error::{Error, PolicyViolation};
 use crate::paths::{GlobPattern, OverridesDeny, PathExt};
 use crate::policy::resources::ResourceLimits;
@@ -22,11 +22,8 @@ use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fmt::{self, Write};
 use std::fs;
 use std::io;
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileTypeExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::ptr;
 
 const SBPL_PROFILE_FLAGS: u64 = 0;
@@ -78,22 +75,18 @@ impl Sandbox for NativeSandbox {
         cwd: &Path,
         tool: &OsStr,
         args: &[OsString],
-        monitor_socket: Option<&mut Socket>,
+        monitor_socket: &mut Option<Socket>,
         inherited_fds: &[std::os::fd::RawFd],
     ) -> Result<i32> {
-        if let Some(limits) = policy.resources {
-            limits.apply_to_child();
-        }
-        SeatbeltProfile::try_from(policy)?.apply()?;
-        close_inherited_fds(
-            monitor_socket.map(|fd| fd.as_raw_fd()).as_slice(),
+        NativeLaunch {
+            cwd,
+            tool,
+            args,
+            limits: policy.resources,
+            monitor: monitor_socket,
             inherited_fds,
-        )
-        .map_err(Error::sandbox_setup)?;
-        let mut command = Command::new(tool);
-        command.args(args).current_dir(cwd);
-        let error = command.exec();
-        Err(Error::launch(tool, error).into())
+        }
+        .supervise(Some(&SeatbeltProfile::try_from(policy)?))
     }
 }
 

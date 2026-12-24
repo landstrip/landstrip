@@ -7,6 +7,7 @@ use crate::error::Error;
 use crate::host::{NativeSandbox, Shield};
 #[cfg(target_os = "windows")]
 use crate::host::{RESTRICTED_USER_RUNNER, WindowsCommand};
+use crate::jobs::{Launch, Options};
 use crate::policy::AccessPolicy;
 use crate::policy::resources::ResourceLimits;
 use crate::policy::settings::{PolicyFormat, Settings};
@@ -44,7 +45,12 @@ pub(super) enum ParseOutcome {
 
 #[derive(Debug)]
 pub(super) enum Command {
-    Run(Option<NativeSandbox>, RunCommand),
+    Run(Option<NativeSandbox>, Box<RunCommand>, Options),
+    Start(Launch),
+    List,
+    Info(String),
+    Wait(String),
+    Stop(String),
     Check(Option<NativeSandbox>, PolicyRequest),
     Resolve(PolicyRequest),
     Doctor(Option<NativeSandbox>),
@@ -126,6 +132,11 @@ struct Cli {
 #[argh(subcommand)]
 enum CliCommand {
     Run(RunArgs),
+    Start(StartArgs),
+    List(ListArgs),
+    Info(InfoArgs),
+    Wait(WaitArgs),
+    Stop(StopArgs),
     Check(CheckArgs),
     Resolve(ResolveArgs),
     Doctor(DoctorArgs),
@@ -137,6 +148,63 @@ enum CliCommand {
     Windows(WindowsArgs),
 }
 
+#[derive(FromArgs)]
+#[argh(
+    subcommand,
+    name = "start",
+    description = "start a background job and return its id"
+)]
+struct StartArgs {
+    #[argh(
+        option,
+        short = 's',
+        description = "shield in activation order (repeatable)"
+    )]
+    shield: Vec<String>,
+    #[argh(option, short = 'p', description = "JSON policy file")]
+    policy: Option<String>,
+    #[argh(option, description = "working directory")]
+    cwd: Option<String>,
+    #[argh(option, description = "new file for stdout and stderr")]
+    output: Option<String>,
+    #[argh(
+        option,
+        description = "stop when this process exits (default: detached)"
+    )]
+    owner_pid: Option<u32>,
+    #[argh(option, description = "wall-clock timeout in milliseconds")]
+    timeout_ms: Option<u64>,
+    #[argh(option, description = "termination grace period in milliseconds")]
+    grace_ms: Option<u64>,
+    #[argh(positional, greedy)]
+    program: Vec<String>,
+}
+
+#[derive(FromArgs)]
+#[argh(subcommand, name = "list", description = "list running jobs")]
+struct ListArgs {}
+
+#[derive(FromArgs)]
+#[argh(subcommand, name = "info", description = "inspect a job")]
+struct InfoArgs {
+    #[argh(positional)]
+    id: String,
+}
+
+#[derive(FromArgs)]
+#[argh(subcommand, name = "stop", description = "request job cancellation")]
+struct StopArgs {
+    #[argh(positional)]
+    id: String,
+}
+
+#[derive(FromArgs)]
+#[argh(subcommand, name = "wait", description = "wait for a job to finish")]
+struct WaitArgs {
+    #[argh(positional)]
+    id: String,
+}
+
 /// Manage a command's process tree and apply configured resource limits.
 #[derive(FromArgs)]
 #[argh(
@@ -146,6 +214,18 @@ enum CliCommand {
     help_triggers("-h", "--help", "help")
 )]
 struct RunArgs {
+    #[argh(option, description = "job id (32 lowercase hex digits)")]
+    job_id: Option<String>,
+    #[argh(option, description = "stop when this process exits (default: parent)")]
+    owner_pid: Option<u32>,
+    #[argh(switch, description = "continue after the owner exits")]
+    detached: bool,
+    #[argh(option, description = "wall-clock timeout in milliseconds")]
+    timeout_ms: Option<u64>,
+    #[argh(option, description = "termination grace period in milliseconds")]
+    grace_ms: Option<u64>,
+    #[argh(option, hidden_help, description = "background output file")]
+    capture_path: Option<String>,
     /// enforce file and network rules (repeat in activation order)
     #[argh(
         option,
@@ -495,7 +575,7 @@ impl<'a> Argv<'a> {
                     break;
                 }
                 "--debug" => tokens.insert(0, arg),
-                "--help" | "-h" | "-V" | "--version" => tokens.push(arg),
+                "--help" | "-h" | "-V" | "--version" | "--detached" => tokens.push(arg),
                 flag if flag.starts_with('-') => {
                     tokens.push(arg);
                     if let Some(value) = args.next().map(token) {
@@ -509,7 +589,9 @@ impl<'a> Argv<'a> {
                 }
                 _ => {
                     match position {
-                        Position::Command if arg == "run" => position = Position::Run,
+                        Position::Command if matches!(arg.as_ref(), "run" | "start") => {
+                            position = Position::Run;
+                        }
                         Position::Command if arg != "help" => position = Position::Other,
                         Position::Run => {
                             tokens.push(arg);
@@ -599,10 +681,42 @@ impl CliCommand {
             })
         };
         Ok(match self {
-            Self::Run(args) => Command::Run(
-                NativeSandbox::from_optional_layers(&args.shield)?,
-                args.into_command(input)?,
-            ),
+            Self::Run(mut args) => {
+                let options = Options {
+                    id: args.job_id.take(),
+                    owner_pid: args.owner_pid,
+                    detached: args.detached,
+                    timeout_ms: args.timeout_ms,
+                    grace_ms: args.grace_ms,
+                    output: args.capture_path.take(),
+                };
+                Command::Run(
+                    NativeSandbox::from_optional_layers(&args.shield)?,
+                    Box::new(args.into_command(input)?),
+                    options,
+                )
+            }
+            Self::Start(args) => {
+                let mut words = args.program.into_iter();
+                let program = words.next().ok_or_else(|| Error::Usage {
+                    message: "start requires a program".to_owned(),
+                })?;
+                Command::Start(Launch {
+                    program,
+                    args: words.collect(),
+                    cwd: args.cwd,
+                    shields: args.shield,
+                    policy: args.policy,
+                    output: args.output,
+                    owner_pid: args.owner_pid,
+                    timeout_ms: args.timeout_ms,
+                    grace_ms: args.grace_ms,
+                })
+            }
+            Self::List(_) => Command::List,
+            Self::Info(args) => Command::Info(args.id),
+            Self::Wait(args) => Command::Wait(args.id),
+            Self::Stop(args) => Command::Stop(args.id),
             Self::Check(args) => Command::Check(
                 NativeSandbox::from_optional_layers(&args.shield)?,
                 request(

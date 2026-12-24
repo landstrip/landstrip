@@ -9,6 +9,7 @@ mod monitor_pipe;
 use self::args::{Command, Invocation, ParseOutcome, PolicyRequest, RunCommand};
 use crate::error::Error;
 use crate::host::{self, Sandbox};
+use crate::jobs::{Control, Store};
 use crate::protocol;
 use crate::protocol::monitor::Call;
 #[cfg(target_os = "windows")]
@@ -74,7 +75,33 @@ fn init_logging(debug: bool) -> Result<()> {
 
 fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
     match &mut invocation.command {
-        Command::Run(sandbox, command) => run(command, *sandbox),
+        Command::Run(sandbox, command, options) => {
+            let program = command.tool.clone();
+            Control::supervise(options, &program, || {
+                run(command, *sandbox).map(|result| result.exit_code())
+            })
+            .map(CommandOutcome::Exit)
+        }
+        Command::Start(request) => Ok(CommandOutcome::report(
+            true,
+            serde_json::json!({"job": Store::start(request)?}),
+        )?),
+        Command::List => Ok(CommandOutcome::report(
+            true,
+            serde_json::json!({"jobs": Store::list()?}),
+        )?),
+        Command::Info(id) => Ok(CommandOutcome::report(
+            true,
+            serde_json::json!({"job": Store::info(id)?}),
+        )?),
+        Command::Wait(id) => Ok(CommandOutcome::report(
+            true,
+            serde_json::json!({"job": Store::wait(id)?}),
+        )?),
+        Command::Stop(id) => {
+            Store::stop(id)?;
+            Ok(CommandOutcome::report(true, serde_json::json!({}))?)
+        }
         Command::Check(sandbox, request) => check_policy(request, *sandbox),
         Command::Resolve(request) => resolve_policy(request),
         Command::Doctor(sandbox) => {
@@ -117,39 +144,40 @@ fn run(command: &mut RunCommand, sandbox: Option<host::NativeSandbox>) -> Result
         .iter()
         .map(std::os::fd::AsRawFd::as_raw_fd)
         .collect::<Vec<_>>();
-    let Some(sandbox) = sandbox else {
-        let limits = command
-            .policy
-            .native_limits(&command.cwd, Some(&command.tool))?;
-        return host::NativeLaunch {
-            cwd: &command.cwd,
-            tool: &command.tool,
-            args: &command.tool_args,
-            limits,
-            #[cfg(any(linux_supported, target_os = "macos"))]
-            monitor: command.monitor_socket.as_ref(),
-            #[cfg(any(linux_supported, target_os = "macos"))]
-            inherited_fds: &inherited_fds,
-        }
-        .execute()
-        .map(CommandOutcome::Exit);
+    let mut launch = host::NativeLaunch {
+        cwd: &command.cwd,
+        tool: &command.tool,
+        args: &command.tool_args,
+        limits: None,
+        #[cfg(any(linux_supported, target_os = "macos"))]
+        monitor: &mut command.monitor_socket,
+        #[cfg(any(linux_supported, target_os = "macos"))]
+        inherited_fds: &inherited_fds,
     };
-    let policy = command
-        .policy
-        .resolve(&command.cwd, Some(command.tool.as_os_str()))?;
+    let Some(sandbox) = sandbox else {
+        launch.limits = command
+            .policy
+            .native_limits(launch.cwd, Some(launch.tool))?;
+        return launch.execute().map(CommandOutcome::Exit);
+    };
+    let policy = command.policy.resolve(launch.cwd, Some(launch.tool))?;
     sandbox.validate(&policy)?;
-    sandbox
-        .execute(
-            &policy,
-            &command.cwd,
-            &command.tool,
-            &command.tool_args,
-            #[cfg(unix)]
-            command.monitor_socket.as_mut(),
-            #[cfg(unix)]
-            &inherited_fds,
-        )
-        .map(CommandOutcome::Exit)
+    #[cfg(linux_supported)]
+    let result = sandbox.execute(&policy, &mut launch);
+    #[cfg(not(linux_supported))]
+    let result = sandbox.execute(
+        &policy,
+        launch.cwd,
+        launch.tool,
+        launch.args,
+        #[cfg(target_os = "macos")]
+        launch.monitor,
+        #[cfg(all(unix, not(target_os = "macos")))]
+        &mut command.monitor_socket,
+        #[cfg(unix)]
+        &inherited_fds,
+    );
+    result.map(CommandOutcome::Exit)
 }
 
 #[cfg(linux_supported)]
@@ -232,7 +260,7 @@ fn exit_with_error(error: &anyhow::Error, invocation: Option<&Invocation>) -> ! 
         1
     };
     match invocation.map(|invocation| &invocation.command) {
-        Some(Command::Run(_, command)) => {
+        Some(Command::Run(_, command, _)) => {
             let monitor = Call::from(error);
             #[cfg(unix)]
             monitor.emit_with_fd(command.monitor_socket.as_ref());
@@ -247,6 +275,18 @@ fn exit_with_error(error: &anyhow::Error, invocation: Option<&Invocation>) -> ! 
             {
                 let _ = command;
                 monitor.emit_to(None);
+            }
+        }
+        Some(
+            Command::Start(_)
+            | Command::List
+            | Command::Info(_)
+            | Command::Wait(_)
+            | Command::Stop(_),
+        ) => {
+            if let Err(write_error) = protocol::JobFailure::new(error).write_to(io::stdout().lock())
+            {
+                eprintln!("landstrip: write job error: {write_error}");
             }
         }
         Some(Command::Check(..) | Command::Resolve(_) | Command::Doctor(_)) => {

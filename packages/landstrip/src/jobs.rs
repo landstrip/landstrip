@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+// Copyright (c) 2026 Jarkko Sakkinen
+
+mod launch;
+mod owner;
+mod store;
+
+use anyhow::{Context, Result, ensure};
+use owner::Owner;
+use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::ffi::OsStr;
+use std::io;
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime};
+pub(crate) use store::Store;
+
+#[derive(Debug, thiserror::Error)]
+#[error("no such job: {0}")]
+pub(crate) struct NoSuchJob(String);
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum State {
+    Running,
+    Exited,
+    Stopped,
+    TimedOut,
+    Failed,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Job {
+    pub(crate) id: String,
+    pub(crate) program: String,
+    pub(crate) state: State,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) exit_code: Option<i32>,
+    pub(crate) started_usec: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) owner_pid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) output: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Launch {
+    pub(crate) program: String,
+    #[serde(default)]
+    pub(crate) args: Vec<String>,
+    pub(crate) cwd: Option<String>,
+    #[serde(default)]
+    pub(crate) shields: Vec<String>,
+    pub(crate) policy: Option<String>,
+    pub(crate) timeout_ms: Option<u64>,
+    pub(crate) grace_ms: Option<u64>,
+    pub(crate) owner_pid: Option<u32>,
+    pub(crate) output: Option<String>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Options {
+    pub(crate) id: Option<String>,
+    pub(crate) owner_pid: Option<u32>,
+    pub(crate) detached: bool,
+    pub(crate) timeout_ms: Option<u64>,
+    pub(crate) grace_ms: Option<u64>,
+    pub(crate) output: Option<String>,
+}
+
+pub(crate) enum Action {
+    Terminate,
+    Kill,
+}
+
+enum Phase {
+    Running,
+    Stopping(Instant),
+    Killing,
+}
+
+enum EndReason {
+    Stopped,
+    TimedOut,
+    Failed,
+}
+
+pub(crate) struct Control {
+    stop: PathBuf,
+    owner: Option<Owner>,
+    grace: Duration,
+    deadline: Option<Instant>,
+    phase: Phase,
+    reason: Option<EndReason>,
+}
+
+thread_local! {
+    static ACTIVE: RefCell<Option<Control>> = const { RefCell::new(None) };
+}
+
+impl Control {
+    #[cfg(unix)]
+    pub(crate) fn report_failure(mut writer: io::PipeWriter) {
+        use std::io::Write;
+        if let Err(error) = writer.write_all(&[1]) {
+            tracing::error!(%error, "report launch failure");
+        }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn check_startup(reader: io::PipeReader) -> io::Result<()> {
+        use std::io::Read;
+        if io::copy(&mut reader.take(1), &mut io::sink())? != 0 {
+            Self::launch_failed();
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn launch_failed() {
+        ACTIVE.with_borrow_mut(|slot| {
+            if let Some(control) = slot {
+                control.reason.get_or_insert(EndReason::Failed);
+            }
+        });
+    }
+    pub(crate) fn supervise(
+        options: &Options,
+        program: &OsStr,
+        execute: impl FnOnce() -> Result<i32>,
+    ) -> Result<i32> {
+        ensure!(
+            !options.detached || options.owner_pid.is_none(),
+            "--owner-pid conflicts with --detached"
+        );
+        ensure!(
+            options.timeout_ms != Some(0),
+            "--timeout-ms must be positive"
+        );
+        let owner_pid = match (options.owner_pid, options.detached) {
+            (None, false) => Some(Owner::parent()?),
+            (pid, _) => pid,
+        };
+        let owner = owner_pid
+            .map(Owner::open)
+            .transpose()
+            .context("watch job owner")?;
+        let mut job = Job {
+            id: match &options.id {
+                Some(id) => id.clone(),
+                None => Store::generate_id()?,
+            },
+            program: program.to_string_lossy().into_owned(),
+            state: State::Running,
+            exit_code: None,
+            started_usec: SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)?
+                .as_micros()
+                .try_into()?,
+            owner_pid,
+            output: options.output.clone(),
+        };
+        let now = Instant::now();
+        let grace = Duration::from_millis(options.grace_ms.unwrap_or(1000));
+        now.checked_add(grace)
+            .context("grace period out of range")?;
+        let deadline = options
+            .timeout_ms
+            .map(|ms| {
+                now.checked_add(Duration::from_millis(ms))
+                    .context("timeout out of range")
+            })
+            .transpose()?;
+        let store = Store::open(&job.id)?;
+        let _lease = store.publish(&job)?;
+        ACTIVE.set(Some(Self {
+            stop: store.stop_path(),
+            owner,
+            grace,
+            deadline,
+            phase: Phase::Running,
+            reason: None,
+        }));
+        let result = execute();
+        let control = ACTIVE.take().context("missing job control")?;
+        let reason = match &result {
+            Ok(_) => control.reason,
+            Err(_) => Some(EndReason::Failed),
+        };
+        job.state = match reason {
+            None => State::Exited,
+            Some(EndReason::Stopped) => State::Stopped,
+            Some(EndReason::TimedOut) => State::TimedOut,
+            Some(EndReason::Failed) => State::Failed,
+        };
+        let code = match job.state {
+            State::TimedOut => 124,
+            State::Stopped => 143,
+            _ => result.as_ref().copied().unwrap_or(1),
+        };
+        job.exit_code = Some(code);
+        store.save(&job)?;
+        result.map(|_| code)
+    }
+
+    pub(crate) fn interval() -> Duration {
+        let limit = Duration::from_millis(50);
+        ACTIVE.with_borrow(|slot| {
+            let deadline = slot.as_ref().and_then(|control| match control.phase {
+                Phase::Running => control.deadline,
+                Phase::Stopping(until) => Some(until),
+                Phase::Killing => None,
+            });
+            deadline.map_or(limit, |until| {
+                limit.min(until.saturating_duration_since(Instant::now()))
+            })
+        })
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn signal() {
+        ACTIVE.with_borrow_mut(|slot| {
+            if let Some(control) = slot
+                && matches!(control.phase, Phase::Running)
+            {
+                control.phase = Phase::Stopping(Instant::now() + control.grace);
+            }
+        });
+    }
+
+    pub(crate) fn tick() -> io::Result<Option<Action>> {
+        ACTIVE.with_borrow_mut(|slot| match slot {
+            None => Ok(None),
+            Some(control) => control.advance(),
+        })
+    }
+
+    fn advance(&mut self) -> io::Result<Option<Action>> {
+        let now = Instant::now();
+        match self.phase {
+            Phase::Running => {
+                self.reason = if self.deadline.is_some_and(|deadline| now >= deadline) {
+                    Some(EndReason::TimedOut)
+                } else if self.stop.try_exists()?
+                    || self.owner.as_ref().map(Owner::exited).transpose()? == Some(true)
+                {
+                    Some(EndReason::Stopped)
+                } else {
+                    return Ok(None);
+                };
+                self.phase = Phase::Stopping(now + self.grace);
+                Ok(Some(Action::Terminate))
+            }
+            Phase::Stopping(until) if now >= until => {
+                self.phase = Phase::Killing;
+                Ok(Some(Action::Kill))
+            }
+            Phase::Stopping(_) | Phase::Killing => Ok(None),
+        }
+    }
+}

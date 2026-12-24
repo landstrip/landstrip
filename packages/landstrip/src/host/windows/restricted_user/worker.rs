@@ -142,7 +142,7 @@ fn launch(
         return Err(LandstripError::launch(tool, io::Error::last_os_error()).into());
     }
     let spawned = unsafe { SpawnedProcess::from_raw(process_info) };
-    spawned.resume_and_wait()
+    SpawnedProcess::wait_exit(&spawned.resume()?)
 }
 
 fn create_restricted_token(process_token: &ProcessToken) -> Result<OwnedHandle> {

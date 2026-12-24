@@ -15,11 +15,37 @@ landstrip \- supervise commands with resource limits and optional sandboxing
 .OP \-\-policy\-root dir
 .OP \-\-cwd dir
 .OP \-\-monitor endpoint
+.OP \-\-job\-id id
+.OP \-\-owner\-pid pid
+.OP \-\-detached
+.OP \-\-timeout\-ms ms
+.OP \-\-grace\-ms ms
 .RB [ \-\-inherit
 .IR fd ]...\&
 .RB [ \-\- ]
 .I program
 .RI [ arg ...]\&
+.YS
+.SY landstrip
+.B start
+.RB [ \-s
+.IR shield ]...\&
+.OP \-p file
+.OP \-\-cwd dir
+.OP \-\-owner\-pid pid
+.OP \-\-timeout\-ms ms
+.OP \-\-grace\-ms ms
+.OP \-\-output file
+.RB [ \-\- ]
+.I program
+.RI [ arg ...]\&
+.YS
+.SY landstrip
+.B list
+.YS
+.SY landstrip
+.BR info " | " wait " | " stop
+.I id
 .YS
 .SY landstrip
 .OP \-\-debug
@@ -111,6 +137,27 @@ On macOS, it creates a session and cleans up the remaining processes in
 the program's process group.
 On Windows, it runs the program in a Job Object under the caller's account.
 Permission requests require a shield.
+.TP
+.BI "start " program
+Start a background job and return its record once the supervisor registers it.
+Registration does not guarantee that the program has started successfully.
+The job has no standard input. Output is discarded unless redirected with
+.BR \-\-output .
+.TP
+.B list
+List running jobs, oldest first.
+.TP
+.BI "info " id
+Return a job record, including the exit status when known.
+.TP
+.BI "wait " id
+Wait for completion and return the final job record.
+.TP
+.BI "stop " id
+Request cancellation. Repeated requests do not extend the grace period.
+Use
+.B wait
+for confirmation.
 .TP
 .B check
 Merge and validate policies before launch.
@@ -231,6 +278,37 @@ and
 include the policy attached to
 .IR program .
 .SS Run options
+.TP
+.BI "\-\-job\-id " id
+Reserve an unused job ID of 32 lowercase hexadecimal digits for
+.BR run .
+The default is a random ID.
+.TP
+.BI "\-\-owner\-pid " pid
+Stop the job when this process exits.
+The default owner of
+.B run
+is its parent. A job launched with
+.B start
+has no owner unless given this option.
+.TP
+.B \-\-detached
+Run without an owner while keeping the foreground streams and waiting for exit.
+This option conflicts with
+.BR \-\-owner\-pid .
+.TP
+.BI "\-\-timeout\-ms " ms
+Request cancellation after this many milliseconds. The value must be positive.
+There is no timeout by default.
+.TP
+.BI "\-\-grace\-ms " ms
+Allow this many milliseconds after a termination request before forcing exit
+on Unix (default: 1000). Windows terminates the job directly.
+.TP
+.BI "\-\-output " file
+Capture standard output and standard error from
+.B start
+in one new file. An existing file is an error.
 .TP
 .BI "\-\-monitor " endpoint
 Connect to the caller's monitor before starting the program.
@@ -709,6 +787,11 @@ reports startup failures over a separate connection.
 .BR check ,
 .BR resolve ,
 .BR doctor ,
+.BR start ,
+.BR list ,
+.BR info ,
+.BR stop ,
+.BR wait ,
 and Windows management commands write one Varlink reply to standard output.
 Each reply consists of UTF-8 JSON followed by a NUL byte.
 .TP
@@ -733,12 +816,33 @@ For example,
 .B \-s machine \-s container
 produces
 .BR [\[dq]machine\[dq],\[dq]container\[dq]] .
+.TP
+.BR start ", " info ", " wait
+Return a record in
+.BR parameters.job .
+The record includes the job ID, program, state and start time.
+.TP
+.B list
+Return running jobs in
+.BR parameters.jobs ,
+oldest first.
+.TP
+.B stop
+Return an empty
+.B parameters
+object after requesting cancellation. Use
+.B wait
+to confirm termination.
 .P
 A Varlink error reply contains an
 .B error
 name and a
 .B parameters
-object from the
+object. Job commands use
+.B io.github.landstrip.Jobs.NoSuchJob
+for unknown IDs and
+.B io.github.landstrip.Jobs.JobFailed
+for other failures. Other commands use the
 .B io.github.landstrip.Sandbox
 interface.
 System errors include the operating system and error code.
@@ -865,7 +969,9 @@ Send
 to the namespace init to terminate every process in the sandbox.
 .SH EXIT STATUS
 .B run
-returns the program's exit status.
+returns the program's exit status, 124 on timeout or 143 on job cancellation.
+The job state distinguishes cancellation and timeout from a program that
+returns either number.
 On Linux,
 .B landstrip
 terminates and reaps remaining sandbox processes before returning.

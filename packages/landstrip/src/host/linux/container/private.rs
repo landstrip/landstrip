@@ -19,9 +19,8 @@ use goblin::elf::header::EM_AARCH64 as NATIVE_MACHINE;
 #[cfg(target_arch = "x86_64")]
 use goblin::elf::header::EM_X86_64 as NATIVE_MACHINE;
 use goblin::elf::header::{EI_CLASS, EI_DATA, ELFCLASS64, ELFDATA2LSB, ET_DYN, ET_EXEC, header64};
-use nix::errno::Errno;
 use nix::fcntl::{AT_FDCWD, AtFlags, OFlag, OpenHow, ResolveFlag, openat2};
-use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use nix::poll::{PollFd, PollFlags};
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
 use nix::sys::socket::{
     AddressFamily, SockType, SockaddrLike, SockaddrStorage, getpeername, getsockopt, sockopt,
@@ -259,11 +258,7 @@ fn supervise(
             PollFd::new(signals.as_fd(), PollFlags::POLLIN),
             PollFd::new(startup.as_fd(), PollFlags::POLLIN),
         ];
-        match poll(&mut fds, PollTimeout::NONE) {
-            Ok(_) => {}
-            Err(Errno::EINTR) => continue,
-            Err(error) => return Err(Error::supervise_errno(error).into()),
-        }
+        HostSupervisor::poll(&mut fds)?;
         let events = fds[1]
             .revents()
             .filter(|flags| !flags.contains(PollFlags::POLLNVAL))
@@ -284,9 +279,13 @@ fn supervise(
                 Err(error) => return Err(Error::supervise(error).into()),
             }
         }
+        let action = PendingSignals::tick().map_err(Error::supervise)?;
         if ready {
+            if let Some(signal) = action {
+                PendingSignals::send(child, signal)?;
+            }
             signals.forward_to(child)?;
-        } else if let Some(signal) = signals.next_termination()? {
+        } else if let Some(signal) = signals.next_termination()?.or(action) {
             // PID 1 may not have handlers yet. SIGKILL also tears down its namespace.
             kill_and_reap(child).map_err(Error::supervise_errno)?;
             return Ok(128 + signal as i32);
@@ -310,6 +309,7 @@ fn supervise(
         Ok(HostSupervisor::exit_code(status))
     } else {
         Call::emit_record(&record, monitor);
+        crate::jobs::Control::launch_failed();
         Ok(1)
     }
 }

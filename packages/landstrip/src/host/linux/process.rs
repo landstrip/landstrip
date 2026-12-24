@@ -8,7 +8,7 @@ use std::num::NonZeroU32;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::path::Path;
 
-pub(super) fn open_pidfd(pid: Pid, flags: libc::c_uint) -> io::Result<OwnedFd> {
+pub(crate) fn open_pidfd(pid: Pid, flags: libc::c_uint) -> io::Result<OwnedFd> {
     // SAFETY: pidfd_open takes only scalar arguments.
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid.as_raw(), flags) };
     if fd < 0 {

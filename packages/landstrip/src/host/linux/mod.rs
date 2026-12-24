@@ -14,6 +14,7 @@ mod native;
 pub(crate) mod path_resolution;
 pub(crate) mod placement;
 mod process;
+pub(crate) use process::open_pidfd;
 mod remote_memory;
 mod signals;
 pub(crate) mod sockaddr;
@@ -23,17 +24,12 @@ use self::container::Container;
 use self::instance::HostRequest;
 use self::machine::MachineLaunch;
 use self::placement::PlacementReport;
-use super::{NativeSandbox, Sandbox, Shield};
+use super::{NativeLaunch, NativeSandbox, Sandbox, Shield};
 use crate::error::Error;
 use crate::policy::AccessPolicy;
 use crate::protocol::outcome::DoctorReport;
-use crate::protocol::socket::Socket;
 use anyhow::Result;
-use std::ffi::{OsStr, OsString};
-use std::os::fd::RawFd;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
-use std::process::Command;
 
 impl Sandbox for NativeSandbox {
     fn probe(&self) -> Result<()> {
@@ -64,19 +60,17 @@ impl Sandbox for NativeSandbox {
             probe,
         ))
     }
+}
 
-    fn execute(
-        &self,
+impl NativeSandbox {
+    pub(crate) fn execute(
+        self,
         policy: &AccessPolicy,
-        cwd: &Path,
-        tool: &OsStr,
-        args: &[OsString],
-        monitor_socket: Option<&mut Socket>,
-        inherited_fds: &[RawFd],
+        launch: &mut NativeLaunch<'_>,
     ) -> Result<i32> {
         let request = HostRequest {
             shield: Some(self.shield),
-            program: tool,
+            program: launch.tool,
             limits: policy.resources.as_ref(),
         };
         let layer = match self.shield {
@@ -84,12 +78,12 @@ impl Sandbox for NativeSandbox {
                 return Container::execute(
                     request,
                     policy,
-                    cwd,
-                    monitor_socket.as_deref(),
-                    inherited_fds,
+                    launch.cwd,
+                    launch.monitor.as_ref(),
+                    launch.inherited_fds,
                     || {
-                        let error = Command::new(tool).args(args).exec();
-                        Err(Error::launch(tool, error).into())
+                        let error = launch.command().exec();
+                        Err(Error::launch(launch.tool, error).into())
                     },
                 );
             }
@@ -99,11 +93,11 @@ impl Sandbox for NativeSandbox {
         };
         request.run(MachineLaunch::prepare(
             policy,
-            cwd,
-            tool,
-            args,
-            monitor_socket,
-            inherited_fds,
+            launch.cwd,
+            launch.tool,
+            launch.args,
+            launch.monitor.as_mut(),
+            launch.inherited_fds,
             layer,
         )?)
     }

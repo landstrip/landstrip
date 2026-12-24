@@ -114,7 +114,7 @@ pub(crate) fn execute(
         policy.network_access.is_unrestricted(),
         policy.windows.app_container_mode,
     )?;
-    Ok(SpawnedProcess::wait_exit(&process)?.cast_signed())
+    Ok(job.wait(&process)?.cast_signed())
 }
 
 pub(super) fn validate_policy(policy: &AccessPolicy) -> crate::error::Result<()> {

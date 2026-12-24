@@ -45,6 +45,7 @@ use super::namespace::{self, NamespaceChild};
 use super::remote_memory::RemoteMemory;
 use super::supervision::{HostEvents, HostSupervisor};
 use crate::error::Error;
+use crate::jobs::Control;
 use crate::policy::AccessPolicy;
 use crate::protocol::monitor::{Call, Monitor};
 use crate::protocol::socket::Socket;
@@ -272,7 +273,8 @@ impl HostEvents for MachineEvents {
 }
 
 impl HostPayload for MachineLaunch<'_> {
-    fn exec(self, child: NamespaceChild) -> ! {
+    fn exec(self, child: NamespaceChild, startup: io::PipeWriter) -> ! {
+        drop(startup);
         let code = self.with_payload(|payload| {
             child.spawn_tool(&[payload.writer.as_raw_fd()], || {
                 let flags = if payload.program.layer.is_some() {
@@ -316,6 +318,7 @@ impl HostPayload for MachineLaunch<'_> {
             return Ok(code);
         }
         let message = String::from_utf8(events.message).context("decode the payload result")?;
+        Control::launch_failed();
         service::emit_host_record(&message, monitor_socket.as_deref());
         Ok(1)
     }

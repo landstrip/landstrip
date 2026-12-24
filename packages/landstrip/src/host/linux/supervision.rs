@@ -3,11 +3,14 @@
 
 use super::namespace::{NamespaceParent, wait_for_init};
 use super::process::open_pidfd;
-use super::signals::ForwardSignals;
+use super::signals::{ForwardSignals, PendingSignals};
 use crate::error::Error;
+use crate::jobs::Control;
 use anyhow::Result;
 use nix::errno::Errno;
-use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use nix::poll::{PollFd, PollFlags, ppoll};
+use nix::sys::signal::Signal;
+use nix::sys::time::TimeSpec;
 use nix::sys::wait::WaitStatus;
 use nix::unistd::Pid;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -41,14 +44,44 @@ impl HostSupervisor {
         })
     }
 
+    pub(super) fn poll(fds: &mut [PollFd<'_>]) -> Result<()> {
+        let timeout = TimeSpec::from_duration(Control::interval());
+        match ppoll(fds, Some(timeout), None) {
+            Ok(_) | Err(Errno::EINTR) => Ok(()),
+            Err(error) => Err(Error::supervise_errno(error).into()),
+        }
+    }
+
+    pub(super) fn wait_readable(&mut self, socket: BorrowedFd<'_>) -> Result<bool> {
+        let mut cancelled = false;
+        loop {
+            if let Some(signal) = PendingSignals::tick().map_err(Error::supervise)? {
+                PendingSignals::send(self.child, signal)?;
+                cancelled = true;
+            }
+            let mut fds = [
+                PollFd::new(socket, PollFlags::POLLIN),
+                PollFd::new(self.signals.as_fd(), PollFlags::POLLIN),
+            ];
+            Self::poll(&mut fds)?;
+            let ready = fds[0].any().unwrap_or(false);
+            cancelled |= self.signals.process_pending()?;
+            if ready {
+                return Ok(cancelled);
+            }
+        }
+    }
+
     pub(super) fn wait<const N: usize>(
         mut self,
         mut sources: [&mut dyn HostEvents; N],
     ) -> Result<WaitStatus> {
         const { assert!(N <= MAX_SOURCES) };
+        let mut control = Ok(());
         loop {
             for source in &mut sources {
                 if let Some(status) = source.progress()? {
+                    control?;
                     return match WaitStatus::from_raw(self.child, status) {
                         Ok(exit @ (WaitStatus::Exited(..) | WaitStatus::Signaled(..))) => Ok(exit),
                         _ => Err(Error::supervise(format!(
@@ -56,6 +89,16 @@ impl HostSupervisor {
                         ))
                         .into()),
                     };
+                }
+            }
+            if control.is_ok() {
+                match PendingSignals::tick() {
+                    Ok(Some(signal)) => PendingSignals::send(self.child, signal)?,
+                    Ok(None) => {}
+                    Err(error) => {
+                        control = Err(Error::supervise(error));
+                        PendingSignals::send(self.child, Signal::SIGKILL)?;
+                    }
                 }
             }
             let mut fds: [_; 2 + 3 * MAX_SOURCES] =
@@ -71,11 +114,7 @@ impl HostSupervisor {
             let slots = sources
                 .each_ref()
                 .map(|source| source.descriptors().map(|fd| fd.map(&mut register)));
-            match poll(&mut fds[..len], PollTimeout::NONE) {
-                Ok(_) => {}
-                Err(Errno::EINTR) => continue,
-                Err(error) => return Err(Error::supervise_errno(error).into()),
-            }
+            Self::poll(&mut fds[..len])?;
             let events = fds.map(|fd| fd.revents().unwrap_or_else(PollFlags::empty));
             if events[..len]
                 .iter()
@@ -96,7 +135,8 @@ impl HostSupervisor {
                 }
             }
         }
-        wait_for_init(self.child).map_err(|error| Error::supervise_errno(error).into())
+        let status = wait_for_init(self.child).map_err(Error::supervise_errno);
+        control.and(status).map_err(Into::into)
     }
 
     pub(super) fn exit_code(status: WaitStatus) -> i32 {

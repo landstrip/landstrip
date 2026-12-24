@@ -67,6 +67,20 @@ child processes, then returns the command's exit status.
 npx landstrip run -- node --version
 ```
 
+Use `start` to launch a background job that survives its caller. The reply
+contains the job ID in `parameters.job.id`. Job commands return NUL-terminated
+Varlink replies. They work without a running `serve` process.
+
+```sh
+npx landstrip start --output build.log -- npm run build
+npx landstrip list
+npx landstrip wait JOB_ID
+```
+
+Use `info JOB_ID` to inspect a job or `stop JOB_ID` to cancel it. `run` tracks
+its parent by default. Both `run` and `start` accept `--owner-pid`,
+`--timeout-ms` and `--grace-ms`.
+
 A **policy** sets resource limits and file and network rules. A **shield**
 enforces the file and network rules using the host's isolation mechanisms.
 Select a shield with `--shield` (`-s`) and load a policy with `--policy` (`-p`).

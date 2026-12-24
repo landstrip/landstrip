@@ -36,3 +36,27 @@ pub(crate) fn success_frame(parameters: impl Serialize) -> serde_json::Result<Ve
 pub(crate) fn write_failure(output: &mut impl Write, error: &anyhow::Error) -> io::Result<()> {
     output.write_all(&reply_frame(Failure::from(error).body())?)
 }
+
+#[derive(Serialize)]
+pub(crate) struct JobFailure {
+    pub(crate) error: &'static str,
+    pub(crate) parameters: serde_json::Value,
+}
+
+impl JobFailure {
+    pub(crate) fn new(error: &anyhow::Error) -> Self {
+        let name = if error.is::<crate::jobs::NoSuchJob>() {
+            "io.github.landstrip.Jobs.NoSuchJob"
+        } else {
+            "io.github.landstrip.Jobs.JobFailed"
+        };
+        Self {
+            error: name,
+            parameters: serde_json::json!({"message": format!("{error:#}")}),
+        }
+    }
+
+    pub(crate) fn write_to(&self, mut output: impl Write) -> io::Result<()> {
+        output.write_all(&reply_frame(self)?)
+    }
+}

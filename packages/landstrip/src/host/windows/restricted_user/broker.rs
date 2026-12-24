@@ -61,5 +61,5 @@ pub(super) fn launch(
     }
     let spawned = unsafe { SpawnedProcess::from_raw(process_info) };
     spawned.assign_to_job(&job)?;
-    spawned.resume_and_wait()
+    job.wait(&spawned.resume()?)
 }

@@ -195,9 +195,22 @@ pub(crate) struct NativeLaunch<'a> {
     pub(crate) args: &'a [OsString],
     pub(crate) limits: Option<crate::policy::resources::ResourceLimits>,
     #[cfg(any(linux_supported, target_os = "macos"))]
-    pub(crate) monitor: Option<&'a Socket>,
+    pub(crate) monitor: &'a mut Option<Socket>,
     #[cfg(any(linux_supported, target_os = "macos"))]
     pub(crate) inherited_fds: &'a [RawFd],
+}
+
+#[cfg(any(linux_supported, target_os = "macos"))]
+impl NativeLaunch<'_> {
+    fn prepare_fds(&self, writer: &std::io::PipeWriter) -> std::io::Result<()> {
+        use std::os::fd::AsRawFd;
+        let startup = writer.as_raw_fd();
+        let excluded: &[_] = match self.monitor.as_ref() {
+            Some(socket) => &[startup, socket.as_raw_fd()],
+            None => &[startup],
+        };
+        posix::fd::close_inherited_fds(excluded, self.inherited_fds)
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -234,13 +247,14 @@ pub(crate) trait Sandbox: Sync {
     fn doctor(&self) -> Result<DoctorReport>;
 
     /// Execute a command after validating its policy.
+    #[cfg(not(linux_supported))]
     fn execute(
         &self,
         policy: &AccessPolicy,
         cwd: &Path,
         tool: &OsStr,
         args: &[OsString],
-        #[cfg(unix)] monitor_socket: Option<&mut Socket>,
+        #[cfg(unix)] monitor_socket: &mut Option<Socket>,
         #[cfg(unix)] inherited_fds: &[RawFd],
     ) -> Result<i32>;
 }

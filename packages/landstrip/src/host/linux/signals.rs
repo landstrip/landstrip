@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use crate::error::Error;
+use crate::jobs::{Action, Control};
 use anyhow::{Context, Result};
 use nix::sys::signal::{self, SigSet, SigmaskHow, Signal};
 use nix::sys::signalfd::{SfdFlags, SignalFd};
@@ -22,6 +23,20 @@ pub(super) struct PendingSignals {
 }
 
 impl PendingSignals {
+    pub(super) fn tick() -> std::io::Result<Option<Signal>> {
+        Ok(Control::tick()?.map(|action| match action {
+            Action::Terminate => Signal::SIGTERM,
+            Action::Kill => Signal::SIGKILL,
+        }))
+    }
+
+    pub(super) fn send(child: Pid, signal: Signal) -> Result<()> {
+        match signal::kill(child, signal) {
+            Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
+            Err(error) => Err(Error::supervise_errno(error).into()),
+        }
+    }
+
     pub(super) fn block() -> Result<Self> {
         let mut mask = SigSet::empty();
         for &sig in &FORWARDED_SIGNALS {
@@ -57,17 +72,20 @@ impl PendingSignals {
             if let Ok(sig) = Signal::try_from(info.ssi_signo.cast_signed())
                 && FORWARDED_SIGNALS.contains(&sig)
             {
+                Control::signal();
                 return Ok(Some(sig));
             }
         }
         Ok(None)
     }
 
-    pub(super) fn forward_to(&mut self, child: Pid) -> Result<()> {
+    pub(super) fn forward_to(&mut self, child: Pid) -> Result<bool> {
+        let mut forwarded = false;
         while let Some(sig) = self.next_termination()? {
-            let _ = signal::kill(child, sig);
+            Self::send(child, sig)?;
+            forwarded = true;
         }
-        Ok(())
+        Ok(forwarded)
     }
 
     pub(super) fn restore(mut self) -> Result<()> {
@@ -110,7 +128,7 @@ impl ForwardSignals {
         self.pending.as_fd()
     }
 
-    pub(super) fn process_pending(&mut self) -> Result<()> {
+    pub(super) fn process_pending(&mut self) -> Result<bool> {
         self.pending.forward_to(self.child)
     }
 }

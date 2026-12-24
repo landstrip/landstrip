@@ -7,6 +7,7 @@ use self::startup::{ProcThreadAttributeList, StandardHandles};
 use super::NativeLaunch;
 use super::win32::{OsStatus, ToWideNul};
 use crate::error::Error;
+use crate::jobs::Control;
 use crate::policy::resources::ResourceLimits;
 use crate::protocol::outcome::DoctorReport;
 use anyhow::{Context, Result, bail};
@@ -18,7 +19,9 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr;
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE, WAIT_FAILED};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
@@ -28,7 +31,7 @@ use windows_sys::Win32::System::JobObjects::{
     JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_CPU_RATE_CONTROL_INFORMATION, JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectCpuRateControlInformation,
-    JobObjectExtendedLimitInformation, SetInformationJobObject,
+    JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW,
@@ -94,7 +97,7 @@ impl NativeLaunch<'_> {
         .map_err(|error| Error::launch(self.tool, error.into_io()))?;
         drop(attributes);
         drop(handles);
-        SpawnedProcess::wait_exit(&process.process).map(u32::cast_signed)
+        job.wait(&process.process).map(u32::cast_signed)
     }
 }
 
@@ -119,6 +122,32 @@ impl SandboxJob {
             job.apply(resources, limits);
         }
         Ok(job)
+    }
+
+    pub(super) fn wait(&self, process: &impl AsRawHandle) -> Result<u32> {
+        let handle = process.as_raw_handle();
+        loop {
+            let action = Control::tick();
+            if !matches!(action, Ok(None)) {
+                if unsafe { TerminateJobObject(self.as_raw(), 1) } == 0 {
+                    return Err(Error::supervise(io::Error::last_os_error()).into());
+                }
+                let status = SpawnedProcess::wait_exit(process)?;
+                action.map_err(Error::supervise)?;
+                return Ok(status);
+            }
+            let timeout = u32::try_from(Control::interval().as_nanos().div_ceil(1_000_000))?;
+            match unsafe { WaitForSingleObject(handle, timeout) } {
+                WAIT_OBJECT_0 => return SpawnedProcess::exit_code(handle),
+                WAIT_TIMEOUT => {}
+                WAIT_FAILED => return Err(Error::supervise(io::Error::last_os_error()).into()),
+                status => {
+                    return Err(
+                        Error::supervise(format!("unexpected wait status: {status}")).into(),
+                    );
+                }
+            }
+        }
     }
 
     fn set_limits(&self, limits: &JOBOBJECT_EXTENDED_LIMIT_INFORMATION) -> io::Result<()> {
@@ -413,7 +442,7 @@ impl SpawnedProcess {
         Ok(())
     }
 
-    pub(super) fn resume_and_wait(self) -> Result<u32> {
+    pub(super) fn resume(self) -> Result<OwnedHandle> {
         if unsafe { ResumeThread(self.thread.as_raw_handle()) } == u32::MAX {
             let error = io::Error::last_os_error();
             unsafe {
@@ -421,8 +450,7 @@ impl SpawnedProcess {
             }
             return Err(Error::sandbox_setup(format!("ResumeThread: {error}")).into());
         }
-        drop(self.thread);
-        Self::wait_exit(&self.process)
+        Ok(self.process)
     }
 
     pub(super) fn wait_exit(process: &impl AsRawHandle) -> Result<u32> {
@@ -430,7 +458,10 @@ impl SpawnedProcess {
         if unsafe { WaitForSingleObject(handle, INFINITE) } == WAIT_FAILED {
             return Err(Error::supervise(io::Error::last_os_error()).into());
         }
+        Self::exit_code(handle)
+    }
 
+    fn exit_code(handle: HANDLE) -> Result<u32> {
         let mut exit_code = 0;
         if unsafe { GetExitCodeProcess(handle, &raw mut exit_code) } == 0 {
             return Err(Error::supervise(io::Error::last_os_error()).into());

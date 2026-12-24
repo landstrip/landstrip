@@ -32,7 +32,7 @@ impl Sandbox for NativeSandbox {
         _cwd: &std::path::Path,
         _tool: &std::ffi::OsStr,
         _args: &[std::ffi::OsString],
-        #[cfg(unix)] _monitor_socket: Option<&mut Socket>,
+        #[cfg(unix)] _monitor_socket: &mut Option<Socket>,
         #[cfg(unix)] _inherited_fds: &[std::os::fd::RawFd],
     ) -> Result<i32> {
         Err(Error::PlatformUnsupported.into())
