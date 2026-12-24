@@ -133,9 +133,7 @@ fi
 if [[ -z "${SDKROOT:-}" ]]; then
   for candidate in \
     "$cargo_root/target/sdk" \
-    "$cargo_root/target/sdk/MacOSX.sdk" \
-    "$repo_root/packages/landstrip/target/sdk" \
-    "$repo_root/packages/landstrip/target/sdk/MacOSX.sdk"; do
+    "$cargo_root/target/sdk/MacOSX.sdk"; do
     if [[ -d "$candidate" && ( -d "$candidate/usr" || -d "$candidate/System" ) ]]; then
       export SDKROOT="$candidate"
       break
