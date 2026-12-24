@@ -16,7 +16,7 @@ export default function (config) {
   config.addWatchTarget(source);
   config.addShortcode('manual', () => {
     const args = ['-Thtml', '-Ofragment', '-Werror', source];
-    const html = execFileSync(process.env.MANDOC ?? 'mandoc', args, { encoding: 'utf8' });
+    const html = execFileSync(process.env.MANDOC || 'mandoc', args, { encoding: 'utf8' });
     return html.replace(/<pre>.*?<\/pre>/gs, (block) => block.replaceAll('\n<br/>\n', '\n'));
   });
   return { dir: { input: 'src', output: 'dist' } };

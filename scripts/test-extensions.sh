@@ -5,10 +5,12 @@
 set -euo pipefail
 
 export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--no-deprecation"
+CARGO="${CARGO:-cargo}"
+NODE="${NODE:-node}"
 NPM="${NPM:-npm}"
 
 list_extensions() {
-  node <<'NODE'
+  "$NODE" <<'NODE'
 const fs = require('node:fs');
 const { workspaces } = JSON.parse(fs.readFileSync('package.json', 'utf8'));
 
@@ -75,7 +77,7 @@ cleanup_local_root() {
 if ((local_root)); then
   pack_dir=
   trap cleanup_local_root EXIT
-  platform_package="npm/$(node -p 'process.platform + "-" + process.arch')"
+  platform_package="npm/$("$NODE" -p 'process.platform + "-" + process.arch')"
   [[ -d "$platform_package" ]] || {
     printf 'no local binary package for %s\n' "$platform_package" >&2
     exit 1
@@ -86,7 +88,7 @@ if ((local_root)); then
     # shellcheck source=pack-local.sh
     source scripts/pack-local.sh
     pack_dir="$(mktemp -d)"
-    cargo build --locked --manifest-path packages/landstrip/Cargo.toml \
+    "$CARGO" build --locked --manifest-path packages/landstrip/Cargo.toml \
       --target-dir packages/landstrip/target
     pack_local_packages "$pack_dir" "$platform_package" \
       "packages/landstrip/target/debug/$binary"

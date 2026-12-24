@@ -103,7 +103,7 @@ binary_name=landstrip
   "$CARGO" build --locked --target-dir target
 
   printf '==> cargo fmt --check\n'
-  $CARGO fmt --check
+  "$CARGO" fmt --check
 )
 
 printf '==> pack local CLI, API, and platform packages (%s)\n' "$host_platform"
@@ -113,7 +113,7 @@ pack_local_packages "$pack_dir" "npm/$host_platform" \
   "packages/landstrip/target/debug/$binary_name"
 printf '==> npm install local CLI, API, and platform packages\n'
 "$NPM" install --package-lock=false --ignore-scripts --no-save "${local_tarballs[@]}"
-$NODE packages/landstrip-cli/bin/landstrip.js --version >/dev/null
+"$NODE" packages/landstrip-cli/bin/landstrip.js --version >/dev/null
 
 printf '==> build project site\n'
 site=packages/landstrip.github.io
@@ -125,7 +125,9 @@ cmp "$site/logo.png" "$pack_dir/site/logo.png"
 export PATH="$repo_root/packages/landstrip/target/debug:$PATH"
 
 printf '==> extension checks\n'
-"$NPM" run ci:extensions:local -- "${local_tarballs[@]}"
+# npm run replaces NODE with its own executable.
+CARGO="$CARGO" NODE="$NODE" NPM="$NPM" \
+  ./scripts/test-extensions.sh --local-root "${local_tarballs[@]}"
 
 if [[ -n "${CI_MSRV:-}" ]]; then
   version="$(sed -n 's/^[[:space:]]*rust-version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' packages/landstrip/Cargo.toml)"
@@ -135,7 +137,7 @@ if [[ -n "${CI_MSRV:-}" ]]; then
   rustup toolchain install "$version"
   (
     cd packages/landstrip
-    cargo +"$version" build
+    "$CARGO" +"$version" build
   )
 fi
 
