@@ -141,11 +141,6 @@ export class SandboxConfigStore {
   private static write(configPath: string, update: SandboxConfigOverrides): void {
     const next: Record<string, unknown> = { ...SandboxConfigStore.read(configPath).raw };
     for (const [key, value] of Object.entries(parseSandboxConfig(update))) {
-      if (!isRecord(value)) {
-        next[key] = value;
-        continue;
-      }
-
       const previous = next[key];
       const section: Record<string, unknown> = isRecord(previous) ? { ...previous } : {};
       for (const [field, fieldValue] of Object.entries(value)) {
