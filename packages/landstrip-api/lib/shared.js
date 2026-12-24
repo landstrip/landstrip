@@ -1093,14 +1093,7 @@ function isPathReadAllowed(filePath, allowRead, denyRead, baseDirectory = proces
 }
 
 function isPathWriteAllowed(filePath, allowWrite, denyWrite, baseDirectory = process.cwd()) {
-  const allowPatterns = Array.isArray(allowWrite) ? allowWrite : [];
-  if (allowPatterns.length === 0 || !matchesPathPattern(filePath, allowPatterns, baseDirectory)) {
-    return false;
-  }
-  const resolvedDeny = resolveWriteDenyPatterns(denyWrite, baseDirectory, allowPatterns, {
-    anchorRootName: false,
-  });
-  return uncoveredDenials(filePath, allowPatterns, resolvedDeny, baseDirectory).next().done;
+  return evaluateWriteAccess(filePath, { allowWrite, denyWrite }, { baseDirectory }) === 'allow';
 }
 
 function shouldPromptForWrite(filePath, allowWrite, denyWrite, baseDirectory = process.cwd()) {
@@ -1186,7 +1179,7 @@ function evaluateReadAccess(filePath, filesystem = {}, options) {
 }
 
 function evaluateWriteAccess(filePath, filesystem = {}, options) {
-  const baseDirectory = options?.baseDirectory;
+  const { baseDirectory = process.cwd() } = options ?? {};
   const allowWriteOverrides = Array.isArray(options?.allowWriteOverrides)
     ? options.allowWriteOverrides
     : [];
@@ -1196,25 +1189,34 @@ function evaluateWriteAccess(filePath, filesystem = {}, options) {
       ? mergeArray(filesystem.allowWrite ?? [], allowWriteOverrides)
       : (filesystem.allowWrite ?? []);
 
+  const anchors = {};
   if (
     filesystem.denyWriteAlways &&
-    matchesWriteDenyPattern(
+    matchesPathPattern(
       filePath,
-      filesystem.denyWriteAlways,
+      resolveWriteDenyPatterns(filesystem.denyWriteAlways, baseDirectory, effectiveAllowWrite, {
+        anchors,
+      }),
       baseDirectory,
-      effectiveAllowWrite,
     )
   ) {
     return 'deny';
   }
 
-  if (
-    isPathWriteAllowed(filePath, effectiveAllowWrite, filesystem.denyWrite ?? [], baseDirectory)
-  ) {
-    return 'allow';
-  }
+  if (!matchesPathPattern(filePath, effectiveAllowWrite, baseDirectory)) return 'ask';
 
-  return 'ask';
+  const resolvedDeny = resolveWriteDenyPatterns(
+    filesystem.denyWrite,
+    baseDirectory,
+    effectiveAllowWrite,
+    {
+      anchorRootName: false,
+      anchors,
+    },
+  );
+  return uncoveredDenials(filePath, effectiveAllowWrite, resolvedDeny, baseDirectory).next().done
+    ? 'allow'
+    : 'ask';
 }
 
 function isDomainAllowed(domain, network = {}, allowedDomainsOverrides) {
