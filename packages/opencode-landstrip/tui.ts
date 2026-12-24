@@ -131,7 +131,6 @@ function resolveThemeColors(theme: ResolvedTheme) {
     backgroundElement: theme.background.action.secondary.base,
     border: theme.border.base,
     warning: theme.text.feedback.warning.base,
-    warningRgba: theme.text.feedback.warning.base,
     success: theme.text.feedback.success.base,
     error: theme.text.feedback.error.base,
   };
@@ -208,7 +207,7 @@ const tui: TuiPlugin.Definition = {
           children: jsx('text', {
             get fg() {
               if (selected() !== index) return theme.textMuted;
-              const background = theme.warningRgba;
+              const background = theme.warning;
               const luminance =
                 0.2126 * background.r + 0.7152 * background.g + 0.0722 * background.b;
               return luminance > 0.5 ? RGBA.fromInts(0, 0, 0) : RGBA.fromInts(255, 255, 255);
@@ -443,49 +442,34 @@ const tui: TuiPlugin.Definition = {
           permissionRevision();
           queueMicrotask(pump);
           const entry = activeEntry();
-          const showEntry = entry && presentable(entry, props.sessionID);
-          if (showEntry && entry?.kind === 'fs-query') {
-            const verb = entry.operation === 'read' ? 'Read' : 'Write';
-            return createComponent(LandstripPermissionPrompt, {
-              icon: '→',
-              title: `${verb} ${formatPath(entry.path, entry.directory)}`,
-              options: [
-                { label: 'Allow once', value: 'once' },
-                { label: 'Allow for session', value: 'session' },
-                { label: 'Allow for project', value: 'project' },
-                { label: 'Allow globally', value: 'global' },
-                { label: 'Deny', value: 'deny' },
-              ],
-              onSelect: (choice) => resolveFsQuery(entry, choice),
-              onCancel: () => resolveFsQuery(entry, 'deny'),
-              onShow: () => notifyQuery(entry),
-            });
-          }
-          if (showEntry && entry?.kind === 'net-query') {
-            const verb = entry.operation === 'connect' ? 'Connect' : 'Bind';
-            const isUnixSocket = path.isAbsolute(entry.target);
-            return createComponent(LandstripPermissionPrompt, {
-              icon: '%',
-              title: `${verb} ${entry.target}`,
-              options: isUnixSocket
-                ? [
-                    { label: 'Allow once', value: 'once' },
-                    { label: 'Allow for session', value: 'session' },
+          if (!entry || !presentable(entry, props.sessionID)) return null;
+
+          const filesystem = entry.kind === 'fs-query';
+          const title = filesystem
+            ? `${entry.operation === 'read' ? 'Read' : 'Write'} ${formatPath(entry.path, entry.directory)}`
+            : `${entry.operation === 'connect' ? 'Connect' : 'Bind'} ${entry.target}`;
+          const onSelect = (choice: QueryChoice) => {
+            if (filesystem) resolveFsQuery(entry, choice);
+            else resolveNetworkQuery(entry, choice);
+          };
+          return createComponent(LandstripPermissionPrompt, {
+            icon: filesystem ? '→' : '%',
+            title,
+            options: [
+              { label: 'Allow once', value: 'once' },
+              { label: 'Allow for session', value: 'session' },
+              ...(filesystem || path.isAbsolute(entry.target)
+                ? ([
                     { label: 'Allow for project', value: 'project' },
                     { label: 'Allow globally', value: 'global' },
-                    { label: 'Deny', value: 'deny' },
-                  ]
-                : [
-                    { label: 'Allow once', value: 'once' },
-                    { label: 'Allow for session', value: 'session' },
-                    { label: 'Deny', value: 'deny' },
-                  ],
-              onSelect: (choice) => resolveNetworkQuery(entry, choice),
-              onCancel: () => resolveNetworkQuery(entry, 'deny'),
-              onShow: () => notifyQuery(entry),
-            });
-          }
-          return null;
+                  ] as const)
+                : []),
+              { label: 'Deny', value: 'deny' },
+            ],
+            onSelect,
+            onCancel: () => onSelect('deny'),
+            onShow: () => notifyQuery(entry),
+          });
         },
       });
     }
@@ -970,11 +954,11 @@ const tui: TuiPlugin.Definition = {
     });
     context.ui.slot({
       append: 'home.footer.status',
-      render: () => statusBadge(),
+      render: statusBadge,
     });
     context.ui.slot({
       append: 'prompt.footer.status',
-      render: () => statusBadge(),
+      render: statusBadge,
     });
     context.ui.slot({
       append: 'session.composer.top',
