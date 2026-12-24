@@ -420,12 +420,15 @@ impl Drop for LoopbackConfig {
 
 impl<'a> GrantedAccess<'a> {
     fn new(entries: &'a [PathAccessEntry], sid: &'a OwnedSid) -> Result<Self> {
-        let mut granted = Self { sid, entries: &[] };
-        for (index, entry) in entries.iter().enumerate() {
+        let mut granted = Self {
+            sid,
+            entries: Vec::with_capacity(entries.len()),
+        };
+        for entry in entries {
             if let Err((api, error)) = entry.apply(sid.0) {
                 if api == "SetNamedSecurityInfoW" {
                     // A failed propagating write may have updated part of the tree.
-                    granted.entries = &entries[..=index];
+                    granted.entries.push(entry);
                 } else if api != FILESYSTEM_ACL_LOCK
                     && api != "SetEntriesInAclW"
                     && entry.access_mode == GRANT_ACCESS
@@ -442,7 +445,7 @@ impl<'a> GrantedAccess<'a> {
                 )
                 .into());
             }
-            granted.entries = &entries[..=index];
+            granted.entries.push(entry);
         }
         Ok(granted)
     }
@@ -532,7 +535,7 @@ impl LookupRoots {
 
 struct GrantedAccess<'a> {
     sid: &'a OwnedSid,
-    entries: &'a [PathAccessEntry],
+    entries: Vec<&'a PathAccessEntry>,
 }
 
 impl Drop for GrantedAccess<'_> {
