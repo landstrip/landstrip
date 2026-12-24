@@ -48,36 +48,6 @@ block-beta
     class linuxShields,macosShields,windowsShields splash
 ```
 
-<details>
-<summary>Linux Pi worker launch and cancellation (native or container)</summary>
-
-```mermaid
-sequenceDiagram
-    participant Pi
-    box Landstrip
-        participant Run as landstrip run
-        participant Stop as landstrip stop
-        participant Jobs as Job registry
-    end
-    box Worker process
-        participant Worker as Pi RPC worker
-    end
-    Pi->>Run: Spawn with launcher environment
-    Pi->>Run: Send worker environment on a dedicated descriptor
-    Run->>Jobs: Record running job
-    Run->>Worker: Start with worker environment
-    opt Cancellation
-        Pi->>Stop: Spawn with launcher environment
-        Stop->>Jobs: Record stop request
-        Run->>Jobs: Check for stop requests
-        Run->>Worker: Stop process tree
-    end
-    Run->>Jobs: Record final state and exit code
-    Run-->>Pi: Return exit status
-```
-
-</details>
-
 Landstrip is experimental. Use an additional isolation boundary for untrusted
 code. The policy format and interfaces may change between 0.x releases.
 
@@ -112,6 +82,12 @@ npx landstrip wait JOB_ID
 Use `info JOB_ID` to inspect a job or `stop JOB_ID` to cancel it. `run` tracks
 its parent by default. Both `run` and `start` accept `--owner-pid`,
 `--timeout-ms` and `--grace-ms`.
+
+The job registry reports these states. `exited` includes nonzero exit codes.
+
+![Run or start registers a running job. Command exit, a stop request or owner
+exit, a timeout, and a launch or supervision error lead to exited, stopped,
+timedOut, and failed, respectively.][job-lifecycle]
 
 A **policy** sets resource limits and file and network rules. A **shield**
 enforces the file and network rules using the host's isolation mechanisms.
@@ -236,6 +212,7 @@ The [Landstrip wordmark] is © 2026 Jarkko Sakkinen ([CC BY-SA 4.0]). It uses IB
 Plex Mono ([SIL OFL 1.1]).
 
 [Landstrip wordmark]: packages/landstrip.github.io/logo.png
+[job-lifecycle]: packages/landstrip/docs/job-lifecycle.svg
 [CC BY-SA 4.0]: https://creativecommons.org/licenses/by-sa/4.0/
 [SIL OFL 1.1]: https://openfontlicense.org/open-font-license-official-text/
 [landstrip]: packages/landstrip
