@@ -81,6 +81,22 @@ pub(crate) enum Shield {
 }
 
 impl Shield {
+    pub(crate) fn from_layers(layers: &[Self]) -> crate::error::Result<Self> {
+        Self::VARIANTS
+            .iter()
+            .copied()
+            .find(|shield| shield.layers() == layers)
+            .ok_or_else(|| {
+                Error::usage(if layers.is_empty() {
+                    "at least one --shield is required"
+                } else if cfg!(linux_supported) {
+                    "--shield expects one or two distinct shields"
+                } else {
+                    "--shield expects exactly one shield"
+                })
+            })
+    }
+
     pub(crate) fn layers(&self) -> &[Self] {
         match self {
             #[cfg(linux_supported)]
@@ -118,6 +134,15 @@ impl Shield {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ShieldOrder(pub(crate) Option<Shield>);
 
+impl ShieldOrder {
+    pub(crate) fn from_layers(layers: &[Shield]) -> crate::error::Result<Self> {
+        (!layers.is_empty())
+            .then(|| Shield::from_layers(layers))
+            .transpose()
+            .map(Self)
+    }
+}
+
 impl serde::Serialize for ShieldOrder {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let layers = self.0.as_ref().map_or(&[][..], Shield::layers);
@@ -143,17 +168,15 @@ impl<'de> serde::Deserialize<'de> for ShieldOrder {
                     return Ok(None);
                 };
                 let first = Shield::parse_layer(&first).map_err(A::Error::custom)?;
-                let sandbox = if let Some(second) = seq.next_element::<String>()? {
-                    let second = Shield::parse_layer(&second).map_err(A::Error::custom)?;
-                    if seq.next_element::<IgnoredAny>()?.is_some() {
-                        return Err(A::Error::invalid_length(3, &self));
-                    }
-                    NativeSandbox::from_layers(&[first, second])
-                } else {
-                    NativeSandbox::from_layers(&[first])
+                let Some(second) = seq.next_element::<String>()? else {
+                    return Ok(Some(first));
                 };
-                sandbox
-                    .map(|sandbox| Some(sandbox.shield))
+                let second = Shield::parse_layer(&second).map_err(A::Error::custom)?;
+                if seq.next_element::<IgnoredAny>()?.is_some() {
+                    return Err(A::Error::invalid_length(3, &self));
+                }
+                Shield::from_layers(&[first, second])
+                    .map(Some)
                     .map_err(|_| A::Error::custom("invalid shield order"))
             }
         }
@@ -165,31 +188,6 @@ impl<'de> serde::Deserialize<'de> for ShieldOrder {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NativeSandbox {
     pub(crate) shield: Shield,
-}
-
-impl NativeSandbox {
-    pub(crate) fn from_optional_layers(layers: &[Shield]) -> crate::error::Result<Option<Self>> {
-        (!layers.is_empty())
-            .then(|| Self::from_layers(layers))
-            .transpose()
-    }
-    pub(crate) fn from_layers(layers: &[Shield]) -> crate::error::Result<Self> {
-        Shield::VARIANTS
-            .iter()
-            .copied()
-            .find(|shield| shield.layers() == layers)
-            .map(|shield| Self { shield })
-            .ok_or_else(|| Error::Usage {
-                message: if layers.is_empty() {
-                    "at least one --shield is required"
-                } else if cfg!(linux_supported) {
-                    "--shield expects one or two distinct shields"
-                } else {
-                    "--shield expects exactly one shield"
-                }
-                .to_owned(),
-            })
-    }
 }
 
 #[cfg_attr(

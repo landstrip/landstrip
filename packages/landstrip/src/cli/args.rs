@@ -770,7 +770,7 @@ impl CliCommand {
             ),
             Self::Check(args) => Command::Check(
                 input.endpoint(args.endpoint)?,
-                ShieldOrder(NativeSandbox::from_optional_layers(&args.shield)?.map(|s| s.shield)),
+                ShieldOrder::from_layers(&args.shield)?,
                 request(
                     args.policy,
                     args.policy_format,
@@ -790,8 +790,7 @@ impl CliCommand {
                 )?,
             ),
             Self::Doctor(args) => {
-                let sandbox = NativeSandbox::from_optional_layers(&args.shield)?;
-                let shields = ShieldOrder(sandbox.map(|s| s.shield));
+                let shields = ShieldOrder::from_layers(&args.shield)?;
                 Command::Doctor(input.endpoint(args.endpoint)?, Probe { shields })
             }
             #[cfg(any(linux_supported, target_os = "macos", windows))]
@@ -838,7 +837,9 @@ impl RunArgs {
         if launch.execution.output.is_some() {
             return Err(Error::usage("execution.output requires start"));
         }
-        let sandbox = NativeSandbox::from_optional_layers(&self.shield)?;
+        let sandbox = ShieldOrder::from_layers(&self.shield)?
+            .0
+            .map(|shield| NativeSandbox { shield });
         let mut program = self.program.into_iter().map(|arg| input.native(arg));
         let tool = program
             .next()

@@ -119,7 +119,7 @@ impl SelftestArgs {
                 message: "--reproduce requires exactly one scenario".to_owned(),
             });
         }
-        NativeSandbox::from_layers(&self.shield)
+        Shield::from_layers(&self.shield).map(|shield| NativeSandbox { shield })
     }
 
     pub(crate) fn run(&self, sandbox: NativeSandbox) -> anyhow::Result<CommandOutcome> {
