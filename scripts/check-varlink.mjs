@@ -18,6 +18,7 @@ const linux = process.platform === 'linux';
 const env = { ...process.env, RUST_LOG: 'off' };
 const service = 'org.varlink.service';
 const diagnostics = 'io.github.landstrip.Diagnostics';
+const jobs = 'io.github.landstrip.Jobs';
 const attestation = 'io.github.landstrip.Attestation';
 const info = { method: `${service}.GetInfo` };
 const doctor = { method: `${diagnostics}.Doctor` };
@@ -73,13 +74,24 @@ async function check(path, expectedDoctor) {
     const decoder = new VarlinkDecoder();
     const request = frame(info);
     const oneway = [doctor, missing, unknown, invalid].map((call) => ({ ...call, oneway: true }));
-    const calls = [...oneway, missing, unknown, invalid, { ...doctor, more: true }, describe];
+    const calls = [
+      ...oneway,
+      missing,
+      unknown,
+      invalid,
+      { ...doctor, more: true },
+      describe,
+      { ...describe, parameters: { interface: jobs } },
+      { method: `${jobs}.List` },
+      { method: `${jobs}.Start`, parameters: { request: { program: 42 } } },
+    ];
     if (linux) calls.push({ method: `${attestation}.List` });
     socket.write(request.slice(0, 12));
     socket.write(request.slice(12) + calls.map(frame).join(''));
     const checkReply = [
       (reply) => {
         assert.ok(reply.parameters.interfaces.includes(diagnostics));
+        assert.ok(reply.parameters.interfaces.includes(jobs));
         assert.equal(reply.parameters.interfaces.includes(attestation), linux);
         assert.ok(!reply.parameters.interfaces.includes('io.github.landstrip.Instances'));
       },
@@ -91,6 +103,13 @@ async function check(path, expectedDoctor) {
         assert.deepEqual(reply.parameters, expectedDoctor);
       },
       (reply) => assert.match(reply.parameters.description, /method Doctor\(/),
+      (reply) => {
+        for (const method of ['List', 'Info', 'Stop', 'Wait', 'Start', 'Run']) {
+          assert.ok(reply.parameters.description.includes(`method ${method}(`));
+        }
+      },
+      (reply) => assert.ok(Array.isArray(reply.parameters.jobs)),
+      (reply) => assert.equal(reply.error, `${service}.InvalidParameter`),
     ];
     if (linux) {
       checkReply.push((reply) => assert.ok(Array.isArray(reply.parameters.records)));

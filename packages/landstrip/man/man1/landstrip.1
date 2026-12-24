@@ -121,7 +121,7 @@ Use
 to receive events from one run.
 Use
 .B landstrip serve
-to answer local queries about the host and, on Linux, managed runs.
+to manage jobs and query the host over a local socket or named pipe.
 .SS Commands
 .TP
 .BI "run " program
@@ -933,6 +933,21 @@ and an error message.
 A probe that times out after 5 seconds or otherwise fails to produce a report
 returns
 .BR \%io.github.landstrip.Diagnostics.DoctorFailed .
+.SS Jobs
+.B io.github.landstrip.Jobs
+supports Start, Run, Info, List, Stop and Wait. Run starts a job and waits
+up to 100 milliseconds. Wait uses the same limit. If the returned state is
+.BR running ,
+close the connection and repeat Wait on a new connection to let other
+clients use the service. Supply ownerPid to stop the job when that process
+exits. Closing the Varlink connection does not stop the job.
+.P
+The service manages the same jobs as the CLI. Keep the service endpoint private:
+clients can launch commands with the service's privileges.
+Job records are stored in the user's cache directory under
+.BR landstrip\-jobs .
+Completed records are eligible for removal after 24 hours.
+Output files are not removed.
 .SS Linux attestation
 .B io.github.landstrip.Attestation
 covers shielded and unshielded runs for launchers that share the service's
@@ -1034,7 +1049,7 @@ In another terminal, check the host and list managed runs:
 $ \fBvarlinkctl call "$XDG_RUNTIME_DIR/landstrip.sock" \e\fR
     \fBio.github.landstrip.Diagnostics.Doctor '{}'\fR
 $ \fBvarlinkctl call "$XDG_RUNTIME_DIR/landstrip.sock" \e\fR
-    \fBio.github.landstrip.Attestation.List '{}'\fR
+    \fBio.github.landstrip.Jobs.List '{}'\fR
 .EE
 .in
 .P

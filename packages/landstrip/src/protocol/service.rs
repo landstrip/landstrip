@@ -8,6 +8,7 @@
 #[path = "../host/linux/protocol/service/attestation.rs"]
 mod attestation;
 mod diagnostics;
+mod jobs;
 #[cfg(linux_supported)]
 #[path = "../host/linux/protocol/service/rights.rs"]
 mod rights;
@@ -18,6 +19,7 @@ mod unix;
 #[cfg(linux_supported)]
 use self::attestation::Attestation;
 use self::diagnostics::Diagnostics;
+use self::jobs::Jobs;
 #[cfg(linux_supported)]
 use self::rights::Attachments;
 use crate::host::NativeSandbox;
@@ -59,6 +61,7 @@ macro_rules! interface {
 
 interface! {
     Diagnostics,
+    Jobs,
     #[cfg(linux_supported)]
     Attestation,
 }
@@ -107,6 +110,7 @@ pub(crate) fn serve(
         env!("CARGO_PKG_HOMEPAGE"),
         vec![
             Box::new(Diagnostics(sandbox)),
+            Box::new(Jobs),
             #[cfg(linux_supported)]
             Box::new(attestation),
         ],

@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Jarkko Sakkinen
+
+interface io.github.landstrip.Jobs
+
+type State (running, exited, stopped, timedOut, failed)
+
+type Job (
+  id: string,
+  program: string,
+  state: State,
+  exitCode: ?int,
+  startedUsec: int,
+  ownerPid: ?int,
+  output: ?string
+)
+
+type Launch (
+  program: string,
+  args: ?[]string,
+  cwd: ?string,
+  shields: ?[]string,
+  policy: ?string,
+  timeoutMs: ?int,
+  graceMs: ?int,
+  ownerPid: ?int,
+  output: ?string
+)
+
+method List() -> (jobs: []Job)
+method Info(id: string) -> (job: Job)
+method Stop(id: string) -> ()
+method Wait(id: string) -> (job: Job)
+method Start(request: Launch) -> (job: Job)
+method Run(request: Launch) -> (job: Job)
+
+error JobFailed(message: string)
+error NoSuchJob(message: string)

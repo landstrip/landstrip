@@ -16,7 +16,30 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
-const SIGNALS: [Signal; 3] = [Signal::SIGINT, Signal::SIGTERM, Signal::SIGHUP];
+const SIGNALS: [Signal; 4] = [
+    Signal::SIGINT,
+    Signal::SIGTERM,
+    Signal::SIGHUP,
+    Signal::SIGCHLD,
+];
+
+impl Shutdown {
+    fn handle_signal(&mut self, signal: i32) -> io::Result<()> {
+        use nix::errno::Errno;
+        use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
+        if signal != libc::SIGCHLD {
+            self.stopped = true;
+            return Ok(());
+        }
+        loop {
+            match waitpid(None, Some(WaitPidFlag::WNOHANG)) {
+                Ok(WaitStatus::StillAlive) | Err(Errno::ECHILD) => return Ok(()),
+                Ok(_) | Err(Errno::EINTR) => (),
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Interest {
@@ -87,7 +110,6 @@ pub(super) struct Client<'a> {
 
 impl<'a> Client<'a> {
     fn new(stream: UnixStream, shutdown: &'a mut Shutdown) -> io::Result<Self> {
-        #[cfg(target_os = "macos")]
         if !same_user(&stream)? {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
@@ -176,6 +198,12 @@ pub(super) fn serve(
     Ok(())
 }
 
+#[cfg(linux_supported)]
+fn same_user(stream: &UnixStream) -> io::Result<bool> {
+    use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
+    Ok(getsockopt(stream, PeerCredentials)?.uid() == nix::unistd::geteuid().as_raw())
+}
+
 #[cfg(target_os = "macos")]
 fn same_user(stream: &UnixStream) -> io::Result<bool> {
     use std::os::fd::AsRawFd;
@@ -234,9 +262,10 @@ impl Shutdown {
                 Err(error) => return Err(error.into()),
             }
         }
-        if fds[1].any().unwrap_or(false) {
-            self.signal.read_signal()?;
-            self.stopped = true;
+        if fds[1].any().unwrap_or(false)
+            && let Some(info) = self.signal.read_signal()?
+        {
+            self.handle_signal(info.ssi_signo.cast_signed())?;
         }
         Ok(!self.stopped)
     }
@@ -260,6 +289,7 @@ struct Shutdown {
 
 #[cfg(target_os = "macos")]
 impl Shutdown {
+    extern "C" fn child_exit(_: libc::c_int) {}
     fn new() -> nix::Result<Self> {
         use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent, Kqueue};
         use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, sigaction};
@@ -279,12 +309,14 @@ impl Shutdown {
             )
         });
         shutdown.queue.kevent(&events, &mut [], None)?;
-        // EVFILT_SIGNAL observes ignored signals. Suppress the default action
-        // only while the foreground service owns the listener.
-        let ignore = SigAction::new(SigHandler::SigIgn, SaFlags::empty(), SigSet::empty());
         for signal in SIGNALS {
-            // SAFETY: SIG_IGN installs no user callback.
-            let old = unsafe { sigaction(signal, &ignore) }?;
+            let handler = if signal == Signal::SIGCHLD {
+                SigHandler::Handler(Self::child_exit)
+            } else {
+                SigHandler::SigIgn
+            };
+            let action = SigAction::new(handler, SaFlags::empty(), SigSet::empty());
+            let old = unsafe { sigaction(signal, &action) }?;
             shutdown.previous.push((signal, old));
         }
         Ok(shutdown)
@@ -325,7 +357,7 @@ impl Shutdown {
                 ));
             }
             if event.filter()? == EventFilter::EVFILT_SIGNAL {
-                self.stopped = true;
+                self.handle_signal(i32::try_from(event.ident()).map_err(io::Error::other)?)?;
             }
         }
         Ok(!self.stopped)
