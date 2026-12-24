@@ -1815,6 +1815,7 @@ function createLandstripIntegrationWithPrompts(
   }
   async function prepareManagedProcess(
     options: LandstripRpcWorkerOptions,
+    launch: 'process' | 'rpc-worker',
   ): Promise<LandstripRpcWorkerLaunch> {
     if (options.signal?.aborted) throw new Error('Task cancelled');
     const config = ensureManaged(options.ctx);
@@ -1976,6 +1977,20 @@ function createLandstripIntegrationWithPrompts(
           baseEnv: options.env ?? {},
         })
       : options.env;
+    const separateEnv =
+      launch === 'rpc-worker' &&
+      process.platform === 'linux' &&
+      (shields.length === 0 || (shields.length === 1 && shields[0] === 'container'));
+    const launcherEnv = separateEnv
+      ? {
+          DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
+          DBUS_SYSTEM_BUS_ADDRESS: process.env.DBUS_SYSTEM_BUS_ADDRESS,
+          HOME: process.env.HOME,
+          PATH: process.env.PATH,
+          XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
+          XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+        }
+      : createLandstripLauncherEnvironment(workerEnv);
     let spawned = false;
     let disposePromise: Promise<void> | undefined;
     const spawnWorker: RpcSpawn = (_command, _args, spawnOptions) => {
@@ -2005,7 +2020,8 @@ function createLandstripIntegrationWithPrompts(
       );
       const job = runJob(landstripArgs, {
         cwd: options.cwd,
-        env: createLandstripLauncherEnvironment(workerEnv),
+        env: launcherEnv,
+        ...(separateEnv ? { payloadEnv: workerEnv } : {}),
         uid: spawnOptions.uid,
         gid: spawnOptions.gid,
         windowsHide: spawnOptions.windowsHide,
@@ -2049,6 +2065,7 @@ function createLandstripIntegrationWithPrompts(
         readPaths: options.readPaths ?? [],
         writePaths: options.writePaths ?? [],
       },
+      'process',
     );
     return {
       ...prepared,
@@ -2816,7 +2833,7 @@ function createLandstripIntegrationWithPrompts(
     registerPermissionAskProvider,
     resolvePermissionAsk,
     prepareProcess,
-    prepareRpcWorker: prepareManagedProcess,
+    prepareRpcWorker: (options) => prepareManagedProcess(options, 'rpc-worker'),
     authorizeFilesystemToolAccess,
     registerWorkerExtension,
     getWorkerExtensions,

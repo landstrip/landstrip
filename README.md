@@ -17,7 +17,9 @@ block-beta
     interfacesTitle["Interfaces"]:6
     cli["CLI"]:2 varlink["Varlink"]:2 nodeApi["Node.js API"]:2
     coreTitle["Runtime"]:6
-    policy["Policy"]:2 supervisor["Supervision"]:2 resources["Resources"]:2
+    policy["Filesystem and<br/>network policy"]:2
+    supervisor["Launch and<br/>supervision"]:2
+    resources["Resources"]:2
     shieldsTitle["Shields"]:6
     linux["Linux"]:2 macos["macOS"]:2 windows["Windows"]:2
     linuxShields["container<br/>machine"]:2 macosShields["seatbelt"]:2
@@ -45,6 +47,36 @@ block-beta
     class linux,macos,windows fish
     class linuxShields,macosShields,windowsShields splash
 ```
+
+<details>
+<summary>Linux Pi worker launch and cancellation (native or container)</summary>
+
+```mermaid
+sequenceDiagram
+    participant Pi
+    box Landstrip
+        participant Run as landstrip run
+        participant Stop as landstrip stop
+        participant Jobs as Job registry
+    end
+    box Worker process
+        participant Worker as Pi RPC worker
+    end
+    Pi->>Run: Spawn with launcher environment
+    Pi->>Run: Send worker environment on a dedicated descriptor
+    Run->>Jobs: Record running job
+    Run->>Worker: Start with worker environment
+    opt Cancellation
+        Pi->>Stop: Spawn with launcher environment
+        Stop->>Jobs: Record stop request
+        Run->>Jobs: Check for stop requests
+        Run->>Worker: Stop process tree
+    end
+    Run->>Jobs: Record final state and exit code
+    Run-->>Pi: Return exit status
+```
+
+</details>
 
 Landstrip is experimental. Use an additional isolation boundary for untrusted
 code. The policy format and interfaces may change between 0.x releases.

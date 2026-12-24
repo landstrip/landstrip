@@ -20,6 +20,10 @@ stay attached to Pi to stream output and request permissions. When you cancel a
 subagent, Pi sends an RPC abort and closes its input. Landstrip stops the job if
 the worker does not exit.
 
+On Linux, native and `container` RPC workers receive their environment through a
+separate descriptor. The Landstrip launcher and job-control commands do not
+inherit worker settings or proxy credentials.
+
 ## Check or change shields
 
 Open `/landstrip-sandbox`. **Overview** reports host support for the current
