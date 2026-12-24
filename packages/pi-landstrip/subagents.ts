@@ -171,12 +171,7 @@ export function dialogKeys(
 const PI_THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 const FALLBACK_THINKING_LEVEL = 'medium';
 
-/**
- * Parse a task `model` override of the form `provider/model[:level]`. The provider is
- * required. The suffix after the last colon is a thinking level only when it is a valid
- * level, so model IDs that contain colons (e.g. `...:free`) stay intact. `variant` is
- * undefined when no level was given.
- */
+// Treat the last colon as a separator only for a recognized thinking level.
 function parseTaskModelOverride(value: string): { model: string; variant?: string } {
   const trimmed = value.trim();
   if (!trimmed) throw new Error('Task model cannot be empty');
@@ -194,10 +189,7 @@ function parseTaskModelOverride(value: string): { model: string; variant?: strin
   return variant ? { model, variant } : { model };
 }
 
-/**
- * Thinking level for a task whose model was overridden without an explicit level: the
- * per-model setting, then `defaultThinkingLevel`, then `medium` (Pi's own order).
- */
+// Match Pi's thinking-level precedence.
 function resolveOverrideThinkingLevel(
   settings: ReturnType<ExtensionAPI['getSettings']> | undefined,
   qualifiedModel: string,
@@ -345,10 +337,7 @@ function readPiPackage(pkgPath: string): PiPackage | undefined {
   }
 }
 
-/**
- * Scroll window that keeps `selected` visible and reports what is hidden, so a
- * truncated list never looks complete.
- */
+// Keep the selection visible and report when rows are hidden.
 function listWindow<T>(
   items: readonly T[],
   selected: number,
@@ -364,7 +353,6 @@ function listWindow<T>(
   };
 }
 
-/** Per-frame drawing context handed to each tab renderer. */
 interface TabFrame {
   contentWidth: number;
   paneHeight?: number;

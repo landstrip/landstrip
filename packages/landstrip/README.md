@@ -59,13 +59,10 @@ Set `DESTDIR` to stage a package. Use the same settings for `make uninstall`.
 
 ## Varlink interfaces
 
-The [interface definitions](varlink) describe the wire format for clients in any
-language. `Sandbox` defines execution errors reported by `Monitor.Fail`.
-`Monitor` defines per-run messages.
+See the [interface definitions](varlink) and the [Varlink service] reference.
+`Sandbox` defines the error names and parameters reported by `Monitor.Fail`.
 
-`serve --stdio` reads NUL-terminated UTF-8 JSON requests from standard input and
-writes replies in the same format to standard output. For example, start a job
-on Unix and capture its output in a new file:
+On Unix, start a job over standard I/O and capture its output in a new file:
 
 ```sh
 printf '%s\0' '{"method":"io.github.landstrip.Jobs.Start",
@@ -75,31 +72,9 @@ printf '%s\0' '{"method":"io.github.landstrip.Jobs.Start",
   landstrip serve --stdio
 ```
 
-`Jobs.Start` requires `program`. The `parameters` object also accepts `args`,
-`shields`, `policy` (a JSON file path) and `launch`. Use the same `execution`,
-`supervision` and `resources` objects as in `start --launch`, but send
-`resources.memory` as an integer in bytes. The service resolves relative
-`execution.cwd` and `execution.output` paths from its working directory.
+Pass the returned `parameters.job.id` to `Jobs.Get` or `Jobs.Wait`.
 
-Jobs are detached by default. `Jobs.Start` rejects `parent` mode. To stop a job
-when process 1234 exits, set `launch.supervision.owner` to
-`{"mode":"pid","pid":1234}`.
-
-`Start` returns `parameters.job` as soon as Landstrip registers the job. The
-program can still fail to start. Closing the connection does not stop the job.
-Pass `parameters.job.id` as `id` to `Get` to check its state or to `Wait` to get
-the final record.
-
-`doctor` calls `Diagnostics.Probe`. Each request requires a `shields` array in
-activation order. Use `[]` for no shields. The report includes `ok` and, if the
-host is unavailable, an `error` message. `Diagnostics.ProbeFailed` means the
-service could not produce a report.
-
-`check` calls `Policy.Check` with the same `shields` selection. An empty array
-checks policy syntax only. `resolve` calls `Policy.Resolve` without probing the
-host. Both take an `input` object with an absolute `cwd` and an ordered array of
-`sources`. Each source specifies `format` (`json` or `yaml`) and either an
-absolute `path` or a `document` string:
+Resolve an inline YAML policy:
 
 ```sh
 printf '%s\0' '{"method":"io.github.landstrip.Policy.Resolve",
@@ -108,16 +83,7 @@ printf '%s\0' '{"method":"io.github.landstrip.Policy.Resolve",
   landstrip serve --stdio
 ```
 
-Set `input.policyRoot` to override the base for filesystem rules. Set
-`input.tool` to an object with `program` and `format` to merge the executable's
-policy last. All sources together may contain up to 1 MiB. The CLI converts
-`-p -` to an inline document. The entire request, including JSON escaping and
-the final NUL, must fit in 64 KiB. Use a file for larger policies.
-
-`doctor`, `check`, `resolve`, `start`, `list`, `get`, `stop` and `wait` start
-`serve --stdio` on demand and print one Varlink reply. The service inherits the
-client's environment and working directory. To use a persistent service, pass
-`--endpoint` after the command. For example, on Linux:
+Start a listener on Linux:
 
 ```sh
 landstrip serve --listen "unix:$XDG_RUNTIME_DIR/landstrip.sock"
@@ -132,28 +98,6 @@ landstrip check --endpoint "$endpoint" -s container -p policy.json
 landstrip list --endpoint "$endpoint"
 landstrip wait --endpoint "$endpoint" --timeout-ms 5000 JOB_ID
 ```
-
-In this example, `wait` gives the job five seconds to finish. If it is still
-running, `wait` returns `Jobs.WaitTimeout` without stopping it. Use
-`--timeout-ms 0` to check immediately or omit the option to wait indefinitely.
-
-Use `unix:/absolute/path` on Unix or `pipe:NAME` on Windows. The client never
-falls back to `--stdio`. Jobs inherit the service's environment and resolve
-relative paths from its working directory. The listener serves multiple clients
-concurrently, with one outstanding call per connection. Use a second connection
-to call `Stop` while `Wait` is pending.
-
-Both transports provide `Jobs`, `Policy` and `Diagnostics`. Only Unix socket
-listeners on Linux provide `Attestation` for PID namespace and cgroup
-inspection. Call `org.varlink.service.GetInterfaceDescription` to read an
-interface definition.
-
-On Windows, `windows status` calls `Windows.Status` over standard I/O or a named
-pipe. The reply contains either `parameters.appContainer` or
-`parameters.restrictedUser`. An unhealthy result has an `error` string inside
-that object. The restricted-user result includes account counts, proxy ports and
-runner details. `windows install`, `windows prepare-appcontainer` and
-`windows uninstall` run locally and return the resulting status.
 
 Change `Sandbox` errors in `src/protocol/failure/schema.rs`, then regenerate the
 interface from `packages/landstrip`:
@@ -230,4 +174,5 @@ also checks the npm packages and extensions.
 [LGPL-2.1-or-later](LICENSE)
 
 [landstrip(1)]: man/man1/landstrip.1
+[Varlink service]: https://landstrip.github.io/landstrip.1.html#Varlink_service
 [rust-toolchain.toml]: ../../rust-toolchain.toml

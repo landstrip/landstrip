@@ -131,24 +131,12 @@ Use
 .B \-\-monitor
 to receive events from one run.
 .P
-The commands
-.BR doctor ,
-.BR check ,
-.BR resolve ,
-.BR "windows status" ,
-.BR start ,
-.BR list ,
-.BR get ,
-.BR stop ,
-and
-.B wait
-are Varlink clients.
-By default, each starts
+By default, Varlink clients start
 .B landstrip serve \-\-stdio
 on demand with the client's environment and working directory.
-Use
-.B \-\-endpoint
-after the command to connect to a persistent service instead.
+See
+.BR "Service options"
+for commands that accept a persistent endpoint.
 .SS Commands
 .TP
 .BI "run " program
@@ -177,9 +165,7 @@ List running jobs, oldest first.
 Return a job record, including the exit status when known.
 .TP
 .BI "wait " id
-Wait indefinitely for the final job record unless
-.B \-\-timeout\-ms
-limits the wait.
+Wait for the final job record.
 .TP
 .BI "stop " id
 Request cancellation. Repeated requests do not extend the grace period.
@@ -204,7 +190,6 @@ cgroup controllers.
 .B serve
 Handle Varlink requests in the foreground over standard input and output,
 a Unix socket or a Windows named pipe.
-Each diagnostic request selects its own shields.
 See
 .BR "Varlink service" .
 .TP
@@ -249,7 +234,6 @@ Select an isolation mechanism for
 .BR check ,
 or
 .BR doctor .
-By default, no shields are selected.
 The development command
 .B selftest
 requires at least one.
@@ -338,11 +322,9 @@ The default is a random ID.
 .BI "\-\-timeout\-ms " ms
 For
 .BR wait ,
-limit only the wait, in milliseconds. Use 0 to check immediately.
-If the job is still running when the wait expires, the command returns
-.B io.github.landstrip.Jobs.WaitTimeout
-without affecting the job.
-By default there is no time limit on the wait.
+pass a wait limit in milliseconds to
+.BR Jobs.Wait .
+Use 0 to check immediately. By default the wait has no time limit.
 .TP
 .BI "\-\-monitor " endpoint
 Connect to the caller's monitor before starting the program.
@@ -407,12 +389,12 @@ See
 .SS Service options
 .TP
 .BI "\-\-endpoint " endpoint
-Connect
+Pass after
 .BR doctor ,
 .BR check ,
 .BR resolve ,
 .BR "windows status" ,
-or a job command to a running
+or a job command to connect to a running
 .B landstrip serve \-\-listen
 service at
 .BI unix: /absolute/path
@@ -474,10 +456,7 @@ policies (default 60080\-60111).
 Choose up to 65 consecutive ports between 1 and 65535.
 .SH SHIELDS
 .SS Linux
-All Linux shields use user, PID, and mount namespaces.
-For policy runs,
-.B landstrip
-checks file and network operations, blocks
+Policy runs check file and network operations, block
 .BR io_uring ,
 and can ask a monitor for a decision on a pending system call.
 .TP
@@ -570,9 +549,8 @@ Platform rules.
 Run
 .B landstrip windows install
 before first use.
-The account retains its existing rights, including those of the Windows
-Users group.
-The policy adds file access to those rights.
+File grants add to the account's existing rights, including those of the
+Windows Users group.
 Set
 .B windows.allowAdditiveGrants
 to true to accept this behavior.
@@ -1008,9 +986,7 @@ oldest first.
 .B stop
 Return an empty
 .B parameters
-object after requesting cancellation. Use
-.B wait
-to confirm termination.
+object after requesting cancellation.
 .TP
 .B windows
 Return the current status after the requested operation. Exactly one of
@@ -1095,7 +1071,7 @@ Requests with
 .B \[dq]oneway\[dq]: true
 receive no reply.
 .P
-Press Ctrl+C to stop the service.
+Press Ctrl+C to stop the service. Running jobs continue independently.
 For Unix socket listeners,
 .BR SIGINT ,
 .BR SIGTERM ,
@@ -1164,7 +1140,8 @@ or an inline
 .B document
 string. The CLI makes file paths absolute before sending them and reads
 .B \-p \-
-from its own standard input. Inline documents count toward the request limit.
+from its own standard input. Use file paths for policies that would exceed
+the request limit as inline documents.
 .P
 Set
 .B input.policyRoot
@@ -1225,13 +1202,8 @@ For example, append a NUL byte to this request:
 .IP
 The service returns
 .B parameters.job
-as soon as Landstrip registers the job. The program can still fail to start.
+on registration, before startup is confirmed.
 Closing the connection does not stop the job.
-Jobs are detached by default.
-To stop a job when a specific process exits, use the
-.B pid
-mode of
-.BR launch.supervision.owner .
 .TP
 .B List
 Return running jobs in
@@ -1257,14 +1229,10 @@ or
 .BR failed .
 Set
 .B timeoutMs
-to limit the wait in milliseconds, use 0 to check immediately, or omit it
-to wait indefinitely.
-If the wait expires, the service returns
-.B Jobs.WaitTimeout
-without affecting the job.
+in milliseconds (0 to check immediately, omitted to wait indefinitely).
 The
 .B timedOut
-state means the job exceeded its own time limit.
+job state means the job exceeded its own time limit.
 .P
 Each of the following errors carries a string in
 .BR parameters.message :
@@ -1273,7 +1241,8 @@ Each of the following errors carries a string in
 The job ID is unknown.
 .TP
 .B io.github.landstrip.Jobs.WaitTimeout
-The job was still running when the wait expired.
+The wait expired while the job was still running. This error does not stop
+the job.
 .TP
 .B io.github.landstrip.Jobs.Failed
 The service could not complete the job operation.

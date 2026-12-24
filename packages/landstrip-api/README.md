@@ -246,14 +246,9 @@ const method = 'io.github.landstrip.Diagnostics.Probe';
 socket.write(JSON.stringify({ method, parameters: { shields: [] } }) + '\0');
 ```
 
-`Probe` requires `shields`, an array of CLI names in activation order. Invalid
-selections produce `org.varlink.service.InvalidParameter`. If the service cannot
-run the probe, it returns `io.github.landstrip.Diagnostics.ProbeFailed` with a
-string `message`.
-
 Pass bytes through the first NUL to `parseProbeReply()` and retain trailing
-bytes for the next reply. The service does not reply to `oneway: true` requests.
-`org.varlink.service.GetInfo` lists the available [interfaces].
+bytes for the next reply. See the [Varlink service] reference for framing,
+diagnostics errors and interface discovery.
 
 ## Filter HTTP traffic
 
@@ -270,6 +265,7 @@ TCP access to that port on Linux, macOS, or Windows `restricted-user`.
 [launcher]: ../landstrip-cli/README.md
 [resource limits]: ../../README.md#resource-limits
 [foreground service]: ../landstrip-cli/README.md#varlink-service
+[Varlink service]: https://landstrip.github.io/landstrip.1.html#Varlink_service
 [landstrip(1)]: ../landstrip/man/man1/landstrip.1
 [`/shared`]: lib/shared.d.ts
 [`/monitor`]: lib/monitor.d.ts

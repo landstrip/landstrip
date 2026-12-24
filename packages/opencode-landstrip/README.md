@@ -53,16 +53,13 @@ fresh policy. Policy rules take precedence over tool approvals.
 
 ### Choose shields
 
-Set `shields` in the host's platform section. Use `[]` to disable shields.
-Landstrip manages the process tree and applies resource limits. Shields add file
-and network rules and enable permission prompts.
+Set `shields` in the host's platform section. Use `[]` to disable shields
+without disabling process tracking or resource limits.
 
 - **macOS:** `macos.shields` defaults to `["seatbelt"]`.
 - **Linux:** `linux.shields` defaults to `["container"]`. For `machine` or
-  either ordered pair, check `/dev/kvm` access with
-  `landstrip doctor -s machine`. `["container", "machine"]` confines VM setup.
-  `["machine", "container"]` confines the broker after it loads the guest. Both
-  apply before guest startup.
+  either ordered pair, run `landstrip doctor -s machine` and see [Linux shields]
+  for KVM requirements and layering order.
 - **Windows:** `windows.shields` defaults to `["appcontainer"]` (`lpac` mode).
   For a separate account, run `landstrip windows install` with elevation as the
   requesting user. Set `windows.shields` to `["restricted-user"]` and
@@ -88,17 +85,10 @@ options before running commands.
 }
 ```
 
-`timeoutMs` must be positive and `graceMs` nonnegative, both in whole
-milliseconds. If both files set a limit, the lower value applies. `memory`
-accepts bytes or a `K`, `M`, `G` or `T` suffix. Linux counts threads toward
-`pids`.
-
-Only the fields shown above are accepted. Invalid settings stop the launch.
-OpenCode controls ownership, working directory, transport and standard streams.
-
-Linux uses cgroups and Windows uses a Job Object. macOS applies only the memory
-limit, to each process's data segment. Landstrip applies the limits the host
-supports and starts the command even if some limits are unavailable.
+Only the fields shown above are accepted. If both files set a limit, the lower
+value applies. Invalid settings stop the launch. OpenCode controls ownership,
+working directory, transport and standard streams. See [launch settings] for
+field values and [resource limits] for host support.
 
 ### Allow network access
 
@@ -120,8 +110,7 @@ For headless Linux runs, configure access in advance. The monitor grants only
 filesystem requests that match policy. On macOS and Windows, permissions stay
 fixed from launch.
 
-See [landstrip(1)](../landstrip/man/man1/landstrip.1) for platform limits and
-policy rules.
+See [landstrip(1)] for policy rules.
 
 ## Check the package
 
@@ -135,3 +124,8 @@ npm run ci:fmt
 ## License
 
 [Apache-2.0](LICENSE).
+
+[Linux shields]: https://landstrip.github.io/landstrip.1.html#Linux
+[launch settings]: https://landstrip.github.io/landstrip.1.html#LAUNCH
+[resource limits]: https://landstrip.github.io/landstrip.1.html#Resource_limits
+[landstrip(1)]: https://landstrip.github.io/landstrip.1.html#POLICY

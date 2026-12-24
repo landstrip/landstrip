@@ -64,16 +64,13 @@ group list.
 
 ### Choose shields
 
-Set `shields` in the host's platform section. Use `[]` to disable shields.
-Landstrip manages the process tree and applies resource limits. Shields add file
-and network rules and enable permission prompts.
+Set `shields` in the host's platform section. Use `[]` to disable shields
+without disabling process tracking or resource limits.
 
 - **macOS:** `macos.shields` defaults to `["seatbelt"]`.
 - **Linux:** `linux.shields` defaults to `["container"]`. For `machine` or
-  either ordered pair, check `/dev/kvm` access with
-  `landstrip doctor -s machine`. `["container", "machine"]` confines VM setup.
-  `["machine", "container"]` confines the broker after it loads the guest. Both
-  apply before guest startup.
+  either ordered pair, run `landstrip doctor -s machine` and see [Linux shields]
+  for KVM requirements and layering order.
 - **Windows:** `windows.shields` defaults to `["appcontainer"]` (`standard`
   mode). For a separate account, run `landstrip windows install` with elevation
   as the requesting user. Set `windows.shields` to `["restricted-user"]` and
@@ -97,17 +94,10 @@ trusted project's `.pi/launch.json`. Move any `resources` section out of
 }
 ```
 
-`timeoutMs` must be positive and `graceMs` nonnegative, both in whole
-milliseconds. Pi uses the lower value for each limit, including any tool
-timeout. `memory` accepts bytes or a `K`, `M`, `G` or `T` suffix. Linux counts
-threads toward `pids`.
-
-Only the fields shown above are accepted. Invalid settings stop the launch. Pi
-controls ownership, working directory, transport and standard streams.
-
-Linux uses cgroups and Windows uses a Job Object. macOS applies only the memory
-limit, to each process's data segment. Landstrip applies the limits the host
-supports and starts the command even if some limits are unavailable.
+Only the fields shown above are accepted. Pi uses the lower value for each
+limit, including any tool timeout. Invalid settings stop the launch. Pi controls
+ownership, working directory, transport and standard streams. See [launch
+settings] for field values and [resource limits] for host support.
 
 ### Set filesystem access
 
@@ -132,8 +122,7 @@ prompt for new domains.
 For Windows AppContainer, set `windows.allowLoopback` to `true` to reach the
 proxy. **This also grants access to other local loopback services.**
 
-See [landstrip(1)](../landstrip/man/man1/landstrip.1) for platform limits and
-policy rules.
+See [landstrip(1)] for policy rules.
 
 ## Approve requests
 
@@ -280,3 +269,8 @@ npm run ci:fmt
 ## License
 
 [Apache-2.0](LICENSE).
+
+[Linux shields]: https://landstrip.github.io/landstrip.1.html#Linux
+[launch settings]: https://landstrip.github.io/landstrip.1.html#LAUNCH
+[resource limits]: https://landstrip.github.io/landstrip.1.html#Resource_limits
+[landstrip(1)]: https://landstrip.github.io/landstrip.1.html#POLICY

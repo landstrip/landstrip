@@ -7,8 +7,7 @@ title: Landstrip
 
 Run a command with restricted file and network access.
 
-Landstrip supports Linux, macOS and Windows. See [shields][shields] and
-[resource limits][resources].
+Landstrip supports Linux, macOS and Windows.
 
 Landstrip is experimental. Use an additional isolation boundary for untrusted
 code.
@@ -28,12 +27,8 @@ for the working directory, timeouts and [resource limits][resources].
 ## Sandboxing
 
 Use `--policy` to load a JSON [policy][policy] for file and network access. For
-YAML, add `--policy-format yaml`. Select a shield with `--shield` to enforce
-the rules:
-
-- Linux: `container`, `machine`, or both
-- macOS: `seatbelt`
-- Windows: `appcontainer` or `restricted-user`
+YAML, add `--policy-format yaml`. Select a [shield][shields] with `--shield` to
+enforce the rules.
 
 ## Documentation
 
