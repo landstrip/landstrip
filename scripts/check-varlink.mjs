@@ -13,6 +13,7 @@ import { parseCommandReply, parseProbeReply } from '../packages/landstrip-api/li
 
 const [binary] = process.argv.slice(2);
 const timeout = 15_000;
+const exitTimeout = 5_000;
 const windows = process.platform === 'win32';
 const linux = process.platform === 'linux';
 const env = { ...process.env, RUST_LOG: 'off' };
@@ -36,10 +37,11 @@ const unknown = { method: `${service}.Unknown` };
 const invalid = { ...probe, parameters: { unexpected: true } };
 const frame = (value) => `${JSON.stringify(value)}\0`;
 
-async function connect(path) {
+async function connect(path, signal) {
   const deadline = performance.now() + timeout;
   for (;;) {
-    const socket = createConnection(path);
+    signal.throwIfAborted();
+    const socket = createConnection({ path, signal });
     socket.setTimeout(timeout, () => socket.destroy(new Error('Varlink exchange timed out')));
     try {
       await once(socket, 'connect');
@@ -52,13 +54,13 @@ async function connect(path) {
       ) {
         throw error;
       }
-      await delay(25);
+      await delay(25, undefined, { signal });
     }
   }
 }
 
-async function checkIncompleteRequest(path) {
-  const socket = await connect(path);
+async function checkIncompleteRequest(path, signal) {
+  const socket = await connect(path, signal);
   // Keep the connection active without completing the request.
   const trickle = setInterval(() => socket.write(' '), 250);
   try {
@@ -73,8 +75,8 @@ async function checkIncompleteRequest(path) {
   }
 }
 
-async function check(path, expectedProbe) {
-  const socket = await connect(path);
+async function check(path, expectedProbe, signal) {
+  const socket = await connect(path, signal);
   try {
     const decoder = new VarlinkDecoder();
     const request = frame(info);
@@ -179,6 +181,24 @@ async function check(path, expectedProbe) {
   }
 }
 
+async function stopService(child, closed) {
+  if (child.pid === undefined) return;
+
+  const timer = new AbortController();
+  const waitForExit = () =>
+    Promise.race([closed, delay(exitTimeout, undefined, { signal: timer.signal })]);
+  try {
+    child.kill();
+    if (await waitForExit()) return;
+    child.kill('SIGKILL');
+    if (!(await waitForExit())) throw new Error('Varlink service did not exit after SIGKILL');
+    throw new Error('Varlink service did not exit after SIGTERM; sent SIGKILL');
+  } finally {
+    timer.abort();
+    child.unref();
+  }
+}
+
 const cli = spawnSync(binary, ['doctor'], { env, timeout });
 assert.ifError(cli.error);
 const expectedProbe = parseProbeReply(cli.stdout);
@@ -187,18 +207,28 @@ const dir = windows ? undefined : await mkdtemp('/tmp/ls-vl-');
 const name = `landstrip-ci-${process.pid}`;
 const path = windows ? `\\\\.\\pipe\\${name}` : join(dir, 's');
 const endpoint = windows ? `pipe:${name}` : `unix:${path}`;
-const child = spawn(binary, ['serve', '--listen', endpoint], { env, stdio: 'inherit' });
-const closed = once(child, 'close');
+const abort = new AbortController();
+const failures = [];
 try {
-  await Promise.race([
-    checkIncompleteRequest(path).then(() => check(path, expectedProbe)),
-    closed.then(([code, signal]) => assert.fail(`service exited early (${code ?? signal})`)),
-  ]);
-} finally {
-  child.kill();
+  const child = spawn(binary, ['serve', '--listen', endpoint], { env, stdio: 'inherit' });
+  const closed = once(child, 'close');
   try {
-    await closed;
+    await Promise.race([
+      checkIncompleteRequest(path, abort.signal).then(() =>
+        check(path, expectedProbe, abort.signal),
+      ),
+      closed.then(([code, signal]) => assert.fail(`service exited early (${code ?? signal})`)),
+    ]);
+  } catch (error) {
+    failures.push(error);
   } finally {
-    if (dir) await rm(dir, { recursive: true, force: true });
+    abort.abort();
+    await stopService(child, closed);
   }
+} catch (error) {
+  failures.push(error);
+} finally {
+  if (dir) await rm(dir, { recursive: true, force: true }).catch((error) => failures.push(error));
 }
+if (failures.length === 1) throw failures[0];
+if (failures.length > 1) throw new AggregateError(failures, 'Varlink smoke test failed');
