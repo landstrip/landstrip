@@ -6,15 +6,14 @@ use crate::host::posix::fd::close_inherited_fds;
 use anyhow::{Context, Result, bail, ensure};
 use linux_raw_sys::general::_LINUX_CAPABILITY_VERSION_3;
 use nix::errno::Errno;
-use nix::fcntl::OFlag;
 use nix::mount::{MsFlags, mount};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::prctl;
 use nix::sys::signal::{self, SaFlags, SigAction, SigHandler, SigSet, SigmaskHow, Signal};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
-use nix::unistd::{Pid, getgid, getpid, getuid, pipe2};
+use nix::unistd::{Pid, getgid, getpid, getuid};
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 
@@ -28,19 +27,19 @@ pub(super) struct Launch {
     gid: libc::gid_t,
     broker: OwnedFd,
     latch: LaunchLatch,
-    gate: File,
+    gate: PipeWriter,
 }
 
 impl Launch {
     pub(super) fn new() -> Result<Self> {
         let broker = open_pidfd(getpid(), 0).context("open broker pidfd")?;
-        let (latch, gate) = pipe2(OFlag::O_CLOEXEC).context("create launch gate")?;
+        let (latch, gate) = io::pipe().context("create launch gate")?;
         Ok(Self {
             uid: getuid().as_raw(),
             gid: getgid().as_raw(),
             broker,
-            latch: LaunchLatch(latch.into()),
-            gate: gate.into(),
+            latch: LaunchLatch(latch),
+            gate,
         })
     }
 
@@ -88,7 +87,7 @@ impl Launch {
 /// launcher places it in a cgroup. Dropping the gate unopened makes init fail.
 pub(super) struct NamespaceParent {
     pid: Pid,
-    gate: File,
+    gate: PipeWriter,
 }
 
 impl NamespaceParent {
@@ -109,7 +108,7 @@ impl NamespaceParent {
 }
 
 /// Namespace init's end of the launch gate.
-struct LaunchLatch(File);
+struct LaunchLatch(PipeReader);
 
 impl LaunchLatch {
     fn pass(mut self) -> Result<()> {
