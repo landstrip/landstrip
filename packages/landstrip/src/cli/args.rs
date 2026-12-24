@@ -865,29 +865,7 @@ impl RunArgs {
             })
             .transpose()?;
         #[cfg(unix)]
-        let inherited_fds = {
-            let mut fds = self.inherit;
-            fds.sort_unstable();
-            if fds.windows(2).any(|pair| pair[0] == pair[1]) {
-                return Err(Error::Usage {
-                    message: "--inherit must not contain duplicate descriptors".to_owned(),
-                });
-            }
-            if let Some(SocketTarget::Fd(fd)) = monitor
-                && fds.binary_search(&fd).is_ok()
-            {
-                return Err(Error::Usage {
-                    message: "--inherit must not include --monitor".to_owned(),
-                });
-            }
-            fds.into_iter()
-                .map(|fd| {
-                    // SAFETY: parse_fd validated this inherited descriptor. The
-                    // CLI owns it; duplicate and monitor checks ensure unique ownership.
-                    unsafe { OwnedFd::from_raw_fd(fd) }
-                })
-                .collect()
-        };
+        let inherited_fds = Self::take_inherited_fds(self.inherit, monitor.as_ref())?;
         #[cfg(unix)]
         let monitor_socket = monitor.map(SocketTarget::connect).transpose()?;
         #[cfg(target_os = "windows")]
@@ -915,6 +893,34 @@ impl RunArgs {
             tool,
             tool_args: program.collect(),
         })
+    }
+
+    #[cfg(unix)]
+    fn take_inherited_fds(
+        mut fds: Vec<RawFd>,
+        monitor: Option<&SocketTarget>,
+    ) -> Result<Vec<OwnedFd>, Error> {
+        fds.sort_unstable();
+        if fds.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(Error::Usage {
+                message: "--inherit must not contain duplicate descriptors".to_owned(),
+            });
+        }
+        if let Some(SocketTarget::Fd(fd)) = monitor
+            && fds.binary_search(fd).is_ok()
+        {
+            return Err(Error::Usage {
+                message: "--inherit must not include --monitor".to_owned(),
+            });
+        }
+        Ok(fds
+            .into_iter()
+            .map(|fd| {
+                // SAFETY: parse_fd validated this inherited descriptor. The
+                // CLI owns it; duplicate and monitor checks ensure unique ownership.
+                unsafe { OwnedFd::from_raw_fd(fd) }
+            })
+            .collect())
     }
 }
 
