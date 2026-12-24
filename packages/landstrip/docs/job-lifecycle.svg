@@ -1,11 +1,26 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="760" height="330"
      viewBox="0 0 760 330" role="img" aria-labelledby="title desc">
-  <!-- SPDX-License-Identifier: Apache-2.0 -->
+  <!-- SPDX-FileCopyrightText: 2026 Jarkko Sakkinen -->
+  <!-- SPDX-License-Identifier: CC-BY-SA-4.0 -->
   <title id="title">Landstrip job states</title>
   <desc id="desc">
     A running job ends as exited when the command exits, stopped on request
     or owner exit, timedOut at the deadline, or failed on a Landstrip error.
   </desc>
+  <metadata>
+    <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+             xmlns:dc="http://purl.org/dc/elements/1.1/"
+             xmlns:cc="http://creativecommons.org/ns#">
+      <cc:Work rdf:about="">
+        <dc:title>Landstrip job states</dc:title>
+        <dc:creator>
+          <cc:Agent><dc:title>Jarkko Sakkinen</dc:title></cc:Agent>
+        </dc:creator>
+        <dc:rights>© 2026 Jarkko Sakkinen</dc:rights>
+        <cc:license rdf:resource="https://creativecommons.org/licenses/by-sa/4.0/"/>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
   <defs>
     <linearGradient id="sky" x2="0" y2="1">
       <stop stop-color="#D0EFEC"/>

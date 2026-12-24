@@ -248,13 +248,9 @@ Both transports expose `Jobs`, `Policy` and `Diagnostics`. Windows also exposes
 
 The `landstrip` crate also ships the [Varlink interfaces] (Apache-2.0).
 
-The [Landstrip wordmark] is © 2026 Jarkko Sakkinen ([CC BY-SA 4.0]). It uses IBM
-Plex Mono ([SIL OFL 1.1]).
+See [Artwork](ARTWORK.md) for image and diagram licenses and font credits.
 
-[Landstrip wordmark]: packages/landstrip.github.io/logo.png
 [job-lifecycle]: packages/landstrip/docs/job-lifecycle.svg
-[CC BY-SA 4.0]: https://creativecommons.org/licenses/by-sa/4.0/
-[SIL OFL 1.1]: https://openfontlicense.org/open-font-license-official-text/
 [landstrip]: packages/landstrip
 [@landstrip/landstrip]: packages/landstrip-cli
 [@landstrip/landstrip-api]: packages/landstrip-api
