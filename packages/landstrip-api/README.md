@@ -55,6 +55,58 @@ Pass `resources: { memory: '2G', cpu: 0.5, pids: 64 }` to
 `buildLandstripPolicy()` to set [resource limits] for native supervision or a
 shielded run. Pi and OpenCode merge each limit separately.
 
+## Manage jobs
+
+Pass the full CLI argument list, starting with `run` or `start`, to the
+[`/jobs`](lib/jobs.d.ts) module. Both functions generate a random job ID and
+accept `timeoutMs` (a positive integer) and `graceMs` (a nonnegative integer).
+Landstrip enforces the deadline and stops the process tree.
+
+```js
+import { once } from 'node:events';
+import { runJob, startJob, waitJob } from '@landstrip/landstrip-api/jobs';
+
+const run = runJob(['run', '--', 'cksum', 'README.md'], {
+  stdio: 'inherit',
+  timeoutMs: 30_000,
+});
+const [code] = await once(run.child, 'close');
+if (code === 124 && (await run.info()).state === 'timedOut') {
+  console.error('cksum timed out');
+}
+
+const job = await startJob(['start', '--', 'cksum', 'README.md'], {
+  output: 'checksum.log',
+});
+console.log(await waitJob(job.id));
+```
+
+`runJob()` returns a handle with `id` and the Node `child` process. Use `child`
+for streams and events. Call `await run.stop()` to stop the job. It is safe to
+call again or after exit. `run.info()` reads the current record and `run.wait()`
+waits for the final record. The handle uses the launch environment for these
+calls. The job stops when the Node process exits unless you set
+`detached: true`.
+
+On Linux, set `payloadEnv` to replace the environment of the command in a native
+or `container` job. Use an absolute command path. `env` still sets the launcher
+and job-control environment. Pass `payloadEnv: {}` for an empty command
+environment. Landstrip reads the values from a separate descriptor and closes it
+before starting the command.
+
+`startJob()` returns a promise for the job record. Background jobs are detached
+by default. Set `ownerPid: process.pid` to attach one to Node. Standard streams
+default to the null device. `output` directs stdout and stderr to a new file.
+
+Use `jobInfo(id)`, `waitJob(id)` and `stopJob(id)` to manage jobs by ID.
+`listJobs()` returns running jobs only, oldest first. If you specified a custom
+`env` or `cwd`, pass the same options as the last argument so the CLI finds the
+same registry. These functions reject with `VarlinkError` on a named CLI error.
+
+The job state is `running`, `exited`, `stopped`, `timedOut` or `failed`. A
+stopped job exits with code 143 and a timed-out job with 124. A program can also
+exit with those codes, so check the state before reporting a stop or timeout.
+
 ## Read a command reply
 
 `doctor`, `check`, and `resolve` write one NUL-terminated JSON reply. Pass the

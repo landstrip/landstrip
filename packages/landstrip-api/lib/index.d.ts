@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 export type {
+  JobState,
+  JobInfo,
+  ManagedJob,
+  JobContext,
+  RunJobOptions,
+  StartJobOptions,
+} from './jobs.js';
+
+export type {
   MonitorEvent,
   MonitorFailure,
   MonitorProcess,
