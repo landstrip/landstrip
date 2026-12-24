@@ -12,7 +12,6 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
-  readdirSync,
   readSync,
   realpathSync,
   rmSync,
@@ -789,81 +788,6 @@ function formatTaskUsageSummary(usage: TaskUsage | undefined): string | undefine
   if (tokens) parts.push(`${formatTokens(tokens)} tok`);
   if (usage.cost) parts.push(`$${usage.cost.toFixed(4)}`);
   return parts.length > 0 ? parts.join(' ') : undefined;
-}
-
-function extractCwdFromSessionFile(filePath: string): string | undefined {
-  const fd = openSync(filePath, 'r');
-  try {
-    const { size } = fstatSync(fd);
-    const prefix = readRange(fd, 0, Math.min(size, 64 * 1024));
-    const newline = prefix.indexOf('\n');
-    if (newline < 0 && size > 64 * 1024) return undefined;
-    const header: unknown = JSON.parse(
-      prefix.toString('utf8', 0, newline < 0 ? prefix.length : newline),
-    );
-    return isRecord(header) && header.type === 'session' && typeof header.cwd === 'string'
-      ? header.cwd
-      : undefined;
-  } finally {
-    closeSync(fd);
-  }
-}
-
-function extractCwdFromTaskJsonFile(filePath: string): {
-  cwd?: string;
-  parentSessionFile?: string;
-} {
-  try {
-    if (lstatSync(filePath).size > MAX_TASK_OUTPUT_BYTES) return {};
-    const data: unknown = JSON.parse(readFileSync(filePath, 'utf8'));
-    if (!isRecord(data)) return {};
-    return {
-      cwd: typeof data.cwd === 'string' ? data.cwd : undefined,
-      parentSessionFile:
-        typeof data.parentSessionFile === 'string' ? data.parentSessionFile : undefined,
-    };
-  } catch {
-    return {};
-  }
-}
-
-function isSubagentSessionDirForCwd(parentSessionDir: string, targetCwd: string): boolean {
-  const resolvedTarget = resolve(targetCwd);
-  const safePath = `--${resolvedTarget.replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`;
-  const targetSessionDir = resolve(join(getAgentDir(), 'sessions', safePath));
-  // A sibling's session header cannot establish ownership of a different task.
-  const tasks = readdirSync(parentSessionDir, { withFileTypes: true });
-  if (!tasks.length) return false;
-  for (const task of tasks) {
-    if (!task.isDirectory()) return false;
-    const taskDir = join(parentSessionDir, task.name);
-    let owned = false;
-    for (const entry of readdirSync(taskDir, { withFileTypes: true })) {
-      // Do not descend into or implicitly delete a task worktree.
-      if (!entry.isFile()) return false;
-      const file = join(taskDir, entry.name);
-      if (file.endsWith('.jsonl')) {
-        const cwd = extractCwdFromSessionFile(file);
-        if (!cwd || resolve(cwd) !== resolvedTarget) return false;
-        owned = true;
-      } else if (file.endsWith('.json')) {
-        const { cwd, parentSessionFile } = extractCwdFromTaskJsonFile(file);
-        if (cwd) {
-          if (resolve(cwd) !== resolvedTarget) return false;
-        } else if (parentSessionFile) {
-          const parent = resolve(parentSessionFile);
-          if (parent !== targetSessionDir && !parent.startsWith(`${targetSessionDir}${sep}`)) {
-            return false;
-          }
-        } else {
-          return false;
-        }
-        owned = true;
-      }
-    }
-    if (!owned) return false;
-  }
-  return true;
 }
 
 function isActive({ state }: Pick<TaskRecord, 'state'>): boolean {
@@ -1940,7 +1864,6 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       this.broker.reset();
       this.restore(ctx);
       await this.restorePrimaryAgent(ctx);
-      await this.cleanupOrphanSubagentSessions(ctx);
       const activeTools = this.pi.getActiveTools();
       const withoutTask = activeTools.filter((tool) => tool !== 'task');
       const nextTools = this.maxSubagents > 0 ? [...withoutTask, 'task'] : withoutTask;
@@ -3839,11 +3762,6 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       let writeError: Error | undefined;
       try {
         controller.signal.throwIfAborted();
-        // Commands have no Pi session header to identify their project during orphan cleanup.
-        writeFileSync(join(sessionDir, 'task.json'), JSON.stringify({ cwd: task.cwd }), {
-          flag: 'wx',
-          mode: 0o600,
-        });
         const fd = openSync(outputFile, 'wx+', 0o600);
         try {
           const writeOutput = (chunk: Buffer | string) => {
@@ -5271,42 +5189,6 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       this.notifyTaskUpdate();
     }
     return deleted;
-  }
-
-  private async cleanupOrphanSubagentSessions(ctx: ExtensionContext): Promise<void> {
-    try {
-      const subagentBaseDir = join(getAgentDir(), 'sessions', 'pi-landstrip');
-      if (!existsSync(subagentBaseDir)) return;
-
-      const sessionFile = ctx.sessionManager.getSessionFile();
-      const sessionDir = sessionFile ? dirname(sessionFile) : undefined;
-      // An incomplete inventory cannot establish that a session is orphaned.
-      const existingParentSessionIds = new Set<string>();
-      for (const { id } of await SessionManager.list(ctx.cwd, sessionDir)) {
-        if (id) existingParentSessionIds.add(id);
-      }
-      for (const { id } of await SessionManager.listAll()) {
-        if (id) existingParentSessionIds.add(id);
-      }
-      const activeId = ctx.sessionManager.getSessionId();
-      if (activeId) existingParentSessionIds.add(activeId);
-
-      const entries = readdirSync(subagentBaseDir, { withFileTypes: true });
-      const targetCwd = ctx.cwd;
-
-      for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
-        const parentSessionId = entry.name;
-        if (existingParentSessionIds.has(parentSessionId)) continue;
-
-        const parentSessionDir = join(subagentBaseDir, parentSessionId);
-        if (isSubagentSessionDirForCwd(parentSessionDir, targetCwd)) {
-          rmSync(parentSessionDir, { recursive: true, force: true });
-        }
-      }
-    } catch {
-      // Ignore errors during orphan cleanup
-    }
   }
 
   private restore(ctx: ExtensionContext): void {

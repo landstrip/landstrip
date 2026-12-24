@@ -223,6 +223,8 @@ unique prefix to open its log. The `tasks` tool supports `list`, `inspect`,
   removes a finished session and its worktree. `R` clears matching finished
   sessions.
 
+Landstrip keeps task artifacts when their parent session is missing.
+
 In **Log**, press `/` to search the full transcript, including tool output
 beyond the preview. Search pauses scrolling. Press Enter, then `n` for the next
 match or Shift+N for the previous one. Esc restores the previous view and follow
