@@ -8,7 +8,7 @@ import { StringDecoder } from 'node:string_decoder';
 import type { ManagedJob } from '@landstrip/landstrip-api/jobs';
 
 import { DiagnosticTail, DIAGNOSTIC_LIMIT_BYTES, formatError, isRecord } from './util.ts';
-import type { LandstripRpcChildProcess } from './api.ts';
+import type { LandstripRpcChildProcess, LandstripSpawnOptions } from './api.ts';
 import { WORKER_AUTH_FD } from './worker-auth-channel.ts';
 
 export type RpcRecord = Readonly<Record<string, unknown>>;
@@ -61,7 +61,7 @@ export type RpcChildProcess = LandstripRpcChildProcess;
 export type RpcSpawn = (
   command: string,
   args: readonly string[],
-  options: SpawnOptions,
+  options: Omit<LandstripSpawnOptions, 'signal'> & Pick<SpawnOptions, 'cwd' | 'env'>,
 ) => ManagedJob;
 
 export interface RpcProcessOptions {

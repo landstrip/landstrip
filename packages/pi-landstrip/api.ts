@@ -126,10 +126,16 @@ export interface LandstripRpcChildProcess {
   off(event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
 }
 
+/** The standard streams are always piped. Set `stdio[4]` to `'pipe'` for the extra Unix pipe. */
+export type LandstripSpawnOptions = Pick<
+  SpawnOptions,
+  'gid' | 'signal' | 'stdio' | 'timeout' | 'uid' | 'windowsHide'
+>;
+
 export type LandstripSpawn = (
   command: string,
   args: readonly string[],
-  options: SpawnOptions,
+  options: LandstripSpawnOptions,
 ) => ChildProcess;
 
 export type LandstripEvent =
