@@ -722,6 +722,18 @@ impl CliCommand {
         Ok(match self {
             Self::Run(args) => args.into_command(input)?,
             Self::Start(args) => {
+                // A leading NUL marks non-UTF-8 argv, which Jobs cannot represent.
+                if args
+                    .program
+                    .iter()
+                    .chain(&args.shield)
+                    .chain(&args.policy)
+                    .any(|value| value.starts_with('\0'))
+                {
+                    return Err(Error::usage(
+                        "start requires UTF-8 for the program, its arguments, --shield and --policy",
+                    ));
+                }
                 let mut words = args.program.into_iter();
                 let program = words
                     .next()
