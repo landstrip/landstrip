@@ -174,11 +174,9 @@ impl SandboxJob {
                 limits.BasicLimitInformation.LimitFlags &= !JOB_OBJECT_LIMIT_JOB_MEMORY;
             }
         }
-        if let Some(count) = resources
-            .pids
-            .and_then(|pids| u32::try_from(pids.count()).ok())
-        {
-            limits.BasicLimitInformation.ActiveProcessLimit = count;
+        if let Some(pids) = resources.pids {
+            limits.BasicLimitInformation.ActiveProcessLimit =
+                u32::try_from(pids.count()).unwrap_or(u32::MAX);
             limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
             if let Err(error) = self.set_limits(&limits) {
                 tracing::warn!(%error, "cannot set job process limit");

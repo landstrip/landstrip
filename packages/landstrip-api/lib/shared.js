@@ -842,6 +842,11 @@ function inspectPluginLaunch(globalPath, projectPath) {
     }
     return `${bytes} ${units[i]}`;
   };
+  const windowsProcessLimit = 0xffffffff;
+  const processes = (count) =>
+    platform === 'windows' && count > windowsProcessLimit
+      ? `${count} (capped at ${windowsProcessLimit})`
+      : String(count);
   const limit = (key, value, format = String, unsupported = false) => {
     if (value === undefined) return 'Not set';
     return `${format(value)} · ${sources[key]}${unsupported ? ' · Unsupported' : ''}`;
@@ -852,15 +857,7 @@ function inspectPluginLaunch(globalPath, projectPath) {
       ['Grace period', limit('graceMs', supervision.graceMs, duration)],
       ['Memory', limit('memory', resources.memory, memory)],
       ['CPU', limit('cpu', resources.cpu, String, platform === 'macos')],
-      [
-        'Processes',
-        limit(
-          'pids',
-          resources.pids,
-          String,
-          platform === 'macos' || (platform === 'windows' && resources.pids > 0xffffffff),
-        ),
-      ],
+      ['Processes', limit('pids', resources.pids, processes, platform === 'macos')],
     ],
   };
 }
