@@ -818,7 +818,7 @@ Allow this many milliseconds after a termination request before forcing exit
 on Unix (a nonnegative integer, default: 1000).
 Windows terminates the job directly.
 .SS Resource limits
-Resource limits apply with or without shields.
+For jobs that use the host root, resource limits apply with or without shields.
 The host applies each supported limit and starts the command even if some
 limits are unavailable.
 .TP
@@ -890,6 +890,7 @@ namespace when its init process exits.
 On Linux,
 .B landstrip run \-s container
 accepts a pair of directories instead of policy files.
+This mode rejects resource limits in the launch settings.
 Use absolute host paths to disjoint directory trees for
 .B \-\-runtime
 and
