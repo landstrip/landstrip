@@ -988,10 +988,11 @@ const plugin: Plugin.Plugin = {
         if (candidate) blockedPath = normalizeBlockedPath(candidate, directory);
       }
       if (blockedPath) {
-        const blockedOperation = blockedMonitor?.operation ?? seatbeltFs?.operation ?? 'read';
+        const operation = blockedMonitor?.operation ?? seatbeltFs?.operation;
+        const access = operation ? `${operation} access` : 'access';
         notifyOnce(
           `blocked:${blockedPath}`,
-          `Sandbox blocked ${blockedOperation} to "${blockedPath}". No live TUI presenter was available, so access remains denied.`,
+          `Sandbox blocked ${access} to "${blockedPath}". No live TUI presenter was available, so access remains denied.`,
           'warning',
         );
       }

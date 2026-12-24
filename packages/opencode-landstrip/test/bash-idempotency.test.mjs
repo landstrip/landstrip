@@ -168,7 +168,7 @@ function shellModel(handlers, cwd, t) {
     const result = makeResult(`cat: ${path}: Permission denied`);
     for (let delivery = 0; delivery < afterCount; delivery++) {
       await handlers.tool['execute.after']({ ...event, status: 'completed', result });
-      const warning = `opencode-landstrip: Sandbox blocked read to "${path}". No live TUI presenter was available, so access remains denied.`;
+      const warning = `opencode-landstrip: Sandbox blocked access to "${path}". No live TUI presenter was available, so access remains denied.`;
       assert.deepEqual(warnings, hasDiagnostic ? [warning] : [], name);
       assert.deepEqual(errors, [], name);
     }
@@ -255,7 +255,7 @@ test('structured traps are trusted only from the trap channel when --monitor is 
       }
 
       assert.deepEqual(warnings, [
-        `opencode-landstrip: Sandbox blocked read to "${blockedPath}". No live TUI presenter was available, so access remains denied.`,
+        `opencode-landstrip: Sandbox blocked read access to "${blockedPath}". No live TUI presenter was available, so access remains denied.`,
       ]);
       assert.deepEqual(errors, [
         `opencode-landstrip: landstrip: filesystem read denied (${blockedPath})`,
@@ -782,7 +782,7 @@ test('headless trap server answers queries without treating deferred query stanz
         result: { output: '' },
       });
       assert.deepEqual(warnings, [
-        `opencode-landstrip: Sandbox blocked read to "${blockedPath}". No live TUI presenter was available, so access remains denied.`,
+        `opencode-landstrip: Sandbox blocked read access to "${blockedPath}". No live TUI presenter was available, so access remains denied.`,
       ]);
       assert.deepEqual(errors, [
         `opencode-landstrip: landstrip: filesystem read denied (${blockedPath})`,
