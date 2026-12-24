@@ -125,6 +125,10 @@ npm run ci:fmt
 
 [Apache-2.0](LICENSE).
 
+The Acme demo material in the screenshot is © 2026 Jarkko Sakkinen ([CC BY-SA
+4.0]). This license does not cover third-party interfaces or marks.
+
+[CC BY-SA 4.0]: https://creativecommons.org/licenses/by-sa/4.0/
 [Linux shields]: https://landstrip.github.io/landstrip.1.html#Linux
 [launch settings]: https://landstrip.github.io/landstrip.1.html#LAUNCH
 [resource limits]: https://landstrip.github.io/landstrip.1.html#Resource_limits
