@@ -285,6 +285,7 @@ function buildWrappedCommand(
   command: string,
   monitor: ShellMonitor,
   shields: ReturnType<typeof sandboxShields>,
+  policyRoot: string,
 ): string {
   const monitorArgs =
     monitor.kind === 'output'
@@ -294,6 +295,7 @@ function buildWrappedCommand(
     landstripBinaryPath(),
     'run',
     ...shields.flatMap((name) => ['--shield', name]),
+    ...(shields.length > 0 ? ['--policy-root', policyRoot] : []),
     ...monitorArgs,
     '-p',
     policyPath,
@@ -571,6 +573,7 @@ const plugin: Plugin.Plugin = {
             originalCommand,
             monitor,
             shields,
+            directory,
           );
           if (command !== existing.wrappedCommand) {
             // Keep the tool's initial wrapper as a lookup key for repeated hooks.
@@ -636,7 +639,6 @@ const plugin: Plugin.Plugin = {
                   ? { ...config.macos, logTag: darwinLogTag }
                   : config.macos,
               windows: config.windows,
-              baseDirectory: directory,
               httpProxyPort: policyProxyPort,
             }),
           }),
@@ -666,6 +668,7 @@ const plugin: Plugin.Plugin = {
               originalCommand,
               monitor,
               shields,
+              directory,
             );
         if (launch) {
           const shellName = win32.parse(launch.shell).name.toLowerCase();
@@ -685,6 +688,7 @@ const plugin: Plugin.Plugin = {
           launch.args = [
             'run',
             ...shields.flatMap((name) => ['--shield', name]),
+            ...(shielded ? ['--policy-root', directory] : []),
             '-p',
             policy.path,
             '--',
