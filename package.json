@@ -1,6 +1,6 @@
 {
   "name": "landstrip-monorepo",
-  "version": "0.27.0",
+  "version": "0.27.1",
   "private": true,
   "description": "Landstrip CLI, Node.js API and extensions for Pi and OpenCode",
   "homepage": "https://github.com/landstrip/landstrip#readme",
