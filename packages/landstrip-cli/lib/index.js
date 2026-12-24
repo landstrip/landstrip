@@ -16,21 +16,16 @@ const packagePrefix = '@landstrip/landstrip';
 const targetPackageName = (target) => `${packagePrefix}-${target}`;
 const officialPackageNames = new Set([packagePrefix, ...targets.map(targetPackageName)]);
 
-function target(platform, arch) {
+function packageName(platform = process.platform, arch = process.arch) {
   const key = `${platform}-${arch}`;
   if (!targets.includes(key)) {
     throw new Error(`Unsupported landstrip platform: ${platform} ${arch}`);
   }
-  return key;
-}
-
-function packageName(platform = process.platform, arch = process.arch) {
-  return targetPackageName(target(platform, arch));
+  return targetPackageName(key);
 }
 
 function binaryPath(platform = process.platform, arch = process.arch) {
-  const key = target(platform, arch);
-  const name = targetPackageName(key);
+  const name = packageName(platform, arch);
   let manifest;
 
   try {
@@ -44,7 +39,7 @@ function binaryPath(platform = process.platform, arch = process.arch) {
     );
   }
 
-  const binary = key.startsWith('win32-') ? 'bin/landstrip.exe' : 'bin/landstrip';
+  const binary = name.startsWith(`${packagePrefix}-win32-`) ? 'bin/landstrip.exe' : 'bin/landstrip';
   const resolved = path.join(path.dirname(manifest), binary);
 
   let filePath;
