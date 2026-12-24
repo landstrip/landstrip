@@ -294,8 +294,13 @@ impl ResolvedDenyPaths {
         if cfg!(target_os = "windows") {
             return Vec::new();
         }
-        let rules = self.as_rules();
-        allow_patterns.retain(|allow| allow.overrides_deny(&rules));
+        allow_patterns.retain(|allow| {
+            self.concrete.iter().any(|root| allow.overrides_deny(root))
+                || self
+                    .patterns
+                    .iter()
+                    .any(|pattern| allow.overrides_deny(pattern))
+        });
         allow_patterns
     }
 

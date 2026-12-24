@@ -718,14 +718,6 @@ impl<'a> DenyRuleSet<'a> {
         }
     }
 
-    pub(crate) fn roots(self) -> &'a [PathBuf] {
-        self.roots
-    }
-
-    pub(crate) fn patterns(self) -> &'a [GlobPattern] {
-        self.patterns
-    }
-
     pub(crate) fn matches(self, path: &Path) -> bool {
         self.roots.iter().any(|root| {
             path.is_under(root)
@@ -758,25 +750,5 @@ impl<'a> DenyRuleSet<'a> {
                         && pattern.has_unexcused_under(dir, |candidate| self.matches(candidate))
                 }
             })
-    }
-}
-
-impl OverridesDeny<DenyRuleSet<'_>> for Path {
-    fn overrides_deny(&self, deny: &DenyRuleSet<'_>) -> bool {
-        deny.roots().iter().any(|root| self.overrides_deny(root))
-            || deny
-                .patterns()
-                .iter()
-                .any(|pattern| self.overrides_deny(pattern))
-    }
-}
-
-impl OverridesDeny<DenyRuleSet<'_>> for GlobPattern {
-    fn overrides_deny(&self, deny: &DenyRuleSet<'_>) -> bool {
-        deny.roots().iter().any(|root| self.overrides_deny(root))
-            || deny
-                .patterns()
-                .iter()
-                .any(|pattern| self.overrides_deny(pattern))
     }
 }
