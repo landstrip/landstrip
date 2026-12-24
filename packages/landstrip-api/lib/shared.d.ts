@@ -203,7 +203,7 @@ export function writeSandboxConfigFile(
   config: SandboxConfigFile,
 ): void;
 
-/** An omitted selection uses the platform's default shield; [] selects native supervision. */
+/** Omit the selection for the platform's default shield. Use [] for no shields. */
 export function sandboxShields<P extends SandboxPlatform>(
   config: Pick<SandboxConfigFile, SandboxPlatform>,
   platform: P,
@@ -416,7 +416,7 @@ export interface QuerySeatbeltDenialsOptions {
 }
 
 /**
- * Creates a valid per-run `macos.logTag`, preserving an optional base tag
+ * Creates a valid per-run `macos.logTag`, preserving the supplied base tag
  * prefix.
  */
 export function createDarwinLogTag(prefix?: string, baseTag?: string): string;

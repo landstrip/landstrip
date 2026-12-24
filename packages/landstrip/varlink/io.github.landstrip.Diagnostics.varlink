@@ -19,12 +19,12 @@ type Placement (
   controllers: [](cpu, memory, pids)
 )
 
-# Supply shields in activation order. An empty array checks native supervision.
+# Supply shields in activation order. Use [] to check the host without shields.
 # An unhealthy host returns ok=false and an error message.
 method Probe(shields: []string) -> (
   ok: bool,
   platform: (linux, macos, windows),
-  # Shield names in activation order. Empty for native supervision.
+  # Shield names in activation order. Empty when no shields are selected.
   shields: []string,
   placement: ?Placement,
   supported: Capabilities,

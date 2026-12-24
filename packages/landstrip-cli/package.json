@@ -1,7 +1,7 @@
 {
   "name": "@landstrip/landstrip",
   "version": "0.27.1",
-  "description": "Landstrip CLI for command supervision, resource limits and optional sandboxing",
+  "description": "Run a command with restricted file and network access",
   "homepage": "https://github.com/landstrip/landstrip#readme",
   "bugs": {
     "url": "https://github.com/landstrip/landstrip/issues"

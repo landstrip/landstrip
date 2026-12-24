@@ -14,7 +14,7 @@ The package installs the [launcher] and the native executable for your host.
 ## Run a command
 
 This example runs `cksum` with the shield that `sandboxShields({})` selects for
-Linux or macOS. The CLI itself defaults to native supervision.
+Linux or macOS. The CLI runs without shields by default.
 
 ```js
 const { execFileSync } = require('node:child_process');
@@ -42,7 +42,7 @@ try {
 ```
 
 `sandboxShields()` reads the ordered list for the current host. Set it to `[]`
-for native supervision. Pass each selected shield in its own `--shield` option.
+to disable shields. Pass each selected shield in its own `--shield` option.
 
 - `linux.shields` defaults to `["container"]`. Linux also accepts `machine` or
   both shields in either order.
@@ -58,8 +58,8 @@ the launch object for both native and shielded jobs. The CLI accepts `--launch`
 ## Manage jobs
 
 Use [`/jobs`](lib/jobs.d.ts) to run a foreground process with `runJob()` or
-start a background job with `startJob()`. Both accept an optional `launch`
-object of type `Launch`:
+start a background job with `startJob()`. Both accept a `launch` object of type
+`Launch`:
 
 - `execution.cwd` sets the command's working directory. Only `startJob()`
   accepts `execution.output`.
@@ -108,9 +108,9 @@ and job-control environment. Pass `payloadEnv: {}` for an empty command
 environment. Landstrip reads the values from a separate descriptor and closes it
 before starting the command.
 
-`startJob(request, context)` returns a promise for the job record. Pass
-`program` and optional `args`, `shields`, `policy` (a file path) and `launch` in
-the request. Background jobs default to `{ mode: 'detached' }` and reject
+`startJob(request, context)` returns a promise for the job record. The request
+requires `program` and also accepts `args`, `shields`, `policy` (a file path)
+and `launch`. Background jobs default to `{ mode: 'detached' }` and reject
 `parent`. Set `launch.supervision.owner` to `{ mode: 'pid', pid: process.pid }`
 to attach one to Node. Standard streams default to the null device.
 `launch.execution.output` directs stdout and stderr to a new file.
@@ -128,9 +128,9 @@ stop (143) or timeout (124) from a program that returned the same code.
 ### Jobs transport
 
 By default, each Jobs request starts `landstrip serve --stdio`, writes one
-Varlink request, closes stdin and reads one reply. The optional final `context`
-argument sets `cwd`, `env`, `uid` and `gid` for that local service process. Use
-the same context for subsequent calls so they find the same registry.
+Varlink request, closes stdin and reads one reply. The final `context` argument
+sets `cwd`, `env`, `uid` and `gid` for that local service process. Use the same
+context for subsequent calls so they find the same registry.
 
 To use a running service, pass `{ endpoint: 'unix:/absolute/path' }` on Linux or
 macOS or `{ endpoint: 'pipe:NAME' }` on Windows. The client connects directly
@@ -158,7 +158,7 @@ Invalid parameters can produce `org.varlink.service.InvalidParameter`.
 ## Check host readiness
 
 Use `probeHostReadiness(shields, options)` from [`/shared`] to check the host.
-Pass shield names in activation order or `[]` for native supervision.
+Pass shield names in activation order or `[]` to check the host without shields.
 
 ```js
 import {

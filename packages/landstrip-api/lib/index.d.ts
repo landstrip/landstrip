@@ -43,7 +43,7 @@ export interface LandstripNetworkPolicy {
   allowLocalBinding?: boolean;
   allowAllUnixSockets?: boolean;
   allowUnixSockets?: LandstripPathSelector[];
-  /** Linux: replace the automatically discovered supervisor socket paths. */
+  /** Linux: replace the detected service manager socket paths. */
   supervisorSockets?: LandstripPathSelector[];
   httpProxyPort?: number;
   socksProxyPort?: number;
@@ -73,7 +73,7 @@ export interface LandstripWindowsPolicy {
   allowAdditiveGrants?: boolean;
 }
 
-/** Per-run limits for native supervision and shielded runs. */
+/** Per-run limits apply with or without shields. */
 export interface LandstripResourceLimits {
   /** Bytes or a K, M, G or T suffix. On macOS, limits each process's data segment. */
   memory?: number | string;
@@ -103,7 +103,7 @@ export type Shields<P extends SandboxPlatform = SandboxPlatform> = {
   windows: readonly ['appcontainer'] | readonly ['restricted-user'];
 }[P];
 
-/** An empty list selects native supervision; otherwise shields run in order. */
+/** Shields run in order. An empty list disables them. */
 export type ShieldSelection<P extends SandboxPlatform = SandboxPlatform> =
   | readonly []
   | Shields<P>;
@@ -173,7 +173,7 @@ export interface SandboxLinuxConfig {
 export interface SandboxDarwinConfig {
   shields?: ShieldSelection<'macos'>;
   /**
-   * Optional Seatbelt log correlation tag; same restrictions as
+   * Seatbelt log correlation tag; same restrictions as
    * LandstripDarwinPolicy.logTag.
    */
   logTag?: string;

@@ -31,7 +31,7 @@ Press **R** to refresh. Select shields with Left or Right and press Enter to
 apply.
 
 On Linux, `/sandbox shields machine container` selects both shields in that
-order. Use `/sandbox shields none` for native supervision or
+order. Use `/sandbox shields none` to disable shields or
 `/sandbox shields inherit` to remove the override in the current scope.
 
 In `@build:0D:2W`, `build` is the primary agent. The sandbox has no configured
@@ -41,7 +41,7 @@ domains (`0D`) and two writable paths (`2W`). Session grants apply separately.
 - `*D`: The proxy accepts all domains subject to `network.deniedDomains`.
 - `OPEN`: Commands access the network directly.
 - `BLOCK`: Windows AppContainer isolates commands from the network and proxy.
-- `@build:OFF`: Native supervision is active. `OFF` refers to shields.
+- `@build:OFF`: Shields are off. Resource limits still apply.
 
 ## Configure the policy
 
@@ -62,7 +62,7 @@ group list.
 
 ### Choose shields
 
-Set `shields` in the host's platform section. Use `[]` for native supervision:
+Set `shields` in the host's platform section. Use `[]` to disable shields.
 Landstrip manages the process tree and applies resource limits. Shields add file
 and network rules and enable permission prompts.
 
@@ -85,8 +85,8 @@ shows its source: Global, Project, or both. **R** reloads the limits. The view
 flags unsupported limits and reports invalid files.
 
 Set limits for shell commands and subagents in `~/.pi/agent/launch.json` or a
-trusted project's `.pi/launch.json`. Both files are optional. Move any
-`resources` section out of `sandbox.json` before running commands.
+trusted project's `.pi/launch.json`. Move any `resources` section out of
+`sandbox.json` before running commands.
 
 ```json
 {
@@ -209,7 +209,7 @@ Supply the region through the model ARN, `AWS_REGION`, or `AWS_DEFAULT_REGION`.
 
 ### Start or resume a task
 
-Pass `description`, `prompt`, and `subagent_type` to `task`. Optional fields:
+`task` requires `description`, `prompt`, and `subagent_type`. It also accepts:
 
 - `background: true`: Return immediately. Completion triggers a follow-up turn.
 - `include_context: true`: Include a bounded summary of recent parent messages.

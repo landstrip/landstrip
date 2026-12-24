@@ -9,22 +9,22 @@ The npm launcher starts the native Landstrip CLI on Linux, macOS and Windows
 npm install --save-dev @landstrip/landstrip
 ```
 
-Keep npm optional dependencies enabled to install the platform package. Linux
-AppImages require glibc 2.36 or later. Choose a FUSE mount (the default) or set
+npm installs the binary package for your platform. Linux AppImages require glibc
+2.36 or later. Choose a FUSE mount (the default) or set
 `APPIMAGE_EXTRACT_AND_RUN=1` to extract the image at launch.
 
 ## Run a command
 
-By default, `run` manages the command's process tree and returns its exit
-status. This is **native supervision**:
+`run` tracks the command and its child processes and returns the command's exit
+status:
 
 ```sh
 npx landstrip run -- node --version
 ```
 
 `run` and `start` accept `--launch` (`-l`) at most once. Use it to set the
-working directory, supervision options and [resource limits]. For example, save
-this as `launch.json`:
+working directory, timeouts and [resource limits]. For example, save this as
+`launch.json`:
 
 ```json
 {
@@ -45,7 +45,7 @@ Use `--policy` (`-p`) for file and network rules. Landstrip rejects `resources`
 in access policies. Without a shield (`--shield` or `-s`), `run` enforces no
 access rules.
 
-- `doctor` checks host support for native supervision or the selected shields.
+- `doctor` checks whether the host can run commands with or without shields.
 - `check` validates policy syntax only unless you select a shield. With shields,
   it also resolves paths and checks the policy against host capabilities.
 - `run` starts the command.
@@ -140,10 +140,10 @@ npx landstrip list --endpoint pipe:landstrip
 npx landstrip windows status --endpoint pipe:landstrip
 ```
 
-Each `doctor` call selects its own shields. Omit `-s` for native supervision. If
-the connection fails, the command fails without starting a local service.
-Stopping the service leaves running jobs under their supervisors. See
-[landstrip(1)] for request limits and Linux instance methods.
+Each `doctor` call selects its own shields. Omit `-s` to check the host without
+shields. If the connection fails, the command fails without starting a local
+service. Stopping the service does not stop running jobs. See [landstrip(1)] for
+request limits and Linux instance methods.
 
 ## License
 

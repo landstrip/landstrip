@@ -22,8 +22,8 @@ OpenCode starts the command only after Landstrip setup succeeds.
 
 Open `/sandbox` to review the policy and check host support for the current
 selection. Press **R** to refresh. Select shields with Left or Right and press
-Enter to apply. Confirm **none** with Enter for native supervision. Esc cancels
-the confirmation or closes the pane.
+Enter to apply. To disable shields, select **none** and press Enter again to
+confirm. Esc cancels the confirmation or closes the pane.
 
 The selection updates the project file if it sets shields for this host;
 otherwise it updates the user file. If plugin options set shields, edit them
@@ -51,7 +51,7 @@ fresh policy. Policy rules take precedence over tool approvals.
 
 ### Choose shields
 
-Set `shields` in the host's platform section. Use `[]` for native supervision:
+Set `shields` in the host's platform section. Use `[]` to disable shields.
 Landstrip manages the process tree and applies resource limits. Shields add file
 and network rules and enable permission prompts.
 
@@ -75,9 +75,9 @@ unsupported limits and reports invalid files. Press Tab to return to the
 overview.
 
 Set limits for shell commands in `~/.config/opencode/launch.json` or
-`.opencode/launch.json`. Both files are optional. The user file follows
-`XDG_CONFIG_HOME` like `sandbox.json`. Move any `resources` section out of
-`sandbox.json` and plugin options before running commands.
+`.opencode/launch.json`. The user file follows `XDG_CONFIG_HOME` like
+`sandbox.json`. Move any `resources` section out of `sandbox.json` and plugin
+options before running commands.
 
 ```json
 {

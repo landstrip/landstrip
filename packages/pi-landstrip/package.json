@@ -1,7 +1,7 @@
 {
   "name": "pi-landstrip",
   "version": "0.27.1",
-  "description": "Landstrip command supervision and sandboxing for Pi shell commands and subagents",
+  "description": "Restrict file and network access and limit resource use for Pi shell commands and subagents",
   "keywords": [
     "landstrip",
     "pi-extension",

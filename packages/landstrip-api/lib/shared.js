@@ -682,7 +682,7 @@ function parseResourceLimits(value) {
       : memory;
     if (!Number.isSafeInteger(bytes) || bytes <= 0) {
       throw new Error(
-        'resources.memory must be a positive safe byte count (optional K, M, G or T suffix)',
+        'resources.memory must be a positive safe byte count with or without a K, M, G or T suffix',
       );
     }
     resources.memory = bytes;

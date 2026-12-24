@@ -2,7 +2,7 @@
 .\" Copyright (c) 2026 Jarkko Sakkinen
 .TH LANDSTRIP 1 2026-12-24 "landstrip 0.27.1"
 .SH NAME
-landstrip \- supervise commands with resource limits and optional sandboxing
+landstrip \- run a command with restricted file and network access
 .SH SYNOPSIS
 .SY landstrip
 .OP \-\-debug
@@ -114,10 +114,10 @@ landstrip \- supervise commands with resource limits and optional sandboxing
 .SH DESCRIPTION
 .B landstrip
 manages a command's process tree and applies the resource limits you set.
-The default mode is native supervision.
+By default, commands run without shields.
 Use
 .B \-\-launch
-to set execution options, supervision and resource limits.
+to set the working directory, job owner, timeouts and resource limits.
 Use
 .B \-\-policy
 to load an access policy and
@@ -155,7 +155,6 @@ after the command to connect to a persistent service instead.
 Start
 .I program
 with the supplied arguments.
-Native supervision uses the host's process management mechanisms.
 On Linux,
 .B landstrip
 uses user, PID, and mount namespaces and prevents the program from gaining
@@ -166,7 +165,7 @@ On Windows, it runs the program in a Job Object under the caller's account.
 File and network rule enforcement and permission requests require a shield.
 .TP
 .BI "start " program
-Start a background job and return its record once the supervisor registers it.
+Register a background job and return its record.
 Registration does not guarantee that the program has started successfully.
 The job has no standard input. Output is discarded unless redirected with
 .BR execution.output .
@@ -197,8 +196,8 @@ shields support the resulting policy.
 Print the merged policy with paths resolved.
 .TP
 .B doctor
-Check whether native process supervision is available or, if shields are
-selected, report their capabilities and availability on this host.
+Check whether the host can run commands with the selected shields or,
+by default, without shields.
 On Linux, either report includes the detected resource tier and available
 cgroup controllers.
 .TP
@@ -250,7 +249,7 @@ Select an isolation mechanism for
 .BR check ,
 or
 .BR doctor .
-Omit this option for native supervision.
+By default, no shields are selected.
 The development command
 .B selftest
 requires at least one.
@@ -739,8 +738,8 @@ to port 60080:
 .EE
 .SS Linux service manager sockets
 .B landstrip
-reserves service manager sockets for the supervisor because these
-services can start processes outside the sandbox.
+blocks sandboxed commands from accessing service manager sockets because
+these services can start processes outside the sandbox.
 It locates the sockets using
 .BR DBUS_SYSTEM_BUS_ADDRESS ,
 .BR DBUS_SESSION_BUS_ADDRESS ,
@@ -764,7 +763,7 @@ or the monitor opens a proxy connection limited to
 The
 .B \-\-launch
 option takes a JSON object in a file or inline.
-All fields are optional.
+Omitted fields use their defaults.
 For example, save this as
 .I build.json
 to capture a background job's output and set a one-minute time limit:
@@ -814,7 +813,7 @@ An existing file is an error.
 Only
 .B start
 accepts this field.
-.SS Supervision
+.SS Job ownership and timeouts
 .TP
 .B supervision.owner
 Stop the job when its owner exits.
@@ -841,7 +840,7 @@ Allow this many milliseconds after a termination request before forcing exit
 on Unix (a nonnegative integer, default: 1000).
 Windows terminates the job directly.
 .SS Resource limits
-Resource limits apply to native supervision and shielded runs.
+Resource limits apply with or without shields.
 The host applies each supported limit and starts the command even if some
 limits are unavailable.
 .TP
@@ -999,7 +998,7 @@ The fields
 .BR ownerPid ,
 and
 .B output
-are optional.
+appear only when set.
 .TP
 .B list
 Return running jobs in
@@ -1115,7 +1114,8 @@ to retrieve an interface definition.
 .B io.github.landstrip.Diagnostics.Probe
 requires a
 .B shields
-array in activation order. Pass an empty array for native supervision.
+array in activation order.
+Pass an empty array to check the host without shields.
 Each call returns the same report as
 .B doctor
 with the requested shields.
@@ -1201,7 +1201,7 @@ Supply the required string
 .B program
 directly in
 .BR parameters .
-Optional fields in the same object are
+The same object can also contain
 .BR args ,
 .BR shields ,
 .B policy
@@ -1225,9 +1225,8 @@ For example, append a NUL byte to this request:
 .IP
 The service returns
 .B parameters.job
-as soon as the supervisor registers the job. It does not wait for the
-program to start successfully.
-The supervisor manages the job even after the connection closes.
+as soon as Landstrip registers the job. The program can still fail to start.
+Closing the connection does not stop the job.
 Jobs are detached by default.
 To stop a job when a specific process exits, use the
 .B pid

@@ -1,8 +1,9 @@
 # <img src="packages/landstrip.github.io/logo.png" alt="Landstrip" width="384">
 
-Landstrip runs commands on Linux, macOS and Windows. It manages each command's
-process tree, applies the [resource limits](#resource-limits) you set, and uses
-optional [shields](#usage) to restrict file and network access.
+Run a command with restricted file and network access.
+
+Landstrip supports Linux, macOS and Windows. See [Usage](#usage) and
+[Resource limits](#resource-limits).
 
 ```mermaid
 ---
@@ -18,7 +19,7 @@ block-beta
     cli["CLI"]:2 varlink["Varlink"]:2 nodeApi["Node.js API"]:2
     coreTitle["Runtime"]:6
     policy["Filesystem and<br/>network policy"]:2
-    supervisor["Launch and<br/>supervision"]:2
+    supervisor["Job control"]:2
     resources["Resources"]:2
     shieldsTitle["Shields"]:6
     linux["Linux"]:2 macos["macOS"]:2 windows["Windows"]:2
@@ -62,16 +63,16 @@ npm installs the native executable for x64 or arm64. See the
 
 ## Usage
 
-The CLI uses **native supervision** by default. It manages the command and its
-child processes, then returns the command's exit status.
+`run` starts the command, tracks its child processes and returns the command's
+exit status. By default, it runs without shields.
 
 ```sh
 npx landstrip run -- node --version
 ```
 
-Use `start` to launch a background job. It returns `parameters.job.id` when the
-supervisor registers the job. The program can still fail to start. To capture
-standard output and error in a new file, save this as `build.json`:
+`start` registers a background job and returns its ID in `parameters.job.id`.
+The program can still fail to start. To capture standard output and error in a
+new file, save this as `build.json`:
 
 ```json
 {
@@ -92,16 +93,15 @@ npx landstrip wait --timeout-ms 5000 JOB_ID
 `wait` waits indefinitely by default. Set `--timeout-ms 0` to check immediately.
 If the wait expires, `wait` returns `Jobs.WaitTimeout` without stopping the job.
 
-In this example, `wait` gives the job five seconds to finish. The supervisor
-cancels the job after one minute (`supervision.timeoutMs`). By default, `run`
-stops the job when its parent exits. `start` leaves the job running after the
-client exits.
+In this example, `wait` waits up to five seconds. Landstrip stops the job after
+one minute (`supervision.timeoutMs`). By default, `run` stops the job when its
+parent exits. `start` leaves the job running after the client exits.
 
 The job registry reports these states. `exited` includes nonzero exit codes.
 
-![Run or start registers a running job. Command exit, a stop request or owner
-exit, a timeout, and a launch or supervision error lead to exited, stopped,
-timedOut, and failed, respectively.][job-lifecycle]
+![A running job ends as exited when the command exits, stopped on request or
+owner exit, timedOut at the deadline, or failed on a Landstrip
+error.][job-lifecycle]
 
 A **policy** sets file and network rules. Load it with `--policy` (`-p`) and
 select a **shield** with `--shield` (`-s`) to enforce those rules. Without a

@@ -24,9 +24,9 @@ export interface ProxyHeaderInjectionRule {
    * `https://`.
    */
   upgradeHttps?: boolean | undefined;
-  /** Optional HTTP method allowlist for this rule (case-insensitive). */
+  /** HTTP method allowlist for this rule (case-insensitive). */
   allowedMethods?: readonly string[] | undefined;
-  /** Optional custom CA bundle when upgrading or connecting over TLS. */
+  /** Custom CA bundle when upgrading or connecting over TLS. */
   ca?: string | Buffer | ReadonlyArray<string | Buffer> | undefined;
 }
 
@@ -48,10 +48,10 @@ export interface ProxyUpstreamGateway {
    */
   replaceTokens?: Readonly<Record<string, string>> | undefined;
   /**
-   * Optional HTTP method allowlist for this gateway route (case-insensitive).
+   * HTTP method allowlist for this gateway route (case-insensitive).
    */
   allowedMethods?: readonly string[] | undefined;
-  /** Optional custom CA bundle when `target` uses `https:`. */
+  /** Custom CA bundle when `target` uses `https:`. */
   ca?: string | Buffer | ReadonlyArray<string | Buffer> | undefined;
 }
 

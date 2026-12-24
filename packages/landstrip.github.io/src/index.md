@@ -5,9 +5,10 @@ title: Landstrip
 
 # <img src="logo.png" width="800" height="144" alt="{{ title }}">
 
-Landstrip runs commands on Linux, macOS and Windows. It manages each command's
-process tree, applies the [resource limits][resources] you set, and uses
-optional [shields][shields] to restrict file and network access.
+Run a command with restricted file and network access.
+
+Landstrip supports Linux, macOS and Windows. See [shields][shields] and
+[resource limits][resources].
 
 Landstrip is experimental. Use an additional isolation boundary for untrusted
 code.
@@ -20,9 +21,9 @@ npm install --save-dev @landstrip/landstrip
 
 ## Running commands
 
-`landstrip run` supervises a foreground command. Use `landstrip start` for a
+`landstrip run` waits for the command to exit. Use `landstrip start` for a
 background job. Both accept `--launch` (`-l`) with a JSON [launch file][launch]
-for the working directory, supervision and [resource limits][resources].
+for the working directory, timeouts and [resource limits][resources].
 
 ## Sandboxing
 

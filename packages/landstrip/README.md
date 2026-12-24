@@ -1,8 +1,8 @@
 # landstrip
 
-Landstrip runs commands on Linux, macOS and Windows. It manages each command's
-process tree, applies the resource limits you set, and uses optional shields to
-restrict file and network access.
+Run a command with restricted file and network access.
+
+Landstrip supports Linux, macOS and Windows.
 
 [landstrip(1)] documents the CLI, launch settings, access policies, monitor
 protocol and Varlink service.
@@ -75,25 +75,25 @@ printf '%s\0' '{"method":"io.github.landstrip.Jobs.Start",
   landstrip serve --stdio
 ```
 
-`Jobs.Start` requires `program`. The other fields in `parameters` are optional:
-`args`, `shields`, `policy` (a JSON file path) and `launch`. Use the same
-`execution`, `supervision` and `resources` objects as in `start --launch`, but
-send `resources.memory` as an integer in bytes. The service resolves relative
+`Jobs.Start` requires `program`. The `parameters` object also accepts `args`,
+`shields`, `policy` (a JSON file path) and `launch`. Use the same `execution`,
+`supervision` and `resources` objects as in `start --launch`, but send
+`resources.memory` as an integer in bytes. The service resolves relative
 `execution.cwd` and `execution.output` paths from its working directory.
 
 Jobs are detached by default. `Jobs.Start` rejects `parent` mode. To stop a job
 when process 1234 exits, set `launch.supervision.owner` to
 `{"mode":"pid","pid":1234}`.
 
-`Start` returns `parameters.job` when the supervisor registers the job. The
-program can still fail to start. The supervisor manages the job after the
-connection closes. Use `Get` with `parameters.job.id` as `id` to check its
-state, or `Wait` to get the final record.
+`Start` returns `parameters.job` as soon as Landstrip registers the job. The
+program can still fail to start. Closing the connection does not stop the job.
+Pass `parameters.job.id` as `id` to `Get` to check its state or to `Wait` to get
+the final record.
 
 `doctor` calls `Diagnostics.Probe`. Each request requires a `shields` array in
-activation order. Use `[]` for native supervision. The report includes `ok` and,
-if the host is unavailable, an `error` message. `Diagnostics.ProbeFailed` means
-the service could not produce a report.
+activation order. Use `[]` for no shields. The report includes `ok` and, if the
+host is unavailable, an `error` message. `Diagnostics.ProbeFailed` means the
+service could not produce a report.
 
 `check` calls `Policy.Check` with the same `shields` selection. An empty array
 checks policy syntax only. `resolve` calls `Policy.Resolve` without probing the
@@ -172,10 +172,11 @@ cargo run --example sandbox_interface > "$interface.tmp" &&
   `-s machine -s container` applies them after the broker loads the guest.
 
 Landstrip uses user, PID and mount namespaces to manage every Linux process
-tree. For resource limits it tries a systemd scope, then a delegated cgroup,
-then PID-only supervision. Each available cgroup controller applies its
-`resources.memory`, `resources.cpu` or `resources.pids` limit from the launch
-file. Run `landstrip doctor` to see which controllers the host provides.
+tree. It tries a systemd scope, then a delegated cgroup. If neither is
+available, it tracks processes by PID without applying resource limits. Each
+available cgroup controller applies its `resources.memory`, `resources.cpu` or
+`resources.pids` limit from the launch file. Run `landstrip doctor` to see which
+controllers the host provides.
 
 ### Private application tree
 

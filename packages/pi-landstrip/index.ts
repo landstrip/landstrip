@@ -141,9 +141,7 @@ import { Text } from '@earendil-works/pi-tui';
 
 export const LandstripBashSchema = Type.Object({
   command: Type.String({ description: 'Shell command to execute' }),
-  timeout: Type.Optional(
-    Type.Number({ description: 'Timeout in seconds (optional, capped by launch.json)' }),
-  ),
+  timeout: Type.Optional(Type.Number({ description: 'Timeout in seconds, capped by launch.json' })),
   background: Type.Optional(
     Type.Boolean({
       description:

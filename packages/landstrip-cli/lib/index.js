@@ -61,7 +61,7 @@ function binaryPath(platform = process.platform, arch = process.arch) {
     if (error.code !== 'MODULE_NOT_FOUND') throw error;
     throw new Error(
       `The landstrip binary package ${value.packageName} is not installed. ` +
-        'Reinstall @landstrip/landstrip with optional dependencies enabled.',
+        'Reinstall @landstrip/landstrip with its platform package.',
       { cause: error },
     );
   }

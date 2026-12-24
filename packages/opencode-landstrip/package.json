@@ -1,7 +1,7 @@
 {
   "name": "opencode-landstrip",
   "version": "0.27.1",
-  "description": "Landstrip command supervision and sandboxing for OpenCode",
+  "description": "Restrict file and network access and limit resource use for OpenCode shell commands",
   "keywords": [
     "kvm",
     "landstrip",

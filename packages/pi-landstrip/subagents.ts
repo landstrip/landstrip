@@ -443,13 +443,12 @@ export const TasksToolSchema = Type.Object({
   ),
   mode: Type.Optional(
     Type.Union([Type.Literal('all'), Type.Literal('background'), Type.Literal('foreground')], {
-      description:
-        'Optional execution mode filter for "list": "all", "background", or "foreground"',
+      description: 'Filter "list" by execution mode: "all", "background", or "foreground"',
     }),
   ),
   state: Type.Optional({
     ...taskStateSchema,
-    description: 'Optional task state filter for "list"',
+    description: 'Filter "list" by task state',
   }),
   lines: Type.Optional(
     Type.Integer({

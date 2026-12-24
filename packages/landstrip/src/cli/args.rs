@@ -111,7 +111,7 @@ pub(super) struct PolicyInput {
     pub(super) filesystem_root: Option<PathBuf>,
 }
 
-/// Supervise commands with resource limits and optional sandboxing.
+/// Run a command with restricted file and network access.
 #[derive(FromArgs)]
 #[argh(
     usage = "[options] <command> [<args>]",
@@ -365,7 +365,7 @@ struct ResolveArgs {
     tool: Option<String>,
 }
 
-/// Report native supervision or shield capabilities.
+/// Check host support for running commands with or without shields.
 #[derive(FromArgs)]
 #[argh(
     subcommand,

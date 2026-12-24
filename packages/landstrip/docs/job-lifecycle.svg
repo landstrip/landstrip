@@ -1,53 +1,82 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="560" height="252"
-     viewBox="0 0 560 252" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="330"
+     viewBox="0 0 760 330" role="img" aria-labelledby="title desc">
   <!-- SPDX-License-Identifier: Apache-2.0 -->
-  <title id="title">Landstrip job lifecycle</title>
+  <title id="title">Landstrip job states</title>
   <desc id="desc">
-    Run or start registers a running job. Command exit, a stop request or
-    owner exit, a timeout, and a launch or supervision error lead to exited,
-    stopped, timedOut, and failed, respectively.
+    A running job ends as exited when the command exits, stopped on request
+    or owner exit, timedOut at the deadline, or failed on a Landstrip error.
   </desc>
   <defs>
-    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4"
-            markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse"
-            orient="auto">
-      <path d="M0 0 8 4 0 8Z" fill="#90CBD2"/>
-    </marker>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#D0EFEC"/>
+      <stop offset=".8" stop-color="#FFEDBF"/>
+      <stop offset="1" stop-color="#FFB642"/>
+    </linearGradient>
+    <g id="end" fill="currentColor">
+      <circle r="9" fill="none" stroke="currentColor" stroke-width="2"/>
+      <circle r="5"/>
+    </g>
+    <path id="pine" d="M0 0 10-19H6L14-34H11L18-50 25-34H22L30-19H26L36 0Z"/>
+    <path id="tip" d="m0-4 9 4-9 4Z"/>
   </defs>
 
-  <rect width="560" height="252" rx="16" fill="#28247D"/>
-  <g fill="none" stroke="#90CBD2" stroke-width="2">
-    <path d="M84 94V108" marker-end="url(#arrow)"/>
-    <path d="M144 126H174M174 42V210"/>
-    <g marker-end="url(#arrow)">
-      <path d="M174 42H200"/>
-      <path d="M174 98H200"/>
-      <path d="M174 154H200"/>
-      <path d="M174 210H200"/>
+  <rect width="760" height="330" fill="url(#sky)"/>
+  <g aria-hidden="true">
+    <circle cx="105" cy="275" r="41" fill="#FFB642"/>
+    <path fill="#C6B6D6" d="M0 247 55 270 85 263 133 281 195 257 261 277
+      318 268 398 292 473 279 512 285 625 263 663 272 760 237V302H0Z"/>
+    <path fill="#9696CD" d="M0 271 77 280 148 274 210 291 254 281 365 296
+      518 289 569 279 613 286 708 266 760 275V307H0Z"/>
+    <path fill="#304B99" d="M0 292H760V330H0Z"/>
+    <path fill="#90CBD2" d="M0 292H760L551 296H408L371 299H188L278 303H0Z"/>
+    <path fill="#FFEDBF" d="M62 294H174L85 298ZM92 305H142L76 308ZM90 316H115L102 318Z"/>
+    <path fill="#D0EFEC" d="M234 313H310L280 315ZM451 306H531L485 308ZM568 321H644L608 323Z"/>
+    <g fill="#28247D">
+      <path d="M0 268 46 281 84 289 113 292H0ZM760 268 686 282 614 295 565 300H760Z"/>
+      <use href="#pine" x="-8" y="280"/>
+      <use href="#pine" transform="translate(24 284) scale(.7)"/>
+      <use href="#pine" transform="translate(710 286) scale(1.3)"/>
+      <use href="#pine" x="736" y="281"/>
+      <use href="#pine" transform="translate(627 294) scale(.6)"/>
     </g>
+    <path fill="#80528B" d="M658 291V271L673 258 688 271V291Z"/>
+    <path fill="#162745" d="M688 291V271L673 258H697L712 271V291Z"/>
+    <path stroke="#162745" stroke-width="4" fill="none" d="M653 275 673 257 693 275"/>
+    <path fill="#FFEDBF" d="M668 274H678V284H668ZM696 275H703V283H696Z"/>
   </g>
 
-  <rect x="24" y="58" width="120" height="36" rx="8" fill="#304B99"/>
-  <rect x="24" y="108" width="120" height="36" rx="8" fill="#FFB642"/>
-  <g fill="#FFEDBF">
-    <rect x="200" y="24" width="118" height="36" rx="8"/>
-    <rect x="200" y="80" width="118" height="36" rx="8"/>
-    <rect x="200" y="136" width="118" height="36" rx="8"/>
-    <rect x="200" y="192" width="118" height="36" rx="8"/>
+  <g stroke-width="2" fill="none">
+    <path stroke="#162745" d="M32 141H115"/>
+    <path stroke="#304B99" d="M227 141C282 141 263 42 323 42H526"/>
+    <path stroke="#397582" d="M227 141C267 141 273 108 323 108H526"/>
+    <path stroke="#80528B" d="M227 141C267 141 273 174 323 174H526"/>
+    <path stroke="#28247D" d="M227 141C282 141 263 240 323 240H526"/>
   </g>
-  <g font-family="IBM Plex Mono, monospace" font-size="16" font-weight="600"
-     text-anchor="middle" fill="#162745">
-    <text x="84" y="81" fill="#FFEDBF">run / start</text>
-    <text x="84" y="131">running</text>
-    <text x="259" y="47">exited</text>
-    <text x="259" y="103">stopped</text>
-    <text x="259" y="159">timedOut</text>
-    <text x="259" y="215">failed</text>
+  <circle cx="32" cy="141" r="6" fill="#162745"/>
+  <use href="#tip" x="109" y="141" fill="#162745"/>
+  <use href="#tip" x="525" y="42" fill="#304B99"/>
+  <use href="#tip" x="525" y="108" fill="#397582"/>
+  <use href="#tip" x="525" y="174" fill="#80528B"/>
+  <use href="#tip" x="525" y="240" fill="#28247D"/>
+  <use href="#end" x="550" y="42" color="#304B99"/>
+  <use href="#end" x="550" y="108" color="#397582"/>
+  <use href="#end" x="550" y="174" color="#80528B"/>
+  <use href="#end" x="550" y="240" color="#28247D"/>
+
+  <g font-family="system-ui, sans-serif" font-size="16" fill="#162745">
+    <text x="33" y="128">run / start</text>
+    <text x="323" y="32">Command exits</text>
+    <text x="323" y="98">Stop request or owner exit</text>
+    <text x="323" y="164">Job timeout</text>
+    <text x="323" y="230">Landstrip error</text>
   </g>
-  <g font-family="system-ui, sans-serif" font-size="16" fill="#FFEDBF">
-    <text x="336" y="47">Command exits</text>
-    <text x="336" y="103">Stop request or owner exit</text>
-    <text x="336" y="159">Timeout expires</text>
-    <text x="336" y="215">Launch or supervision error</text>
+  <rect x="125" y="120" width="104" height="42" rx="21" fill="#28247D"/>
+  <g font-family="IBM Plex Mono, monospace" font-size="19" font-weight="bold"
+     fill="#162745">
+    <text x="177" y="147" text-anchor="middle" fill="#FFEDBF">running</text>
+    <text x="573" y="48">exited</text>
+    <text x="573" y="114">stopped</text>
+    <text x="573" y="180">timedOut</text>
+    <text x="573" y="246">failed</text>
   </g>
 </svg>

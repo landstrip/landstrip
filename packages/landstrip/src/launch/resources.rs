@@ -143,7 +143,7 @@ impl fmt::Display for LimitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Memory => {
-                "memory must be a positive byte count, optionally with a K, M, G, or T suffix"
+                "memory must be a positive byte count with or without a K, M, G, or T suffix"
             }
             Self::Cpu => "cpu must be a number of CPUs of at least 0.001",
         })
