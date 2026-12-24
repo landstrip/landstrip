@@ -151,6 +151,7 @@ enum Phase {
 enum EndReason {
     Stopped,
     TimedOut,
+    #[cfg(unix)]
     Failed,
 }
 
@@ -259,23 +260,20 @@ impl Control {
         }));
         let result = execute();
         let control = ACTIVE.take().context("missing job control")?;
-        let reason = match &result {
-            Ok(_) => control.reason,
-            Err(_) => Some(EndReason::Failed),
+        let (code, state) = match (control.reason, result.as_ref().copied()) {
+            (_, Err(_)) => (1, State::Failed { exit_code: Some(1) }),
+            #[cfg(unix)]
+            (Some(EndReason::Failed), Ok(code)) => (
+                code,
+                State::Failed {
+                    exit_code: Some(code),
+                },
+            ),
+            (Some(EndReason::TimedOut), Ok(_)) => (124, State::TimedOut { exit_code: 124 }),
+            (Some(EndReason::Stopped), Ok(_)) => (143, State::Stopped { exit_code: 143 }),
+            (None, Ok(code)) => (code, State::Exited { exit_code: code }),
         };
-        let code = match reason {
-            Some(EndReason::TimedOut) => 124,
-            Some(EndReason::Stopped) => 143,
-            _ => result.as_ref().copied().unwrap_or(1),
-        };
-        job.state = match reason {
-            None => State::Exited { exit_code: code },
-            Some(EndReason::Stopped) => State::Stopped { exit_code: code },
-            Some(EndReason::TimedOut) => State::TimedOut { exit_code: code },
-            Some(EndReason::Failed) => State::Failed {
-                exit_code: Some(code),
-            },
-        };
+        job.state = state;
         store.save(&job)?;
         result.map(|_| code)
     }
