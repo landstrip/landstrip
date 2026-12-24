@@ -14,67 +14,47 @@ pub(crate) type Result<T> = std::result::Result<T, Error>;
 #[derive(
     Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize, thiserror::Error,
 )]
-#[error("{}", self.message())]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum PolicyViolation {
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    #[error("unrestricted reads are unsupported by the active Windows sandbox")]
     UnrestrictedRead,
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    #[error("denyReadAlways is unsupported on Windows")]
     DenyReadAlwaysUnsupported,
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    #[error("denyWriteAlways is unsupported on Windows")]
     DenyWriteAlwaysUnsupported,
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    #[error("local binding is unsupported by the active Windows sandbox")]
     LocalBindingUnsupported,
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    #[error("per-port TCP policy is unsupported by AppContainer; use restricted-user isolation")]
     AppContainerTcpPortsUnsupported,
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    #[error("Unix socket policy is unsupported by the active Windows sandbox")]
     UnixSocketUnsupported,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[error("an allowed Unix socket path exists but is not a socket")]
     UnixSocketPath,
+    #[error("proxy ports must be between 1 and 65535")]
     InvalidPort,
+    #[error("policy paths must not be empty")]
     EmptyPath,
+    #[error("Mach service lookup names must not be empty or bare wildcards")]
     InvalidMachLookup,
+    #[error(
+        "Darwin logTag must not be empty or contain quotes, backslashes, or control characters"
+    )]
     InvalidLogTag,
+    #[error("the home directory is unavailable for a tilde-prefixed policy path")]
     HomeUnavailable,
+    #[error("policy path traversal exceeded its maximum depth")]
     TraversalDepth,
+    #[error("glob patterns must not exceed 4096 bytes")]
     GlobTooLong,
+    #[error("write-deny anchoring must not exceed 65536 selectors")]
     SelectorLimit,
-}
-
-impl PolicyViolation {
-    pub(crate) const fn message(self) -> &'static str {
-        match self {
-            Self::UnrestrictedRead => {
-                "unrestricted reads are unsupported by the active Windows sandbox"
-            }
-            Self::DenyReadAlwaysUnsupported => "denyReadAlways is unsupported on Windows",
-            Self::DenyWriteAlwaysUnsupported => "denyWriteAlways is unsupported on Windows",
-            Self::LocalBindingUnsupported => {
-                "local binding is unsupported by the active Windows sandbox"
-            }
-            Self::AppContainerTcpPortsUnsupported => {
-                "per-port TCP policy is unsupported by AppContainer; use restricted-user isolation"
-            }
-            Self::UnixSocketUnsupported => {
-                "Unix socket policy is unsupported by the active Windows sandbox"
-            }
-            Self::UnixSocketPath => "an allowed Unix socket path exists but is not a socket",
-            Self::InvalidPort => "proxy ports must be between 1 and 65535",
-            Self::EmptyPath => "policy paths must not be empty",
-            Self::InvalidMachLookup => {
-                "Mach service lookup names must not be empty or bare wildcards"
-            }
-            Self::InvalidLogTag => {
-                "Darwin logTag must not be empty or contain quotes, backslashes, or control characters"
-            }
-            Self::HomeUnavailable => {
-                "the home directory is unavailable for a tilde-prefixed policy path"
-            }
-            Self::TraversalDepth => "policy path traversal exceeded its maximum depth",
-            Self::GlobTooLong => "glob patterns must not exceed 4096 bytes",
-            Self::SelectorLimit => "write-deny anchoring must not exceed 65536 selectors",
-        }
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -172,18 +152,13 @@ impl Error {
         }
     }
 
-    pub(crate) fn with_context(self, context: impl Into<String>) -> Self {
-        match self {
-            Self::PolicyParseFailed { source, .. } => Self::PolicyParseFailed {
-                context: Some(context.into()),
-                source,
-            },
-            Self::PolicyIoFailed { source, .. } => Self::PolicyIoFailed {
-                context: Some(context.into()),
-                source,
-            },
-            other => other,
+    pub(crate) fn with_context(mut self, context: impl Into<String>) -> Self {
+        if let Self::PolicyParseFailed { context: field, .. }
+        | Self::PolicyIoFailed { context: field, .. } = &mut self
+        {
+            *field = Some(context.into());
         }
+        self
     }
 
     pub(crate) fn find_in(error: &anyhow::Error) -> Option<&Self> {
