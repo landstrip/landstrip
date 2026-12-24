@@ -51,22 +51,23 @@ for (const memory of [0, '128M']) {
   });
   assert.ifError(check.error);
   const reply = JSON.parse(check.stdout.split('\0', 1)[0]);
-  if (memory === 0) {
-    assert.equal(check.status, 1, check.stdout);
-    assert.equal(reply.error, 'io.github.landstrip.Policy.ParseFailed');
-  } else {
-    assert.equal(check.status, 0, check.stdout);
-    assert.deepEqual(reply, { parameters: {} });
-  }
+  assert.equal(check.status, 1, check.stdout);
+  assert.equal(reply.error, 'io.github.landstrip.Policy.ParseFailed');
+  const run = spawnSync(binary, [
+    'run', '-l', `json:${JSON.stringify({ resources: { memory } })}`, '--', binary, '--version',
+  ], options);
+  assert.ifError(run.error);
+  assert.equal(run.status, memory === 0 ? 2 : 0, run.stderr);
 }
 
-function runWithPolicy(shields, policy, command, cwd) {
+function runWithPolicy(shields, launch, command, policy = {}) {
   const run = spawnSync(
     binary,
     [
       'run',
       ...shields.flatMap((shield) => ['-s', shield]),
-      ...(cwd === undefined ? [] : ['--cwd', cwd]),
+      '--launch',
+      `json:${JSON.stringify(launch)}`,
       '-p',
       '-',
       '--policy-format',
@@ -86,10 +87,10 @@ if (process.platform === 'linux') {
   assert.ok(Array.isArray(controllers));
   if (tier === 'pid') assert.deepEqual(controllers, []);
   const limits = [
-    { controller: 'pids', policy: { resources: { pids: 2 } }, expected: '2' },
-    { controller: 'memory', policy: { resources: { memory: '128M' } }, expected: '134217728' },
+    { controller: 'pids', launch: { resources: { pids: 2 } }, expected: '2' },
+    { controller: 'memory', launch: { resources: { memory: '128M' } }, expected: '134217728' },
   ];
-  for (const { controller, policy, expected } of limits) {
+  for (const { controller, launch, expected } of limits) {
     for (const shields of controller === 'memory' ? [[], ['container']] : [[]]) {
       const available = controllers.includes(controller);
       const command = available
@@ -101,7 +102,7 @@ if (process.platform === 'linux') {
               `read -r limit < "/sys/fs/cgroup$group/${controller}.max"; printf "%s" "$limit"`,
           ]
         : ['/bin/echo', 'native'];
-      const run = runWithPolicy(shields, policy, command);
+      const run = runWithPolicy(shields, launch, command);
       assert.equal(run.status, 0, run.stderr);
       assert.equal(run.stdout, available ? expected : 'native\n');
       assert.equal(run.stderr, '');
@@ -109,8 +110,8 @@ if (process.platform === 'linux') {
   }
 } else if (process.platform === 'darwin') {
   for (const shields of [[], ['seatbelt']]) {
-    const policy = { resources: { memory: '128M', cpu: 0.5, pids: 64 } };
-    const run = runWithPolicy(shields, policy, ['/bin/echo', 'native']);
+    const launch = { resources: { memory: '128M', cpu: 0.5, pids: 64 } };
+    const run = runWithPolicy(shields, launch, ['/bin/echo', 'native']);
     assert.equal(run.status, 0, run.stderr);
     assert.equal(run.stdout, 'native\n');
   }
@@ -137,9 +138,9 @@ if (process.platform === 'linux') {
       function commit(memory, mib) {
         const run = runWithPolicy(
           shields,
-          { ...policy, resources: { memory } },
+          { execution: { cwd: temp }, resources: { memory } },
           [probe, '__worker', JSON.stringify({ CommitMemory: { bytes: mib * 1024 ** 2 } })],
-          temp,
+          policy,
         );
         assert.equal(run.status, 0, run.stderr);
         return JSON.parse(run.stdout);

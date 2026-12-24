@@ -8,7 +8,7 @@ import type {
   LandstripNetworkPolicy,
   LandstripPathSelector,
   LandstripPolicy,
-  LandstripResourceLimits,
+  Launch,
   LandstripWindowsPolicy,
   Shields,
   ShieldSelection,
@@ -65,6 +65,7 @@ export type {
   FeatureCapabilities,
   LandstripDarwinPolicy,
   LandstripPathSelector,
+  Launch,
   Shields,
   ShieldSelection,
   SandboxConfig,
@@ -134,7 +135,6 @@ export function allowsAllDomains(allowedDomains: readonly string[]): boolean;
 export interface BuildLandstripPolicyOptions {
   filesystem?: LandstripFilesystemPolicy | undefined;
   network?: LandstripNetworkPolicy | undefined;
-  resources?: LandstripResourceLimits | undefined;
   macos?: LandstripDarwinPolicy | undefined;
   windows?: LandstripWindowsPolicy | undefined;
   baseDirectory?: string | undefined;
@@ -152,10 +152,6 @@ export function resolveFilesystemPolicy(
   baseDirectory?: string,
 ): LandstripFilesystemPolicy;
 
-/**
- * Validates resource limits and macos.logTag. A log tag must be a non-empty
- * string without a double quote, backslash, ASCII control or DEL.
- */
 export function buildLandstripPolicy(
   options: BuildLandstripPolicyOptions,
 ): LandstripPolicy;
@@ -177,10 +173,16 @@ export function mergeArray<T = string>(
   override?: readonly T[],
 ): readonly T[];
 
-/**
- * Parses sandbox settings, validating resource limits and macos.logTag with
- * the same rules as buildLandstripPolicy (null is invalid).
- */
+export function parseLaunch<Command extends 'run' | 'start'>(
+  value: unknown,
+  command: Command,
+): Launch<Command>;
+
+export function loadPluginLaunch(
+  globalPath: string,
+  projectPath?: string,
+): Launch<'run'>;
+
 export function parseSandboxConfig(
   value: unknown,
   onUnknownField?: (field: string) => void,

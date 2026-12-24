@@ -7,18 +7,17 @@ mod native;
 
 use super::{NativeLaunch, NativeSandbox, Sandbox, Shield};
 use crate::error::{Error, PolicyViolation};
+use crate::launch::resources::ResourceLimits;
 use crate::paths::{GlobPattern, OverridesDeny, PathExt};
-use crate::policy::resources::ResourceLimits;
 use crate::policy::settings::SandboxDarwin;
 use crate::policy::{
     AccessPolicy, Carveouts, DenialScope, NetworkAccess, ReadAccess, UnixSocketAccess,
 };
 use crate::protocol::outcome::DoctorReport;
-use crate::protocol::socket::Socket;
 use anyhow::Result;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{CStr, CString, OsStr, OsString};
+use std::ffi::{CStr, CString};
 use std::fmt::{self, Write};
 use std::fs;
 use std::io;
@@ -69,24 +68,8 @@ impl Sandbox for NativeSandbox {
         Ok(DoctorReport::new(Some(self.shield), self.probe()))
     }
 
-    fn execute(
-        &self,
-        policy: &AccessPolicy,
-        cwd: &Path,
-        tool: &OsStr,
-        args: &[OsString],
-        monitor_socket: &mut Option<Socket>,
-        inherited_fds: Vec<std::os::fd::OwnedFd>,
-    ) -> Result<i32> {
-        NativeLaunch {
-            cwd,
-            tool,
-            args,
-            limits: policy.resources,
-            monitor: monitor_socket,
-            inherited_fds,
-        }
-        .supervise(Some(&SeatbeltProfile::try_from(policy)?))
+    fn execute(&self, policy: &AccessPolicy, launch: NativeLaunch<'_>) -> Result<i32> {
+        launch.supervise(Some(&SeatbeltProfile::try_from(policy)?))
     }
 }
 

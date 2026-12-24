@@ -13,13 +13,9 @@ landstrip \- supervise commands with resource limits and optional sandboxing
 .IR file ]...\&
 .OP \-\-policy\-format format
 .OP \-\-policy\-root dir
-.OP \-\-cwd dir
+.OP \-l file
 .OP \-\-monitor endpoint
 .OP \-\-job\-id id
-.OP \-\-owner\-pid pid
-.OP \-\-detached
-.OP \-\-timeout\-ms ms
-.OP \-\-grace\-ms ms
 .RB [ \-\-inherit
 .IR fd ]...\&
 .OP \-\-env\-fd fd
@@ -33,11 +29,7 @@ landstrip \- supervise commands with resource limits and optional sandboxing
 .RB [ \-s
 .IR shield ]...\&
 .OP \-p file
-.OP \-\-cwd dir
-.OP \-\-owner\-pid pid
-.OP \-\-timeout\-ms ms
-.OP \-\-grace\-ms ms
-.OP \-\-output file
+.OP \-l file
 .RB [ \-\- ]
 .I program
 .RI [ arg ...]\&
@@ -62,7 +54,7 @@ landstrip \- supervise commands with resource limits and optional sandboxing
 .B run \-s container
 .BI "\-\-runtime " dir
 .BI "\-\-app " dir
-.OP \-\-cwd dir
+.OP \-l file
 .OP \-\-monitor endpoint
 .OP \-\-inherit fd
 .RB [ \-\- ]
@@ -124,8 +116,11 @@ landstrip \- supervise commands with resource limits and optional sandboxing
 manages a command's process tree and applies the resource limits you set.
 The default mode is native supervision.
 Use
+.B \-\-launch
+to set execution options, supervision and resource limits.
+Use
 .B \-\-policy
-to load a policy and
+to load an access policy and
 .B \-\-shield
 to enforce its file and network rules.
 .P
@@ -168,13 +163,13 @@ privileges during exec.
 On macOS, it creates a session and cleans up the remaining processes in
 the program's process group.
 On Windows, it runs the program in a Job Object under the caller's account.
-Permission requests require a shield.
+File and network rule enforcement and permission requests require a shield.
 .TP
 .BI "start " program
 Start a background job and return its record once the supervisor registers it.
 Registration does not guarantee that the program has started successfully.
 The job has no standard input. Output is discarded unless redirected with
-.BR \-\-output .
+.BR execution.output .
 .TP
 .B list
 List running jobs, oldest first.
@@ -194,11 +189,9 @@ Use
 for confirmation.
 .TP
 .B check
-Merge and validate policies before launch.
-For native supervision, check resource limits only.
+Without shields, check policy syntax only.
 With shields, also resolve paths and check that the host and the selected
 shields support the resulting policy.
-Linux verifies cgroup controller availability at launch.
 .TP
 .B resolve
 Print the merged policy with paths resolved.
@@ -283,7 +276,7 @@ once to read standard input through end-of-file and specify
 .BR \-\-policy\-format .
 .TP
 .BI "\-\-policy\-format " format
-Parse all inputs as
+Parse all policy inputs as
 .B json
 (the default for files) or
 .BR yaml .
@@ -297,7 +290,11 @@ A relative
 is relative to the caller's working directory.
 .TP
 .BI "\-\-cwd " dir
-Set the program's working directory and the base for relative Unix socket
+For
+.B check
+and
+.BR resolve ,
+set the program's working directory and the base for relative Unix socket
 selectors in the policy.
 The default is the caller's working directory.
 On Unix,
@@ -318,50 +315,35 @@ include the policy attached to
 .SS Run and job options
 .B start
 accepts one JSON policy file with
-.B \-p
-and a working directory with
-.BR \-\-cwd .
+.BR \-p .
+.TP
+.BR \-l ", " \-\-launch " " \fIfile\fR
+Read launch settings for
+.B run
+or
+.B start
+from a file.
+Specify this option at most once.
+Callers can pass an inline JSON object prefixed with
+.B json:
+instead of a file name.
+Both forms require strict JSON and accept at most 64 KiB.
+See
+.BR LAUNCH .
 .TP
 .BI "\-\-job\-id " id
 Reserve an unused job ID of 32 lowercase hexadecimal digits for
 .BR run .
 The default is a random ID.
 .TP
-.BI "\-\-owner\-pid " pid
-Stop the job when this process exits.
-The default owner of
-.B run
-is its parent. A job launched with
-.B start
-has no owner unless given this option.
-.TP
-.B \-\-detached
-Run without an owner while keeping the foreground streams and waiting for exit.
-This option conflicts with
-.BR \-\-owner\-pid .
-.TP
 .BI "\-\-timeout\-ms " ms
-For
-.B run
-and
-.BR start ,
-request cancellation after this many milliseconds (must be positive).
 For
 .BR wait ,
 limit only the wait, in milliseconds. Use 0 to check immediately.
 If the job is still running when the wait expires, the command returns
 .B io.github.landstrip.Jobs.WaitTimeout
 without affecting the job.
-Neither the job nor the wait has a time limit by default.
-.TP
-.BI "\-\-grace\-ms " ms
-Allow this many milliseconds after a termination request before forcing exit
-on Unix (default: 1000). Windows terminates the job directly.
-.TP
-.BI "\-\-output " file
-Capture standard output and standard error from
-.B start
-in one new file. An existing file is an error.
+By default there is no time limit on the wait.
 .TP
 .BI "\-\-monitor " endpoint
 Connect to the caller's monitor before starting the program.
@@ -596,7 +578,12 @@ Set
 .B windows.allowAdditiveGrants
 to true to accept this behavior.
 .SH POLICY
-A policy is a JSON or YAML object.
+An access policy is a JSON or YAML object.
+.B landstrip
+rejects the
+.B resources
+field in all policies, including policies attached to executables.
+Set resource limits in the launch file instead.
 .B landstrip
 merges nested objects, appends unique list entries, and takes scalar values
 from the last input that sets them.
@@ -773,6 +760,86 @@ installed, granting the user session bus through
 .B allowUnixSockets
 or the monitor opens a proxy connection limited to
 .BR org.freedesktop.secrets .
+.SH LAUNCH
+The
+.B \-\-launch
+option takes a JSON object in a file or inline.
+All fields are optional.
+For example, save this as
+.I build.json
+to capture a background job's output and set a one-minute time limit:
+.P
+.in +4n
+.EX
+{
+  "execution": { "cwd": "src", "output": "build.log" },
+  "supervision": { "timeoutMs": 60000, "graceMs": 2000 },
+  "resources": { "memory": "2G", "cpu": 0.5, "pids": 64 }
+}
+.EE
+.in
+.P
+.in +4n
+.EX
+$ \fBlandstrip start \-l build.json \-\- make\fR
+.EE
+.in
+.SS Execution
+The launcher resolves relative paths in
+.B execution
+from its working directory for
+.BR run .
+For
+.BR start ,
+the service resolves both paths from its working directory.
+In the example above, the service creates
+.I build.log
+alongside the
+.I src
+directory.
+.TP
+.B execution.cwd
+Set the program's working directory.
+The default is the launcher's or service's working directory.
+On Unix, this directory is also the base for relative program paths,
+relative or empty entries in
+.B PATH
+and relative Unix socket selectors in the policy.
+For a private application tree, see
+.BR "Private application tree" .
+.TP
+.B execution.output
+Capture standard output and standard error in one new file.
+An existing file is an error.
+Only
+.B start
+accepts this field.
+.SS Supervision
+.TP
+.B supervision.owner
+Stop the job when its owner exits.
+.B run
+defaults to
+.BR {\[dq]mode\[dq]:\[dq]parent\[dq]} ,
+which tracks the launcher's parent.
+.B start
+rejects this mode and defaults to
+.BR {\[dq]mode\[dq]:\[dq]detached\[dq]} ,
+which tracks no owner.
+A detached
+.B run
+still forwards standard streams and waits for exit.
+To track a specific process with either command, supply its PID, for example
+.BR {\[dq]mode\[dq]:\[dq]pid\[dq],\[dq]pid\[dq]:1234} .
+.TP
+.B supervision.timeoutMs
+Request cancellation after this many milliseconds (a positive integer).
+By default the job has no time limit.
+.TP
+.B supervision.graceMs
+Allow this many milliseconds after a termination request before forcing exit
+on Unix (a nonnegative integer, default: 1000).
+Windows terminates the job directly.
 .SS Resource limits
 Resource limits apply to native supervision and shielded runs.
 The host applies each supported limit and starts the command even if some
@@ -800,19 +867,18 @@ A value of 1.5 allows the equivalent of one and a half CPUs.
 Maximum number of concurrent processes.
 Linux also counts threads.
 .P
-For example:
+For example, pass a memory limit inline:
 .P
 .in +4n
 .EX
-{
-  "resources": { "memory": "2G", "cpu": 0.5, "pids": 64 }
-}
+$ \fBlandstrip run \-l 'json:{"resources":{"memory":"2G"}}' \-\- uname\fR
 .EE
 .in
 .P
 On Linux,
 .B landstrip
-tries the following resource tiers in order:
+checks cgroup controller availability at launch and tries the following
+resource tiers in order:
 .TP
 .B systemd
 Create a transient
@@ -861,7 +927,7 @@ Supported filesystems are Btrfs, EROFS, ext2/3/4, F2FS, NFS, OverlayFS,
 SquashFS, tmpfs, and XFS.
 .P
 Use absolute guest paths for the program and
-.BR \-\-cwd .
+.BR execution.cwd .
 .B landstrip
 accepts native ELF executables and rejects attached policies.
 The working directory defaults to
@@ -1078,7 +1144,7 @@ run locally and do not accept
 .B io.github.landstrip.Policy.Check
 validates a policy with the requested
 .B shields
-in activation order. Pass an empty array for native supervision.
+in activation order. An empty array checks policy syntax only.
 .B io.github.landstrip.Policy.Resolve
 returns the effective policy without probing the host.
 Both methods require an
@@ -1137,19 +1203,24 @@ directly in
 .BR parameters .
 Optional fields in the same object are
 .BR args ,
-.BR cwd ,
 .BR shields ,
-.BR policy ,
-.BR timeoutMs ,
-.BR graceMs ,
-.BR ownerPid ,
-and
-.BR output .
+.B policy
+(a JSON policy file path) and
+.BR launch .
+The
+.B launch
+object accepts the same settings as
+.BR "start \-\-launch" .
+Send
+.B launch.resources.memory
+as an integer number of bytes.
 For example, append a NUL byte to this request:
 .IP
 .EX
 {"method":"io.github.landstrip.Jobs.Start",
- "parameters":{"program":"uname","args":["-s"]}}
+ "parameters":{"program":"uname","args":["-s"],
+   "launch":{"execution":{"output":"host.log"},
+             "resources":{"memory":134217728}}}}
 .EE
 .IP
 The service returns
@@ -1157,9 +1228,11 @@ The service returns
 as soon as the supervisor registers the job. It does not wait for the
 program to start successfully.
 The supervisor manages the job even after the connection closes.
-Set
-.B ownerPid
-to stop the job when that process exits.
+Jobs are detached by default.
+To stop a job when a specific process exits, use the
+.B pid
+mode of
+.BR launch.supervision.owner .
 .TP
 .B List
 Return running jobs in

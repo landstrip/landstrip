@@ -16,7 +16,7 @@ use super::supervision::HostSupervisor;
 use crate::error::Error;
 use crate::host::{Shield, ShieldOrder};
 use crate::jobs::Control;
-use crate::policy::resources::ResourceLimits;
+use crate::launch::resources::ResourceLimits;
 use anyhow::{Context, Result, ensure};
 use nix::fcntl::{FcntlArg, SealFlag, fcntl};
 use nix::sys::memfd::{MFdFlags, memfd_create};

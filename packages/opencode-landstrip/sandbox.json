@@ -18,7 +18,9 @@
       "**/*.pem",
       "**/*.key",
       ".opencode/sandbox.json",
-      "~/.config/opencode/sandbox.json"
+      "~/.config/opencode/sandbox.json",
+      ".opencode/launch.json",
+      "~/.config/opencode/launch.json"
     ],
     "denyWriteAlways": []
   },

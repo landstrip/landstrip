@@ -9,7 +9,7 @@ pub(super) mod cgroup;
 mod systemd;
 
 use super::instance::InstanceName;
-use crate::policy::resources::ResourceLimits;
+use crate::launch::resources::ResourceLimits;
 use anyhow::{Context, Result};
 use cgroup::{Cgroup, ControllerNames, Controllers};
 use nix::unistd::Pid;

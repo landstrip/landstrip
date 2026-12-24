@@ -12,11 +12,10 @@ mod state;
 mod wfp;
 mod worker;
 
+use super::NativeLaunch;
 use crate::error::Error;
 use crate::policy::AccessPolicy;
 use anyhow::Result;
-use std::ffi::{OsStr, OsString};
-use std::path::Path;
 
 pub(super) use manage::{install, status, uninstall};
 pub(super) use state::Installation;
@@ -25,9 +24,7 @@ pub(crate) use worker::run as run_worker;
 pub(super) fn execute(
     installation: &state::Installation,
     policy: &AccessPolicy,
-    cwd: &Path,
-    tool: &OsStr,
-    args: &[OsString],
+    launch: &NativeLaunch<'_>,
 ) -> Result<i32> {
     installation.ensure_ready()?;
     let network_mode = installation.resolve_network_mode(policy)?;
@@ -57,9 +54,15 @@ pub(super) fn execute(
     let request_id = account::random_identifier::<16>().map_err(Error::sandbox_setup)?;
     let request_path = store.runs_dir().join(format!("{request_id}.json"));
     let mut grants = access::GrantPlan::new(policy, &request_path)?;
-    let _request =
-        worker::write_request(&store, &request_path, &lease.account().sid, tool, args, cwd)
-            .map_err(Error::sandbox_setup)?;
+    let _request = worker::write_request(
+        &store,
+        &request_path,
+        &lease.account().sid,
+        launch.tool,
+        launch.args,
+        launch.cwd,
+    )
+    .map_err(Error::sandbox_setup)?;
     lease.write_journal(&grants).map_err(Error::sandbox_setup)?;
 
     let launch_result = match grants.apply(&lease.account().sid) {
@@ -77,7 +80,7 @@ pub(super) fn execute(
                 lease.account(),
                 &installation.runner_path,
                 &request_path,
-                policy.resources,
+                launch.limits,
             )
         }
         // A partial update still needs the entire pre-apply journal revoked.

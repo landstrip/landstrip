@@ -3,10 +3,15 @@
 
 const {
   chmodSync,
+  closeSync,
+  constants,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   opendirSync,
+  openSync,
+  readSync,
   readlinkSync,
   realpathSync,
   renameSync,
@@ -599,9 +604,7 @@ function buildLandstripPolicy(options) {
   if (options.filesystem) {
     policy.filesystem = resolveFilesystemPolicy(options.filesystem, options.baseDirectory);
   }
-  if (options.resources !== undefined) {
-    policy.resources = parseResourceLimits(options.resources, { strict: true });
-  }
+  if ('resources' in options) throw new Error('Move policy resources to launch.resources');
   if ('linux' in options) throw new Error('unknown policy field linux');
   if (options.macos) {
     policy.macos = {
@@ -630,6 +633,7 @@ function buildLandstripPolicy(options) {
 }
 
 function serializeLandstripPolicy(policy) {
+  if ('resources' in policy) throw new Error('Move policy resources to launch.resources');
   return JSON.stringify(policy, null, 2) + '\n';
 }
 
@@ -659,26 +663,29 @@ function requireSandboxObject(value, label) {
   }
 }
 
-function parseResourceLimits(value, { strict = false } = {}) {
-  requireSandboxObject(value, 'resources');
-  const { memory, cpu, pids, ...unknown } = value;
-  if (strict) {
-    const [field] = Object.keys(unknown);
-    if (field !== undefined) throw new Error(`unknown sandbox field resources.${field}`);
+function checkLaunchFields(value, label, fields) {
+  requireSandboxObject(value, label);
+  for (const field of Object.keys(value)) {
+    if (!fields.includes(field)) throw new TypeError(`Unknown field ${label}.${field}`);
   }
+}
+
+function parseResourceLimits(value) {
+  checkLaunchFields(value, 'resources', ['memory', 'cpu', 'pids']);
+  const { memory, cpu, pids } = value;
   const resources = {};
   if (memory !== undefined) {
     const match =
       typeof memory === 'string' ? /^\+?0*([1-9][0-9]{0,19})([KMGT]?)$/.exec(memory) : null;
     const bytes = match
-      ? BigInt(match[1]) << ({ K: 10n, M: 20n, G: 30n, T: 40n }[match[2]] ?? 0n)
-      : 0n;
-    if (!(Number.isSafeInteger(memory) && memory > 0) && !(bytes > 0n && bytes < 1n << 64n)) {
+      ? Number(match[1]) * 2 ** ({ K: 10, M: 20, G: 30, T: 40 }[match[2]] ?? 0)
+      : memory;
+    if (!Number.isSafeInteger(bytes) || bytes <= 0) {
       throw new Error(
-        'resources.memory must be a positive safe integer or a byte string (optional K, M, G or T suffix)',
+        'resources.memory must be a positive safe byte count (optional K, M, G or T suffix)',
       );
     }
-    resources.memory = memory;
+    resources.memory = bytes;
   }
   if (cpu !== undefined) {
     if (typeof cpu !== 'number' || !(cpu >= 0.001 && cpu <= 1_048_576)) {
@@ -693,6 +700,104 @@ function parseResourceLimits(value, { strict = false } = {}) {
     resources.pids = pids;
   }
   return resources;
+}
+
+function parseLaunch(value, command) {
+  if (command !== 'run' && command !== 'start') throw new TypeError('Expected run or start');
+  checkLaunchFields(value, 'launch', ['execution', 'supervision', 'resources']);
+  const { execution, supervision, resources } = value;
+  const launch = {};
+  if (execution !== undefined) {
+    checkLaunchFields(execution, 'execution', command === 'start' ? ['cwd', 'output'] : ['cwd']);
+    launch.execution = {};
+    for (const [key, path] of Object.entries(execution)) {
+      if (path === undefined) continue;
+      if (typeof path !== 'string' || !path || path.includes('\0')) {
+        throw new TypeError(`execution.${key} must be a nonempty path`);
+      }
+      launch.execution[key] = path;
+    }
+  }
+  if (supervision !== undefined) {
+    checkLaunchFields(supervision, 'supervision', ['owner', 'timeoutMs', 'graceMs']);
+    const { owner, timeoutMs, graceMs } = supervision;
+    launch.supervision = {};
+    if (owner !== undefined) {
+      checkLaunchFields(
+        owner,
+        'supervision.owner',
+        owner?.mode === 'pid' ? ['mode', 'pid'] : ['mode'],
+      );
+      const { mode, pid } = owner;
+      if (mode === 'pid') {
+        if (!Number.isInteger(pid) || pid <= 0 || pid > 0xffffffff) {
+          throw new RangeError('supervision.owner.pid must be a positive 32-bit integer');
+        }
+        launch.supervision.owner = { mode, pid };
+      } else if (mode === 'detached' || (mode === 'parent' && command === 'run')) {
+        launch.supervision.owner = { mode };
+      } else {
+        throw new TypeError(`Invalid supervision.owner.mode for ${command}`);
+      }
+    }
+    if (timeoutMs !== undefined) {
+      if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) {
+        throw new RangeError('supervision.timeoutMs must be a positive integer');
+      }
+      launch.supervision.timeoutMs = timeoutMs;
+    }
+    if (graceMs !== undefined) {
+      if (!Number.isSafeInteger(graceMs) || graceMs < 0) {
+        throw new RangeError('supervision.graceMs must be a non-negative integer');
+      }
+      launch.supervision.graceMs = graceMs;
+    }
+  }
+  if (resources !== undefined) launch.resources = parseResourceLimits(resources);
+  return launch;
+}
+
+function loadPluginLaunch(globalPath, projectPath) {
+  const launch = {};
+  for (const path of [globalPath, projectPath]) {
+    if (path === undefined || !lstatSync(path, { throwIfNoEntry: false })) continue;
+    try {
+      const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+      let value;
+      try {
+        const stat = fstatSync(fd);
+        if (!stat.isFile()) throw new Error('Expected a regular file');
+        if (stat.size > 64 * 1024) throw new RangeError('Launch document exceeds 64 KiB');
+        const bytes = Buffer.alloc(stat.size + 1);
+        let offset = 0;
+        while (offset < bytes.length) {
+          const count = readSync(fd, bytes, offset, bytes.length - offset);
+          if (!count) break;
+          offset += count;
+        }
+        if (offset !== stat.size) throw new Error('Launch file changed while reading');
+        value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, offset)));
+      } finally {
+        closeSync(fd);
+      }
+      checkLaunchFields(value, 'launch', ['resources', 'supervision']);
+      if (value.supervision !== undefined) {
+        checkLaunchFields(value.supervision, 'supervision', ['timeoutMs', 'graceMs']);
+      }
+      const config = parseLaunch(value, 'run');
+      for (const [section, fields] of Object.entries(config)) {
+        const limits = (launch[section] ??= {});
+        for (const [key, limit] of Object.entries(fields)) {
+          if (limits[key] === undefined || limit < limits[key]) {
+            limits[key] = limit;
+          }
+        }
+      }
+    } catch (error) {
+      throw new Error(`${path}: ${error.message}`, { cause: error });
+    }
+  }
+  return launch;
 }
 
 function validateBooleanFields(value, fields, prefix = '') {
@@ -737,8 +842,15 @@ function mergeArray(base, override) {
   return result;
 }
 
+function rejectLaunchSettings(value) {
+  for (const field of ['resources', 'supervision', 'execution', 'launch']) {
+    if (field in value) throw new Error(`Move ${field} from sandbox.json to launch.json`);
+  }
+}
+
 function parseSandboxConfig(value, onUnknownField) {
   requireSandboxObject(value, 'sandbox config');
+  rejectLaunchSettings(value);
 
   const config = {};
 
@@ -816,9 +928,6 @@ function parseSandboxConfig(value, onUnknownField) {
     }
   }
 
-  if (value.resources !== undefined) {
-    config.resources = parseResourceLimits(value.resources);
-  }
   if (value.linux !== undefined) {
     requireSandboxObject(value.linux, 'linux');
     const { shields } = value.linux;
@@ -903,6 +1012,7 @@ function sandboxConfigWriteTarget(filePath) {
 }
 
 function writeSandboxConfigFile(filePath, config) {
+  rejectLaunchSettings(config);
   const contents = JSON.stringify(config, null, 2) + '\n';
   mkdirSync(dirname(filePath), { recursive: true });
   const target = sandboxConfigWriteTarget(filePath);
@@ -955,7 +1065,9 @@ function sandboxShields(config, platform) {
 }
 
 function deepMergeSandboxConfig(base, overrides) {
+  rejectLaunchSettings(base);
   if (!overrides) return { ...base };
+  rejectLaunchSettings(overrides);
 
   const shell = overrides.shell;
   const network = overrides.network;
@@ -990,9 +1102,6 @@ function deepMergeSandboxConfig(base, overrides) {
     };
   }
 
-  if (base.resources !== undefined || overrides.resources !== undefined) {
-    result.resources = { ...base.resources, ...overrides.resources };
-  }
   if (base.linux !== undefined || linux !== undefined) {
     result.linux = {
       shields: resolveShields('linux', linux?.shields ?? base.linux?.shields),
@@ -1802,6 +1911,8 @@ module.exports = {
   writeLandstripPolicyFile,
   mergeArray,
   parseSandboxConfig,
+  parseLaunch,
+  loadPluginLaunch,
   writeSandboxConfigFile,
   sandboxPlatform,
   sandboxShieldChoices,

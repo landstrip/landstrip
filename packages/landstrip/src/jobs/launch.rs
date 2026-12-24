@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::{Job, Launch, Store};
+use super::{Job, Start, Store};
+use crate::launch::Ownership;
 use anyhow::{Context, Result, bail};
 use std::fs::File;
 use std::io;
@@ -11,8 +12,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-impl Launch {
-    fn command(&self, executable: &Path, id: &str) -> Result<Command> {
+impl Start {
+    fn command(mut self, executable: &Path, id: &str) -> Result<Command> {
         let mut command = Command::new(executable);
         command.args(["run", "--job-id", id]);
         for shield in &self.shields {
@@ -21,22 +22,16 @@ impl Launch {
         if let Some(policy) = &self.policy {
             command.arg("--policy").arg(policy);
         }
-        if let Some(cwd) = &self.cwd {
-            command.arg("--cwd").arg(cwd);
-        }
-        if let Some(pid) = self.owner_pid {
-            command.arg("--owner-pid").arg(pid.to_string());
-        } else {
-            command.arg("--detached");
-        }
-        if let Some(ms) = self.timeout_ms {
-            command.arg("--timeout-ms").arg(ms.to_string());
-        }
-        if let Some(ms) = self.grace_ms {
-            command.arg("--grace-ms").arg(ms.to_string());
-        }
+        let output = self.launch.execution.output.take();
+        self.launch
+            .supervision
+            .owner
+            .get_or_insert(Ownership::Detached {});
+        command
+            .arg("--launch")
+            .arg(format!("json:{}", serde_json::to_string(&self.launch)?));
         command.stdin(Stdio::null());
-        if let Some(output) = &self.output {
+        if let Some(output) = output {
             let path = std::path::absolute(output)?;
             let mut options = File::options();
             #[cfg(unix)]
@@ -154,7 +149,7 @@ impl Launcher {
         command.spawn()
     }
 
-    pub(crate) fn start(&self, request: &Launch) -> Result<Job> {
+    pub(crate) fn start(&self, request: Start) -> Result<Job> {
         let id = Store::generate_id()?;
         let mut child =
             Self::spawn(request.command(&self.executable, &id)?).context("launch supervisor")?;

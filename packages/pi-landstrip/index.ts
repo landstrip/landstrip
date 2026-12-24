@@ -39,6 +39,7 @@ import {
   type Verdict,
   type MonitorEvent,
   type LandstripPolicy,
+  type Launch,
   type SandboxConfig as BaseSandboxConfig,
   type SandboxConfigFile,
   type SandboxFilesystemConfig,
@@ -61,6 +62,7 @@ import {
   isFilesystemDenial,
   isPathReadAllowed,
   isRecord,
+  loadPluginLaunch,
   matchesPathPattern,
   matchesWriteDenyPattern,
   mergeArray,
@@ -140,7 +142,7 @@ import { Text } from '@earendil-works/pi-tui';
 export const LandstripBashSchema = Type.Object({
   command: Type.String({ description: 'Shell command to execute' }),
   timeout: Type.Optional(
-    Type.Number({ description: 'Timeout in seconds (optional, no default timeout)' }),
+    Type.Number({ description: 'Timeout in seconds (optional, capped by launch.json)' }),
   ),
   background: Type.Optional(
     Type.Boolean({
@@ -375,6 +377,10 @@ class SandboxConfigStore {
     const bundled = JSON.parse(
       readFileSync(join(packageDir, 'sandbox.json'), 'utf-8'),
     ) as SandboxConfig;
+    bundled.filesystem.denyWrite = mergeArray(bundled.filesystem.denyWrite, [
+      join(dirname(this.globalPath), 'launch.json'),
+      join(dirname(this.projectPath), 'launch.json'),
+    ]);
     const globalOverrides = SandboxConfigStore.readOrEmpty(this.globalPath, ignored).config;
     const projectOverrides = includeProject
       ? SandboxConfigStore.readOrEmpty(this.projectPath, ignored).config
@@ -1430,7 +1436,6 @@ function createLandstripIntegrationWithPrompts(
         denyWrite: mergeArray(config.filesystem.denyWrite, allowances.protectedPaths),
         denyWriteAlways: mergeArray(config.filesystem.denyWriteAlways, allowances.protectedPaths),
       },
-      resources: config.resources,
       macos:
         allowances.darwinLogTag !== undefined
           ? { ...config.macos, logTag: allowances.darwinLogTag }
@@ -1453,14 +1458,17 @@ function createLandstripIntegrationWithPrompts(
     );
   }
 
-  function writeUnshieldedPolicyFile(config: LoadedSandboxConfig) {
-    if (config.resources === undefined) return undefined;
-    return writeLandstripPolicyFile(
-      assembleLandstripPolicy({
-        resources: config.resources,
-      }),
-      'pi-landstrip-',
-    );
+  function loadLaunch(ctx: ExtensionContext): Launch<'run'> {
+    const { globalPath, projectPath } = getPiConfigPaths(ctx.cwd, 'launch.json');
+    return loadPluginLaunch(globalPath, isProjectTrusted(ctx) ? projectPath : undefined);
+  }
+
+  function withTimeout(launch: Launch<'run'>, timeoutMs?: number): Launch<'run'> {
+    const limit = launch.supervision?.timeoutMs;
+    if (timeoutMs === undefined || timeoutMs === 0 || (limit !== undefined && limit <= timeoutMs)) {
+      return launch;
+    }
+    return { ...launch, supervision: { ...launch.supervision, timeoutMs } };
   }
 
   async function startProxy(
@@ -1791,6 +1799,7 @@ function createLandstripIntegrationWithPrompts(
   ): Promise<LandstripRpcWorkerLaunch> {
     if (options.signal?.aborted) throw new Error('Task cancelled');
     const config = ensureManaged(options.ctx);
+    const workerLaunch = loadLaunch(options.ctx);
     const shields = sandboxShields(config);
     let startupAllowances: ExecutionAllowances | undefined;
     if (shields.length > 0) {
@@ -1926,8 +1935,6 @@ function createLandstripIntegrationWithPrompts(
             else attachSocket(socket);
           });
         }
-      } else {
-        policy = writeUnshieldedPolicyFile(config);
       }
     } catch (error) {
       const cleanupErrors = await cleanup();
@@ -1997,7 +2004,7 @@ function createLandstripIntegrationWithPrompts(
         uid: spawnOptions.uid,
         gid: spawnOptions.gid,
         windowsHide: spawnOptions.windowsHide,
-        timeoutMs: spawnOptions.timeout === 0 ? undefined : spawnOptions.timeout,
+        launch: withTimeout(workerLaunch, spawnOptions.timeout),
         stdio,
       });
       preparedJob = job;
@@ -2074,6 +2081,11 @@ function createLandstripIntegrationWithPrompts(
       async exec(command, cwd, { onData, signal, timeout, env }) {
         if (signal?.aborted) throw new Error('aborted');
         if (!existsSync(cwd)) throw new Error(`Working directory does not exist: ${cwd}`);
+        const launch = withTimeout(
+          loadLaunch(ctx),
+          timeout !== undefined && timeout > 0 ? Math.ceil(timeout * 1000) : undefined,
+        );
+        const timeoutMs = launch.supervision?.timeoutMs;
 
         const provider = activeShellProvider();
         const shielded = shields.length > 0;
@@ -2140,8 +2152,6 @@ function createLandstripIntegrationWithPrompts(
             const policyProxyPort = shields[0] === 'appcontainer' ? null : (proxy?.port ?? null);
             policy = writePolicyFile(cwd, policyProxyPort, 'shell', processAllowances, config);
             if (process.platform === 'win32') monitorPipe = await MonitorPipe.listen();
-          } else {
-            policy = writeUnshieldedPolicyFile(config);
           }
           landstripArgs = buildLandstripRunArgs(
             policy?.path,
@@ -2178,12 +2188,10 @@ function createLandstripIntegrationWithPrompts(
             const stdio: StdioOptions = childEnd
               ? ['ignore', 'pipe', 'pipe', childEnd]
               : ['ignore', 'pipe', 'pipe'];
-            const timeoutMs =
-              timeout !== undefined && timeout > 0 ? Math.ceil(timeout * 1000) : undefined;
             const job = runJob(landstripArgs, {
               cwd,
               env: createLandstripLauncherEnvironment(invocation.launcherEnv),
-              timeoutMs,
+              launch,
               stdio,
             });
             const { child } = job;
@@ -2257,7 +2265,7 @@ function createLandstripIntegrationWithPrompts(
                   timeoutMs !== undefined &&
                   (await job.get()).state === 'timedOut'
                 ) {
-                  reject(new Error(`timeout:${timeout}`));
+                  reject(new Error(`timeout:${timeoutMs / 1000}`));
                   return;
                 }
 

@@ -7,7 +7,7 @@ use super::super::process::{CommandLine, SandboxJob, SpawnedProcess};
 use super::super::win32::ToWideNul;
 use super::state::{Account, SecretWide};
 use crate::error::Error as LandstripError;
-use crate::policy::resources::ResourceLimits;
+use crate::launch::resources::ResourceLimits;
 use anyhow::Result;
 use std::io;
 use std::mem;

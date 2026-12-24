@@ -8,7 +8,7 @@ use super::NativeLaunch;
 use super::win32::{OsStatus, ToWideNul};
 use crate::error::Error;
 use crate::jobs::Control;
-use crate::policy::resources::ResourceLimits;
+use crate::launch::resources::ResourceLimits;
 use crate::protocol::outcome::DoctorReport;
 use anyhow::{Context, Result, bail};
 use std::env;

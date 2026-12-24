@@ -26,7 +26,7 @@ impl ResourceLimits {
 }
 
 /// Memory cap for the process tree, in bytes.
-/// Policies give an integer or a string with a `K`, `M`, `G`, or `T` suffix
+/// Launch files accept an integer or a string with a `K`, `M`, `G`, or `T` suffix
 /// (powers of 1024).
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(try_from = "MemoryInput", into = "u64")]
@@ -128,7 +128,6 @@ impl From<CpuLimit> for f64 {
 pub(crate) struct TaskLimit(NonZeroU64);
 
 impl TaskLimit {
-    #[cfg(any(linux_supported, windows))]
     pub(crate) const fn count(self) -> u64 {
         self.0.get()
     }

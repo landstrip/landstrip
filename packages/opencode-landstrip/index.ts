@@ -83,7 +83,8 @@ interface BashSandboxState {
   readonly initialCommand: string;
   wrappedCommand: string;
   readonly sessionID: string | undefined;
-  readonly policy: { dir: string; path: string };
+  readonly policyDir: string | undefined;
+  readonly runArgs: readonly string[];
   readonly shields: ReturnType<typeof sandboxShields>;
   readonly proxy: ShellProxy | null;
   readonly monitor: ShellMonitor;
@@ -222,12 +223,10 @@ function startMonitorServer(filesystem: SandboxConfig['filesystem'], baseDirecto
 }
 
 function buildWrappedCommand(
-  policyPath: string,
+  runArgs: readonly string[],
   shell: string,
   command: string,
   monitor: ShellMonitor,
-  shields: ReturnType<typeof sandboxShields>,
-  policyRoot: string,
 ): string {
   const monitorArgs =
     monitor.kind === 'output'
@@ -235,12 +234,8 @@ function buildWrappedCommand(
       : ['--monitor', monitor.kind === 'tui' ? `unix:${monitor.path}` : 'fd:3'];
   const wrapped = quoteShell([
     landstripBinaryPath(),
-    'run',
-    ...shields.flatMap((name) => ['--shield', name]),
-    ...(shields.length > 0 ? ['--policy-root', policyRoot] : []),
+    ...runArgs,
     ...monitorArgs,
-    '-p',
-    policyPath,
     '--',
     ...shellArgs(shell, command),
   ]);
@@ -255,10 +250,12 @@ function buildWrappedCommand(
 }
 
 function isGeneratedWrappedCommand(command: string): boolean {
+  const binary = quoteShell([landstripBinaryPath()]);
+  if (command.startsWith(`${binary} run --job-id `)) return true;
   return (
     // `.includes` rather than `.startsWith`: the query-response form prefixes
     // the landstrip invocation with a small bash fd-setup wrapper.
-    command.includes(`${quoteShell([landstripBinaryPath()])} `) &&
+    command.includes(`${binary} `) &&
     command.includes(` ${quoteShell(['-p'])} `) &&
     command.includes('opencode-landstrip-')
   );
@@ -464,8 +461,8 @@ const plugin: Plugin.Plugin = {
       forgetPendingCommand(state, callID);
       if (state.shell) callByShellID.delete(state.shell.id);
 
-      const { policy, proxy, monitor } = state;
-      const cleanup = releaseBashResources(policy.dir, proxy, monitor, drainMonitor).finally(() => {
+      const { policyDir, proxy, monitor } = state;
+      const cleanup = releaseBashResources(policyDir, proxy, monitor, drainMonitor).finally(() => {
         cleaningBash.delete(callID);
       });
       cleaningBash.set(callID, cleanup);
@@ -515,15 +512,8 @@ const plugin: Plugin.Plugin = {
           args.command === existing.wrappedCommand)
       ) {
         if (overrideShell !== undefined) {
-          const { initialCommand, originalCommand, policy, monitor, shields } = existing;
-          const command = buildWrappedCommand(
-            policy.path,
-            overrideShell,
-            originalCommand,
-            monitor,
-            shields,
-            directory,
-          );
+          const { initialCommand, originalCommand, runArgs, monitor } = existing;
+          const command = buildWrappedCommand(runArgs, overrideShell, originalCommand, monitor);
           if (command !== existing.wrappedCommand) {
             // Keep the tool's initial wrapper as a lookup key for repeated hooks.
             const pending = pendingByCommand.get(initialCommand);
@@ -557,6 +547,7 @@ const plugin: Plugin.Plugin = {
       const { network } = config;
       const denial = shielded ? commandDenial(originalCommand, config) : undefined;
       if (denial) throw configStore.errorWithPaths(denial);
+      const settings = configStore.loadLaunch();
 
       const darwinLogTag =
         process.platform === 'darwin' && shielded
@@ -579,11 +570,10 @@ const plugin: Plugin.Plugin = {
       let monitor: ShellMonitor = { kind: 'output' };
 
       try {
-        const policyProxyPort = windowsShield === 'appcontainer' ? null : (proxy?.port ?? null);
-        policy = writeLandstripPolicyFile(
-          buildLandstripPolicy({
-            resources: config.resources,
-            ...(shielded && {
+        const runArgs = ['run', ...shields.flatMap((name) => ['--shield', name])];
+        if (shielded) {
+          policy = writeLandstripPolicyFile(
+            buildLandstripPolicy({
               network: config.network,
               filesystem: config.filesystem,
               macos:
@@ -591,13 +581,11 @@ const plugin: Plugin.Plugin = {
                   ? { ...config.macos, logTag: darwinLogTag }
                   : config.macos,
               windows: config.windows,
-              httpProxyPort: policyProxyPort,
+              httpProxyPort: windowsShield === 'appcontainer' ? null : (proxy?.port ?? null),
             }),
-          }),
-          'opencode-landstrip-',
-        );
-
-        if (shielded) {
+            'opencode-landstrip-',
+          );
+          runArgs.push('--policy-root', directory, '-p', policy.path);
           // The TUI owns interactive query handling. Fall back to an in-process
           // broker when no TUI endpoint or session identity is available.
           const tuiSocket =
@@ -609,18 +597,21 @@ const plugin: Plugin.Plugin = {
           } else if (process.platform !== 'win32') {
             monitor = await startMonitorServer(config.filesystem, directory);
           }
+        } else {
+          runArgs.push('--job-id', randomBytes(16).toString('hex'));
+        }
+        if (settings.resources || settings.supervision) {
+          runArgs.push('--launch', `json:${JSON.stringify(settings)}`);
         }
         shellEventsAbort.signal.throwIfAborted();
 
         const wrappedCommand = launch
           ? originalCommand
           : buildWrappedCommand(
-              policy.path,
+              runArgs,
               overrideShell ?? process.env.SHELL ?? '/bin/sh',
               originalCommand,
               monitor,
-              shields,
-              directory,
             );
         if (launch) {
           const shellName = win32.parse(launch.shell).name.toLowerCase();
@@ -637,16 +628,7 @@ const plugin: Plugin.Plugin = {
                   ]
                 : launch.args;
           launch.executable = landstripBinaryPath();
-          launch.args = [
-            'run',
-            ...shields.flatMap((name) => ['--shield', name]),
-            ...(shielded ? ['--policy-root', directory] : []),
-            '-p',
-            policy.path,
-            '--',
-            launch.shell,
-            ...shellArgv,
-          ];
+          launch.args = [...runArgs, '--', launch.shell, ...shellArgv];
         }
 
         const state: BashSandboxState = {
@@ -654,7 +636,8 @@ const plugin: Plugin.Plugin = {
           initialCommand: wrappedCommand,
           wrappedCommand,
           sessionID: normalizedSessionID,
-          policy,
+          policyDir: policy?.dir,
+          runArgs,
           shields,
           proxy,
           monitor,

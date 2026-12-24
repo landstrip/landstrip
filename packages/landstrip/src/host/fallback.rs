@@ -10,8 +10,6 @@ use super::{NativeLaunch, NativeSandbox, Sandbox};
 use crate::error::Error;
 use crate::policy::AccessPolicy;
 use crate::protocol::outcome::DoctorReport;
-#[cfg(unix)]
-use crate::protocol::socket::Socket;
 use anyhow::Result;
 
 impl Sandbox for NativeSandbox {
@@ -26,15 +24,7 @@ impl Sandbox for NativeSandbox {
         Err(Error::PlatformUnsupported.into())
     }
 
-    fn execute(
-        &self,
-        _policy: &AccessPolicy,
-        _cwd: &std::path::Path,
-        _tool: &std::ffi::OsStr,
-        _args: &[std::ffi::OsString],
-        #[cfg(unix)] _monitor_socket: &mut Option<Socket>,
-        #[cfg(unix)] _inherited_fds: Vec<std::os::fd::OwnedFd>,
-    ) -> Result<i32> {
+    fn execute(&self, _policy: &AccessPolicy, _launch: NativeLaunch<'_>) -> Result<i32> {
         Err(Error::PlatformUnsupported.into())
     }
 }

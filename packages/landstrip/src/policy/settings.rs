@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::resources::ResourceLimits;
 use crate::error::{Error, PolicyViolation, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -100,8 +99,6 @@ impl Source {
 pub(crate) struct Settings {
     pub(crate) filesystem: SandboxFilesystem,
     pub(crate) network: SandboxNetwork,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) resources: Option<ResourceLimits>,
     pub(crate) macos: SandboxDarwin,
     pub(crate) windows: SandboxWindows,
 }
@@ -214,10 +211,6 @@ pub(crate) struct SandboxWindows {
 }
 
 impl Settings {
-    pub(crate) fn resource_limits(&self) -> Option<ResourceLimits> {
-        self.resources.filter(|limits| !limits.is_empty())
-    }
-
     pub(crate) fn load(
         policy_paths: &[PathBuf],
         format: PolicyFormat,

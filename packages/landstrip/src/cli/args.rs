@@ -7,9 +7,9 @@ use crate::error::Error;
 use crate::host::{NativeSandbox, Shield, ShieldOrder};
 #[cfg(target_os = "windows")]
 use crate::host::{RESTRICTED_USER_RUNNER, WindowsCommand};
-use crate::jobs::{Launch, Options};
+use crate::jobs::{Options, Start};
+use crate::launch::{Launch, Ownership, resources::ResourceLimits};
 use crate::policy::AccessPolicy;
-use crate::policy::resources::ResourceLimits;
 use crate::policy::settings::{PolicyFormat, Settings, Source};
 use crate::protocol::policy::{Input, Tool};
 #[cfg(unix)]
@@ -81,6 +81,7 @@ pub(super) enum RunRoots {
 #[derive(Debug)]
 pub(super) struct RunCommand {
     pub(super) policy: PolicyInput,
+    pub(super) limits: Option<ResourceLimits>,
     pub(super) cwd: PathBuf,
     #[cfg(linux_supported)]
     pub(super) roots: RunRoots,
@@ -166,19 +167,13 @@ struct StartArgs {
     shield: Vec<String>,
     #[argh(option, short = 'p', description = "JSON policy file")]
     policy: Option<String>,
-    #[argh(option, description = "working directory")]
-    cwd: Option<String>,
-    #[argh(option, description = "new file for stdout and stderr")]
-    output: Option<String>,
     #[argh(
         option,
-        description = "stop when this process exits (default: detached)"
+        short = 'l',
+        arg_name = "file",
+        description = "launch settings (JSON file or json:OBJECT)"
     )]
-    owner_pid: Option<u32>,
-    #[argh(option, description = "wall-clock timeout in milliseconds")]
-    timeout_ms: Option<u64>,
-    #[argh(option, description = "termination grace period in milliseconds")]
-    grace_ms: Option<u64>,
+    launch: Option<String>,
     #[argh(positional, greedy)]
     program: Vec<String>,
 }
@@ -233,14 +228,13 @@ struct WaitArgs {
 struct RunArgs {
     #[argh(option, description = "job id (32 lowercase hex digits)")]
     job_id: Option<String>,
-    #[argh(option, description = "stop when this process exits (default: parent)")]
-    owner_pid: Option<u32>,
-    #[argh(switch, description = "continue after the owner exits")]
-    detached: bool,
-    #[argh(option, description = "wall-clock timeout in milliseconds")]
-    timeout_ms: Option<u64>,
-    #[argh(option, description = "termination grace period in milliseconds")]
-    grace_ms: Option<u64>,
+    #[argh(
+        option,
+        short = 'l',
+        arg_name = "file",
+        description = "launch settings (JSON file or json:OBJECT)"
+    )]
+    launch: Option<String>,
     #[argh(option, hidden_help, description = "background output file")]
     capture_path: Option<String>,
     /// enforce file and network rules (repeat in activation order)
@@ -274,10 +268,6 @@ struct RunArgs {
     #[argh(option, arg_name = "dir")]
     app: Option<String>,
 
-    /// working directory
-    #[argh(option, arg_name = "dir")]
-    cwd: Option<String>,
-
     #[cfg(unix)]
     /// monitor at `unix:/path` or `fd:N`
     #[argh(option, arg_name = "endpoint")]
@@ -302,7 +292,7 @@ struct RunArgs {
     program: Vec<String>,
 }
 
-/// Validate resource limits and the selected shields' policy rules.
+/// Validate policy syntax and the selected shields' rules.
 #[derive(FromArgs)]
 #[argh(
     subcommand,
@@ -608,7 +598,7 @@ impl<'a> Argv<'a> {
                     break;
                 }
                 "--debug" => tokens.insert(0, arg),
-                "--help" | "-h" | "-V" | "--version" | "--detached" | "--stdio" => tokens.push(arg),
+                "--help" | "-h" | "-V" | "--version" | "--stdio" => tokens.push(arg),
                 flag if flag.starts_with('-') => {
                     tokens.push(arg);
                     if let Some(value) = args.next().map(token) {
@@ -642,7 +632,7 @@ impl<'a> Argv<'a> {
 
     fn attached_value(flag: &OsStr) -> Option<(&str, &OsStr)> {
         let bytes = flag.as_encoded_bytes();
-        let short = ["-p", "-s"].into_iter().find_map(|key| {
+        let short = ["-p", "-s", "-l"].into_iter().find_map(|key| {
             let value = bytes
                 .strip_prefix(key.as_bytes())
                 .filter(|v| !v.is_empty())?;
@@ -660,7 +650,7 @@ impl<'a> Argv<'a> {
         } else {
             return None;
         };
-        // SAFETY: value is a suffix of flag split immediately after ASCII 'p', 's', or '='.
+        // SAFETY: value is a suffix split immediately after an ASCII flag or '='.
         Some((key, unsafe { OsStr::from_encoded_bytes_unchecked(value) }))
     }
 
@@ -714,57 +704,54 @@ impl<'a> Argv<'a> {
             .transpose()
     }
 
-    fn cwd(&self, value: Option<String>) -> Result<PathBuf, Error> {
-        let cwd = value.map_or_else(|| OsString::from("."), |s| self.native(s));
-        std::path::absolute(cwd).map_err(|error| Error::Usage {
-            message: format!("--cwd: {error}"),
+    fn launch(&self, value: Option<String>) -> Result<Launch, Error> {
+        let Some(value) = value else {
+            return Ok(Launch::default());
+        };
+        Launch::read(&self.native(value)).map_err(|error| Error::Usage {
+            message: format!("--launch: {error:#}"),
+        })
+    }
+
+    fn cwd(value: Option<&OsStr>, field: &str) -> Result<PathBuf, Error> {
+        std::path::absolute(value.unwrap_or(OsStr::new("."))).map_err(|error| Error::Usage {
+            message: format!("{field}: {error}"),
         })
     }
 }
 
 impl CliCommand {
     fn into_command(self, input: &Argv<'_>) -> Result<Command, Error> {
-        let request = |paths, format, root, cwd, tool: Option<String>| -> Result<_, Error> {
-            Ok(PolicyRequest {
-                policy: input.policy(paths, format, root)?,
-                cwd: input.cwd(cwd)?,
-                tool: tool.map(|tool| input.native(tool)),
-            })
-        };
+        let request =
+            |paths, format, root, cwd: Option<String>, tool: Option<String>| -> Result<_, Error> {
+                Ok(PolicyRequest {
+                    policy: input.policy(paths, format, root)?,
+                    cwd: Argv::cwd(cwd.map(|s| input.native(s)).as_deref(), "--cwd")?,
+                    tool: tool.map(|tool| input.native(tool)),
+                })
+            };
         Ok(match self {
-            Self::Run(mut args) => {
-                let options = Options {
-                    id: args.job_id.take(),
-                    owner_pid: args.owner_pid,
-                    detached: args.detached,
-                    timeout_ms: args.timeout_ms,
-                    grace_ms: args.grace_ms,
-                    output: args.capture_path.take(),
-                };
-                Command::Run(
-                    NativeSandbox::from_optional_layers(&args.shield)?,
-                    Box::new(args.into_command(input)?),
-                    options,
-                )
-            }
+            Self::Run(args) => args.into_command(input)?,
             Self::Start(args) => {
                 let mut words = args.program.into_iter();
                 let program = words.next().ok_or_else(|| Error::Usage {
                     message: "start requires a program".to_owned(),
                 })?;
+                let launch = input.launch(args.launch)?;
+                if matches!(launch.supervision.owner, Some(Ownership::Parent {})) {
+                    return Err(Error::Usage {
+                        message: "supervision.owner mode parent requires run".to_owned(),
+                    });
+                }
                 Command::Job(
                     input.endpoint(args.endpoint)?,
-                    Request::Start(Launch {
+                    Request::Start(Box::new(Start {
                         program,
                         args: words.collect(),
-                        cwd: args.cwd,
+                        launch,
                         shields: args.shield,
                         policy: args.policy,
-                        output: args.output,
-                        owner_pid: args.owner_pid,
-                        timeout_ms: args.timeout_ms,
-                        grace_ms: args.grace_ms,
-                    }),
+                    })),
                 )
             }
             Self::List(args) => Command::Job(input.endpoint(args.endpoint)?, Request::List),
@@ -847,7 +834,14 @@ impl WindowsAction {
 }
 
 impl RunArgs {
-    fn into_command(self, input: &Argv<'_>) -> Result<RunCommand, Error> {
+    fn into_command(self, input: &Argv<'_>) -> Result<Command, Error> {
+        let launch = input.launch(self.launch)?;
+        if launch.execution.output.is_some() {
+            return Err(Error::Usage {
+                message: "execution.output requires start".to_owned(),
+            });
+        }
+        let sandbox = NativeSandbox::from_optional_layers(&self.shield)?;
         let mut program = self.program.into_iter().map(|arg| input.native(arg));
         let tool = program.next().ok_or_else(|| Error::Usage {
             message: "run requires a program".to_owned(),
@@ -861,15 +855,16 @@ impl RunArgs {
             },
             _ => RunRoots::Incomplete,
         };
+        let cwd = launch.execution.cwd.as_deref().map(OsStr::new);
         #[cfg(linux_supported)]
         let cwd = match roots {
-            RunRoots::Host => input.cwd(self.cwd)?,
-            RunRoots::Private { .. } | RunRoots::Incomplete => self
-                .cwd
-                .map_or_else(|| PathBuf::from("/app"), |s| input.native(s).into()),
+            RunRoots::Host => Argv::cwd(cwd, "execution.cwd")?,
+            RunRoots::Private { .. } | RunRoots::Incomplete => {
+                cwd.map_or_else(|| PathBuf::from("/app"), PathBuf::from)
+            }
         };
         #[cfg(not(linux_supported))]
-        let cwd = input.cwd(self.cwd)?;
+        let cwd = Argv::cwd(cwd, "execution.cwd")?;
         #[cfg(unix)]
         let monitor = self
             .monitor
@@ -903,8 +898,9 @@ impl RunArgs {
                 })
             })
             .transpose()?;
-        Ok(RunCommand {
+        let command = RunCommand {
             policy: input.policy(self.policy, self.policy_format, self.policy_root)?,
+            limits: (!launch.resources.is_empty()).then_some(launch.resources),
             cwd,
             #[cfg(linux_supported)]
             roots,
@@ -918,7 +914,13 @@ impl RunArgs {
             env_fd,
             tool,
             tool_args: program.collect(),
-        })
+        };
+        let options = Options {
+            id: self.job_id,
+            supervision: launch.supervision,
+            output: self.capture_path,
+        };
+        Ok(Command::Run(sandbox, Box::new(command), options))
     }
 
     #[cfg(unix)]
@@ -1196,19 +1198,7 @@ impl PolicyInput {
             .resolve(cwd, self.filesystem_root.as_deref())
     }
 
-    pub(super) fn native_limits(
-        &self,
-        cwd: &Path,
-        tool: Option<&OsStr>,
-    ) -> Result<Option<ResourceLimits>, Error> {
-        let settings = self.load(cwd, tool)?;
-        if !cfg!(any(linux_supported, target_os = "macos", windows)) {
-            return Err(Error::PlatformUnsupported);
-        }
-        Ok(settings.resource_limits())
-    }
-
-    fn load(&self, cwd: &Path, tool: Option<&OsStr>) -> Result<Settings, Error> {
+    pub(super) fn load(&self, cwd: &Path, tool: Option<&OsStr>) -> Result<Settings, Error> {
         let format = PolicyFormat::try_from(self)?;
         tracing::debug!(cwd = %cwd.display(), "load policy");
         Settings::load(&self.paths, format, tool, cwd)

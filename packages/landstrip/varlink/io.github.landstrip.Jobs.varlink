@@ -15,16 +15,22 @@ type Job (
   output: ?string
 )
 
+type Execution (cwd: ?string, output: ?string)
+type Owner (mode: (detached, pid), pid: ?int)
+type Supervision (owner: ?Owner, timeoutMs: ?int, graceMs: ?int)
+type Resources (memory: ?int, cpu: ?float, pids: ?int)
+type Launch (
+  execution: ?Execution,
+  supervision: ?Supervision,
+  resources: ?Resources
+)
+
 method Start(
   program: string,
   args: ?[]string,
-  cwd: ?string,
   shields: ?[]string,
   policy: ?string,
-  timeoutMs: ?int,
-  graceMs: ?int,
-  ownerPid: ?int,
-  output: ?string
+  launch: ?Launch
 ) -> (job: Job)
 method List() -> (jobs: []Job)
 method Get(id: string) -> (job: Job)

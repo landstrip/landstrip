@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::{parameter, write_frame};
-use crate::jobs::{Launch, Launcher, Store};
+use crate::jobs::{Launcher, Start, Store};
+use crate::launch::Ownership;
 use crate::protocol::jobs::{JobReply, ListReply, Request};
 use crate::protocol::{Empty, MAX_REPLY_BYTES, ServiceFailure, success_frame};
 use anyhow::{Result, ensure};
@@ -24,10 +25,16 @@ impl Request {
         };
         Ok(Some(match method {
             ".Start" => {
-                let params = parameters.ok_or("program")?;
-                let launch = Launch::deserialize(params).map_err(|_| "parameters")?;
-                launch.validate()?;
-                Self::Start(launch)
+                let params = parameters.filter(|p| p.is_object()).ok_or("parameters")?;
+                if params
+                    .pointer("/launch/resources/memory")
+                    .is_some_and(|v| !v.is_u64())
+                {
+                    return Err("launch");
+                }
+                let request = Start::deserialize(params).map_err(|_| "parameters")?;
+                request.validate()?;
+                Self::Start(Box::new(request))
             }
             ".List" => {
                 parameter(parameters, None)?;
@@ -67,13 +74,11 @@ impl Request {
     }
 }
 
-impl Launch {
+impl Start {
     fn validate(&self) -> Result<(), &'static str> {
         for (name, value) in [
             ("program", Some(&self.program)),
-            ("cwd", self.cwd.as_ref()),
             ("policy", self.policy.as_ref()),
-            ("output", self.output.as_ref()),
         ] {
             if value.is_some_and(|v| v.is_empty() || v.contains('\0')) {
                 return Err(name);
@@ -92,19 +97,10 @@ impl Launch {
         if self.policy.as_deref() == Some("-") {
             return Err("policy");
         }
-        if self.owner_pid == Some(0) {
-            return Err("ownerPid");
+        if matches!(self.launch.supervision.owner, Some(Ownership::Parent {})) {
+            return Err("launch");
         }
-        if self
-            .timeout_ms
-            .is_some_and(|ms| ms == 0 || i64::try_from(ms).is_err())
-        {
-            return Err("timeoutMs");
-        }
-        if self.grace_ms.is_some_and(|ms| i64::try_from(ms).is_err()) {
-            return Err("graceMs");
-        }
-        Ok(())
+        self.launch.validate().map_err(|_| "launch")
     }
 }
 
@@ -116,7 +112,7 @@ pub(super) struct Jobs {
 impl Jobs {
     fn execute(&self, request: Request) -> Result<Vec<u8>> {
         let job = match request {
-            Request::Start(launch) => self.launcher.start(&launch)?,
+            Request::Start(request) => self.launcher.start(*request)?,
             Request::List => {
                 let frame = success_frame(ListReply {
                     jobs: Store::list(MAX_REPLY_BYTES)?,

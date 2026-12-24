@@ -70,11 +70,18 @@ npx landstrip run -- node --version
 ```
 
 Use `start` to launch a background job. It returns `parameters.job.id` when the
-supervisor registers the job. The program can still fail to start. The
-supervisor manages the job even after the client exits.
+supervisor registers the job. The program can still fail to start. To capture
+standard output and error in a new file, save this as `build.json`:
+
+```json
+{
+  "execution": { "output": "build.log" },
+  "supervision": { "timeoutMs": 60000 }
+}
+```
 
 ```sh
-npx landstrip start --output build.log -- npm run build
+npx landstrip start --launch build.json -- npm run build
 npx landstrip list
 npx landstrip get JOB_ID
 npx landstrip wait --timeout-ms 5000 JOB_ID
@@ -85,8 +92,10 @@ npx landstrip wait --timeout-ms 5000 JOB_ID
 `wait` waits indefinitely by default. Set `--timeout-ms 0` to check immediately.
 If the wait expires, `wait` returns `Jobs.WaitTimeout` without stopping the job.
 
-For `run` and `start`, `--timeout-ms` limits the job's runtime. Both accept
-`--owner-pid` and `--grace-ms`. Only `run` tracks its parent by default.
+In this example, `wait` gives the job five seconds to finish. The supervisor
+cancels the job after one minute (`supervision.timeoutMs`). By default, `run`
+stops the job when its parent exits. `start` leaves the job running after the
+client exits.
 
 The job registry reports these states. `exited` includes nonzero exit codes.
 
@@ -94,10 +103,10 @@ The job registry reports these states. `exited` includes nonzero exit codes.
 exit, a timeout, and a launch or supervision error lead to exited, stopped,
 timedOut, and failed, respectively.][job-lifecycle]
 
-A **policy** sets resource limits and file and network rules. A **shield**
-enforces the file and network rules using the host's isolation mechanisms.
-Select a shield with `--shield` (`-s`) and load a policy with `--policy` (`-p`).
-The CLI reads JSON by default. For YAML, add `--policy-format yaml`.
+A **policy** sets file and network rules. Load it with `--policy` (`-p`) and
+select a **shield** with `--shield` (`-s`) to enforce those rules. Without a
+shield, `check` validates policy syntax only and `run` enforces no access rules.
+The CLI reads JSON policies by default. For YAML, add `--policy-format yaml`.
 
 | Platform | Shield            | Execution environment                    |
 | -------- | ----------------- | ---------------------------------------- |
@@ -173,8 +182,9 @@ guest system calls on the host in either order.
 
 ## Resource limits
 
-Set limits per run in the policy. They apply to native supervision and to runs
-with shields. For example, save this as `limits.json`:
+Set `resources` in the launch file for `run` or `start`, with or without
+shields. Landstrip rejects `resources` in access policies, including policies
+attached to executables. Save this example as `limits.json`:
 
 ```json
 {
@@ -183,14 +193,17 @@ with shields. For example, save this as `limits.json`:
 ```
 
 ```sh
-npx landstrip run -p limits.json -- node --version
+npx landstrip run -l limits.json -- node --version
 ```
 
-This policy requests 2 GiB of memory, half a CPU and up to 64 processes. Linux
-counts threads toward `pids`. Run `landstrip doctor` to see which cgroup
-controllers are available. Windows uses a Job Object. macOS applies only the
-memory limit, to each process's data segment. Landstrip applies the limits the
-host supports and starts the command even if some limits are unavailable.
+This requests 2 GiB of memory, half a CPU and up to 64 processes. Linux counts
+threads toward `pids`. Run `landstrip doctor` to see which cgroup controllers
+are available. Windows uses a Job Object. macOS applies only the memory limit,
+to each process's data segment. Landstrip applies the limits the host supports
+and starts the command even if some limits are unavailable.
+
+Pass `--launch` (`-l`) at most once. The file must contain strict JSON and fit
+in 64 KiB. See [landstrip(1)] for `execution`, `supervision` and `resources`.
 
 ## Monitoring and diagnostics
 

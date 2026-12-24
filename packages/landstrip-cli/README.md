@@ -22,14 +22,32 @@ status. This is **native supervision**:
 npx landstrip run -- node --version
 ```
 
-Use `--policy` (`-p`) to set [resource limits] for a run. Landstrip applies the
-limits the host supports. Add `--shield` (`-s`) to enforce the policy's file and
-network rules.
+`run` and `start` accept `--launch` (`-l`) at most once. Use it to set the
+working directory, supervision options and [resource limits]. For example, save
+this as `launch.json`:
+
+```json
+{
+  "supervision": { "timeoutMs": 30000 },
+  "resources": { "memory": "2G" }
+}
+```
+
+```sh
+npx landstrip run -l launch.json -- node --version
+```
+
+The launch file must contain strict JSON and fit in 64 KiB. Landstrip applies
+the limits the host supports. Linux checks cgroup controller availability at
+launch.
+
+Use `--policy` (`-p`) for file and network rules. Landstrip rejects `resources`
+in access policies. Without a shield (`--shield` or `-s`), `run` enforces no
+access rules.
 
 - `doctor` checks host support for native supervision or the selected shields.
-- `check` validates resource limits. With shields, it also resolves paths and
-  checks the policy against host capabilities. Linux checks cgroup controller
-  availability at launch.
+- `check` validates policy syntax only unless you select a shield. With shields,
+  it also resolves paths and checks the policy against host capabilities.
 - `run` starts the command.
 
 Try the [example policy] on Linux or macOS:
@@ -65,7 +83,8 @@ elevation, set `windows.allowAdditiveGrants` to `true` in the policy, and select
 
 ## Inspect a policy
 
-`-p` reads JSON by default. Repeat `-p` to merge policies in order. Use
+`-p` reads JSON by default. `start` accepts one JSON policy file. For `run`,
+`check` and `resolve`, repeat `-p` to merge policies in order. Use
 `--policy-format yaml` for YAML files:
 
 ```sh

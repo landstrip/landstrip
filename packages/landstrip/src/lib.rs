@@ -18,6 +18,7 @@ pub use cli::execute;
 pub(crate) mod error;
 pub(crate) mod host;
 pub(crate) mod jobs;
+pub(crate) mod launch;
 pub(crate) mod paths;
 pub(crate) mod policy;
 pub(crate) mod protocol;

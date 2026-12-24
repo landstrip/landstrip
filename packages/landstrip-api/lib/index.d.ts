@@ -8,6 +8,7 @@ export type {
   ManagedJob,
   JobContext,
   RunJobOptions,
+  Launch,
   JobLaunch,
 } from './jobs.js';
 
@@ -85,7 +86,6 @@ export interface LandstripResourceLimits {
 export interface LandstripPolicy {
   filesystem?: LandstripFilesystemPolicy;
   network?: LandstripNetworkPolicy;
-  resources?: LandstripResourceLimits;
   macos?: LandstripDarwinPolicy;
   windows?: LandstripWindowsPolicy;
 }
@@ -198,7 +198,6 @@ export interface SandboxConfig {
   shell?: SandboxShellConfig;
   network: SandboxNetworkConfig;
   filesystem: SandboxFilesystemConfig;
-  resources?: LandstripResourceLimits;
   linux?: SandboxLinuxConfig;
   macos?: SandboxDarwinConfig;
   windows?: SandboxWindowsConfig;
@@ -215,7 +214,6 @@ export interface SandboxConfigFile {
   shell?: SandboxShellConfigFile;
   network?: SandboxNetworkConfigFile;
   filesystem?: SandboxFilesystemConfigFile;
-  resources?: LandstripResourceLimits;
   linux?: SandboxLinuxConfigFile;
   macos?: SandboxDarwinConfigFile;
   windows?: SandboxWindowsConfigFile;

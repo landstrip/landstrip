@@ -4,7 +4,7 @@
 use super::client::{Client, Reply};
 use super::outcome::CommandOutcome;
 use super::{Empty, Endpoint, MAX_REPLY_BYTES};
-use crate::jobs::{Job, Launch, State};
+use crate::jobs::{Job, Start, State};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "method", content = "parameters")]
 pub(crate) enum Request {
     #[serde(rename = "io.github.landstrip.Jobs.Start")]
-    Start(Launch),
+    Start(Box<Start>),
     #[serde(rename = "io.github.landstrip.Jobs.List")]
     List,
     #[serde(rename = "io.github.landstrip.Jobs.Get")]

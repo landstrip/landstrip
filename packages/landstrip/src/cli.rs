@@ -140,11 +140,11 @@ fn run(command: &mut RunCommand, sandbox: Option<host::NativeSandbox>) -> Result
     } else {
         None
     };
-    let mut launch = host::NativeLaunch {
+    let launch = host::NativeLaunch {
         cwd: &command.cwd,
         tool: &command.tool,
         args: &command.tool_args,
-        limits: None,
+        limits: command.limits,
         #[cfg(any(linux_supported, target_os = "macos"))]
         monitor: &mut command.monitor_socket,
         #[cfg(unix)]
@@ -153,29 +153,12 @@ fn run(command: &mut RunCommand, sandbox: Option<host::NativeSandbox>) -> Result
         environment: environment.as_ref(),
     };
     let Some(sandbox) = sandbox else {
-        launch.limits = command
-            .policy
-            .native_limits(launch.cwd, Some(launch.tool))?;
+        command.policy.load(launch.cwd, Some(launch.tool))?;
         return launch.execute().map(CommandOutcome::Exit);
     };
     let policy = command.policy.resolve(launch.cwd, Some(launch.tool))?;
     sandbox.validate(&policy)?;
-    #[cfg(linux_supported)]
-    let result = sandbox.execute(&policy, launch);
-    #[cfg(not(linux_supported))]
-    let result = sandbox.execute(
-        &policy,
-        launch.cwd,
-        launch.tool,
-        launch.args,
-        #[cfg(target_os = "macos")]
-        launch.monitor,
-        #[cfg(all(unix, not(target_os = "macos")))]
-        &mut command.monitor_socket,
-        #[cfg(unix)]
-        launch.inherited_fds,
-    );
-    result.map(CommandOutcome::Exit)
+    sandbox.execute(&policy, launch).map(CommandOutcome::Exit)
 }
 
 #[cfg(linux_supported)]
@@ -201,6 +184,9 @@ fn run_private(command: &mut RunCommand, shield: Option<host::Shield>) -> Result
         )
         .into());
     }
+    if command.limits.is_some() {
+        return Err(usage("--runtime and --app do not support resource limits").into());
+    }
     if command.inherited_fds.len() > 1 {
         return Err(usage("--runtime and --app allow at most one --inherit descriptor").into());
     }
@@ -208,7 +194,7 @@ fn run_private(command: &mut RunCommand, shield: Option<host::Shield>) -> Result
         return Err(usage("--runtime and --app require absolute source paths").into());
     }
     if !command.cwd.is_absolute() || !Path::new(&command.tool).is_absolute() {
-        return Err(usage("--cwd and PROGRAM must be absolute guest paths").into());
+        return Err(usage("execution.cwd and PROGRAM must be absolute guest paths").into());
     }
     PrivateLaunch {
         runtime,

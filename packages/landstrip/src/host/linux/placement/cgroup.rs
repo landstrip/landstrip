@@ -3,7 +3,7 @@
 
 //! cgroup v2 directories under the unified hierarchy.
 
-use crate::policy::resources::{CpuLimit, ResourceLimits};
+use crate::launch::resources::{CpuLimit, ResourceLimits};
 use anyhow::{Context, Result, bail, ensure};
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};

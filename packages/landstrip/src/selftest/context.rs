@@ -215,7 +215,8 @@ impl SandboxContext {
             cmd.env(key, val);
         }
         if let Some(cwd) = spec.cwd {
-            cmd.arg("--cwd").arg(cwd);
+            let launch = serde_json::json!({"execution": {"cwd": cwd}});
+            cmd.arg("--launch").arg(format!("json:{launch}"));
         }
         for fd in spec.inherited_fds {
             cmd.arg("--inherit").arg(fd.to_string());

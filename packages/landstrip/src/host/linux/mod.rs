@@ -60,18 +60,12 @@ impl Sandbox for NativeSandbox {
             probe,
         ))
     }
-}
 
-impl NativeSandbox {
-    pub(crate) fn execute(
-        self,
-        policy: &AccessPolicy,
-        mut launch: NativeLaunch<'_>,
-    ) -> Result<i32> {
+    fn execute(&self, policy: &AccessPolicy, mut launch: NativeLaunch<'_>) -> Result<i32> {
         let request = HostRequest {
             shield: Some(self.shield),
             program: launch.tool,
-            limits: policy.resources.as_ref(),
+            limits: launch.limits.as_ref(),
         };
         let inherited_fds = std::mem::take(&mut launch.inherited_fds);
         let layer = match self.shield {

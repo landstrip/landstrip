@@ -5,7 +5,7 @@
 
 use super::super::instance::InstanceName;
 use super::cgroup::{Cgroup, Controllers};
-use crate::policy::resources::ResourceLimits;
+use crate::launch::resources::ResourceLimits;
 use anyhow::{Context, Result, bail, ensure};
 use debus::address::{Address, parse_address_list};
 use debus::{Connection, Message, MessageType, Value};

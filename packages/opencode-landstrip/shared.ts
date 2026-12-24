@@ -5,6 +5,7 @@ import { binaryPath } from '@landstrip/landstrip-api';
 import {
   deepMergeSandboxConfig,
   isRecord,
+  loadPluginLaunch,
   mergeArray,
   parseSandboxConfig,
   sandboxPlatform,
@@ -69,6 +70,16 @@ export class SandboxConfigStore {
     return join(this.baseDirectory, '.opencode', 'sandbox.json');
   }
 
+  private get launchPaths() {
+    return [
+      join(dirname(this.globalPath), 'launch.json'),
+      join(dirname(this.projectPath), 'launch.json'),
+    ] as const;
+  }
+
+  loadLaunch() {
+    return loadPluginLaunch(...this.launchPaths);
+  }
   forDirectory(directory: string): SandboxConfigStore {
     return directory === this.baseDirectory
       ? this
@@ -112,7 +123,7 @@ export class SandboxConfigStore {
     }
 
     const templateConfig: SandboxConfig = JSON.parse(template);
-    templateConfig.filesystem.denyWrite.push(globalPath);
+    templateConfig.filesystem.denyWrite.push(globalPath, join(dirname(globalPath), 'launch.json'));
     const globalOverrides = SandboxConfigStore.read(globalPath, ignored).config;
     const baseConfig = deepMergeSandboxConfig(templateConfig, globalOverrides);
 

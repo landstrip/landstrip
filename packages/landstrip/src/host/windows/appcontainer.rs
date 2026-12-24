@@ -7,6 +7,7 @@ mod doctor;
 
 pub(super) use doctor::{probe_null_device, status};
 
+use super::NativeLaunch;
 use super::acl::{FILESYSTEM_ACL_LOCK, PathAccessEntry};
 use super::process::startup::{ProcThreadAttributeList, StandardHandles};
 use super::process::{
@@ -88,14 +89,9 @@ fn hresult_cause(hr: i32) -> Cause {
     }
 }
 
-pub(crate) fn execute(
-    policy: &AccessPolicy,
-    cwd: &Path,
-    tool: &OsStr,
-    args: &[OsString],
-) -> Result<i32> {
+pub(crate) fn execute(policy: &AccessPolicy, launch: &NativeLaunch<'_>) -> Result<i32> {
     validate_policy(policy)?;
-    let moniker = appcontainer_moniker(tool, policy, policy.windows.allow_loopback);
+    let moniker = appcontainer_moniker(launch.tool, policy, policy.windows.allow_loopback);
     let mut profile = AppContainerProfile::new(&moniker)?;
     if policy.windows.allow_loopback {
         tracing::warn!("AppContainer loopback exemption permits all local loopback services");
@@ -104,13 +100,13 @@ pub(crate) fn execute(
     let entries = PathAccessEntry::policy_entries(policy)?;
     let _grants = GrantedAccess::new(&entries, &profile.sid)?;
 
-    let job = SandboxJob::new(policy.resources)?;
+    let job = SandboxJob::new(launch.limits)?;
     let process = create_process_in_appcontainer(
         &job,
         &profile.sid,
-        cwd,
-        tool,
-        args,
+        launch.cwd,
+        launch.tool,
+        launch.args,
         policy.network_access.is_unrestricted(),
         policy.windows.app_container_mode,
     )?;

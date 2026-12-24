@@ -78,19 +78,26 @@ and network rules and enable permission prompts.
   `windows.allowAdditiveGrants` to `true`. File grants add to the account's
   existing Windows `Users` group rights.
 
-### Limit resources
+### Configure launches
 
-Set limits in `sandbox.json` for each shell command and subagent:
+Set limits for shell commands and subagents in `~/.pi/agent/launch.json` or a
+trusted project's `.pi/launch.json`. Both files are optional. Move any
+`resources` section out of `sandbox.json` before running commands.
 
 ```json
 {
+  "supervision": { "timeoutMs": 30000, "graceMs": 1000 },
   "resources": { "memory": "2G", "cpu": 0.5, "pids": 64 }
 }
 ```
 
-This policy requests 2 GiB of memory, half a CPU and up to 64 processes.
-`memory` accepts bytes or a `K`, `M`, `G` or `T` suffix. Linux counts threads
-toward `pids`. Configuration layers merge each limit separately.
+`timeoutMs` must be positive and `graceMs` nonnegative, both in whole
+milliseconds. Pi uses the lower value for each limit, including any tool
+timeout. `memory` accepts bytes or a `K`, `M`, `G` or `T` suffix. Linux counts
+threads toward `pids`.
+
+Only the fields shown above are accepted. Invalid settings stop the launch. Pi
+controls ownership, working directory, transport and standard streams.
 
 Linux uses cgroups and Windows uses a Job Object. macOS applies only the memory
 limit, to each process's data segment. Landstrip applies the limits the host
@@ -205,8 +212,9 @@ Pass `description`, `prompt`, and `subagent_type` to `task`. Optional fields:
 - `command`: Record the originating command.
 - `model`: Select a registered `provider/model[:level]` with valid credentials.
 - `worktree: true`: Run the sandboxed worker in a Git worktree detached at
-  `HEAD`. Pi uses the parent project's current `.pi/sandbox.json` for policy and
-  saved approvals. Relative paths resolve from the worker's working directory.
+  `HEAD`. Pi uses the parent project's current `.pi/sandbox.json` and
+  `.pi/launch.json`. Relative policy paths resolve from the worker's working
+  directory.
 - `task_id`: Resume with the saved model and working directory. Pi rechecks
   provider credentials. `model` and `worktree` apply to new tasks only.
 

@@ -27,9 +27,10 @@ pub(crate) use windows::{
 };
 
 use crate::error::Error;
+use crate::launch::resources::ResourceLimits;
 use crate::policy::AccessPolicy;
 use crate::protocol::outcome::DoctorReport;
-#[cfg(unix)]
+#[cfg(any(linux_supported, target_os = "macos"))]
 use crate::protocol::socket::Socket;
 use anyhow::Result;
 #[cfg(linux_supported)]
@@ -199,7 +200,7 @@ pub(crate) struct NativeLaunch<'a> {
     pub(crate) cwd: &'a Path,
     pub(crate) tool: &'a OsStr,
     pub(crate) args: &'a [OsString],
-    pub(crate) limits: Option<crate::policy::resources::ResourceLimits>,
+    pub(crate) limits: Option<ResourceLimits>,
     #[cfg(any(linux_supported, target_os = "macos"))]
     pub(crate) monitor: &'a mut Option<Socket>,
     #[cfg(unix)]
@@ -248,14 +249,5 @@ pub(crate) trait Sandbox: Sync {
     fn doctor(&self) -> Result<DoctorReport>;
 
     /// Execute a command after validating its policy.
-    #[cfg(not(linux_supported))]
-    fn execute(
-        &self,
-        policy: &AccessPolicy,
-        cwd: &Path,
-        tool: &OsStr,
-        args: &[OsString],
-        #[cfg(unix)] monitor_socket: &mut Option<Socket>,
-        #[cfg(unix)] inherited_fds: Vec<OwnedFd>,
-    ) -> Result<i32>;
+    fn execute(&self, policy: &AccessPolicy, launch: NativeLaunch<'_>) -> Result<i32>;
 }

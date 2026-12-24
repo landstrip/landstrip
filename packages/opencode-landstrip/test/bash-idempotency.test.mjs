@@ -519,13 +519,16 @@ test(
           await handlers.tool['execute.before'](event);
           const wrapped = event.input.command;
           assert.notEqual(wrapped, command, messages.join('\n'));
-          assert.deepEqual(parseShell(wrapped).slice(5, 10), [
+          const wrappedArgs = parseShell(wrapped);
+          assert.deepEqual(wrappedArgs.slice(5, 11), [
             'run',
             '--shield',
             'container',
-            '--monitor',
-            'fd:3',
+            '--policy-root',
+            tempDir,
+            '-p',
           ]);
+          assert.deepEqual(wrappedArgs.slice(12, 14), ['--monitor', 'fd:3']);
           const invocation = {
             command: wrapped,
             cwd: tempDir,
@@ -583,13 +586,16 @@ test('headless sandbox denies protected file access without hanging', linuxOnly,
 
       try {
         await handlers.tool['execute.before'](event);
-        assert.deepEqual(parseShell(event.input.command).slice(5, 10), [
+        const wrappedArgs = parseShell(event.input.command);
+        assert.deepEqual(wrappedArgs.slice(5, 11), [
           'run',
           '--shield',
           'container',
-          '--monitor',
-          'fd:3',
+          '--policy-root',
+          tempDir,
+          '-p',
         ]);
+        assert.deepEqual(wrappedArgs.slice(12, 14), ['--monitor', 'fd:3']);
         await assert.rejects(
           execFileAsync('/bin/bash', ['-c', event.input.command], {
             cwd: tempDir,
@@ -666,8 +672,8 @@ test('patch permissions: patch leaves execution alone with no shields', async ()
         assert.deepEqual(invocation.env, { HTTPS_PROXY: 'keep' });
         const [binary, ...args] = parseShell(invocation.command);
         assert.equal(binary, binaryPath());
-        assert.deepEqual(args, ['run', '-p', args[2], '--', '/bin/sh', '-lc', command]);
-        assert.deepEqual(JSON.parse(await readFile(args[2], 'utf8')), {});
+        assert.deepEqual(args, ['run', '--job-id', args[2], '--', '/bin/sh', '-lc', command]);
+        assert.match(args[2], /^[0-9a-f]{32}$/);
         const { stdout } = await execFileAsync(binary, args, {
           cwd: tempDir,
           timeout: 10_000,
@@ -804,6 +810,11 @@ test(
       },
       async ({ handlers, tempDir }) => {
         const errors = [];
+        await mkdir(join(tempDir, '.opencode'), { recursive: true });
+        await writeFile(
+          join(tempDir, '.opencode', 'launch.json'),
+          JSON.stringify({ supervision: { timeoutMs: 30000 }, resources: { memory: '2G' } }),
+        );
         const blockedPath = join(await realpath(tempDir), 'secret.txt');
         const queryStanza = serializeMonitorEvent({
           kind: 'filesystem',
@@ -835,13 +846,23 @@ test(
 
         await handlers.tool['execute.before'](event);
         t.mock.method(console, 'error', (message) => errors.push(message));
-        assert.deepEqual(parseShell(event.input.command).slice(5, 10), [
+        const wrappedArgs = parseShell(event.input.command);
+        assert.deepEqual(wrappedArgs.slice(5, 11), [
           'run',
           '--shield',
           'container',
-          '--monitor',
-          'fd:3',
+          '--policy-root',
+          tempDir,
+          '-p',
         ]);
+        assert.equal(JSON.parse(await readFile(wrappedArgs[11], 'utf8')).resources, undefined);
+        assert.equal(wrappedArgs[12], '--launch');
+        assert.match(wrappedArgs[13], /^json:/);
+        assert.deepEqual(JSON.parse(wrappedArgs[13].slice(5)), {
+          supervision: { timeoutMs: 30000 },
+          resources: { memory: 2147483648 },
+        });
+        assert.deepEqual(wrappedArgs.slice(14, 16), ['--monitor', 'fd:3']);
         const trapPort = Number(/\/dev\/tcp\/127\.0\.0\.1\/(\d+)/.exec(event.input.command)[1]);
         const reply = await new Promise((resolve, reject) => {
           let received = '';

@@ -9,18 +9,19 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { exchange } = require('./client.js');
 const { binaryPath } = require('./index.js');
 const { parseCommandReply, VarlinkError } = require('./protocol.js');
+const { parseLaunch } = require('./shared.js');
 
 const INTERFACE = 'io.github.landstrip.Jobs';
-const launchFields = new Set([
-  'program',
-  'args',
+const startFields = new Set(['program', 'args', 'shields', 'policy', 'launch']);
+const runFields = new Set([
+  'launch',
   'cwd',
-  'shields',
-  'policy',
-  'timeoutMs',
-  'graceMs',
-  'ownerPid',
-  'output',
+  'env',
+  'uid',
+  'gid',
+  'payloadEnv',
+  'stdio',
+  'windowsHide',
 ]);
 const jobFields = new Set([
   'id',
@@ -82,13 +83,6 @@ function parseJob(job, id) {
   return job;
 }
 
-function checkTimeout(name, value, minimum) {
-  if (value !== undefined && (!Number.isSafeInteger(value) || value < minimum)) {
-    const range = minimum === 0 ? 'non-negative' : 'positive';
-    throw new RangeError(`${name} must be a ${range} integer`);
-  }
-}
-
 async function call(method, parameters, context = {}) {
   if (!object(context) || Object.keys(context).some((key) => !contextFields.has(key))) {
     throw new TypeError('Expected a Landstrip job context');
@@ -134,7 +128,9 @@ async function getJob(id, context) {
 }
 
 async function waitJob(id, timeoutMs, context) {
-  checkTimeout('timeoutMs', timeoutMs, 0);
+  if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0)) {
+    throw new RangeError('timeoutMs must be a non-negative integer');
+  }
   return call('Wait', { id: jobId(id), timeoutMs }, context);
 }
 
@@ -146,48 +142,48 @@ function listJobs(context) {
   return call('List', {}, context);
 }
 
-async function startJob(launch, context) {
-  if (!object(launch) || Object.keys(launch).some((key) => !launchFields.has(key))) {
-    throw new TypeError('Expected a Landstrip job launch object');
+async function startJob(request, context) {
+  if (!object(request) || Object.keys(request).some((key) => !startFields.has(key))) {
+    throw new TypeError('Expected a Landstrip job start request');
   }
-  if (!text(launch.program) || !launch.program) throw new TypeError('Expected a nonempty program');
-  for (const key of ['args', 'shields']) {
-    const values = launch[key];
+  const { program, args, shields, policy, launch } = request;
+  if (!text(program) || !program) throw new TypeError('Expected a nonempty program');
+  for (const [key, values] of Object.entries({ args, shields })) {
     if (values === undefined) continue;
     if (!Array.isArray(values) || values.includes(undefined) || !values.every(text)) {
       throw new TypeError(`${key} must be an array of strings`);
     }
   }
-  for (const key of ['cwd', 'policy', 'output']) {
-    if (launch[key] !== undefined && (!text(launch[key]) || !launch[key])) {
-      throw new TypeError(`${key} must be a nonempty path`);
-    }
+  if (policy !== undefined && (!text(policy) || !policy)) {
+    throw new TypeError('policy must be a nonempty path');
   }
-  if (launch.ownerPid !== undefined && !pid(launch.ownerPid)) {
-    throw new RangeError('ownerPid must be a positive 32-bit integer');
-  }
-  checkTimeout('timeoutMs', launch.timeoutMs, 1);
-  checkTimeout('graceMs', launch.graceMs, 0);
-  return call('Start', launch, context);
+  return call(
+    'Start',
+    {
+      program,
+      args,
+      shields,
+      policy,
+      launch: launch === undefined ? undefined : parseLaunch(launch, 'start'),
+    },
+    context,
+  );
 }
 
 function runJob(args, options = {}) {
   const id = randomBytes(16).toString('hex');
-  if (options.detached !== undefined && typeof options.detached !== 'boolean') {
-    throw new TypeError('detached must be a boolean');
+  if (!object(options)) throw new TypeError('Expected Landstrip run options');
+  for (const key of Object.keys(options)) {
+    if (!runFields.has(key)) throw new TypeError(`runJob does not accept ${key}`);
   }
-  if (options.endpoint !== undefined) throw new TypeError('runJob does not accept an endpoint');
   if (!Array.isArray(args) || args[0] !== 'run') {
     throw new TypeError('Expected Landstrip run arguments');
   }
-  const { timeoutMs, graceMs } = options;
-  checkTimeout('timeoutMs', timeoutMs, 1);
-  checkTimeout('graceMs', graceMs, 0);
   const flags = ['run', '--job-id', id];
-  if (options.detached) flags.push('--detached');
-  else flags.push('--owner-pid', String(process.pid));
-  if (timeoutMs !== undefined) flags.push('--timeout-ms', String(timeoutMs));
-  if (graceMs !== undefined) flags.push('--grace-ms', String(graceMs));
+  if (options.launch !== undefined) {
+    const launch = parseLaunch(options.launch, 'run');
+    if (Object.keys(launch).length) flags.push('--launch', `json:${JSON.stringify(launch)}`);
+  }
   const { cwd, uid, gid, payloadEnv, windowsHide } = options;
   let { stdio } = options;
   let payload;

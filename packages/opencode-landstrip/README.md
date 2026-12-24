@@ -46,8 +46,8 @@ An absolute `XDG_CONFIG_HOME` replaces `~/.config`. The plugin creates the user
 file from the bundled policy on first use.
 
 The bundled policy allows project writes while protecting `.env`, `.env.*`,
-`*.pem`, `*.key`, and both sandbox files. Each command gets a fresh policy.
-Policy rules take precedence over tool approvals.
+`*.pem`, `*.key`, and the sandbox and launch files. Each shielded command gets a
+fresh policy. Policy rules take precedence over tool approvals.
 
 ### Choose shields
 
@@ -67,19 +67,27 @@ and network rules and enable permission prompts.
   `windows.allowAdditiveGrants` to `true`. File grants add to the account's
   existing Windows `Users` group rights.
 
-### Limit resources
+### Configure launches
 
-Set limits in `sandbox.json` or plugin options for each shell command:
+Set limits for shell commands in `~/.config/opencode/launch.json` or
+`.opencode/launch.json`. Both files are optional. The user file follows
+`XDG_CONFIG_HOME` like `sandbox.json`. Move any `resources` section out of
+`sandbox.json` and plugin options before running commands.
 
 ```json
 {
+  "supervision": { "timeoutMs": 30000, "graceMs": 1000 },
   "resources": { "memory": "2G", "cpu": 0.5, "pids": 64 }
 }
 ```
 
-This policy requests 2 GiB of memory, half a CPU and up to 64 processes.
-`memory` accepts bytes or a `K`, `M`, `G` or `T` suffix. Linux counts threads
-toward `pids`. Configuration layers merge each limit separately.
+`timeoutMs` must be positive and `graceMs` nonnegative, both in whole
+milliseconds. If both files set a limit, the lower value applies. `memory`
+accepts bytes or a `K`, `M`, `G` or `T` suffix. Linux counts threads toward
+`pids`.
+
+Only the fields shown above are accepted. Invalid settings stop the launch.
+OpenCode controls ownership, working directory, transport and standard streams.
 
 Linux uses cgroups and Windows uses a Job Object. macOS applies only the memory
 limit, to each process's data segment. Landstrip applies the limits the host

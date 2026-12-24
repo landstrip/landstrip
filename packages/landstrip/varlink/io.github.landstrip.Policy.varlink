@@ -18,7 +18,7 @@ type Input (
   tool: ?Tool
 )
 
-# An empty shield list checks native resource limits only.
+# An empty shield list checks policy syntax without probing the host.
 method Check(input: Input, shields: []string) -> ()
 method Resolve(input: Input) -> (policy: object)
 

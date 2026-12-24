@@ -18,10 +18,17 @@ code.
 npm install --save-dev @landstrip/landstrip
 ```
 
+## Running commands
+
+`landstrip run` supervises a foreground command. Use `landstrip start` for a
+background job. Both accept `--launch` (`-l`) with a JSON [launch file][launch]
+for the working directory, supervision and [resource limits][resources].
+
 ## Sandboxing
 
-Use `--shield` to select a shield for your platform. Load a JSON
-[policy][policy] with `--policy`. For YAML, add `--policy-format yaml`.
+Use `--policy` to load a JSON [policy][policy] for file and network access. For
+YAML, add `--policy-format yaml`. Select a shield with `--shield` to enforce
+the rules:
 
 - Linux: `container`, `machine`, or both
 - macOS: `seatbelt`
@@ -38,6 +45,7 @@ Use `--shield` to select a shield for your platform. Load a JSON
 [resources]: landstrip.1.html#Resource_limits
 [usage]: {{repo}}/tree/{{version}}#usage
 [manual]: landstrip.1.html
+[launch]: landstrip.1.html#LAUNCH
 [policy]: landstrip.1.html#POLICY
 [pi]: {{repo}}/tree/{{version}}/packages/pi-landstrip
 [opencode]: {{repo}}/tree/{{version}}/packages/opencode-landstrip

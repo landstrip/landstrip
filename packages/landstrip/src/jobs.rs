@@ -5,7 +5,8 @@ mod launch;
 mod owner;
 mod store;
 
-use anyhow::{Context, Result, ensure};
+use crate::launch::{Launch, Ownership, Supervision};
+use anyhow::{Context, Result};
 pub(crate) use launch::Launcher;
 use owner::Owner;
 use serde::{Deserialize, Serialize};
@@ -63,33 +64,22 @@ pub(crate) struct Job {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Launch {
+pub(crate) struct Start {
     pub(crate) program: String,
     #[serde(default)]
     pub(crate) args: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) cwd: Option<String>,
     #[serde(default)]
     pub(crate) shields: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) policy: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) timeout_ms: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) grace_ms: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) owner_pid: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) output: Option<String>,
+    #[serde(default, deserialize_with = "Launch::object")]
+    pub(crate) launch: Launch,
 }
 
 #[derive(Debug)]
 pub(crate) struct Options {
     pub(crate) id: Option<String>,
-    pub(crate) owner_pid: Option<u32>,
-    pub(crate) detached: bool,
-    pub(crate) timeout_ms: Option<u64>,
-    pub(crate) grace_ms: Option<u64>,
+    pub(crate) supervision: Supervision,
     pub(crate) output: Option<String>,
 }
 
@@ -154,17 +144,10 @@ impl Control {
         program: &OsStr,
         execute: impl FnOnce() -> Result<i32>,
     ) -> Result<i32> {
-        ensure!(
-            !options.detached || options.owner_pid.is_none(),
-            "--owner-pid conflicts with --detached"
-        );
-        ensure!(
-            options.timeout_ms != Some(0),
-            "--timeout-ms must be positive"
-        );
-        let owner_pid = match (options.owner_pid, options.detached) {
-            (None, false) => Some(Owner::parent()?),
-            (pid, _) => pid,
+        let owner_pid = match options.supervision.owner {
+            None | Some(Ownership::Parent {}) => Some(Owner::parent()?),
+            Some(Ownership::Detached {}) => None,
+            Some(Ownership::Pid { pid }) => Some(pid.get()),
         };
         let owner = owner_pid
             .map(Owner::open)
@@ -185,13 +168,14 @@ impl Control {
             output: options.output.clone(),
         };
         let now = Instant::now();
-        let grace = Duration::from_millis(options.grace_ms.unwrap_or(1000));
+        let grace = Duration::from_millis(options.supervision.grace_ms.unwrap_or(1000));
         now.checked_add(grace)
             .context("grace period out of range")?;
         let deadline = options
+            .supervision
             .timeout_ms
             .map(|ms| {
-                now.checked_add(Duration::from_millis(ms))
+                now.checked_add(Duration::from_millis(ms.get()))
                     .context("timeout out of range")
             })
             .transpose()?;

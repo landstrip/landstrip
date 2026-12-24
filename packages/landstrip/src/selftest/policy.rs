@@ -137,7 +137,6 @@ fn draw_settings(rng: &mut Rng) -> Result<Settings> {
             http_proxy_port: rng.bool().then(|| rng.u16(1..)),
             socks_proxy_port: rng.bool().then(|| rng.u16(1..)),
         },
-        resources: None,
         macos: SandboxDarwin {
             allow_trustd: rng.bool(),
             allow_mach_lookup: draw_services(rng, "com.example.", 8),
@@ -336,7 +335,6 @@ fn check_exec_state_roundtrip(rng: &mut Rng) -> Result<()> {
             system,
             session_buses: buses,
         },
-        resources: None,
     };
     let encoded = serde_json::to_string(&Rules::save(&policy)).context("serialize exec rules")?;
     let decoded: Rules = serde_json::from_str(&encoded).context("deserialize exec rules")?;
@@ -535,7 +533,6 @@ fn check_supervisor_socket_mediation(rng: &mut Rng) -> Result<()> {
                 },
             ],
         },
-        resources: None,
     };
 
     for (path, mode) in [

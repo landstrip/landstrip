@@ -77,7 +77,6 @@ test('parseSandboxConfig ignores unknown fields and reports their paths on reque
     shell: { unknown: true, readAccess: 'policy' },
     network: { unknown: true, allowNetwork: false },
     filesystem: { unknown: true, denyRead: ['/private'] },
-    resources: { unknown: true, pids: 10 },
     linux: { unknown: true, shields: [] },
     macos: { unknown: true },
     windows: { unknown: true },
@@ -86,7 +85,6 @@ test('parseSandboxConfig ignores unknown fields and reports their paths on reque
     shell: { readAccess: 'policy' },
     network: { allowNetwork: false },
     filesystem: { denyRead: ['/private'] },
-    resources: { pids: 10 },
     linux: { shields: [] },
     macos: {},
     windows: {},
@@ -102,7 +100,6 @@ test('parseSandboxConfig ignores unknown fields and reports their paths on reque
     'shell.unknown',
     'network.unknown',
     'filesystem.unknown',
-    'resources.unknown',
     'linux.unknown',
     'macos.unknown',
     'windows.unknown',
@@ -110,6 +107,7 @@ test('parseSandboxConfig ignores unknown fields and reports their paths on reque
 });
 
 test('parseSandboxConfig rejects invalid types and enums', () => {
+  assert.throws(() => parseSandboxConfig({ resources: { pids: 10 } }), /launch\.json/);
   assert.throws(
     () => parseSandboxConfig({ network: { allowNetwork: 'yes' } }),
     /network\.allowNetwork must be a boolean/,

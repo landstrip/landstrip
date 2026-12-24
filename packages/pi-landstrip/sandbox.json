@@ -21,7 +21,9 @@
       "**/*.pem",
       "**/*.key",
       ".pi/sandbox.json",
-      "~/.pi/agent/sandbox.json"
+      "~/.pi/agent/sandbox.json",
+      ".pi/launch.json",
+      "~/.pi/agent/launch.json"
     ],
     "denyWriteAlways": []
   },

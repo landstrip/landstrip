@@ -21,8 +21,6 @@ use crate::protocol::outcome::DoctorReport;
 use crate::protocol::windows::Status;
 use anyhow::{Context, Result, bail};
 use process::SpawnedProcess;
-use std::ffi::{OsStr, OsString};
-use std::path::Path;
 use win32::ProcessToken;
 
 pub(crate) const RESTRICTED_USER_RUNNER: &str = "landstrip-restricted-user-runner.exe";
@@ -89,22 +87,14 @@ impl Sandbox for NativeSandbox {
         Ok(DoctorReport::new(Some(self.shield), self.probe()))
     }
 
-    fn execute(
-        &self,
-        policy: &AccessPolicy,
-        cwd: &Path,
-        tool: &OsStr,
-        args: &[OsString],
-    ) -> Result<i32> {
+    fn execute(&self, policy: &AccessPolicy, launch: NativeLaunch<'_>) -> Result<i32> {
         validate_common_policy(policy)?;
         match self.shield {
-            Shield::AppContainer => appcontainer::execute(policy, cwd, tool, args),
+            Shield::AppContainer => appcontainer::execute(policy, &launch),
             Shield::RestrictedUser => restricted_user::execute(
                 &restricted_user::Installation::load_installed()?,
                 policy,
-                cwd,
-                tool,
-                args,
+                &launch,
             ),
         }
     }

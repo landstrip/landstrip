@@ -4,8 +4,8 @@ Landstrip runs commands on Linux, macOS and Windows. It manages each command's
 process tree, applies the resource limits you set, and uses optional shields to
 restrict file and network access.
 
-[landstrip(1)] documents the CLI, policy fields, monitor protocol and Varlink
-service.
+[landstrip(1)] documents the CLI, launch settings, access policies, monitor
+protocol and Varlink service.
 
 ## Build
 
@@ -65,13 +65,25 @@ language. `Sandbox` defines execution errors reported by `Monitor.Fail`.
 
 `serve --stdio` reads NUL-terminated UTF-8 JSON requests from standard input and
 writes replies in the same format to standard output. For example, start a job
-on Unix by passing the launch fields directly in `parameters`:
+on Unix and capture its output in a new file:
 
 ```sh
 printf '%s\0' '{"method":"io.github.landstrip.Jobs.Start",
-  "parameters":{"program":"uname","args":["-s"],"output":"host.log"}}' |
+  "parameters":{"program":"uname","args":["-s"],
+    "launch":{"execution":{"output":"host.log"},
+              "resources":{"memory":134217728}}}}' |
   landstrip serve --stdio
 ```
+
+`Jobs.Start` requires `program`. The other fields in `parameters` are optional:
+`args`, `shields`, `policy` (a JSON file path) and `launch`. Use the same
+`execution`, `supervision` and `resources` objects as in `start --launch`, but
+send `resources.memory` as an integer in bytes. The service resolves relative
+`execution.cwd` and `execution.output` paths from its working directory.
+
+Jobs are detached by default. `Jobs.Start` rejects `parent` mode. To stop a job
+when process 1234 exits, set `launch.supervision.owner` to
+`{"mode":"pid","pid":1234}`.
 
 `Start` returns `parameters.job` when the supervisor registers the job. The
 program can still fail to start. The supervisor manages the job after the
@@ -83,15 +95,16 @@ activation order. Use `[]` for native supervision. The report includes `ok` and,
 if the host is unavailable, an `error` message. `Diagnostics.ProbeFailed` means
 the service could not produce a report.
 
-`check` calls `Policy.Check` with the same `shields` selection. `resolve` calls
-`Policy.Resolve` without probing the host. Both take an `input` object with an
-absolute `cwd` and an ordered `sources` array. Each source specifies `format`
-(`json` or `yaml`) and either an absolute `path` or a `document` string:
+`check` calls `Policy.Check` with the same `shields` selection. An empty array
+checks policy syntax only. `resolve` calls `Policy.Resolve` without probing the
+host. Both take an `input` object with an absolute `cwd` and an ordered array of
+`sources`. Each source specifies `format` (`json` or `yaml`) and either an
+absolute `path` or a `document` string:
 
 ```sh
 printf '%s\0' '{"method":"io.github.landstrip.Policy.Resolve",
   "parameters":{"input":{"cwd":"/tmp","sources":[
-    {"format":"yaml","document":"resources: {memory: 128M}"}]}}}' |
+    {"format":"yaml","document":"network: {allowNetwork: false}"}]}}}' |
   landstrip serve --stdio
 ```
 
@@ -161,8 +174,8 @@ cargo run --example sandbox_interface > "$interface.tmp" &&
 Landstrip uses user, PID and mount namespaces to manage every Linux process
 tree. For resource limits it tries a systemd scope, then a delegated cgroup,
 then PID-only supervision. Each available cgroup controller applies its
-`resources.memory`, `resources.cpu` or `resources.pids` limit. Run
-`landstrip doctor` to see which controllers the host provides.
+`resources.memory`, `resources.cpu` or `resources.pids` limit from the launch
+file. Run `landstrip doctor` to see which controllers the host provides.
 
 ### Private application tree
 

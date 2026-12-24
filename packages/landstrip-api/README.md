@@ -51,16 +51,23 @@ for native supervision. Pass each selected shield in its own `--shield` option.
   `["restricted-user"]`. Grant read access to the executable and its
   dependencies. See [landstrip(1)] for setup.
 
-Pass `resources: { memory: '2G', cpu: 0.5, pids: 64 }` to
-`buildLandstripPolicy()` to set [resource limits] for native supervision or a
-shielded run. Pi and OpenCode merge each limit separately.
+`buildLandstripPolicy()` sets access rules. Set [resource limits] separately in
+the launch object for both native and shielded jobs. The CLI accepts `--launch`
+(`-l`) with a JSON file path or inline `json:{...}` on `run` and `start`.
 
 ## Manage jobs
 
 Use [`/jobs`](lib/jobs.d.ts) to run a foreground process with `runJob()` or
-start a background job with `startJob()`. Both accept a positive `timeoutMs` and
-a nonnegative `graceMs` in whole milliseconds. Landstrip enforces the deadline
-and stops the process tree.
+start a background job with `startJob()`. Both accept an optional `launch`
+object of type `Launch`:
+
+- `execution.cwd` sets the command's working directory. Only `startJob()`
+  accepts `execution.output`.
+- `supervision` sets `owner`, a positive `timeoutMs` and a nonnegative `graceMs`
+  in whole milliseconds. Landstrip enforces the deadline and stops the process
+  tree.
+- `resources` sets `memory`, `cpu` and `pids`. Memory accepts bytes or a `K`,
+  `M`, `G` or `T` suffix. The client sends the byte count as a safe integer.
 
 ```js
 import { once } from 'node:events';
@@ -68,7 +75,10 @@ import { runJob, startJob, waitJob } from '@landstrip/landstrip-api/jobs';
 
 const run = runJob(['run', '--', 'cksum', 'README.md'], {
   stdio: 'inherit',
-  timeoutMs: 30_000,
+  launch: {
+    supervision: { timeoutMs: 30_000 },
+    resources: { memory: '2G', cpu: 0.5, pids: 64 },
+  },
 });
 const [code] = await once(run.child, 'close');
 if (code === 124 && (await run.get()).state === 'timedOut') {
@@ -78,7 +88,7 @@ if (code === 124 && (await run.get()).state === 'timedOut') {
 const job = await startJob({
   program: 'cksum',
   args: ['README.md'],
-  output: 'checksum.log',
+  launch: { execution: { output: 'checksum.log' } },
 });
 console.log(await waitJob(job.id));
 ```
@@ -87,8 +97,10 @@ console.log(await waitJob(job.id));
 handle with `id` and the Node `child` process. Use `child` for streams and
 events. `run.get()` reads the current record and `run.wait()` waits for the
 final record. `await run.stop()` stops the job and is safe to call again or
-after exit. These calls use the launch environment. The job stops when Node
-exits unless you set `detached: true`.
+after exit. These calls use the launcher environment. By default,
+`launch.supervision.owner` is `{ mode: 'parent' }`, so the job stops when Node
+exits. Set `{ mode: 'detached' }` to let it continue or `{ mode: 'pid', pid }`
+to track another process.
 
 On Linux, set `payloadEnv` to replace the environment of the command in a native
 or `container` job. Use an absolute command path. `env` still sets the launcher
@@ -96,11 +108,12 @@ and job-control environment. Pass `payloadEnv: {}` for an empty command
 environment. Landstrip reads the values from a separate descriptor and closes it
 before starting the command.
 
-`startJob(launch, context)` returns a promise for the job record. Pass `program`
-and optional `args`, `cwd`, `shields`, `policy` (a file path), `timeoutMs`,
-`graceMs`, `ownerPid` and `output` in `launch`. Background jobs are detached by
-default. Set `ownerPid: process.pid` to attach one to Node. Standard streams
-default to the null device. `output` directs stdout and stderr to a new file.
+`startJob(request, context)` returns a promise for the job record. Pass
+`program` and optional `args`, `shields`, `policy` (a file path) and `launch` in
+the request. Background jobs default to `{ mode: 'detached' }` and reject
+`parent`. Set `launch.supervision.owner` to `{ mode: 'pid', pid: process.pid }`
+to attach one to Node. Standard streams default to the null device.
+`launch.execution.output` directs stdout and stderr to a new file.
 
 Use `getJob(id)`, `waitJob(id, timeoutMs)` and `stopJob(id)` to manage jobs by
 ID. `listJobs()` returns running jobs only, oldest first. `waitJob()` and
@@ -123,13 +136,16 @@ To use a running service, pass `{ endpoint: 'unix:/absolute/path' }` on Linux or
 macOS or `{ endpoint: 'pipe:NAME' }` on Windows. The client connects directly
 and never falls back to a subprocess. The service uses its own working
 directory, environment and credentials. Do not combine `endpoint` with `cwd`,
-`env`, `uid` or `gid` in the context. The launch object's `cwd` sets the
-command's working directory. Relative policy and output paths resolve from the
-service directory.
+`env`, `uid` or `gid` in the context. `launch.execution.cwd` sets the command's
+working directory. Relative policy and output paths resolve from the service
+directory.
 
 ```js
 const context = { endpoint: 'unix:/run/user/1000/landstrip.sock' };
-const job = await startJob({ program: 'pwd', cwd: '/tmp' }, context);
+const job = await startJob(
+  { program: 'pwd', launch: { execution: { cwd: '/tmp' } } },
+  context,
+);
 console.log(await waitJob(job.id, undefined, context));
 ```
 

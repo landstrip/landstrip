@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
-import type { ShieldSelection } from './index.js';
+import type { LandstripResourceLimits, ShieldSelection } from './index.js';
 
 interface JobRecord {
   readonly id: string;
@@ -52,10 +52,24 @@ export type JobContext =
       gid?: never;
     };
 
+export interface Launch<Command extends 'run' | 'start' = 'run' | 'start'> {
+  execution?: {
+    cwd?: string;
+    output?: Command extends 'start' ? string : never;
+  };
+  supervision?: {
+    owner?:
+      | { mode: 'detached'; pid?: never }
+      | (Command extends 'run' ? { mode: 'parent'; pid?: never } : never)
+      | { mode: 'pid'; pid: number };
+    timeoutMs?: number;
+    graceMs?: number;
+  };
+  resources?: LandstripResourceLimits;
+}
+
 export interface RunJobOptions extends LocalContext {
-  timeoutMs?: number;
-  graceMs?: number;
-  detached?: boolean;
+  launch?: Launch<'run'>;
   payloadEnv?: NodeJS.ProcessEnv;
   stdio?: SpawnOptions['stdio'];
   windowsHide?: boolean;
@@ -64,13 +78,9 @@ export interface RunJobOptions extends LocalContext {
 export interface JobLaunch {
   program: string;
   args?: readonly string[];
-  cwd?: string;
   shields?: ShieldSelection;
   policy?: string;
-  timeoutMs?: number;
-  graceMs?: number;
-  ownerPid?: number;
-  output?: string;
+  launch?: Launch<'start'>;
 }
 
 export function runJob(
@@ -78,7 +88,7 @@ export function runJob(
   options?: RunJobOptions,
 ): ManagedJob;
 export function startJob(
-  launch: JobLaunch,
+  request: JobLaunch,
   context?: JobContext,
 ): Promise<JobInfo>;
 export function getJob(id: string, context?: JobContext): Promise<JobInfo>;
