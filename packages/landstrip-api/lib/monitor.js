@@ -395,25 +395,32 @@ function parseMonitorFrame(frame) {
   return decodeMonitorCall(decodeFrame(frame, MAX_PAYLOAD_BYTES));
 }
 
+function parseDiagnosticFrame(frame) {
+  if (Buffer.byteLength(frame) > MAX_PAYLOAD_BYTES) return;
+  try {
+    return decodeMonitorCall(JSON.parse(frame));
+  } catch {
+    // Captured output is untrusted and may contain arbitrary text.
+    return undefined;
+  }
+}
+
 function* monitorEvents(output) {
   if (typeof output !== 'string') return;
   let start = 0;
   for (;;) {
     const end = output.indexOf('\0', start);
     if (end < 0) break; // Ignore an unterminated final frame.
-    const offset = start;
+    const spanLength = end - start;
+    const tail = output.slice(Math.max(start, end - MAX_PAYLOAD_BYTES - 1), end);
     start = end + 1;
-    if (end - offset > MAX_PAYLOAD_BYTES) continue;
-    const frame = output.slice(offset, end);
-    if (Buffer.byteLength(frame) > MAX_PAYLOAD_BYTES) continue;
-    let event;
-    try {
-      event = decodeMonitorCall(JSON.parse(frame));
-    } catch {
-      // Diagnostic text is not a monitor call. Stream endpoints use the strict decoder.
-      continue;
+    let event = spanLength <= MAX_PAYLOAD_BYTES ? parseDiagnosticFrame(tail) : undefined;
+    if (!event) {
+      // Native calls occupy one line. Only retry after an LF in this span.
+      const newline = tail.lastIndexOf('\n');
+      if (newline >= 0) event = parseDiagnosticFrame(tail.slice(newline + 1));
     }
-    yield event;
+    if (event) yield event;
   }
 }
 
