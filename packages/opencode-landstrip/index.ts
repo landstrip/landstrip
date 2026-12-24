@@ -90,10 +90,9 @@ interface BashSandboxState {
   readonly proxy: ShellProxy | null;
   readonly monitor: ShellMonitor;
   readonly darwinLogTag?: string | undefined;
-  pendingShellTimer?: NodeJS.Timeout;
+  shellWatchdog?: NodeJS.Timeout;
   shell?: { readonly id: string; status: 'running' | 'exited' };
   finishOnShellExit: boolean;
-  shellTimeout?: number;
 }
 
 type SandboxPermissionDecision =
@@ -103,6 +102,7 @@ type SandboxPermissionDecision =
 type ToastVariant = 'info' | 'success' | 'warning' | 'error';
 
 const SHELL_CREATION_EVENT_TIMEOUT_MS = 30_000;
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const MAX_EARLY_SHELL_EXITS = 256;
 
 function commandDenial(command: string, config: SandboxConfig): string | undefined {
@@ -494,7 +494,7 @@ const plugin: Plugin.Plugin = {
       if (!state) return cleaningBash.get(callID) ?? Promise.resolve();
 
       activeBash.delete(callID);
-      clearTimeout(state.pendingShellTimer);
+      clearTimeout(state.shellWatchdog);
       forgetPendingCommand(state, callID);
       if (state.shell) callByShellID.delete(state.shell.id);
 
@@ -506,18 +506,25 @@ const plugin: Plugin.Plugin = {
       return cleanup;
     }
 
-    function watchUntrackedShell(callID: string, state: BashSandboxState): void {
-      clearTimeout(state.pendingShellTimer);
-      // Without exit events, allow the shell its execution timeout plus creation grace.
-      const timeout = shellEventsEnded ? Math.max(0, state.shellTimeout ?? 0) : 0;
-      state.pendingShellTimer = setTimeout(
-        () => {
-          void cleanupBash(callID).catch((error: unknown) => {
-            console.error('opencode-landstrip: Untracked shell cleanup failed:', error);
-          });
-        },
-        Math.min(2_147_483_647, timeout + SHELL_CREATION_EVENT_TIMEOUT_MS),
-      ).unref();
+    function watchShell(callID: string, state: BashSandboxState, timeout?: number): void {
+      if (state.shellWatchdog) return;
+      // Creation and exit events can both be missed, even on an open subscription.
+      const runtime = timeout !== undefined && Number.isFinite(timeout) ? Math.max(0, timeout) : 0;
+      const deadline = performance.now() + runtime + SHELL_CREATION_EVENT_TIMEOUT_MS;
+      function checkDeadline(): void {
+        const remaining = Math.ceil(deadline - performance.now());
+        if (remaining > 0) {
+          state.shellWatchdog = setTimeout(
+            checkDeadline,
+            Math.min(remaining, MAX_TIMER_DELAY_MS),
+          ).unref();
+          return;
+        }
+        void cleanupBash(callID).catch((error: unknown) => {
+          console.error('opencode-landstrip: Shell watchdog cleanup failed:', error);
+        });
+      }
+      checkDeadline();
     }
     async function prepareBash(
       callID: string,
@@ -686,14 +693,13 @@ const plugin: Plugin.Plugin = {
           finishOnShellExit: standalone,
           ...(launch && {
             shell: { id: launch.id, status: 'running' },
-            shellTimeout: launch.timeout,
           }),
         };
         applyBashSandbox(args, state, env);
         activeBash.set(callID, state);
         if (launch) {
           callByShellID.set(launch.id, callID);
-          if (standalone) watchUntrackedShell(callID, state);
+          watchShell(callID, state, launch.timeout);
         } else {
           pendingByCommand.set(wrappedCommand, { callID, sessionID, sequence: ++commandSequence });
         }
@@ -816,10 +822,7 @@ const plugin: Plugin.Plugin = {
           pending === undefined,
         );
         const state = activeBash.get(callID);
-        if (!state) return;
-        state.shellTimeout = invocation.timeout;
-        // Standalone shells have no tool after-hook if creation fails.
-        if (state.finishOnShellExit && !state.shell) watchUntrackedShell(callID, state);
+        if (state) watchShell(callID, state, invocation.timeout);
       });
     }
 
@@ -829,8 +832,6 @@ const plugin: Plugin.Plugin = {
       id: string,
       exited: boolean,
     ): boolean {
-      clearTimeout(state.pendingShellTimer);
-      delete state.pendingShellTimer;
       if (state.shell) callByShellID.delete(state.shell.id);
       // Creation and the tool result can arrive in either order, even after exit.
       const earlyExit = exitedShells.get(id);
@@ -890,9 +891,6 @@ const plugin: Plugin.Plugin = {
         shellEventsEnded = true;
         callByShellID.clear();
         exitedShells.clear();
-        for (const [callID, state] of activeBash) {
-          if (state.finishOnShellExit) watchUntrackedShell(callID, state);
-        }
       });
 
     context.tool.hook('execute.after', async (event) => {
@@ -912,7 +910,7 @@ const plugin: Plugin.Plugin = {
       if (shellOutput?.status === 'running' && typeof shellOutput.shellID === 'string') {
         if (!trackShell(callID, state, shellOutput.shellID, false)) {
           state.finishOnShellExit = true;
-          if (shellEventsEnded) watchUntrackedShell(callID, state);
+          watchShell(callID, state);
           return;
         }
       }
