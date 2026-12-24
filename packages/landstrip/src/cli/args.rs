@@ -517,9 +517,8 @@ impl ParseOutcome {
         let strings = input.strings()?;
         let args: Vec<_> = strings.iter().map(AsRef::as_ref).collect();
         if let [Probe::WORKER, request] = args.as_slice() {
-            let probe = serde_json::from_str(request).map_err(|error| Error::Usage {
-                message: format!("invalid probe request: {error}"),
-            })?;
+            let probe = serde_json::from_str(request)
+                .map_err(|error| Error::usage(format!("invalid probe request: {error}")))?;
             return Ok(Self::Invocation(Invocation {
                 debug: false,
                 command: Command::ProbeWorker(probe),
@@ -528,9 +527,7 @@ impl ParseOutcome {
         #[cfg(feature = "selftest")]
         if let [WorkerArgs::SUBCOMMAND, rest @ ..] = args.as_slice() {
             let worker = WorkerArgs::from_args(&[PROGRAM_NAME, WorkerArgs::SUBCOMMAND], rest)
-                .map_err(|exit| Error::Usage {
-                    message: exit.output,
-                })?;
+                .map_err(|exit| Error::usage(exit.output))?;
             return Ok(Self::Invocation(Invocation {
                 debug: false,
                 command: Command::SelftestWorker(worker),
@@ -543,9 +540,9 @@ impl ParseOutcome {
                 status: Ok(()),
             }) => return Ok(Self::Display(output)),
             Err(exit) => {
-                return Err(Error::Usage {
-                    message: exit.output.trim_end().replace('\0', "non-UTF-8 argument #"),
-                });
+                return Err(Error::usage(
+                    exit.output.trim_end().replace('\0', "non-UTF-8 argument #"),
+                ));
             }
         };
         if cli.version {
@@ -554,9 +551,9 @@ impl ParseOutcome {
                 env!("CARGO_PKG_VERSION")
             )));
         }
-        let command = cli.command.ok_or_else(|| Error::Usage {
-            message: "expected a command; see landstrip --help".to_owned(),
-        })?;
+        let command = cli
+            .command
+            .ok_or_else(|| Error::usage("expected a command; see landstrip --help"))?;
         Ok(Self::Invocation(Invocation {
             debug: cli.debug,
             command: command.into_command(&input)?,
@@ -603,9 +600,7 @@ impl<'a> Argv<'a> {
                     tokens.push(arg);
                     if let Some(value) = args.next().map(token) {
                         if value.starts_with('-') && value != "-" {
-                            return Err(Error::Usage {
-                                message: format!("missing value before {value}"),
-                            });
+                            return Err(Error::usage(format!("missing value before {value}")));
                         }
                         tokens.push(value);
                     }
@@ -673,9 +668,7 @@ impl<'a> Argv<'a> {
         let filesystem_root = root
             .map(|root| std::path::absolute(self.native(root)))
             .transpose()
-            .map_err(|error| Error::Usage {
-                message: format!("--policy-root: {error}"),
-            })?;
+            .map_err(|error| Error::usage(format!("--policy-root: {error}")))?;
         Ok(PolicyInput {
             paths: paths
                 .into_iter()
@@ -697,9 +690,7 @@ impl<'a> Argv<'a> {
                     .to_str()
                     .ok_or_else(|| "invalid pipe name".to_owned())
                     .and_then(parse_pipe_endpoint);
-                endpoint
-                    .map(Into::into)
-                    .map_err(|message| Error::Usage { message })
+                endpoint.map(Into::into).map_err(Error::usage)
             })
             .transpose()
     }
@@ -708,15 +699,13 @@ impl<'a> Argv<'a> {
         let Some(value) = value else {
             return Ok(Launch::default());
         };
-        Launch::read(&self.native(value)).map_err(|error| Error::Usage {
-            message: format!("--launch: {error:#}"),
-        })
+        Launch::read(&self.native(value))
+            .map_err(|error| Error::usage(format!("--launch: {error:#}")))
     }
 
     fn cwd(value: Option<&OsStr>, field: &str) -> Result<PathBuf, Error> {
-        std::path::absolute(value.unwrap_or(OsStr::new("."))).map_err(|error| Error::Usage {
-            message: format!("{field}: {error}"),
-        })
+        std::path::absolute(value.unwrap_or(OsStr::new(".")))
+            .map_err(|error| Error::usage(format!("{field}: {error}")))
     }
 }
 
@@ -734,14 +723,12 @@ impl CliCommand {
             Self::Run(args) => args.into_command(input)?,
             Self::Start(args) => {
                 let mut words = args.program.into_iter();
-                let program = words.next().ok_or_else(|| Error::Usage {
-                    message: "start requires a program".to_owned(),
-                })?;
+                let program = words
+                    .next()
+                    .ok_or_else(|| Error::usage("start requires a program"))?;
                 let launch = input.launch(args.launch)?;
                 if matches!(launch.supervision.owner, Some(Ownership::Parent {})) {
-                    return Err(Error::Usage {
-                        message: "supervision.owner mode parent requires run".to_owned(),
-                    });
+                    return Err(Error::usage("supervision.owner mode parent requires run"));
                 }
                 Command::Job(
                     input.endpoint(args.endpoint)?,
@@ -798,9 +785,9 @@ impl CliCommand {
             #[cfg(any(linux_supported, target_os = "macos", windows))]
             Self::Serve(args) => {
                 if args.stdio == args.listen.is_some() {
-                    return Err(Error::Usage {
-                        message: "serve requires exactly one of --stdio or --listen".to_owned(),
-                    });
+                    return Err(Error::usage(
+                        "serve requires exactly one of --stdio or --listen",
+                    ));
                 }
                 Command::Serve(input.endpoint(args.listen)?)
             }
@@ -837,15 +824,13 @@ impl RunArgs {
     fn into_command(self, input: &Argv<'_>) -> Result<Command, Error> {
         let launch = input.launch(self.launch)?;
         if launch.execution.output.is_some() {
-            return Err(Error::Usage {
-                message: "execution.output requires start".to_owned(),
-            });
+            return Err(Error::usage("execution.output requires start"));
         }
         let sandbox = NativeSandbox::from_optional_layers(&self.shield)?;
         let mut program = self.program.into_iter().map(|arg| input.native(arg));
-        let tool = program.next().ok_or_else(|| Error::Usage {
-            message: "run requires a program".to_owned(),
-        })?;
+        let tool = program
+            .next()
+            .ok_or_else(|| Error::usage("run requires a program"))?;
         #[cfg(linux_supported)]
         let roots = match (self.runtime, self.app) {
             (None, None) => RunRoots::Host,
@@ -870,7 +855,7 @@ impl RunArgs {
             .monitor
             .map(|s| parse_monitor_socket(&input.native(s)))
             .transpose()
-            .map_err(|message| Error::Usage { message })?;
+            .map_err(Error::usage)?;
         #[cfg(linux_supported)]
         let env_fd = self
             .env_fd
@@ -893,9 +878,8 @@ impl RunArgs {
         let monitor_pipe = self
             .monitor
             .map(|name| {
-                MonitorPipe::connect(&name).map_err(|error| Error::Usage {
-                    message: format!("monitor pipe {name}: {error}"),
-                })
+                MonitorPipe::connect(&name)
+                    .map_err(|error| Error::usage(format!("monitor pipe {name}: {error}")))
             })
             .transpose()?;
         let command = RunCommand {
@@ -930,16 +914,14 @@ impl RunArgs {
     ) -> Result<Vec<OwnedFd>, Error> {
         fds.sort_unstable();
         if fds.windows(2).any(|pair| pair[0] == pair[1]) {
-            return Err(Error::Usage {
-                message: "--inherit must not contain duplicate descriptors".to_owned(),
-            });
+            return Err(Error::usage(
+                "--inherit must not contain duplicate descriptors",
+            ));
         }
         if let Some(SocketTarget::Fd(fd)) = monitor
             && fds.binary_search(fd).is_ok()
         {
-            return Err(Error::Usage {
-                message: "--inherit must not include --monitor".to_owned(),
-            });
+            return Err(Error::usage("--inherit must not include --monitor"));
         }
         Ok(fds
             .into_iter()
@@ -961,21 +943,18 @@ fn take_env_fd(
     inherited: &[RawFd],
     monitor: Option<&SocketTarget>,
 ) -> Result<OwnedFd, Error> {
-    let usage = |message: &str| Error::Usage {
-        message: message.to_owned(),
-    };
     if !matches!((shields, roots), ([] | [Shield::Container], RunRoots::Host)) {
-        return Err(usage(
+        return Err(Error::usage(
             "--env-fd requires native execution or a single container shield with host roots",
         ));
     }
     if !Path::new(tool).is_absolute() {
-        return Err(usage("--env-fd requires an absolute PROGRAM"));
+        return Err(Error::usage("--env-fd requires an absolute PROGRAM"));
     }
     if inherited.contains(&fd)
         || matches!(monitor, Some(SocketTarget::Fd(monitor_fd)) if *monitor_fd == fd)
     {
-        return Err(usage(
+        return Err(Error::usage(
             "--env-fd must be distinct from --inherit and --monitor",
         ));
     }
@@ -995,9 +974,9 @@ fn is_restricted_user_runner() -> Result<bool, Error> {
 impl Invocation {
     fn try_from_worker_args(args: &[OsString]) -> Result<Self, Error> {
         let [request] = args else {
-            return Err(Error::Usage {
-                message: "restricted-user runner requires one request path".to_owned(),
-            });
+            return Err(Error::usage(
+                "restricted-user runner requires one request path",
+            ));
         };
         Ok(Self {
             debug: false,
@@ -1076,17 +1055,17 @@ impl SocketTarget {
                 // and the monitor option transfers unique ownership to this process.
                 let socket = Socket::from(unsafe { OwnedFd::from_raw_fd(fd) });
                 if !socket.is_stream_socket() {
-                    return Err(Error::Usage {
-                        message: "--monitor requires a stream socket".to_owned(),
-                    });
+                    return Err(Error::usage("--monitor requires a stream socket"));
                 }
-                socket.check_connected().map_err(|error| Error::Usage {
-                    message: format!("--monitor requires a connected stream socket: {error}"),
+                socket.check_connected().map_err(|error| {
+                    Error::usage(format!(
+                        "--monitor requires a connected stream socket: {error}"
+                    ))
                 })?;
                 Ok(socket)
             }
-            Self::Path(path) => Socket::connect(&path).map_err(|error| Error::Usage {
-                message: format!("monitor socket {}: {error}", path.display()),
+            Self::Path(path) => Socket::connect(&path).map_err(|error| {
+                Error::usage(format!("monitor socket {}: {error}", path.display()))
             }),
         }
     }
@@ -1152,14 +1131,14 @@ impl TryFrom<&PolicyInput> for PolicyFormat {
             .filter(|path| path.as_os_str() == "-")
             .count();
         if stdin_count > 1 {
-            return Err(Error::Usage {
-                message: "standard input may be specified as a policy only once".to_owned(),
-            });
+            return Err(Error::usage(
+                "standard input may be specified as a policy only once",
+            ));
         }
         if stdin_count == 1 && input.format.is_none() {
-            return Err(Error::Usage {
-                message: "--policy-format is required when --policy - is used".to_owned(),
-            });
+            return Err(Error::usage(
+                "--policy-format is required when --policy - is used",
+            ));
         }
         Ok(input.format.unwrap_or_default())
     }

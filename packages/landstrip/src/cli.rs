@@ -166,35 +166,34 @@ fn run_private(command: &mut RunCommand, shield: Option<host::Shield>) -> Result
     use host::linux::container::PrivateLaunch;
     use std::path::Path;
 
-    let usage = |message: &str| Error::Usage {
-        message: message.to_owned(),
-    };
     let args::RunRoots::Private { runtime, app } = &command.roots else {
-        return Err(usage("--runtime and --app must be specified together").into());
+        return Err(Error::usage("--runtime and --app must be specified together").into());
     };
     if shield != Some(host::Shield::Container) {
-        return Err(usage("--runtime and --app require the container shield").into());
+        return Err(Error::usage("--runtime and --app require the container shield").into());
     }
     if !command.policy.paths.is_empty()
         || command.policy.format.is_some()
         || command.policy.filesystem_root.is_some()
     {
-        return Err(usage(
+        return Err(Error::usage(
             "--runtime and --app do not support --policy, --policy-format, or --policy-root",
         )
         .into());
     }
     if command.limits.is_some() {
-        return Err(usage("--runtime and --app do not support resource limits").into());
+        return Err(Error::usage("--runtime and --app do not support resource limits").into());
     }
     if command.inherited_fds.len() > 1 {
-        return Err(usage("--runtime and --app allow at most one --inherit descriptor").into());
+        return Err(
+            Error::usage("--runtime and --app allow at most one --inherit descriptor").into(),
+        );
     }
     if !runtime.is_absolute() || !app.is_absolute() {
-        return Err(usage("--runtime and --app require absolute source paths").into());
+        return Err(Error::usage("--runtime and --app require absolute source paths").into());
     }
     if !command.cwd.is_absolute() || !Path::new(&command.tool).is_absolute() {
-        return Err(usage("execution.cwd and PROGRAM must be absolute guest paths").into());
+        return Err(Error::usage("execution.cwd and PROGRAM must be absolute guest paths").into());
     }
     PrivateLaunch {
         runtime,

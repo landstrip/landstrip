@@ -77,7 +77,6 @@ impl PolicyViolation {
     }
 }
 
-/// A domain failure. Sources remain typed until the Varlink boundary.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
     #[error("{message}")]
@@ -123,6 +122,12 @@ pub(crate) enum Error {
 }
 
 impl Error {
+    pub(crate) fn usage(message: impl Into<String>) -> Self {
+        Self::Usage {
+            message: message.into(),
+        }
+    }
+
     #[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
     pub(crate) fn sandbox_setup(source: impl Into<Cause>) -> Self {
         Self::SandboxSetupFailed {
