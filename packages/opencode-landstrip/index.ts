@@ -92,10 +92,22 @@ interface BashSandboxState {
   readonly proxy: ShellProxy | null;
   readonly monitor: ShellMonitor;
   readonly darwinLogTag?: string | undefined;
-  shellWatchdog?: NodeJS.Timeout;
+  watchdog: { phase: 'preparation' | 'launch'; timer: NodeJS.Timeout } | undefined;
   shell?: { readonly id: string; status: 'running' | 'exited' };
   finishOnShellExit: boolean;
 }
+
+interface ExpiredBashPreparation {
+  readonly callID: string;
+  readonly sessionID: string | undefined;
+  readonly originalCommand: string;
+  readonly config: SandboxConfig;
+  readonly settings: ReturnType<SandboxConfigStore['loadLaunch']>;
+}
+
+type BashWatch =
+  | { phase: 'preparation'; preparation: ExpiredBashPreparation }
+  | { phase: 'launch'; timeout?: number };
 
 type ToolEvent = Parameters<Parameters<Plugin.Context['tool']['hook']>[1]>[0];
 type AfterToolEvent = Extract<ToolEvent, { status: 'completed' | 'error' }>;
@@ -106,7 +118,9 @@ type SandboxPermissionDecision =
 
 type ToastVariant = 'info' | 'success' | 'warning' | 'error';
 
-const SHELL_CREATION_EVENT_TIMEOUT_MS = 30_000;
+const SHELL_PREPARATION_TIMEOUT_MS = 30_000;
+const MAX_EXPIRED_PREPARATIONS = 256;
+const SHELL_LAUNCH_GRACE_MS = 30_000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const MAX_EARLY_SHELL_EXITS = 256;
 
@@ -353,6 +367,7 @@ const plugin: Plugin.Plugin = {
       string,
       { callID: string; sessionID: string | undefined; sequence: number }
     >();
+    const expiredByCommand = new Map<string, ExpiredBashPreparation>();
     const activeBash = new Map<string, BashSandboxState>();
     const preparingBash = new Map<string, Promise<void>>();
     const cleaningBash = new Map<string, Promise<void>>();
@@ -463,7 +478,7 @@ const plugin: Plugin.Plugin = {
       if (!state) return cleaningBash.get(callID) ?? Promise.resolve();
 
       activeBash.delete(callID);
-      clearTimeout(state.shellWatchdog);
+      clearTimeout(state.watchdog?.timer);
       forgetPendingCommand(state, callID);
       if (state.shell) callByShellID.delete(state.shell.id);
 
@@ -475,19 +490,34 @@ const plugin: Plugin.Plugin = {
       return cleanup;
     }
 
-    function watchShell(callID: string, state: BashSandboxState, timeout?: number): void {
-      if (state.shellWatchdog) return;
+    function watchShell(
+      callID: string,
+      state: BashSandboxState,
+      watch: BashWatch = { phase: 'launch' },
+    ): void {
+      if (state.watchdog?.phase === watch.phase) return;
+      clearTimeout(state.watchdog?.timer);
       // Creation and exit events can both be missed, even on an open subscription.
+      const timeout = watch.phase === 'launch' ? watch.timeout : undefined;
       const runtime = timeout !== undefined && Number.isFinite(timeout) ? Math.max(0, timeout) : 0;
-      const deadline = performance.now() + runtime + SHELL_CREATION_EVENT_TIMEOUT_MS;
+      const grace =
+        watch.phase === 'preparation' ? SHELL_PREPARATION_TIMEOUT_MS : SHELL_LAUNCH_GRACE_MS;
+      const deadline = performance.now() + runtime + grace;
       function checkDeadline(): void {
         const remaining = Math.ceil(deadline - performance.now());
         if (remaining > 0) {
-          state.shellWatchdog = setTimeout(
-            checkDeadline,
-            Math.min(remaining, MAX_TIMER_DELAY_MS),
-          ).unref();
+          state.watchdog = {
+            phase: watch.phase,
+            timer: setTimeout(checkDeadline, Math.min(remaining, MAX_TIMER_DELAY_MS)).unref(),
+          };
           return;
+        }
+        if (watch.phase === 'preparation') {
+          expiredByCommand.set(state.initialCommand, watch.preparation);
+          if (expiredByCommand.size > MAX_EXPIRED_PREPARATIONS) {
+            const oldest = expiredByCommand.keys().next();
+            if (!oldest.done) expiredByCommand.delete(oldest.value);
+          }
         }
         void cleanupBash(callID).catch((error: unknown) => {
           console.error('opencode-landstrip: Shell watchdog cleanup failed:', error);
@@ -499,13 +529,14 @@ const plugin: Plugin.Plugin = {
       callID: string,
       sessionID: string | undefined,
       args: ShellArgs,
-      config: SandboxConfig,
+      loadedConfig: SandboxConfig,
       env?: Record<string, string | undefined>,
       overrideShell?: string,
       standalone = false,
       launch?: WindowsShellLaunch,
     ): Promise<void> {
-      if (typeof args.command !== 'string') return;
+      const inputCommand = args.command;
+      if (typeof inputCommand !== 'string') return;
       const normalizedSessionID = sessionID?.trim() || undefined;
 
       const existing = activeBash.get(callID);
@@ -513,9 +544,9 @@ const plugin: Plugin.Plugin = {
       if (
         existing &&
         existing.sessionID === normalizedSessionID &&
-        (args.command === existing.originalCommand ||
-          args.command === existing.initialCommand ||
-          args.command === existing.wrappedCommand)
+        (inputCommand === existing.originalCommand ||
+          inputCommand === existing.initialCommand ||
+          inputCommand === existing.wrappedCommand)
       ) {
         if (overrideShell !== undefined) {
           const { initialCommand, originalCommand, runArgs, monitor } = existing;
@@ -533,13 +564,16 @@ const plugin: Plugin.Plugin = {
         applyBashSandbox(args, existing, env);
         return;
       }
+      const expired = launch ? undefined : expiredByCommand.get(inputCommand);
+      const recovery = expired?.callID === callID ? expired : undefined;
       if (existing || cleaningBash.has(callID)) {
         await cleanupBash(callID);
         shellEventsAbort.signal.throwIfAborted();
       }
 
-      let originalCommand = args.command;
-      if (!launch && isGeneratedWrappedCommand(originalCommand)) {
+      const config = recovery?.config ?? loadedConfig;
+      let originalCommand = recovery?.originalCommand ?? inputCommand;
+      if (!recovery && !launch && isGeneratedWrappedCommand(originalCommand)) {
         const original = extractOriginalCommand(originalCommand);
         if (original !== null) {
           originalCommand = original;
@@ -553,7 +587,7 @@ const plugin: Plugin.Plugin = {
       const { network } = config;
       const denial = shielded ? commandDenial(originalCommand, config) : undefined;
       if (denial) throw configStore.errorWithPaths(denial);
-      const settings = configStore.loadLaunch();
+      const settings = recovery?.settings ?? configStore.loadLaunch();
 
       const darwinLogTag =
         process.platform === 'darwin' && shielded
@@ -639,7 +673,7 @@ const plugin: Plugin.Plugin = {
 
         const state: BashSandboxState = {
           originalCommand,
-          initialCommand: wrappedCommand,
+          initialCommand: recovery ? inputCommand : wrappedCommand,
           wrappedCommand,
           sessionID: normalizedSessionID,
           policyDir: policy?.dir,
@@ -648,6 +682,7 @@ const plugin: Plugin.Plugin = {
           proxy,
           monitor,
           darwinLogTag,
+          watchdog: undefined,
           finishOnShellExit: standalone,
           ...(launch && {
             shell: { id: launch.id, status: 'running' },
@@ -657,9 +692,22 @@ const plugin: Plugin.Plugin = {
         activeBash.set(callID, state);
         if (launch) {
           callByShellID.set(launch.id, callID);
-          watchShell(callID, state, launch.timeout);
+          watchShell(callID, state, { phase: 'launch', timeout: launch.timeout });
         } else {
-          pendingByCommand.set(wrappedCommand, { callID, sessionID, sequence: ++commandSequence });
+          const pending = { callID, sessionID, sequence: ++commandSequence };
+          pendingByCommand.set(state.initialCommand, pending);
+          if (wrappedCommand !== state.initialCommand) {
+            pendingByCommand.set(wrappedCommand, pending);
+          }
+          if (recovery) expiredByCommand.delete(state.initialCommand);
+          if (overrideShell === undefined) {
+            // Release resources if authorization never reaches create.before. Keep a bounded
+            // record so a delayed launch can rebuild with the same policy and session.
+            watchShell(callID, state, {
+              phase: 'preparation',
+              preparation: { callID, sessionID, originalCommand, config, settings },
+            });
+          }
         }
       } catch (error) {
         try {
@@ -774,7 +822,8 @@ const plugin: Plugin.Plugin = {
 
     async function beforeShell(invocation: ShellCreateBefore): Promise<void> {
       const config = activeConfig();
-      const pending = pendingByCommand.get(invocation.command);
+      const pending =
+        pendingByCommand.get(invocation.command) ?? expiredByCommand.get(invocation.command);
       const callID = pending?.callID ?? `shell-${randomBytes(6).toString('hex')}`;
 
       await prepareBashOnce(
@@ -787,7 +836,7 @@ const plugin: Plugin.Plugin = {
         pending === undefined,
       );
       const state = activeBash.get(callID);
-      if (state) watchShell(callID, state, invocation.timeout);
+      if (state) watchShell(callID, state, { phase: 'launch', timeout: invocation.timeout });
     }
 
     function trackShell(
@@ -807,7 +856,10 @@ const plugin: Plugin.Plugin = {
       exitedShells.delete(id);
       state.shell = { id, status: finished ? 'exited' : 'running' };
       forgetPendingCommand(state, callID);
-      if (!finished && !shellEventsEnded) callByShellID.set(id, callID);
+      if (!finished) {
+        if (!shellEventsEnded) callByShellID.set(id, callID);
+        watchShell(callID, state);
+      }
       return finished;
     }
 
@@ -850,6 +902,11 @@ const plugin: Plugin.Plugin = {
       if (event.tool !== 'shell') return;
 
       const callID = shellKey(event);
+      if (isRecord(event.input) && typeof event.input.command === 'string') {
+        if (expiredByCommand.get(event.input.command)?.callID === callID) {
+          expiredByCommand.delete(event.input.command);
+        }
+      }
       const state = activeBash.get(callID);
       if (!state) return cleaningBash.get(callID);
 
@@ -863,7 +920,6 @@ const plugin: Plugin.Plugin = {
       if (shellOutput?.status === 'running' && typeof shellOutput.shellID === 'string') {
         if (!trackShell(callID, state, shellOutput.shellID, false)) {
           state.finishOnShellExit = true;
-          watchShell(callID, state);
           return;
         }
       }
@@ -959,6 +1015,7 @@ const plugin: Plugin.Plugin = {
         if (!cleanups.has(cleanup)) remaining.add(cleanup);
       }
       for (const callID of activeBash.keys()) remaining.add(cleanupBash(callID));
+      expiredByCommand.clear();
       const results = await Promise.all([unregister, Promise.allSettled(remaining)]);
       const errors = results
         .flat()
