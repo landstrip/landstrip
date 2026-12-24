@@ -97,6 +97,12 @@ export function isProjectTrusted(ctx: ExtensionContext): boolean {
 
 export const MAX_SUBAGENTS = 16;
 
+export function validateMaxSubagents(maxSubagents: number): void {
+  if (!Number.isInteger(maxSubagents) || maxSubagents < 0 || maxSubagents > MAX_SUBAGENTS) {
+    throw new Error(`maxSubagents must be an integer from 0 to ${MAX_SUBAGENTS}`);
+  }
+}
+
 export type AgentSource = 'built-in' | 'global' | 'local';
 export interface LandstripConfigTarget {
   readonly path: string;
@@ -293,9 +299,7 @@ export async function setMaxSubagentsConfigForScope(
   scope: 'global' | 'project',
   agentDir = getAgentDir(),
 ): Promise<void> {
-  if (!Number.isInteger(maxSubagents) || maxSubagents < 0 || maxSubagents > MAX_SUBAGENTS) {
-    throw new Error(`maxSubagents must be an integer from 0 to ${MAX_SUBAGENTS}`);
-  }
+  validateMaxSubagents(maxSubagents);
   await writeMaxSubagentsConfigForScope(cwd, maxSubagents, scope, agentDir);
 }
 
@@ -381,25 +385,21 @@ export function loadLandstripConfig(
     : undefined;
   const builtInConfig = BUILT_IN_LANDSTRIP_CONFIG as LandstripConfigFile;
   const globalConfig = globalSource.config;
-  const projectConfig = projectSource?.config;
   expandAgentPromptReferences(globalConfig, globalSource.path);
-  if (projectConfig && projectSource)
-    expandAgentPromptReferences(projectConfig, projectSource.path);
+  if (projectSource) expandAgentPromptReferences(projectSource.config, projectSource.path);
 
   const agentSources = new Map<string, AgentSource>();
   const agentPaths = new Map<string, string>();
   recordAgentSources(agentSources, agentPaths, builtInConfig, 'built-in');
   recordAgentSources(agentSources, agentPaths, globalConfig, 'global', globalSource.path);
-  if (projectConfig && projectSource) {
-    recordAgentSources(agentSources, agentPaths, projectConfig, 'local', projectSource.path);
+  if (projectSource) {
+    recordAgentSources(agentSources, agentPaths, projectSource.config, 'local', projectSource.path);
   }
 
   let config = mergeValue(builtInConfig, globalConfig) as LandstripConfigFile;
-  if (projectConfig) config = mergeValue(config, projectConfig) as LandstripConfigFile;
+  if (projectSource) config = mergeValue(config, projectSource.config) as LandstripConfigFile;
   const maxSubagents = config.maxSubagents ?? 0;
-  if (!Number.isInteger(maxSubagents) || maxSubagents < 0 || maxSubagents > MAX_SUBAGENTS) {
-    throw new Error(`maxSubagents must be an integer from 0 to ${MAX_SUBAGENTS}`);
-  }
+  validateMaxSubagents(maxSubagents);
   if (!isRecord(config.agent)) throw new Error('landstrip.agent must be an object');
   return {
     ...config,
@@ -419,11 +419,6 @@ export function loadMaxSubagentsSettings(
   if (!includeProject) return { global };
 
   const project = readLandstripConfigSource(cwd, 'project', agentDir).config.maxSubagents;
-  if (
-    project !== undefined &&
-    (!Number.isInteger(project) || project < 0 || project > MAX_SUBAGENTS)
-  ) {
-    throw new Error(`maxSubagents must be an integer from 0 to ${MAX_SUBAGENTS}`);
-  }
+  if (project !== undefined) validateMaxSubagents(project);
   return { global, project };
 }

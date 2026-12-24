@@ -99,6 +99,7 @@ import {
   MAX_SUBAGENTS,
   setAgentDisabledForScope,
   setMaxSubagentsConfigForScope,
+  validateMaxSubagents,
 } from './config.ts';
 import type { LandstripIntegration, LandstripRpcWorkerLaunch } from './index.ts';
 import { LogSearch } from './log-search.ts';
@@ -2044,9 +2045,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
   }
 
   setMaxSubagents(maxSubagents: number): void {
-    if (!Number.isInteger(maxSubagents) || maxSubagents < 0 || maxSubagents > MAX_SUBAGENTS) {
-      throw new Error(`maxSubagents must be an integer from 0 to ${MAX_SUBAGENTS}`);
-    }
+    validateMaxSubagents(maxSubagents);
     this.maxSubagents = maxSubagents;
     this.semaphore.setLimit(maxSubagents);
     if (maxSubagents === 0) {
