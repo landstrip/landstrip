@@ -592,17 +592,9 @@ function buildLandstripPolicy(options) {
       }
       net.supervisorSockets = [...supervisorSockets];
     }
-    const httpProxyPort =
-      options.httpProxyPort !== undefined ? options.httpProxyPort : options.network.httpProxyPort;
-    if (httpProxyPort !== null && httpProxyPort !== undefined) {
-      net.httpProxyPort = httpProxyPort;
-    }
-    const socksProxyPort =
-      options.socksProxyPort !== undefined
-        ? options.socksProxyPort
-        : options.network.socksProxyPort;
-    if (socksProxyPort !== null && socksProxyPort !== undefined) {
-      net.socksProxyPort = socksProxyPort;
+    for (const key of ['httpProxyPort', 'socksProxyPort']) {
+      const port = options[key] !== undefined ? options[key] : options.network[key];
+      if (port != null) net[key] = port;
     }
     policy.network = net;
   }
