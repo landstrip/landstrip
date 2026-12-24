@@ -23,14 +23,28 @@ jobs:
       contents: write
       id-token: write
     steps:
-      - name: Validate release tag
+      - name: Verify the signed release tag
+        id: tag
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
-        run: '[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          api="repos/$GITHUB_REPOSITORY/git"
+          tag=$(gh api "$api/ref/tags/$VERSION" --jq 'select(.object.type == "tag") | .object.sha')
+          [[ "$tag" =~ ^[0-9a-f]{40}$ ]]
+          commit=$(gh api "$api/tags/$tag" --jq \
+            'select(.verification.verified == true and .tag == env.VERSION and .object.type == "commit") | .object.sha')
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          printf 'commit=%s\n' "$commit" >>"$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ inputs.version }}
+          ref: ${{ steps.tag.outputs.commit }}
           persist-credentials: false
+      - name: Bind the local tag to the verified checkout
+        env:
+          VERSION: ${{ inputs.version }}
+        run: git update-ref "refs/tags/$VERSION" HEAD
       - name: Check out publisher from workflow revision
         uses: actions/checkout@v4
         with:
