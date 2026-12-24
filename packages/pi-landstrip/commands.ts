@@ -281,7 +281,7 @@ const tasksSubcommand: Subcommand = {
   pane: (argv) => {
     const first = argv.words[0]?.toLowerCase() ?? '';
     if (['cancel', 'delete'].includes(first)) return undefined;
-    if (first === 'inspect' && argv.words[1]) return argv.words[1];
+    if (first === 'inspect') return argv.words[1] || 'tasks';
     if (first && first !== 'list') return first;
     return 'tasks';
   },
