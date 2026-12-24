@@ -901,7 +901,7 @@ const plugin: Plugin.Plugin = {
       if (!state) return cleaningBash.get(callID);
 
       if (event.status === 'error') {
-        await finishBash(callID, state, '', false);
+        await finishBash(callID, state, undefined, false);
         return;
       }
 
@@ -914,33 +914,24 @@ const plugin: Plugin.Plugin = {
           return;
         }
       }
-      if (state.shields.length === 0 || state.monitor.kind === 'tui') {
-        await finishBash(callID, state, '');
-        return;
-      }
-
-      const { content } = event.result;
-      let outputText = '';
-      if (typeof output === 'string') {
-        outputText = output;
-      } else if (typeof shellOutput?.output === 'string') {
-        outputText = shellOutput.output;
-      } else if (typeof content === 'string') {
-        outputText = content;
-      } else if (Array.isArray(content)) {
+      await finishBash(callID, state, () => {
+        if (typeof output === 'string') return output;
+        if (typeof shellOutput?.output === 'string') return shellOutput.output;
+        const { content } = event.result;
+        if (typeof content === 'string') return content;
+        if (!Array.isArray(content)) return '';
         const text: string[] = [];
         for (const part of content) {
           if (isRecord(part) && part.type === 'text' && typeof part.text === 'string') {
             text.push(part.text);
           }
         }
-        outputText = text.join('\n');
-      }
-      await finishBash(callID, state, outputText);
+        return text.join('\n');
+      });
     });
 
     async function finishOnShellExit(callID: string, state: BashSandboxState): Promise<void> {
-      await finishBash(callID, state, '').catch((error: unknown) => {
+      await finishBash(callID, state).catch((error: unknown) => {
         console.error('opencode-landstrip: Shell cleanup failed:', error);
       });
     }
@@ -948,7 +939,7 @@ const plugin: Plugin.Plugin = {
     async function finishBash(
       callID: string,
       state: BashSandboxState,
-      outputText: string,
+      readOutput?: () => string,
       drainMonitor = true,
     ): Promise<void> {
       await cleanupBash(callID, drainMonitor);
@@ -956,7 +947,9 @@ const plugin: Plugin.Plugin = {
       const { monitor } = state;
       if (monitor.kind === 'tui') return;
       const summary = monitor.kind === 'server' ? monitor.summary : new MonitorSummary();
+      let outputText = '';
       if (monitor.kind === 'output') {
+        outputText = readOutput?.() ?? '';
         for (const event of monitorEvents(outputText)) {
           if (!isQuestion(event)) summary.record(event);
         }
@@ -966,6 +959,7 @@ const plugin: Plugin.Plugin = {
       }
 
       const blockedMonitor = summary.blocked;
+      if (monitor.kind === 'server' && !blockedMonitor) outputText = readOutput?.() ?? '';
       // Seatbelt reports only count when the command also named the denied path.
       const seatbeltFs =
         !blockedMonitor &&
