@@ -57,19 +57,17 @@ create_tar_artifact() {
     utimesSync(process.argv[1], seconds, seconds);
   ' "$source_dir/$binary" "$SOURCE_DATE_EPOCH"
 
-  if [[ "$tar_flavor" == gnu ]]; then
-    if ! "$TAR" --format=ustar --owner=0 --group=0 --numeric-owner \
-      -C "$source_dir" -cf - "$binary" | "$GZIP" -n >"$temporary"; then
-      rm -f "$temporary"
-      return 1
+  if ! {
+    if [[ "$tar_flavor" == gnu ]]; then
+      "$TAR" --format=ustar --owner=0 --group=0 --numeric-owner \
+        -C "$source_dir" -cf - "$binary"
+    else
+      COPYFILE_DISABLE=1 "$TAR" --format ustar --uid 0 --gid 0 \
+        --uname root --gname root -C "$source_dir" -cf - "$binary"
     fi
-  else
-    if ! COPYFILE_DISABLE=1 "$TAR" --format ustar --uid 0 --gid 0 \
-      --uname root --gname root -C "$source_dir" -cf - "$binary" \
-      | "$GZIP" -n >"$temporary"; then
-      rm -f "$temporary"
-      return 1
-    fi
+  } | "$GZIP" -n >"$temporary"; then
+    rm -f "$temporary"
+    return 1
   fi
   mv "$temporary" "$output"
 }
