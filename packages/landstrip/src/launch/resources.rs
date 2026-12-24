@@ -4,7 +4,6 @@
 //! Per-run resource limits for managed process trees.
 
 use serde::{Deserialize, Serialize};
-use std::fmt;
 use std::num::NonZeroU64;
 
 /// Limits that apply to every process in one sandbox together.
@@ -133,19 +132,10 @@ impl TaskLimit {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub(crate) enum LimitError {
+    #[error("memory must be a positive byte count with or without a K, M, G, or T suffix")]
     Memory,
+    #[error("cpu must be a number of CPUs of at least 0.001")]
     Cpu,
-}
-
-impl fmt::Display for LimitError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Memory => {
-                "memory must be a positive byte count with or without a K, M, G, or T suffix"
-            }
-            Self::Cpu => "cpu must be a number of CPUs of at least 0.001",
-        })
-    }
 }
