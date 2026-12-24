@@ -20,12 +20,8 @@ help: ## Show this help
 default: help
 
 all: ## Build landstrip
-	$(MAKE) -C packages/landstrip $@ CARGO="$(CARGO)" \
-		CARGO_ZIGBUILD="$(CARGO_ZIGBUILD)" NODE="$(NODE)"
 
 clippy: ## Lint with clippy
-	$(MAKE) -C packages/landstrip $@ CARGO="$(CARGO)" \
-		CARGO_ZIGBUILD="$(CARGO_ZIGBUILD)" NODE="$(NODE)"
 
 check-man: packages/landstrip/man/man1/landstrip.1 ## Lint landstrip(1)
 	$(LEXGROG) $<
@@ -38,14 +34,12 @@ package: ## Package release binaries
 		CARGO_ZIGBUILD="$(CARGO_ZIGBUILD)" CONTAINER="$(CONTAINER)" NODE="$(NODE)"
 
 install: ## Install landstrip
-	$(MAKE) -C packages/landstrip $@ CARGO="$(CARGO)" \
-		CARGO_ZIGBUILD="$(CARGO_ZIGBUILD)" NODE="$(NODE)"
 
 uninstall: ## Uninstall landstrip
-	$(MAKE) -C packages/landstrip $@ CARGO="$(CARGO)" \
-		CARGO_ZIGBUILD="$(CARGO_ZIGBUILD)" NODE="$(NODE)"
 
 clean: ## Remove build artifacts
+
+all clippy install uninstall clean:
 	$(MAKE) -C packages/landstrip $@ CARGO="$(CARGO)" \
 		CARGO_ZIGBUILD="$(CARGO_ZIGBUILD)" NODE="$(NODE)"
 
