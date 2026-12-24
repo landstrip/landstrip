@@ -261,6 +261,7 @@ impl ResolvedDenyPaths {
 
     #[cfg(target_os = "windows")]
     fn uncarved_roots(&self, allow: &[PathBuf]) -> Vec<PathBuf> {
+        // Filtering the normalized deny roots preserves their sort order.
         self.concrete
             .iter()
             .filter(|deny| !allow.iter().any(|allow| allow.is_under(deny)))
@@ -383,7 +384,7 @@ impl ReadAccess {
     fn lower(
         read_allow: Vec<PathBuf>,
         read_deny: &[PathBuf],
-        read_denied_roots: &[PathBuf],
+        uncarved_roots: &[PathBuf],
         fs_root: &Path,
     ) -> Result<Self> {
         if read_allow.iter().any(|allow| allow == fs_root) {
@@ -396,7 +397,7 @@ impl ReadAccess {
             .iter()
             .filter(|deny| {
                 deny.parent().is_some()
-                    && !read_denied_roots.contains(deny)
+                    && uncarved_roots.binary_search(deny).is_err()
                     && read_allow.iter().any(|allow| allow.is_strictly_under(deny))
             })
             .map(PathBuf::as_path)
