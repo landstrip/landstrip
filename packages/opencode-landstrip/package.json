@@ -18,6 +18,7 @@
     "tui.ts",
     "shared.ts",
     "README.md",
+    "screenshot.png",
     "sandbox.json"
   ],
   "type": "module",

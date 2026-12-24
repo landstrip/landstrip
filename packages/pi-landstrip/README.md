@@ -5,6 +5,8 @@ Landstrip manages process trees and resource limits for Pi shell commands
 restrict file and network access. With a shield active, Pi also checks the
 primary agent's file tools against the policy.
 
+![Pi permission dialog in the Acme catalog demo](screenshot.png)
+
 ## Install the extension
 
 Use Pi 0.82.0 or later and Node.js 22.19.0 or later.

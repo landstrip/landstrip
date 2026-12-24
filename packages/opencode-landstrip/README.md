@@ -5,6 +5,8 @@ Landstrip manages process trees and resource limits for commands from OpenCode's
 file and network access. With a shield active, it also checks paths for `read`,
 `write`, `edit`, `patch`, `glob` and `grep` against the policy.
 
+![OpenCode permission prompt in the Acme catalog demo](screenshot.png)
+
 ## Install the plugin
 
 On Linux and macOS, use OpenCode 2.0.18 or later. On Windows, use an OpenCode
