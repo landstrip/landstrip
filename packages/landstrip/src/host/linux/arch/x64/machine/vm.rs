@@ -12,8 +12,8 @@
 use super::super::memory::GuestMemory;
 use super::{
     ExitReason, FPE_FLTINV, GIB_BYTES, GuestFault, HUGE_PAGE_SIZE, PAGE_BYTES, PAGE_LEN,
-    PT_ARENA_BASE, PT_ARENA_BYTES, RESERVED_END, SEGV_ACCERR, SEGV_MAPERR, TABLE_ENTRIES,
-    USER_ADDRESS_BYTES, VcpuPool,
+    PT_ARENA_BASE, RESERVED_END, SEGV_ACCERR, SEGV_MAPERR, TABLE_ENTRIES, USER_ADDRESS_BYTES,
+    VcpuPool,
 };
 use anyhow::{Context, Result, bail};
 use kvm_bindings::{
@@ -134,12 +134,6 @@ impl Regs {
         self.raw.rax
     }
 
-    pub(crate) fn syscall(&self) -> Option<syscalls::Sysno> {
-        usize::try_from(self.number())
-            .ok()
-            .and_then(syscalls::Sysno::new)
-    }
-
     /// System call arguments in ABI order.
     pub(crate) const fn arguments(&self) -> [u64; 6] {
         [
@@ -159,14 +153,6 @@ impl Regs {
 
     pub(crate) const fn set_result(&mut self, value: u64) {
         self.raw.rax = value;
-    }
-
-    pub(crate) fn set_syscall_result(&mut self, result: std::result::Result<u64, syscalls::Errno>) {
-        use super::super::ErrnoExt;
-        self.set_result(match result {
-            Ok(value) => value,
-            Err(errno) => errno.negated(),
-        });
     }
 
     pub(crate) const fn stack_pointer(&self) -> u64 {
@@ -298,19 +284,6 @@ impl Regs {
         raw[fp_off + 24..fp_off + 28].copy_from_slice(&0x1f80_u32.to_le_bytes());
     }
 
-    pub(crate) fn read_ucontext_meta(raw: &[u8]) -> Option<(u64, (u64, i32, u64))> {
-        let stack_off = offset_of!(libc::ucontext_t, uc_stack);
-        let mask_off = offset_of!(libc::ucontext_t, uc_sigmask);
-        if raw.len() < mask_off + 8 || raw.len() < stack_off + 24 {
-            return None;
-        }
-        let mask = u64::from_le_bytes(raw[mask_off..mask_off + 8].try_into().ok()?);
-        let sp = u64::from_le_bytes(raw[stack_off..stack_off + 8].try_into().ok()?);
-        let flags = i32::from_le_bytes(raw[stack_off + 8..stack_off + 12].try_into().ok()?);
-        let size = u64::from_le_bytes(raw[stack_off + 16..stack_off + 24].try_into().ok()?);
-        Some((mask, (sp, flags, size)))
-    }
-
     pub(crate) fn apply_ucontext(&mut self, raw: &[u8]) {
         let mc_off = offset_of!(libc::ucontext_t, uc_mcontext);
         if raw.len() < mc_off + 18 * 8 {
@@ -403,15 +376,6 @@ pub(crate) struct Machine {
 }
 
 impl Machine {
-    pub(crate) fn create(
-        memory: GuestMemory,
-        device: super::BrokerHandle<super::Kvm>,
-    ) -> Result<(Self, super::BrokerHandle<VcpuFd>)> {
-        let (machine, vcpu) = Self::attach(memory, device)?;
-        machine.install_layout()?;
-        Ok((machine, vcpu))
-    }
-
     /// Creates a guest for a forked child over the guest memory it
     /// inherited, continuing in the state the parent trapped in, with the
     /// thread pointer replaced by `tls` when present.
@@ -484,7 +448,7 @@ impl Machine {
         }
     }
 
-    fn attach(
+    pub(super) fn attach(
         memory: GuestMemory,
         device: super::BrokerHandle<super::Kvm>,
     ) -> Result<(Self, super::BrokerHandle<VcpuFd>)> {
@@ -712,10 +676,6 @@ impl Machine {
         (primary, 0)
     }
 
-    pub(crate) fn tlb_epoch(&self) -> u64 {
-        self.pool.tlb_epoch()
-    }
-
     pub(crate) fn sync_tlb(&self, vcpu: &mut VcpuFd, local_epoch: &mut u64) -> Result<()> {
         let current = self.pool.tlb_epoch();
         if *local_epoch != current {
@@ -767,14 +727,6 @@ impl Machine {
         } else {
             vcpu.set_sregs(sregs).context("write vCPU segments")
         }
-    }
-
-    pub(crate) fn reset_page_tables(&self) -> Result<()> {
-        self.install_page_tables()?;
-        self.memory
-            .discard_supervisor(PT_ARENA_BASE, PT_ARENA_BYTES);
-        self.pool.bump_tlb();
-        Ok(())
     }
 
     pub(crate) fn protect_pages(&self, start: u64, length: u64, prot: u32) -> Result<()> {
@@ -1007,7 +959,7 @@ impl Machine {
         rip >= STUB && rip < STUB + STUB_LEN
     }
 
-    fn install_layout(&self) -> Result<()> {
+    pub(super) fn install_layout(&self) -> Result<()> {
         self.install_page_tables()?;
         self.memory.write_supervisor_u64(GDT, 0)?;
         self.memory
@@ -1032,7 +984,7 @@ impl Machine {
         self.memory.write_supervisor(STUB, &stub)
     }
 
-    fn install_page_tables(&self) -> Result<()> {
+    pub(super) fn install_page_tables(&self) -> Result<()> {
         // The first huge page uses 4 KiB entries without `PAGE_USER` on its
         // directory entry so ring-0 structures and page zero cannot be touched
         // by user mode, while ring 0 still addresses `0..RESERVED_END`.

@@ -20,13 +20,15 @@ pub(super) use arch::{Machine, Regs, VcpuState};
 
 use super::ErrnoExt;
 use super::fds::BrokerHandle;
+use super::memory::GuestMemory;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
 use kvm_ioctls::{Kvm, VcpuFd, VmFd};
+use std::mem::offset_of;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use syscalls::Errno;
+use syscalls::{Errno, Sysno};
 
 /// Mapped guest virtual address space (64 GiB, leaving a 4 KiB mapped page
 /// above `STACK_TOP` so wide SIMD or stack-top reads never cross unmapped end).
@@ -68,6 +70,32 @@ pub(super) enum ExitReason {
     /// A host signal interrupted the vCPU.
     Interrupted,
     Fault(GuestFault),
+}
+
+impl Regs {
+    pub(crate) fn syscall(&self) -> Option<Sysno> {
+        usize::try_from(self.number()).ok().and_then(Sysno::new)
+    }
+
+    pub(crate) fn set_syscall_result(&mut self, result: std::result::Result<u64, Errno>) {
+        self.set_result(match result {
+            Ok(value) => value,
+            Err(errno) => errno.negated(),
+        });
+    }
+
+    pub(crate) fn read_ucontext_meta(raw: &[u8]) -> Option<(u64, (u64, i32, u64))> {
+        let stack_off = offset_of!(libc::ucontext_t, uc_stack);
+        let mask_off = offset_of!(libc::ucontext_t, uc_sigmask);
+        if raw.len() < mask_off + 8 || raw.len() < stack_off + 24 {
+            return None;
+        }
+        let mask = u64::from_le_bytes(raw[mask_off..mask_off + 8].try_into().ok()?);
+        let sp = u64::from_le_bytes(raw[stack_off..stack_off + 8].try_into().ok()?);
+        let flags = i32::from_le_bytes(raw[stack_off + 8..stack_off + 12].try_into().ok()?);
+        let size = u64::from_le_bytes(raw[stack_off + 16..stack_off + 24].try_into().ok()?);
+        Some((mask, (sp, flags, size)))
+    }
 }
 
 /// vCPUs of exited guest threads, kept so later threads reuse their kernel
@@ -112,6 +140,27 @@ impl VcpuPool {
 }
 
 impl Machine {
+    pub(crate) fn create(
+        memory: GuestMemory,
+        device: BrokerHandle<Kvm>,
+    ) -> Result<(Self, BrokerHandle<VcpuFd>)> {
+        let (machine, vcpu) = Self::attach(memory, device)?;
+        machine.install_layout()?;
+        Ok((machine, vcpu))
+    }
+
+    pub(crate) fn reset_page_tables(&self) -> Result<()> {
+        self.install_page_tables()?;
+        self.memory
+            .discard_supervisor(PT_ARENA_BASE, PT_ARENA_BYTES);
+        self.pool.bump_tlb();
+        Ok(())
+    }
+
+    pub(crate) fn tlb_epoch(&self) -> u64 {
+        self.pool.tlb_epoch()
+    }
+
     pub(super) fn probe() -> Result<()> {
         Self::open_kvm()?
             .create_vm()
