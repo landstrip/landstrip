@@ -1780,24 +1780,14 @@ function parseSeatbeltDenials(logOutput, options) {
       const action = match[1].toLowerCase();
       const rawTarget = match[2] ? stripTrailingSeatbeltTag(match[2], logTag) : '';
 
-      if (action.startsWith('file-write')) {
-        if (!rawTarget || (!rawTarget.startsWith('/') && !rawTarget.startsWith('.'))) continue;
+      const operation = /^file-(write|read)/.exec(action)?.[1];
+      if (operation) {
+        if (!rawTarget.startsWith('/') && !rawTarget.startsWith('.')) continue;
         const path = normalizeBlockedPath(rawTarget, cwd);
-        const key = `filesystem:write:${path}`;
+        const key = `filesystem:${operation}:${path}`;
         if (!seen.has(key)) {
           seen.add(key);
-          results.push({ kind: 'filesystem', operation: 'write', path, action });
-        }
-        continue;
-      }
-
-      if (action.startsWith('file-read')) {
-        if (!rawTarget || (!rawTarget.startsWith('/') && !rawTarget.startsWith('.'))) continue;
-        const path = normalizeBlockedPath(rawTarget, cwd);
-        const key = `filesystem:read:${path}`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          results.push({ kind: 'filesystem', operation: 'read', path, action });
+          results.push({ kind: 'filesystem', operation, path, action });
         }
         continue;
       }
