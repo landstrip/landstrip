@@ -3478,10 +3478,8 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               }
               return rows;
             };
-            const pad = (value: string, cellWidth: number): string => {
-              const clipped = truncateToWidth(value, cellWidth);
-              return `${clipped}${' '.repeat(Math.max(0, cellWidth - visibleWidth(clipped)))}`;
-            };
+            const pad = (value: string, cellWidth: number) =>
+              truncateToWidth(value, cellWidth, undefined, true);
             refreshTasks();
             if (tab !== 'log') cachedTaskLog = undefined;
             const tabs = agentDialog
