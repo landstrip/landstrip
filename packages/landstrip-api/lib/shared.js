@@ -31,6 +31,7 @@ const { binaryPath } = require('./index.js');
 const {
   MAX_PROBE_REPLY,
   VarlinkError,
+  isRecord,
   parseCommandReply,
   parseProbeReply,
   resolveShields,
@@ -143,10 +144,6 @@ async function restrictedUserProxyPortRange(signal) {
     );
   }
   return { low, high };
-}
-
-function isRecord(value) {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function expandHomePath(value) {

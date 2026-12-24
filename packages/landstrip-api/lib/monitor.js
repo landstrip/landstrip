@@ -8,13 +8,12 @@ const { createServer, createConnection } = require('node:net');
 const { randomBytes } = require('node:crypto');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
-const { decodeFrame, decodeJson } = require('./protocol.js');
+const { decodeFrame, decodeJson, isRecord } = require('./protocol.js');
 
 const INTERFACE = 'io.github.landstrip.Monitor';
 const MAX_PAYLOAD_BYTES = 1024 * 1024 - 1; // Excludes the terminating NUL.
 const MAX_PENDING_QUESTIONS = 1024;
 const MAX_PENDING_QUESTION_BYTES = 4 * (MAX_PAYLOAD_BYTES + 1);
-const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const optionalString = (value) => value == null || typeof value === 'string';
 
 function isQueryId(value) {
@@ -26,7 +25,7 @@ function isQueryId(value) {
 }
 
 function validateNativeText(text) {
-  if (object(text) && typeof text.value === 'string') {
+  if (isRecord(text) && typeof text.value === 'string') {
     if (text.encoding === 'utf8') return;
     if (text.encoding === 'hex' && text.value.length % 2 === 0 && /^[0-9a-f]*$/.test(text.value)) {
       return;
@@ -48,8 +47,8 @@ function encodeNativeText(display, bytes) {
 
 function validateMonitorCall(call) {
   if (
-    !object(call) ||
-    !object(call.parameters) ||
+    !isRecord(call) ||
+    !isRecord(call.parameters) ||
     Object.keys(call).some((key) => key !== 'method' && key !== 'parameters' && key !== 'oneway')
   ) {
     throw new TypeError('Invalid monitor call');
@@ -60,7 +59,7 @@ function validateMonitorCall(call) {
       call.oneway !== true ||
       typeof parameters.error !== 'string' ||
       !/^io\.github\.landstrip\.Sandbox\.[A-Za-z][A-Za-z0-9]*$/.test(parameters.error) ||
-      !object(parameters.parameters)
+      !isRecord(parameters.parameters)
     ) {
       throw new TypeError('Invalid monitor failure');
     }
@@ -81,7 +80,7 @@ function validateMonitorCall(call) {
 
   const { process, operation } = parameters;
   if (
-    !object(process) ||
+    !isRecord(process) ||
     !Number.isInteger(process.pid) ||
     process.pid < 1 ||
     process.pid > 0xffffffff ||

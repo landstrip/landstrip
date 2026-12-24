@@ -18,7 +18,6 @@ const selections = new Map([
   ['windows', [['appcontainer'], ['restricted-user'], []]],
 ]);
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-const object = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
 const filesystemTiers = new Set([
   'allowWrite',
   'denyWrite',
@@ -29,6 +28,10 @@ const filesystemTiers = new Set([
 ]);
 const placementTiers = new Set(['systemd', 'cgroup', 'pid']);
 const controllers = new Set(['cpu', 'memory', 'pids']);
+
+function isRecord(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 function allowedShields(platform) {
   const allowed = selections.get(platform);
@@ -90,7 +93,7 @@ function decodeFrame(bytes, maxPayload = Infinity) {
 function parseCommandReply(output) {
   const reply = decodeFrame(output);
   if (
-    !object(reply) ||
+    !isRecord(reply) ||
     Object.keys(reply).some((key) => !['parameters', 'error', 'continues'].includes(key))
   ) {
     throw new TypeError('Invalid Varlink reply');
@@ -99,7 +102,7 @@ function parseCommandReply(output) {
     throw new TypeError('Expected a final Varlink reply');
   }
   const parameters = reply.parameters ?? {};
-  if (!object(parameters) || reply.parameters === null) {
+  if (!isRecord(parameters) || reply.parameters === null) {
     throw new TypeError('Varlink parameters must be an object');
   }
   if ('error' in reply) {
@@ -116,7 +119,7 @@ function parseCommandReply(output) {
 
 function capabilities(value) {
   return (
-    object(value) &&
+    isRecord(value) &&
     Object.keys(value).length === 4 &&
     Array.isArray(value.filesystemTiers) &&
     value.filesystemTiers.every((tier) => filesystemTiers.has(tier)) &&
@@ -155,7 +158,7 @@ function parseProbeReply(output) {
   }
   if (
     platform === 'linux'
-      ? !object(placement) ||
+      ? !isRecord(placement) ||
         Object.keys(placement).length !== 2 ||
         !placementTiers.has(placement.tier) ||
         !Array.isArray(placement.controllers) ||
@@ -173,6 +176,7 @@ module.exports = {
   VarlinkError,
   decodeFrame,
   decodeJson,
+  isRecord,
   parseCommandReply,
   parseProbeReply,
   shieldChoices,

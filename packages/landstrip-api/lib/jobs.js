@@ -8,7 +8,7 @@ const { once } = require('node:events');
 const { setTimeout: delay } = require('node:timers/promises');
 const { exchange } = require('./client.js');
 const { binaryPath } = require('./index.js');
-const { parseCommandReply, VarlinkError } = require('./protocol.js');
+const { isRecord, parseCommandReply, VarlinkError } = require('./protocol.js');
 const { parseLaunch } = require('./shared.js');
 
 const INTERFACE = 'io.github.landstrip.Jobs';
@@ -38,7 +38,6 @@ const jobErrors = new Set([
   `${INTERFACE}.WaitTimeout`,
   `${INTERFACE}.Failed`,
 ]);
-const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value) => typeof value === 'string' && !value.includes('\0');
 const pid = (value) => Number.isInteger(value) && value > 0 && value <= 0xffffffff;
 
@@ -66,7 +65,7 @@ function validExitCode({ state, exitCode }) {
 
 function parseJob(job, id) {
   if (
-    !object(job) ||
+    !isRecord(job) ||
     Object.keys(job).some((key) => !jobFields.has(key)) ||
     !text(job.program) ||
     !job.program ||
@@ -84,7 +83,7 @@ function parseJob(job, id) {
 }
 
 async function call(method, parameters, context = {}) {
-  if (!object(context) || Object.keys(context).some((key) => !contextFields.has(key))) {
+  if (!isRecord(context) || Object.keys(context).some((key) => !contextFields.has(key))) {
     throw new TypeError('Expected a Landstrip job context');
   }
   const frame = await exchange(`${INTERFACE}.${method}`, parameters, context);
@@ -143,7 +142,7 @@ function listJobs(context) {
 }
 
 async function startJob(request, context) {
-  if (!object(request) || Object.keys(request).some((key) => !startFields.has(key))) {
+  if (!isRecord(request) || Object.keys(request).some((key) => !startFields.has(key))) {
     throw new TypeError('Expected a Landstrip job start request');
   }
   const { program, args, shields, policy, launch } = request;
@@ -172,7 +171,7 @@ async function startJob(request, context) {
 
 function runJob(args, options = {}) {
   const id = randomBytes(16).toString('hex');
-  if (!object(options)) throw new TypeError('Expected Landstrip run options');
+  if (!isRecord(options)) throw new TypeError('Expected Landstrip run options');
   for (const key of Object.keys(options)) {
     if (!runFields.has(key)) throw new TypeError(`runJob does not accept ${key}`);
   }
@@ -190,7 +189,7 @@ function runJob(args, options = {}) {
   let envFd;
   if (payloadEnv !== undefined) {
     if (process.platform !== 'linux') throw new Error('payloadEnv requires Linux');
-    if (payloadEnv === null || typeof payloadEnv !== 'object' || Array.isArray(payloadEnv)) {
+    if (!isRecord(payloadEnv)) {
       throw new TypeError('Expected an environment object for payloadEnv');
     }
     const entries = [];
