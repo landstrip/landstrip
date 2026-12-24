@@ -199,9 +199,10 @@ with a policy can also ask the monitor to approve an operation. Use a monitor
 client from the same release as `landstrip`.
 
 `start`, `list`, `get`, `stop` and `wait` use the [Varlink] `Jobs` interface.
-`doctor` calls `Diagnostics.Probe` with the selected shields. Each command
-prints one NUL-terminated JSON reply. By default, each starts `serve --stdio` on
-demand with the client's environment and working directory.
+`doctor` calls `Diagnostics.Probe` with the selected shields. `check` and
+`resolve` call `Policy.Check` and `Policy.Resolve`. Each command prints one
+NUL-terminated JSON reply. By default, each starts `serve --stdio` on demand
+with the client's environment and working directory.
 
 To use a persistent `serve --listen` service, put `--endpoint` after the
 command. Use `unix:/absolute/path` on Unix or `pipe:NAME` on Windows:
@@ -217,8 +218,8 @@ Jobs use the service's environment and resolve relative paths from its working
 directory. If the endpoint is unavailable, the command fails without falling
 back to `--stdio`.
 
-Both transports expose `Jobs` and `Diagnostics`. Only a Unix socket listener on
-Linux also exposes `Attestation`. See the [service examples].
+Both transports expose `Jobs`, `Policy` and `Diagnostics`. Only a Unix socket
+listener on Linux also exposes `Attestation`. See the [service examples].
 
 ## Packages
 

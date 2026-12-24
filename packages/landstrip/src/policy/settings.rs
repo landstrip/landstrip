@@ -8,10 +8,14 @@ use serde_json::{Map, Value};
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
-#[derive(Clone, Copy, Debug, Default, strum::EnumString)]
+const MAX_POLICY_BYTES: usize = 1024 * 1024;
+const MAX_INLINE_STDIN_BYTES: usize = 64 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, strum::EnumString)]
+#[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase")]
 pub(crate) enum PolicyFormat {
     #[default]
@@ -69,44 +73,25 @@ impl PolicyFormat {
         Settings::deserialize(&value).map_err(Error::parse_failed)?;
         Ok(value)
     }
+}
 
-    fn read_policy(self, path: &Path) -> Result<Value> {
-        let stdin = path.as_os_str() == "-";
-        let context = || {
-            if stdin {
-                "policy stdin".to_owned()
-            } else {
-                format!("policy file {}", path.display())
-            }
-        };
-        let document = if stdin {
-            io::read_to_string(io::stdin())
-        } else {
-            tracing::debug!(path = %path.display(), "load configuration");
-            fs::read_to_string(path)
-        }
-        .map_err(|source| Error::policy_io(source).with_context(context()))?;
-        self.parse_document(&document)
-            .map_err(|error| error.with_context(context()))
-    }
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(crate) enum Source {
+    File {
+        path: PathBuf,
+        format: PolicyFormat,
+    },
+    Inline {
+        document: String,
+        format: PolicyFormat,
+    },
+}
 
-    fn read_executable_policy(self, tool: &OsStr, cwd: &Path) -> Result<Option<Value>> {
-        let Some(exe) = resolve_executable(tool, cwd)? else {
-            return Ok(None);
-        };
-        let context = || format!("executable policy {}", exe.display());
-
-        let Some(bytes) = read_policy_bytes(&exe).map_err(|error| error.with_context(context()))?
-        else {
-            return Ok(None);
-        };
-
-        let document = String::from_utf8(bytes)
-            .map_err(|source| Error::parse_failed(source).with_context(context()))?;
-        let value = self
-            .parse_document(&document)
-            .map_err(|error| error.with_context(context()))?;
-        Ok(Some(value))
+impl Source {
+    pub(crate) fn stdin(format: PolicyFormat) -> Result<Self> {
+        let document = read_stdin(MAX_INLINE_STDIN_BYTES)?;
+        Ok(Self::Inline { document, format })
     }
 }
 
@@ -239,21 +224,144 @@ impl Settings {
         tool: Option<&OsStr>,
         cwd: &Path,
     ) -> Result<Self> {
-        let mut merged = Value::Object(Map::new());
-
+        let mut loader = Loader::new();
         for path in policy_paths {
-            merge_json(&mut merged, format.read_policy(path)?);
+            if path.as_os_str() == "-" {
+                let document = read_stdin(loader.remaining)?;
+                loader
+                    .merge(&document, format)
+                    .map_err(|error| error.with_context("policy stdin"))?;
+            } else {
+                loader.file(path, format)?;
+            }
         }
+        loader.finish(format, tool, cwd)
+    }
 
+    pub(crate) fn load_sources(
+        sources: &[Source],
+        tool_format: PolicyFormat,
+        tool: Option<&OsStr>,
+        cwd: &Path,
+    ) -> Result<Self> {
+        let mut loader = Loader::new();
+        for source in sources {
+            match source {
+                Source::File { path, format } => loader.file(path, *format)?,
+                Source::Inline { document, format } => loader
+                    .merge(document, *format)
+                    .map_err(|error| error.with_context("inline policy"))?,
+            }
+        }
+        loader.finish(tool_format, tool, cwd)
+    }
+}
+
+struct Loader {
+    remaining: usize,
+    merged: Value,
+}
+
+impl Loader {
+    fn new() -> Self {
+        Self {
+            remaining: MAX_POLICY_BYTES,
+            merged: Value::Object(Map::new()),
+        }
+    }
+
+    fn merge(&mut self, document: &str, format: PolicyFormat) -> Result<()> {
+        self.remaining = self.remaining.checked_sub(document.len()).ok_or_else(|| {
+            Error::parse_failed(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "combined policy input exceeds 1 MiB",
+            ))
+        })?;
+        merge_json(&mut self.merged, format.parse_document(document)?);
+        Ok(())
+    }
+
+    fn file(&mut self, path: &Path, format: PolicyFormat) -> Result<()> {
+        if path.as_os_str() == "-" {
+            return Err(Error::Usage {
+                message: "policy file path must not be '-'".to_owned(),
+            });
+        }
+        tracing::debug!(path = %path.display(), "load configuration");
+        let context = || format!("policy file {}", path.display());
+        let document = open_policy_file(path)
+            .and_then(|file| io::read_to_string(file.take(self.remaining as u64 + 1)))
+            .map_err(|source| Error::policy_io(source).with_context(context()))?;
+        self.merge(&document, format)
+            .map_err(|error| error.with_context(context()))
+    }
+
+    fn executable(&mut self, exe: &Path, format: PolicyFormat) -> Result<()> {
+        if let Some(bytes) = read_policy_bytes(exe, self.remaining)? {
+            let document = str::from_utf8(&bytes).map_err(Error::parse_failed)?;
+            self.merge(document, format)?;
+        }
+        Ok(())
+    }
+
+    fn finish(
+        mut self,
+        format: PolicyFormat,
+        tool: Option<&OsStr>,
+        cwd: &Path,
+    ) -> Result<Settings> {
         if let Some(tool) = tool
-            && let Some(value) = format.read_executable_policy(tool, cwd)?
+            && let Some(exe) = resolve_executable(tool, cwd)?
         {
-            merge_json(&mut merged, value);
+            self.executable(&exe, format).map_err(|error| {
+                error.with_context(format!("executable policy {}", exe.display()))
+            })?;
         }
-
-        serde_json::from_value(merged)
+        serde_json::from_value(self.merged)
             .map_err(|source| Error::parse_failed(source).with_context("policy"))
     }
+}
+
+fn read_stdin(limit: usize) -> Result<String> {
+    let document = io::read_to_string(io::stdin().lock().take(limit as u64 + 1))
+        .map_err(|source| Error::policy_io(source).with_context("policy stdin"))?;
+    if document.len() > limit {
+        return Err(Error::parse_failed(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("policy stdin exceeds {limit} bytes"),
+        ))
+        .with_context("policy stdin"));
+    }
+    Ok(document)
+}
+
+fn open_policy_file(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let not_regular = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a regular policy file",
+        )
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, GetFileType};
+        if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK {
+            return Err(not_regular());
+        }
+    }
+    if !file.metadata()?.is_file() {
+        return Err(not_regular());
+    }
+    Ok(file)
 }
 
 fn resolve_executable(tool: &OsStr, cwd: &Path) -> Result<Option<PathBuf>> {
@@ -286,24 +394,30 @@ pub(crate) const EXECUTABLE_POLICY_XATTR: &str = "user.landstrip.policy";
 const EXECUTABLE_POLICY_STREAM: &str = "landstrip.policy";
 
 #[cfg(target_os = "windows")]
-fn read_policy_bytes(exe: &Path) -> Result<Option<Vec<u8>>> {
+fn read_policy_bytes(exe: &Path, remaining: usize) -> Result<Option<Vec<u8>>> {
     let mut stream = exe.as_os_str().to_os_string();
     stream.push(":");
     stream.push(EXECUTABLE_POLICY_STREAM);
-    match fs::read(PathBuf::from(stream)) {
-        Ok(bytes) => Ok(Some(bytes)),
+    match open_policy_file(Path::new(&stream)) {
+        Ok(file) => {
+            let mut bytes = Vec::new();
+            file.take(remaining as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(Error::policy_io)?;
+            Ok(Some(bytes))
+        }
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(Error::policy_io(source)),
     }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-fn read_policy_bytes(_exe: &Path) -> Result<Option<Vec<u8>>> {
+fn read_policy_bytes(_exe: &Path, _remaining: usize) -> Result<Option<Vec<u8>>> {
     Ok(None)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn read_policy_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
+fn read_policy_bytes(path: &Path, _remaining: usize) -> Result<Option<Vec<u8>>> {
     // Follow the executable's target, not the symlink's own attributes.
     // Only a missing attribute or file is optional; other failures must not
     // silently skip a policy that might have tightened access.

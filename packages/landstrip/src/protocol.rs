@@ -10,12 +10,14 @@ mod failure;
 pub(crate) mod jobs;
 pub(crate) mod monitor;
 pub(crate) mod outcome;
+pub(crate) mod policy;
 #[cfg(any(linux_supported, target_os = "macos", windows))]
 pub(crate) mod service;
 #[cfg(unix)]
 #[path = "host/posix/protocol/socket.rs"]
 pub(crate) mod socket;
 
+#[cfg(windows)]
 use failure::Failure;
 use serde::Serialize;
 use std::io::{self, Write};
@@ -48,6 +50,7 @@ pub(crate) fn success_frame(parameters: impl Serialize) -> serde_json::Result<Ve
     reply_frame(Success { parameters })
 }
 
+#[cfg(windows)]
 pub(crate) fn write_failure(output: &mut impl Write, error: &anyhow::Error) -> io::Result<()> {
     output.write_all(&reply_frame(Failure::from(error).body())?)
 }

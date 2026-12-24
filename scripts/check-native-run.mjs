@@ -53,7 +53,7 @@ for (const memory of [0, '128M']) {
   const reply = JSON.parse(check.stdout.split('\0', 1)[0]);
   if (memory === 0) {
     assert.equal(check.status, 1, check.stdout);
-    assert.equal(reply.error, 'io.github.landstrip.Sandbox.PolicyParseFailed');
+    assert.equal(reply.error, 'io.github.landstrip.Policy.ParseFailed');
   } else {
     assert.equal(check.status, 0, check.stdout);
     assert.deepEqual(reply, { parameters: {} });

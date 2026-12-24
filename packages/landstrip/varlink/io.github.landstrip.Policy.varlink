@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Jarkko Sakkinen
+
+interface io.github.landstrip.Policy
+
+type Format (json, yaml)
+
+# Supply exactly one of an absolute file path or a UTF-8 document.
+type Source (format: Format, path: ?string, document: ?string)
+type Tool (program: string, format: Format)
+
+# Merge sources in order, then the policy attached to the executable.
+# cwd and policyRoot must be absolute. policyRoot defaults to cwd.
+type Input (
+  sources: []Source,
+  cwd: string,
+  policyRoot: ?string,
+  tool: ?Tool
+)
+
+# An empty shield list checks native resource limits only.
+method Check(input: Input, shields: []string) -> ()
+method Resolve(input: Input) -> (policy: object)
+
+type SystemError (origin: (linux, macos, windows, other), code: int)
+type Diagnostic (message: string, system: ?SystemError)
+type Violation (
+  unrestrictedRead,
+  denyReadAlwaysUnsupported,
+  denyWriteAlwaysUnsupported,
+  localBindingUnsupported,
+  appContainerTcpPortsUnsupported,
+  unixSocketUnsupported,
+  unixSocketPath,
+  invalidPort,
+  emptyPath,
+  invalidMachLookup,
+  invalidLogTag,
+  homeUnavailable,
+  traversalDepth,
+  globTooLong,
+  selectorLimit
+)
+
+error InvalidPolicy(violation: Violation)
+error ParseFailed(context: ?string, diagnostic: Diagnostic)
+error IoFailed(context: ?string, diagnostic: Diagnostic)
+error HostUnavailable(diagnostic: Diagnostic)
+error Failed(diagnostic: Diagnostic)

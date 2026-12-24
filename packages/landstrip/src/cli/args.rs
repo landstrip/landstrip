@@ -10,7 +10,8 @@ use crate::host::{RESTRICTED_USER_RUNNER, WindowsCommand};
 use crate::jobs::{Launch, Options};
 use crate::policy::AccessPolicy;
 use crate::policy::resources::ResourceLimits;
-use crate::policy::settings::{PolicyFormat, Settings};
+use crate::policy::settings::{PolicyFormat, Settings, Source};
+use crate::protocol::policy::{Input, Tool};
 #[cfg(unix)]
 use crate::protocol::socket::Socket;
 use crate::protocol::{Endpoint, diagnostics::Probe, jobs::Request};
@@ -48,8 +49,8 @@ pub(super) enum ParseOutcome {
 pub(super) enum Command {
     Run(Option<NativeSandbox>, Box<RunCommand>, Options),
     Job(Option<Box<Endpoint>>, Request),
-    Check(Option<NativeSandbox>, PolicyRequest),
-    Resolve(PolicyRequest),
+    Check(Option<Box<Endpoint>>, ShieldOrder, PolicyRequest),
+    Resolve(Option<Box<Endpoint>>, PolicyRequest),
     Doctor(Option<Box<Endpoint>>, Probe),
     ProbeWorker(Probe),
     #[cfg(any(linux_supported, target_os = "macos", windows))]
@@ -95,9 +96,9 @@ pub(super) struct RunCommand {
 
 #[derive(Debug)]
 pub(super) struct PolicyRequest {
-    pub(super) policy: PolicyInput,
-    pub(super) cwd: PathBuf,
-    pub(super) tool: Option<OsString>,
+    policy: PolicyInput,
+    cwd: PathBuf,
+    tool: Option<OsString>,
 }
 
 #[derive(Debug)]
@@ -304,10 +305,12 @@ struct RunArgs {
 #[argh(
     subcommand,
     name = "check",
-    usage = "[--shield <shield>]... [options]",
+    usage = "[--endpoint <endpoint>] [--shield <shield>]... [options]",
     help_triggers("-h", "--help", "help")
 )]
 struct CheckArgs {
+    #[argh(option, description = "connect to a running Varlink service")]
+    endpoint: Option<String>,
     /// select a shield (repeat in activation order)
     #[argh(
         option,
@@ -343,10 +346,12 @@ struct CheckArgs {
 #[argh(
     subcommand,
     name = "resolve",
-    usage = "[options]",
+    usage = "[--endpoint <endpoint>] [options]",
     help_triggers("-h", "--help", "help")
 )]
 struct ResolveArgs {
+    #[argh(option, description = "connect to a running Varlink service")]
+    endpoint: Option<String>,
     /// policy file (repeat to merge, - for stdin)
     #[argh(option, short = 'p', arg_name = "file", from_str_fn(parse_policy_path))]
     policy: Vec<String>,
@@ -773,7 +778,8 @@ impl CliCommand {
                 Request::Stop { id: args.id },
             ),
             Self::Check(args) => Command::Check(
-                NativeSandbox::from_optional_layers(&args.shield)?,
+                input.endpoint(args.endpoint)?,
+                ShieldOrder(NativeSandbox::from_optional_layers(&args.shield)?.map(|s| s.shield)),
                 request(
                     args.policy,
                     args.policy_format,
@@ -782,13 +788,16 @@ impl CliCommand {
                     args.tool,
                 )?,
             ),
-            Self::Resolve(args) => Command::Resolve(request(
-                args.policy,
-                args.policy_format,
-                args.policy_root,
-                args.cwd,
-                args.tool,
-            )?),
+            Self::Resolve(args) => Command::Resolve(
+                input.endpoint(args.endpoint)?,
+                request(
+                    args.policy,
+                    args.policy_format,
+                    args.policy_root,
+                    args.cwd,
+                    args.tool,
+                )?,
+            ),
             Self::Doctor(args) => {
                 let sandbox = NativeSandbox::from_optional_layers(&args.shield)?;
                 let shields = ShieldOrder(sandbox.map(|s| s.shield));
@@ -1137,6 +1146,33 @@ impl TryFrom<&PolicyInput> for PolicyFormat {
             });
         }
         Ok(input.format.unwrap_or_default())
+    }
+}
+
+impl PolicyRequest {
+    pub(super) fn input(&self) -> Result<Input, Error> {
+        let format = PolicyFormat::try_from(&self.policy)?;
+        let sources = self
+            .policy
+            .paths
+            .iter()
+            .map(|path| {
+                if path.as_os_str() == "-" {
+                    return Source::stdin(format);
+                }
+                let path = std::path::absolute(path).map_err(Error::policy_io)?;
+                Ok(Source::File { path, format })
+            })
+            .collect::<Result<_, Error>>()?;
+        Ok(Input {
+            sources,
+            cwd: self.cwd.clone(),
+            policy_root: self.policy.filesystem_root.clone(),
+            tool: self.tool.as_ref().map(|program| Tool {
+                program: program.into(),
+                format,
+            }),
+        })
     }
 }
 

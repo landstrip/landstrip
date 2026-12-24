@@ -34,8 +34,6 @@ type PolicyViolation (
   selectorLimit
 )
 
-method Check() -> ()
-method Resolve() -> (policy: object)
 method Windows() -> (
   active: (appContainer, restrictedUser),
   installed: bool,

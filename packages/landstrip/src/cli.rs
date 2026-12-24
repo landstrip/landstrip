@@ -8,7 +8,7 @@ mod env_fd;
 #[path = "host/windows/cli/monitor_pipe.rs"]
 mod monitor_pipe;
 
-use self::args::{Command, Invocation, ParseOutcome, PolicyRequest, RunCommand};
+use self::args::{Command, Invocation, ParseOutcome, RunCommand};
 use crate::error::Error;
 use crate::host::{self, Sandbox};
 use crate::jobs::Control;
@@ -17,6 +17,7 @@ use crate::protocol::monitor::Call;
 #[cfg(target_os = "windows")]
 use crate::protocol::monitor::Monitor;
 use crate::protocol::outcome::CommandOutcome;
+use crate::protocol::policy::Request as PolicyRequest;
 use anyhow::Result;
 use std::io::{self, Write};
 use std::process;
@@ -85,8 +86,15 @@ fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
             .map(CommandOutcome::Exit)
         }
         Command::Job(endpoint, request) => request.call(endpoint.as_deref()),
-        Command::Check(sandbox, request) => check_policy(request, *sandbox),
-        Command::Resolve(request) => resolve_policy(request),
+        Command::Check(endpoint, shields, request) => PolicyRequest::Check {
+            input: request.input()?,
+            shields: *shields,
+        }
+        .call(endpoint.as_deref()),
+        Command::Resolve(endpoint, request) => PolicyRequest::Resolve {
+            input: request.input()?,
+        }
+        .call(endpoint.as_deref()),
         Command::Doctor(endpoint, probe) => probe.call(endpoint.as_deref()),
         Command::ProbeWorker(probe) => {
             let report = match probe.shields.0 {
@@ -211,36 +219,6 @@ fn run_private(command: &mut RunCommand, shield: Option<host::Shield>) -> Result
     .map(CommandOutcome::Exit)
 }
 
-fn check_policy(
-    request: &PolicyRequest,
-    sandbox: Option<host::NativeSandbox>,
-) -> Result<CommandOutcome> {
-    let tool = request.tool.as_deref();
-    if let Some(sandbox) = sandbox {
-        let policy = request.policy.resolve(&request.cwd, tool)?;
-        sandbox.check(&policy)?;
-    } else {
-        request.policy.native_limits(&request.cwd, tool)?;
-    }
-    Ok(CommandOutcome::report(true, serde_json::json!({}))?)
-}
-
-fn resolve_policy(request: &PolicyRequest) -> Result<CommandOutcome> {
-    #[derive(serde::Serialize)]
-    struct ResolvedPolicy {
-        policy: crate::policy::AccessPolicy,
-    }
-    let policy = request
-        .policy
-        .resolve(&request.cwd, request.tool.as_deref())?;
-    CommandOutcome::report(true, ResolvedPolicy { policy }).map_err(|error| {
-        Error::Usage {
-            message: format!("resolve requires UTF-8 paths and globs for JSON output: {error}"),
-        }
-        .into()
-    })
-}
-
 fn exit_with_error(error: &anyhow::Error, invocation: Option<&Invocation>) -> ! {
     let exit_code = if matches!(Error::find_in(error), Some(Error::Usage { .. })) {
         2
@@ -279,8 +257,8 @@ fn exit_with_error(error: &anyhow::Error, invocation: Option<&Invocation>) -> ! 
                 eprintln!("landstrip: write probe error: {write_error}");
             }
         }
-        Some(Command::Check(..) | Command::Resolve(_)) => {
-            if let Err(write_error) = protocol::write_failure(&mut io::stdout().lock(), error) {
+        Some(Command::Check(..) | Command::Resolve(..)) => {
+            if let Err(write_error) = protocol::policy::write_failure(io::stdout().lock(), error) {
                 eprintln!("landstrip: write error reply: {write_error}");
             }
         }

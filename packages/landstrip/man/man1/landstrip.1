@@ -72,6 +72,7 @@ landstrip \- supervise commands with resource limits and optional sandboxing
 .SY landstrip
 .OP \-\-debug
 .B check
+.OP \-\-endpoint endpoint
 .RB [ \-s
 .IR shield ]...\&
 .RB [ \-p
@@ -84,6 +85,7 @@ landstrip \- supervise commands with resource limits and optional sandboxing
 .SY landstrip
 .OP \-\-debug
 .B resolve
+.OP \-\-endpoint endpoint
 .RB [ \-p
 .IR file ]...\&
 .OP \-\-policy\-format format
@@ -420,6 +422,8 @@ See
 .BI "\-\-endpoint " endpoint
 Connect
 .BR doctor ,
+.BR check ,
+.BR resolve ,
 or a job command to a running
 .B landstrip serve \-\-listen
 service at
@@ -941,8 +945,8 @@ A Varlink error reply contains an
 name and a
 .B parameters
 object.
-Job and diagnostic commands report errors from their respective
-Varlink interfaces. Other commands use
+Job, policy and diagnostic commands report errors from their respective
+Varlink interfaces. Windows management commands use
 .BR io.github.landstrip.Sandbox .
 System errors include the operating system and error code.
 Help, version information, and command-line errors use plain text.
@@ -995,7 +999,7 @@ It reports denied reads of unlisted paths when the program exits with a
 nonzero status.
 .SS Varlink service
 .B landstrip serve
-provides Jobs and Diagnostics over standard I/O and local listeners.
+provides Jobs, Policy and Diagnostics over standard I/O and local listeners.
 Only a Unix socket listener on Linux also provides Attestation.
 The listener serves multiple clients concurrently.
 Allow only one outstanding call per connection.
@@ -1005,7 +1009,7 @@ Each request and reply consists of UTF-8 JSON followed by a NUL byte.
 Requests are limited to 64 KiB including the NUL byte.
 A listener closes the connection if the next complete request takes more
 than 5 seconds to arrive. This limit does not apply to method execution.
-Job replies are limited to 16 MiB.
+Job and policy replies are limited to 16 MiB.
 Requests with
 .B \[dq]oneway\[dq]: true
 receive no reply.
@@ -1039,6 +1043,56 @@ and an error message.
 A probe that times out after 5 seconds or otherwise fails to produce a report
 returns
 .BR \%io.github.landstrip.Diagnostics.ProbeFailed .
+.SS Policy
+.B io.github.landstrip.Policy.Check
+validates a policy with the requested
+.B shields
+in activation order. Pass an empty array for native supervision.
+.B io.github.landstrip.Policy.Resolve
+returns the effective policy without probing the host.
+Both methods require an
+.B input
+object containing an absolute
+.B cwd
+and an ordered
+.B sources
+array. Each source specifies a
+.B format
+.RB ( json
+or
+.BR yaml )
+and exactly one of an absolute
+.B path
+or an inline
+.B document
+string. The CLI makes file paths absolute before sending them and reads
+.B \-p \-
+from its own standard input. Inline documents count toward the request limit.
+.P
+Set
+.B input.policyRoot
+to an absolute directory to override the base for filesystem rules.
+Set
+.B input.tool
+to an object with
+.B program
+and
+.B format
+to merge the executable's policy last.
+The combined policy input limit is 1 MiB, including the executable's policy.
+This limit also applies to
+.B run
+and
+.BR start .
+.P
+.B Policy.InvalidPolicy
+identifies the violation.
+.BR Policy.ParseFailed ,
+.BR Policy.IoFailed ,
+.B Policy.HostUnavailable
+and
+.B Policy.Failed
+include a diagnostic.
 .SS Jobs
 .B io.github.landstrip.Jobs
 provides the following methods.

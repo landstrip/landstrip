@@ -60,8 +60,8 @@ Set `DESTDIR` to stage a package. Use the same settings for `make uninstall`.
 ## Varlink interfaces
 
 The [interface definitions](varlink) describe the wire format for clients in any
-language. `Sandbox` defines command replies and errors. `Monitor` defines
-per-run messages.
+language. `Sandbox` defines Windows management replies and run failures.
+`Monitor` defines per-run messages.
 
 `serve --stdio` reads NUL-terminated UTF-8 JSON requests from standard input and
 writes replies in the same format to standard output. For example, start a job
@@ -83,9 +83,27 @@ activation order. Use `[]` for native supervision. The report includes `ok` and,
 if the host is unavailable, an `error` message. `Diagnostics.ProbeFailed` means
 the service could not produce a report.
 
-`doctor`, `start`, `list`, `get`, `stop` and `wait` start `serve --stdio` on
-demand and print one Varlink reply. The service inherits the client's
-environment and working directory. To use a persistent service, pass
+`check` calls `Policy.Check` with the same `shields` selection. `resolve` calls
+`Policy.Resolve` without probing the host. Both take an `input` object with an
+absolute `cwd` and an ordered `sources` array. Each source specifies `format`
+(`json` or `yaml`) and either an absolute `path` or a `document` string:
+
+```sh
+printf '%s\0' '{"method":"io.github.landstrip.Policy.Resolve",
+  "parameters":{"input":{"cwd":"/tmp","sources":[
+    {"format":"yaml","document":"resources: {memory: 128M}"}]}}}' |
+  landstrip serve --stdio
+```
+
+Set `input.policyRoot` to override the base for filesystem rules. Set
+`input.tool` to an object with `program` and `format` to merge the executable's
+policy last. All sources together may contain up to 1 MiB. The CLI converts
+`-p -` to an inline document. The entire request, including JSON escaping and
+the final NUL, must fit in 64 KiB. Use a file for larger policies.
+
+`doctor`, `check`, `resolve`, `start`, `list`, `get`, `stop` and `wait` start
+`serve --stdio` on demand and print one Varlink reply. The service inherits the
+client's environment and working directory. To use a persistent service, pass
 `--endpoint` after the command. For example, on Linux:
 
 ```sh
@@ -97,6 +115,7 @@ In another terminal:
 ```sh
 endpoint="unix:$XDG_RUNTIME_DIR/landstrip.sock"
 landstrip doctor --endpoint "$endpoint" -s container
+landstrip check --endpoint "$endpoint" -s container -p policy.json
 landstrip list --endpoint "$endpoint"
 landstrip wait --endpoint "$endpoint" --timeout-ms 5000 JOB_ID
 ```
@@ -111,9 +130,10 @@ relative paths from its working directory. The listener serves multiple clients
 concurrently, with one outstanding call per connection. Use a second connection
 to call `Stop` while `Wait` is pending.
 
-Both transports provide `Jobs` and `Diagnostics`. Only Unix socket listeners on
-Linux provide `Attestation` for PID namespace and cgroup inspection. Call
-`org.varlink.service.GetInterfaceDescription` to read an interface definition.
+Both transports provide `Jobs`, `Policy` and `Diagnostics`. Only Unix socket
+listeners on Linux provide `Attestation` for PID namespace and cgroup
+inspection. Call `org.varlink.service.GetInterfaceDescription` to read an
+interface definition.
 
 Change `Sandbox` errors in `src/protocol/failure/schema.rs`, then regenerate the
 interface from `packages/landstrip`:

@@ -9,6 +9,7 @@
 mod attestation;
 mod diagnostics;
 mod jobs;
+mod policy;
 #[cfg(linux_supported)]
 #[path = "../host/linux/protocol/service/rights.rs"]
 mod rights;
@@ -20,6 +21,7 @@ mod unix;
 use self::attestation::Attestation;
 use self::diagnostics::Diagnostics;
 use self::jobs::Jobs;
+use self::policy::Policy;
 #[cfg(linux_supported)]
 use self::rights::Attachments;
 use super::{Endpoint, MAX_REQUEST_BYTES};
@@ -66,6 +68,7 @@ macro_rules! interface {
 interface! {
     Diagnostics,
     Jobs,
+    Policy,
     #[cfg(linux_supported)]
     Attestation,
 }
@@ -159,7 +162,7 @@ struct Connection {
 impl Connection {
     fn new(jobs: Jobs, #[cfg(linux_supported)] registry: Option<Registry>) -> Self {
         let interfaces: Vec<Box<dyn varlink::Interface + Send + Sync>> =
-            vec![Box::new(Diagnostics), Box::new(jobs)];
+            vec![Box::new(Diagnostics), Box::new(jobs), Box::new(Policy)];
         #[cfg(linux_supported)]
         let attachments = Attachments::default();
         #[cfg(linux_supported)]

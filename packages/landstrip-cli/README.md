@@ -92,11 +92,11 @@ node -p "require('@landstrip/landstrip').binaryPath()"
 
 ## Varlink service
 
-`doctor`, `start`, `list`, `get`, `stop` and `wait` start `serve --stdio` on
-demand. Each prints one NUL-terminated Varlink reply. `run` stays in the
-foreground and returns the program's exit status.
+`doctor`, `check`, `resolve`, `start`, `list`, `get`, `stop` and `wait` start
+`serve --stdio` on demand. Each prints one NUL-terminated Varlink reply. `run`
+stays in the foreground and returns the program's exit status.
 
-Use `serve --listen` to accept job and diagnostic requests:
+Use `serve --listen` to accept job, policy and diagnostic requests:
 
 ```sh
 # Linux
@@ -112,8 +112,8 @@ npx landstrip serve --listen pipe:landstrip
 Use a private directory for Unix sockets. On Windows, `pipe:landstrip` creates
 `\\.\pipe\landstrip` for the current user. Press Ctrl+C to stop the service.
 
-Pass `--endpoint` to `doctor` or a job command to use that listener. For
-example, in another Windows terminal:
+Pass `--endpoint` to `doctor`, `check`, `resolve` or a job command to use that
+listener. For example, in another Windows terminal:
 
 ```powershell
 npx landstrip doctor --endpoint pipe:landstrip -s appcontainer

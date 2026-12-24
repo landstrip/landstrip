@@ -140,9 +140,9 @@ impl CliAndFds {
         let mut bytes = Vec::new();
         if let Some(violation) = violation {
             let error: anyhow::Error = Error::from(violation).into();
-            protocol::write_failure(&mut bytes, &error).context("encode policy error")?;
+            protocol::policy::write_failure(&mut bytes, &error).context("encode policy error")?;
             let message = Self::reply(&bytes)?;
-            ensure!(message["error"] == "io.github.landstrip.Sandbox.InvalidPolicy");
+            ensure!(message["error"] == "io.github.landstrip.Policy.InvalidPolicy");
             let decoded: PolicyViolation =
                 serde_json::from_value(message["parameters"]["violation"].clone())
                     .context("typed policy violation")?;

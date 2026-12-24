@@ -19,9 +19,13 @@ const env = { ...process.env, RUST_LOG: 'off' };
 const service = 'org.varlink.service';
 const diagnostics = 'io.github.landstrip.Diagnostics';
 const jobs = 'io.github.landstrip.Jobs';
+const policy = 'io.github.landstrip.Policy';
 const attestation = 'io.github.landstrip.Attestation';
 const info = { method: `${service}.GetInfo` };
 const probe = { method: `${diagnostics}.Probe`, parameters: { shields: [] } };
+const input = { cwd: process.cwd(), sources: [{ format: 'json', document: '{}' }] };
+const checkPolicy = { method: `${policy}.Check`, parameters: { input, shields: [] } };
+const resolvePolicy = { method: `${policy}.Resolve`, parameters: { input } };
 const describe = {
   method: `${service}.GetInterfaceDescription`,
   parameters: { interface: diagnostics },
@@ -84,6 +88,11 @@ async function check(path, expectedProbe) {
       { ...describe, parameters: { interface: jobs } },
       { method: `${jobs}.List` },
       { method: `${jobs}.Start`, parameters: { program: 42 } },
+      { ...describe, parameters: { interface: policy } },
+      checkPolicy,
+      resolvePolicy,
+      { ...checkPolicy, parameters: { input } },
+      { ...resolvePolicy, parameters: { input, shields: [] } },
     ];
     if (linux) calls.push({ method: `${attestation}.List` });
     socket.write(request.slice(0, 12));
@@ -92,6 +101,7 @@ async function check(path, expectedProbe) {
       (reply) => {
         assert.ok(reply.parameters.interfaces.includes(diagnostics));
         assert.ok(reply.parameters.interfaces.includes(jobs));
+        assert.ok(reply.parameters.interfaces.includes(policy));
         assert.equal(reply.parameters.interfaces.includes(attestation), linux);
         assert.ok(!reply.parameters.interfaces.includes('io.github.landstrip.Instances'));
       },
@@ -110,6 +120,14 @@ async function check(path, expectedProbe) {
         );
       },
       (reply) => assert.ok(Array.isArray(reply.parameters.jobs)),
+      (reply) => assert.equal(reply.error, `${service}.InvalidParameter`),
+      (reply) => {
+        assert.match(reply.parameters.description, /method Check\(input: Input, shields: \[\]string\)/);
+        assert.match(reply.parameters.description, /method Resolve\(input: Input\)/);
+      },
+      (reply) => assert.deepEqual(reply, { parameters: {} }),
+      (reply) => assert.ok(Array.isArray(reply.parameters.policy.writeRoots)),
+      (reply) => assert.equal(reply.error, `${service}.InvalidParameter`),
       (reply) => assert.equal(reply.error, `${service}.InvalidParameter`),
     ];
     if (linux) {

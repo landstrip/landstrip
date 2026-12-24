@@ -245,16 +245,6 @@ pub(crate) trait Sandbox: Sync {
 
     fn probe(&self) -> Result<()>;
 
-    /// Check the policy and any host prerequisites for this shield.
-    fn check(&self, policy: &AccessPolicy) -> crate::error::Result<()> {
-        self.validate(policy)?;
-        self.probe().map_err(|error| {
-            error
-                .downcast::<Error>()
-                .unwrap_or_else(|cause| Error::sandbox_setup(cause.into_boxed_dyn_error()))
-        })
-    }
-
     fn doctor(&self) -> Result<DoctorReport>;
 
     /// Execute a command after validating its policy.
