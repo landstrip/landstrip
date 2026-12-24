@@ -507,14 +507,10 @@ function startFilterProxy(options) {
       };
     });
     client.once('close', abort);
-    // A CONNECT socket is half-open after a client FIN until we close our end.
-    const disconnect = () => client.destroy();
-    client.once('end', disconnect);
     try {
       return await Promise.race([closed, allowed]);
     } finally {
       client.off('close', abort);
-      client.off('end', disconnect);
     }
   }
 
@@ -525,21 +521,28 @@ function startFilterProxy(options) {
       return;
     }
 
-    if (!(await checkDomain(endpoint.host, client))) {
-      if (!client.destroyed) denyProxyRequest(client);
-      return;
-    }
-    if (stopped || client.destroyed) return;
-
-    const endpoints = await resolveProxyEndpoints(endpoint.host);
-    if (stopped || client.destroyed) return;
-
+    // Until the tunnel takes over, close the half-open socket on client FIN.
+    const disconnect = () => client.destroy();
+    client.once('end', disconnect);
     let upstreamSocket;
     try {
-      upstreamSocket = await connectProxyEndpoints(endpoints, endpoint.port, client);
-    } catch {
-      if (!stopped && !client.destroyed) denyProxyRequest(client, '502 Bad Gateway');
-      return;
+      if (!(await checkDomain(endpoint.host, client))) {
+        if (!client.destroyed) denyProxyRequest(client);
+        return;
+      }
+      if (stopped || client.destroyed) return;
+
+      const endpoints = await resolveProxyEndpoints(endpoint.host);
+      if (stopped || client.destroyed) return;
+
+      try {
+        upstreamSocket = await connectProxyEndpoints(endpoints, endpoint.port, client);
+      } catch {
+        if (!stopped && !client.destroyed) denyProxyRequest(client, '502 Bad Gateway');
+        return;
+      }
+    } finally {
+      client.off('end', disconnect);
     }
     if (stopped || client.destroyed) {
       upstreamSocket.destroy();
