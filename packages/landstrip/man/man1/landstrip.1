@@ -114,35 +114,23 @@ landstrip \- run a command with restricted file and network access
 .SH DESCRIPTION
 .B landstrip
 manages a command's process tree and applies the resource limits you set.
-By default, commands run without shields.
+Commands run without shields by default.
 Use
 .B \-\-launch
-to set the working directory, job owner, timeouts and resource limits.
-Use
+to configure execution and supervision,
 .B \-\-policy
-to load an access policy and
+to load an access policy, and
 .B \-\-shield
 to enforce its file and network rules.
-.P
-.B landstrip run
-passes standard input, standard output, and standard error to the program
-and returns its exit status.
-Use
-.B \-\-monitor
-to receive events from one run.
-.P
-By default, Varlink clients start
-.B landstrip serve \-\-stdio
-on demand with the client's environment and working directory.
-See
-.BR "Service options"
-for commands that accept a persistent endpoint.
 .SS Commands
 .TP
 .BI "run " program
-Start
+Run
 .I program
-with the supplied arguments.
+with the supplied arguments and standard streams, then return its exit status.
+Use
+.B \-\-monitor
+to receive events from this run. Permission requests require a shield.
 On Linux,
 .B landstrip
 uses user, PID, and mount namespaces and prevents the program from gaining
@@ -150,7 +138,6 @@ privileges during exec.
 On macOS, it creates a session and cleans up the remaining processes in
 the program's process group.
 On Windows, it runs the program in a Job Object under the caller's account.
-File and network rule enforcement and permission requests require a shield.
 .TP
 .BI "start " program
 Register a background job and return its record.
@@ -396,13 +383,12 @@ Pass after
 .BR "windows status" ,
 or a job command to connect to a running
 .B landstrip serve \-\-listen
-service at
-.BI unix: /absolute/path
-or
-.BI pipe: name .
-If the connection fails, the command fails without starting a local service.
-Jobs inherit the service's environment. The service resolves relative paths
-in launch requests from its working directory.
+service instead of starting
+.B landstrip serve \-\-stdio
+with the client's environment and working directory. If the connection fails,
+no local service starts. Jobs inherit the service's environment, and the
+service resolves relative launch paths from its working directory. See
+.BR "Endpoint syntax" .
 .TP
 .B \-\-stdio
 Read Varlink requests from standard input and write replies to standard output.
@@ -1170,7 +1156,8 @@ and
 include a diagnostic.
 .SS Jobs
 .B io.github.landstrip.Jobs
-provides the following methods.
+uses the reply fields described under
+.BR OUTPUT .
 Keep the endpoint private: clients can launch commands with the service's
 privileges.
 .TP
@@ -1207,22 +1194,16 @@ on registration, before startup is confirmed.
 Closing the connection does not stop the job.
 .TP
 .B List
-Return running jobs in
-.BR parameters.jobs ,
-oldest first.
+List running jobs, oldest first.
 .TP
 .BI "Get " id
-Return the record for a running or completed job in
-.BR parameters.job .
+Return the record for a running or completed job.
 .TP
 .BI "Stop " id
-Request cancellation and return an empty parameter object without waiting
-for the job to stop.
+Request cancellation without waiting for the job to stop.
 .TP
 .BI "Wait " id " [" timeoutMs "]"
-Return
-.B parameters.job
-only when the state is
+Return the job record only when the state is
 .BR exited ,
 .BR stopped ,
 .BR timedOut ,

@@ -1,11 +1,7 @@
 # landstrip
 
-Run a command with restricted file and network access.
-
-Landstrip supports Linux, macOS and Windows.
-
-[landstrip(1)] documents the CLI, launch settings, access policies, monitor
-protocol and Varlink service.
+Native Landstrip CLI for Linux, macOS and Windows. See [landstrip(1)] for
+commands, launch settings, policies, and protocols.
 
 ## Build
 
@@ -59,10 +55,9 @@ Set `DESTDIR` to stage a package. Use the same settings for `make uninstall`.
 
 ## Varlink interfaces
 
-See the [interface definitions](varlink) and the [Varlink service] reference.
-`Sandbox` defines the error names and parameters reported by `Monitor.Fail`.
-
-See [Jobs] for a `Jobs.Start` request that captures output and limits memory.
+See the [interface definitions](varlink) and [service
+reference][Varlink service]. `Sandbox` defines the errors reported by
+`Monitor.Fail`. See [Jobs] for an example `Jobs.Start` request.
 
 Resolve an inline YAML policy:
 
@@ -86,14 +81,10 @@ cargo run --example sandbox_interface > "$interface.tmp" &&
 
 ## Linux runtime requirements
 
-See [Linux shields] for prerequisites and layering order. Check KVM access with
-`landstrip doctor -s machine`. Run `landstrip doctor` to see the host's
-[resource tier and cgroup controllers][resource limits].
-
-### Private application tree
-
-See [Private application tree] for requirements and [manual examples] for a
-`run -s container --runtime ... --app ...` example.
+See [Linux shields] for prerequisites and layering order. Run
+`landstrip doctor -s machine` to check KVM access or `landstrip doctor` for the
+[resource tier and cgroup controllers][resource limits]. See [Private
+application tree] for `--runtime` and `--app` requirements.
 
 ### AppImages
 

@@ -24,6 +24,7 @@ use std::process;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
 
+/// Run the CLI from process arguments, exiting the process on nonzero status.
 pub fn execute() {
     #[cfg(all(linux_supported, not(feature = "appimage")))]
     crate::run_broker();
