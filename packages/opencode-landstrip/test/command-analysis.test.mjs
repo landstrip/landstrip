@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createConnection, createServer } from 'node:net';
 import {
   extractDomainsFromCommand,
   extractCandidatePaths,
@@ -7,7 +9,7 @@ import {
   extractNativeWriteDeniedPath,
   extractDeniedPath,
   canonicalizePath,
-  decisionReply,
+  attachMonitor,
   createDarwinLogTag,
   decodeMonitorCall,
   parseMonitorEvents,
@@ -161,34 +163,70 @@ test('decodeMonitorCall preserves named failures and typed parameters', () => {
   );
 });
 
-test('Varlink round-trips escaped values, omitted fields, and replies', () => {
-  const question = {
-    kind: 'filesystem',
-    question: '42',
-    operation: 'write',
-    path: '/tmp/dir\\name\nline2.txt',
-    requestedPath: './rel.txt',
-    syscall: 'openat',
-    flags: ['O_WRONLY', 'O_CREAT'],
-    reason: 'allow_miss',
-    process: { pid: 412, exe: '/usr/bin/touch' },
-  };
-  const frame = serializeMonitorEvent(question);
-  assert.ok(frame.endsWith('\0'));
-  assert.ok(!frame.includes('"cwd"'));
-  assert.deepEqual(parseMonitorFrame(Buffer.from(frame)), question);
-  const failure = {
-    kind: 'failure',
-    error: 'io.github.landstrip.Sandbox.SandboxSetupFailed',
-    parameters: { diagnostic: { message: 'landlock ABI unsupported' } },
-  };
-  assert.deepEqual(parseMonitorEvents(frame + serializeMonitorEvent(failure)), [question, failure]);
-  assert.deepEqual(parseMonitorEvents('plain text\0' + frame), [question]);
-  assert.equal(decisionReply('42', 'allow'), '{"parameters":{"id":"42","verdict":"allow"}}\0');
-  assert.throws(() => decisionReply('0', 'allow'), TypeError);
-  assert.throws(() => parseMonitorFrame(Buffer.from(frame.slice(0, -1))), TypeError);
-  assert.deepEqual(parseMonitorFrame(Buffer.from(serializeMonitorEvent(failure))), failure);
-});
+test(
+  'Varlink round-trips escaped values, omitted fields, and replies',
+  { timeout: 5000 },
+  async (t) => {
+    const question = {
+      kind: 'filesystem',
+      question: '42',
+      operation: 'write',
+      path: '/tmp/dir\\name\nline2.txt',
+      requestedPath: './rel.txt',
+      syscall: 'openat',
+      flags: ['O_WRONLY', 'O_CREAT'],
+      reason: 'allow_miss',
+      process: { pid: 412, exe: '/usr/bin/touch' },
+    };
+    const frame = serializeMonitorEvent(question);
+    assert.ok(frame.endsWith('\0'));
+    assert.ok(!frame.includes('"cwd"'));
+    assert.deepEqual(parseMonitorFrame(Buffer.from(frame)), question);
+    const failure = {
+      kind: 'failure',
+      error: 'io.github.landstrip.Sandbox.SandboxSetupFailed',
+      parameters: { diagnostic: { message: 'landlock ABI unsupported' } },
+    };
+    assert.deepEqual(parseMonitorEvents(frame + serializeMonitorEvent(failure)), [
+      question,
+      failure,
+    ]);
+    assert.deepEqual(parseMonitorEvents('plain text\0' + frame), [question]);
+    assert.throws(() => parseMonitorFrame(Buffer.from(frame.slice(0, -1))), TypeError);
+    assert.deepEqual(parseMonitorFrame(Buffer.from(serializeMonitorEvent(failure))), failure);
+
+    const server = createServer();
+    t.after(() => server.close());
+    await once(server.listen(0, '127.0.0.1'), 'listening');
+    const accepted = once(server, 'connection');
+    const peer = createConnection(server.address().port, '127.0.0.1');
+    t.after(() => peer.destroy());
+    const [[socket]] = await Promise.all([accepted, once(peer, 'connect')]);
+    t.after(() => socket.destroy());
+    const protocolError = new Promise((resolve) => {
+      attachMonitor(socket, {
+        onQuestion(received) {
+          assert.deepEqual(received, question);
+          return 'allow';
+        },
+        onError: resolve,
+      });
+    });
+    peer.setEncoding('utf8');
+    peer.write(frame);
+    let reply = '';
+    for await (const chunk of peer.iterator({ destroyOnReturn: false })) {
+      reply += chunk;
+      if (reply.includes('\0')) break;
+    }
+    assert.equal(reply, '{"parameters":{"id":"42","verdict":"allow"}}\0');
+
+    const invalidCall = JSON.parse(frame.slice(0, -1));
+    invalidCall.parameters.id = '0';
+    peer.write(`${JSON.stringify(invalidCall)}\0`);
+    assert.ok((await protocolError) instanceof TypeError);
+  },
+);
 
 test('createDarwinLogTag and querySeatbeltDenials correlate macOS Seatbelt log output', async () => {
   const cwd = '/workspace/test';

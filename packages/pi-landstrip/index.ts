@@ -57,8 +57,8 @@ import {
 import {
   buildLandstripPolicy as assembleLandstripPolicy,
   allowsAllDomains,
+  attachMonitor,
   type Question,
-  decisionReply,
   deepMergeSandboxConfig as deepMerge,
   domainMatchesAny,
   evaluateDomainAccess,
@@ -66,7 +66,6 @@ import {
   isFilesystemDenial,
   isPathReadAllowed,
   isRecord,
-  isQuestion,
   matchesPathPattern,
   matchesWriteDenyPattern,
   mergeArray,
@@ -82,7 +81,6 @@ import {
   globToRegExp,
   normalizePathSeparators,
   parseSeatbeltDenials,
-  MonitorDecoder,
   pathUnderDirectory,
   querySeatbeltDenials,
   type SeatbeltDenial,
@@ -1655,7 +1653,7 @@ function createLandstripIntegrationWithPrompts(
               if (promptSignal.aborted) return { action: 'deny', reason: 'rejected' };
               sessionGrants.grantUnixSocket(choice, socketPath, key, allowances);
             } catch (error) {
-              allowances.targetVerdicts.set(key, 'deny');
+              if (!promptSignal.aborted) allowances.targetVerdicts.set(key, 'deny');
               throw error;
             }
           } else {
@@ -1784,13 +1782,6 @@ function createLandstripIntegrationWithPrompts(
     allowances: ExecutionAllowances,
     signal?: AbortSignal,
   ): void {
-    const decoder = new MonitorDecoder();
-    const disconnected = new AbortController();
-    const querySignal = signal
-      ? AbortSignal.any([signal, disconnected.signal])
-      : disconnected.signal;
-    socket.once('close', () => disconnected.abort());
-    let prompts = Promise.resolve();
     const reportedErrors = new Map<string, number>();
     let retainedBytes = 0;
     const reportMonitorError = (message: string): void => {
@@ -1809,37 +1800,27 @@ function createLandstripIntegrationWithPrompts(
       notify(ctx, message, 'error');
       if (!ctx.hasUI) console.error(`pi-landstrip: ${message}`);
     };
-    const respond = (queryId: string, action: Verdict): void => {
-      if (socket.destroyed) return;
-      socket.write(decisionReply(queryId, action), (error) => {
-        if (error) reportMonitorError(`Worker sandbox control response failed: ${error.message}`);
-      });
-    };
-
-    const handleQuery = (trap: Question): void => {
-      prompts = prompts
-        .then(async () => {
-          if (socket.destroyed) return;
+    attachMonitor(socket, {
+      async onQuestion(trap, connectionSignal) {
+        const querySignal = signal ? AbortSignal.any([signal, connectionSignal]) : connectionSignal;
+        if (querySignal.aborted) return 'deny';
+        try {
           const result = await resolveMonitorQuery(trap, ctx, cwd, allowances, true, querySignal);
-          respond(trap.question, result.action);
-        })
-        .catch((error) => {
-          respond(trap.question, 'deny');
-          if (!querySignal.aborted && formatError(error) !== 'Permission request cancelled') {
+          return querySignal.aborted ? 'deny' : result.action;
+        } catch (error) {
+          if (querySignal.aborted) return 'deny';
+          const message = formatError(error);
+          if (message !== 'Permission request cancelled') {
             const target = isFilesystemDenial(trap) ? trap.path : trap.target;
             reportMonitorError(
-              `Sandbox permission request failed (${trap.operation} "${target}"): ${formatError(error)}`,
+              `Sandbox permission request failed (${trap.operation} "${target}"): ${message}`,
             );
           }
-        });
-    };
-
-    socket.on('error', (error) => {
-      reportMonitorError(`Worker sandbox control failed: ${error.message}`);
-    });
-
-    const handleEvent = (trap: MonitorEvent): void => {
-      if (!isQuestion(trap)) {
+          return 'deny';
+        }
+      },
+      onReport(trap) {
+        if (signal?.aborted) return;
         if (
           isFilesystemDenial(trap) &&
           matchesPattern(normalizeBlockedPath(trap.path, cwd), allowances.protectedPaths ?? [], cwd)
@@ -1847,28 +1828,12 @@ function createLandstripIntegrationWithPrompts(
           return;
         }
         reportMonitorError(formatMonitorEvent(trap));
-        return;
-      }
-      handleQuery(trap);
-    };
-
-    const failProtocol = (error: unknown): void => {
-      reportMonitorError(`Worker monitor protocol failed: ${formatError(error)}`);
-      socket.destroy();
-    };
-    socket.on('data', (data: Buffer) => {
-      try {
-        for (const event of decoder.frames(data)) handleEvent(event);
-      } catch (error) {
-        failProtocol(error);
-      }
-    });
-    socket.once('end', () => {
-      try {
-        decoder.end();
-      } catch (error) {
-        failProtocol(error);
-      }
+      },
+      onError(error) {
+        if (!signal?.aborted) {
+          reportMonitorError(`Worker monitor protocol failed: ${formatError(error)}`);
+        }
+      },
     });
   }
 
@@ -2031,14 +1996,14 @@ function createLandstripIntegrationWithPrompts(
       if (processAllowances) {
         const policyProxyPort = shields[0] === 'appcontainer' ? null : (proxy?.port ?? null);
         policy = writePolicyFile(options.cwd, policyProxyPort, 'worker', processAllowances, config);
-        const attachMonitor = (socket: NetSocket): void => {
+        const attachSocket = (socket: NetSocket): void => {
           monitorSocket = socket;
           attachWorkerMonitor(socket, options.ctx, options.cwd, processAllowances, options.signal);
         };
         if (process.platform !== 'win32') {
           [monitorSocket, childEnd] = await createMonitorPair();
           if (options.signal?.aborted) throw new Error('Task cancelled');
-          attachMonitor(monitorSocket);
+          attachSocket(monitorSocket);
         } else {
           const pipe = await MonitorPipe.listen();
           monitorPipe = pipe;
@@ -2046,7 +2011,7 @@ function createLandstripIntegrationWithPrompts(
           void pipe.accepted().then((socket) => {
             if (!socket) return;
             if (disposed) socket.destroy();
-            else attachMonitor(socket);
+            else attachSocket(socket);
           });
         }
       } else {
@@ -2333,18 +2298,8 @@ function createLandstripIntegrationWithPrompts(
             let stdoutEnded = child.stdout === null;
             let stderrEnded = child.stderr === null;
             let monitorEnded = monitorSocket === undefined && monitorPipe === undefined;
-            const monitorDecoder = new MonitorDecoder();
-            let monitorFlushed = false;
-            let queryChain: Promise<void> = Promise.resolve();
-            const finishQueries = () =>
-              queryChain.then(cleanup, (error: unknown) => rethrowAfterCleanup(error, cleanup));
-
-            const respondQuery = (queryId: string, action: Verdict): void => {
-              if (!monitorSocket || monitorSocket.destroyed) return;
-              monitorSocket.write(decisionReply(queryId, action));
-            };
-
             const reportMonitorEvent = (event: MonitorEvent): void => {
+              if (execSettled || signal?.aborted) return;
               if (ctx.hasUI || callbacks.onMonitorMessages) {
                 if (isFilesystemDenial(event) && event.pathBytes === undefined) {
                   blocked[event.operation] ??= normalizeBlockedPath(event.path, cwd);
@@ -2361,63 +2316,12 @@ function createLandstripIntegrationWithPrompts(
               callbacks.onErrorFd?.(Buffer.from(serializeMonitorEvent(event), 'utf8'));
             };
 
-            const processMonitorEvent = (trap: MonitorEvent): void => {
-              if (trap && isQuestion(trap)) {
-                queryChain = queryChain
-                  .then(async () => {
-                    const result = await resolveMonitorQuery(
-                      trap,
-                      ctx,
-                      cwd,
-                      processAllowances,
-                      callbacks.promptOnBlock === true,
-                      querySignal,
-                    );
-                    if (result.action === 'deny' && result.reason === 'rejected') rejected = true;
-                    respondQuery(trap.question, result.action);
-                  })
-                  .catch((error) => {
-                    rejected = true;
-                    respondQuery(trap.question, 'deny');
-                    if (
-                      !querySignal.aborted &&
-                      formatError(error) !== 'Permission request cancelled'
-                    ) {
-                      const target = isFilesystemDenial(trap) ? trap.path : trap.target;
-                      const message = `Sandbox permission request failed (${trap.operation} "${target}"): ${formatError(error)}`;
-                      reportMonitorEvent({
-                        kind: 'failure',
-                        error: 'io.github.landstrip.Sandbox.InternalError',
-                        parameters: { diagnostic: { message } },
-                      });
-                      onData(Buffer.from(`pi-landstrip: ${message}\n`, 'utf8'));
-                    }
-                  });
-              } else {
-                reportMonitorEvent(trap);
-              }
-            };
-
-            const failProtocol = (error: unknown): void => {
-              rejected = true;
+            const reportMonitorFailure = (message: string): void => {
               reportMonitorEvent({
                 kind: 'failure',
                 error: 'io.github.landstrip.Sandbox.InternalError',
-                parameters: {
-                  diagnostic: { message: `Monitor protocol failed: ${formatError(error)}` },
-                },
+                parameters: { diagnostic: { message } },
               });
-              monitorSocket?.destroy();
-              onAbort();
-            };
-            const flushMonitor = (): void => {
-              if (monitorFlushed) return;
-              monitorFlushed = true;
-              try {
-                monitorDecoder.end();
-              } catch (error) {
-                failProtocol(error);
-              }
             };
 
             const finalizeExec = (code: number | null): void => {
@@ -2425,11 +2329,10 @@ function createLandstripIntegrationWithPrompts(
               execSettled = true;
               execAbort.abort();
               if (postExitTimer) clearTimeout(postExitTimer);
-              flushMonitor();
               child.stdout?.destroy();
               child.stderr?.destroy();
               void (async () => {
-                await finishQueries();
+                await cleanup();
                 if (messages.size) callbacks.onMonitorMessages?.([...messages.keys()].join('\n'));
                 if (signal?.aborted) {
                   reject(new Error('aborted'));
@@ -2516,7 +2419,6 @@ function createLandstripIntegrationWithPrompts(
             const onMonitorEnd = (): void => {
               if (monitorEnded) return;
               monitorEnded = true;
-              flushMonitor();
               maybeFinalizeAfterExit();
             };
 
@@ -2530,24 +2432,54 @@ function createLandstripIntegrationWithPrompts(
             child.stderr?.once('end', onStderrEnd);
             child.stderr?.once('close', onStderrEnd);
 
-            const attachMonitor = (socket: NetSocket): void => {
+            const attachSocket = (socket: NetSocket): void => {
               monitorSocket = socket;
-              socket.on('data', (data: Buffer) => {
-                try {
-                  for (const event of monitorDecoder.frames(data)) processMonitorEvent(event);
-                } catch (error) {
-                  failProtocol(error);
-                }
+              attachMonitor(socket, {
+                async onQuestion(trap, connectionSignal) {
+                  const promptSignal = AbortSignal.any([querySignal, connectionSignal]);
+                  if (promptSignal.aborted) return 'deny';
+                  try {
+                    const result = await resolveMonitorQuery(
+                      trap,
+                      ctx,
+                      cwd,
+                      processAllowances,
+                      callbacks.promptOnBlock === true,
+                      promptSignal,
+                    );
+                    if (promptSignal.aborted) return 'deny';
+                    if (result.action === 'deny' && result.reason === 'rejected') rejected = true;
+                    return result.action;
+                  } catch (error) {
+                    if (promptSignal.aborted) return 'deny';
+                    rejected = true;
+                    const detail = formatError(error);
+                    if (detail !== 'Permission request cancelled') {
+                      const target = isFilesystemDenial(trap) ? trap.path : trap.target;
+                      const message = `Sandbox permission request failed (${trap.operation} "${target}"): ${detail}`;
+                      reportMonitorFailure(message);
+                      if (!promptSignal.aborted) {
+                        onData(Buffer.from(`pi-landstrip: ${message}\n`, 'utf8'));
+                      }
+                    }
+                    return 'deny';
+                  }
+                },
+                onReport: reportMonitorEvent,
+                onError(error) {
+                  if (execSettled || signal?.aborted) return;
+                  rejected = true;
+                  reportMonitorFailure(`Monitor protocol failed: ${formatError(error)}`);
+                  onAbort();
+                },
+                onClose: onMonitorEnd,
               });
-              socket.once('end', onMonitorEnd);
-              socket.once('close', onMonitorEnd);
-              socket.on('error', onMonitorEnd);
             };
-            if (monitorSocket) attachMonitor(monitorSocket);
+            if (monitorSocket) attachSocket(monitorSocket);
             void monitorPipe?.accepted().then((socket) => {
               if (!socket) onMonitorEnd();
               else if (cleaned) socket.destroy();
-              else attachMonitor(socket);
+              else attachSocket(socket);
             });
 
             function onChildError(error: unknown): void {
@@ -2555,7 +2487,7 @@ function createLandstripIntegrationWithPrompts(
               execSettled = true;
               execAbort.abort();
               if (postExitTimer) clearTimeout(postExitTimer);
-              void rethrowAfterCleanup(error, finishQueries).catch(reject);
+              void rethrowAfterCleanup(error, cleanup).catch(reject);
             }
             child.on('error', onChildError);
 

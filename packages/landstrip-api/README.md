@@ -138,17 +138,23 @@ Create a listener before launching `run --shield NAME --monitor ENDPOINT`. The
   connected socket or `undefined` if the listener closed first. Close the
   listener with `pipe.close()` and destroy the accepted socket separately.
 
-Pass each raw byte chunk to `MonitorDecoder.frames(chunk)`. It yields valid
-events before throwing on a later framing error in the same chunk. Close the
-stream on a framing error. All platforms report sandbox failures; on macOS the
-connection closes when the program starts.
+Call `attachMonitor(socket, handlers)` on the connected socket before reading or
+writing. It owns framing, replies and teardown. `onReport` receives reports and
+sandbox failures as they arrive, even while a question is pending. All platforms
+report sandbox failures; on macOS the connection closes when the program starts.
 
-On Linux, shielded runs with a policy also report denied operations. When
-`isQuestion(event)` returns true, write `decisionReply(event.question, 'allow')`
-or `decisionReply(event.question, 'deny')` to the stream in call order. The
-decision applies to the same operation and target for the rest of the run. When
-`pathBytes` or `targetBytes` is present, `path` or `target` is for display only.
-Match policy against the exact bytes, or deny the question if you cannot.
+On Linux, shielded runs with a policy can also ask for a decision. Return
+`'allow'` or `'deny'` from `onQuestion(question, signal)`; without a handler,
+the session denies all questions. The decision applies to the same operation and
+target for the rest of the run. When `pathBytes` or `targetBytes` is present,
+`path` or `target` is for display only. Match policy against the exact bytes, or
+deny the question if you cannot.
+
+The session answers in call order, with at most 1,024 unanswered questions and 4
+MiB of pending question frames. Implement `onError` to handle protocol, socket
+or decision-handler errors. `onClose` runs once after the question's signal is
+aborted. Destroy the socket to cancel a session explicitly; do not write to it
+directly.
 
 Use matching releases of the native binary and the API.
 

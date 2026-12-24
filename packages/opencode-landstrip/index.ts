@@ -23,9 +23,9 @@ import type { MonitorEvent } from '@landstrip/landstrip-api';
 import {
   type SandboxConfig,
   allowsAllDomains,
+  attachMonitor,
   buildLandstripPolicy,
   canonicalizePath,
-  decisionReply,
   createDarwinLogTag,
   evaluateDomainAccess,
   evaluateReadAccess,
@@ -42,7 +42,6 @@ import {
   isRecord,
   monitorEvents,
   parseCommandReply,
-  MonitorDecoder,
   normalizeBlockedPath,
   querySeatbeltDenials,
   writeLandstripPolicyFile,
@@ -200,49 +199,26 @@ function startMonitorServer(filesystem: SandboxConfig['filesystem'], baseDirecto
   const sockets = new Set<Socket>();
   const server = createServer((monitorSocket) => {
     sockets.add(monitorSocket);
-    monitorSocket.once('close', () => sockets.delete(monitorSocket));
-    const decoder = new MonitorDecoder();
-    const handleEvent = (trap: MonitorEvent): void => {
-      if (isQuestion(trap)) {
-        const queryId = trap.question;
-        if (trap.kind === 'filesystem' && trap.pathBytes === undefined) {
-          const path = canonicalizePath(trap.path, baseDirectory);
-          const allowed =
-            trap.operation === 'read'
-              ? evaluateReadAccess(path, filesystem, { baseDirectory, requireAllowMatch: true }) ===
-                'allow'
-              : evaluateWriteAccess(path, filesystem, { baseDirectory }) === 'allow';
-          monitorSocket.write(decisionReply(queryId, allowed ? 'allow' : 'deny'));
-        } else {
-          monitorSocket.write(decisionReply(queryId, 'deny'));
-        }
-      } else {
-        summary.record(trap);
-      }
-    };
-    const failProtocol = (error: unknown): void => {
-      summary.record({
-        kind: 'failure',
-        error: 'io.github.landstrip.Sandbox.InternalError',
-        parameters: { diagnostic: { message: `Monitor protocol failed: ${String(error)}` } },
-      });
-      monitorSocket.destroy();
-    };
-    monitorSocket.on('data', (data: Buffer) => {
-      try {
-        for (const event of decoder.frames(data)) handleEvent(event);
-      } catch (error) {
-        failProtocol(error);
-      }
+    attachMonitor(monitorSocket, {
+      onQuestion(trap) {
+        if (trap.kind !== 'filesystem' || trap.pathBytes !== undefined) return 'deny';
+        const path = canonicalizePath(trap.path, baseDirectory);
+        const decision =
+          trap.operation === 'read'
+            ? evaluateReadAccess(path, filesystem, { baseDirectory, requireAllowMatch: true })
+            : evaluateWriteAccess(path, filesystem, { baseDirectory });
+        return decision === 'allow' ? 'allow' : 'deny';
+      },
+      onReport: (report) => summary.record(report),
+      onError(error) {
+        summary.record({
+          kind: 'failure',
+          error: 'io.github.landstrip.Sandbox.InternalError',
+          parameters: { diagnostic: { message: `Monitor protocol failed: ${String(error)}` } },
+        });
+      },
+      onClose: () => sockets.delete(monitorSocket),
     });
-    monitorSocket.once('end', () => {
-      try {
-        decoder.end();
-      } catch (error) {
-        failProtocol(error);
-      }
-    });
-    monitorSocket.on('error', failProtocol);
   });
 
   return new Promise<{

@@ -16,17 +16,15 @@ import {
   type FilesystemDenial,
   type NetworkDenial,
   type Verdict,
-  MonitorDecoder,
+  attachMonitor,
   formatMonitorEvent,
 } from '@landstrip/landstrip-api/monitor';
 import {
   type SandboxConfig,
   type HostReadiness,
   type ShieldSelection,
-  decisionReply,
   evaluateReadAccess,
   evaluateWriteAccess,
-  isQuestion,
   matchesPathPattern,
   probeHostReadiness,
   readGrantScopesFor,
@@ -73,31 +71,36 @@ const promptBorderChars = {
 interface MonitorSession {
   source: string;
   root: string;
-  pending: Map<string, QueueEntry | Verdict>;
 }
 
-interface PendingQuery {
-  socket: NetSocket;
-  queryId: string;
+interface QueryContext {
   sessionID: string;
   sourceSessionID: string;
   directory: string;
-  notified?: boolean;
 }
 
-interface FsQueryEntry extends PendingQuery {
+interface FsQuery extends QueryContext {
   kind: 'fs-query';
   operation: FilesystemDenial['operation'];
   path: string;
 }
 
-interface NetworkQueryEntry extends PendingQuery {
+interface NetworkQuery extends QueryContext {
   kind: 'net-query';
   operation: NetworkDenial['operation'];
   target: string;
 }
 
-type QueueEntry = FsQueryEntry | NetworkQueryEntry;
+type Query = FsQuery | NetworkQuery;
+
+interface PromptState {
+  socket: NetSocket;
+  signal: AbortSignal;
+  resolve: (verdict: Verdict) => void;
+  notified?: boolean;
+}
+
+type QueueEntry = Query & PromptState;
 
 function withGrants(paths: string[], grants?: ReadonlySet<string>): string[] {
   return grants?.size ? [...paths, ...grants] : paths;
@@ -360,7 +363,7 @@ const tui: TuiPlugin.Definition = {
       );
     }
 
-    function queryDecision(entry: QueueEntry, config: SandboxConfig): Verdict | 'ask' {
+    function queryDecision(entry: Query, config: SandboxConfig): Verdict | 'ask' {
       if (sandboxShields(config).length === 0) return 'allow';
       const allowances = sessionAllowances.get(entry.sourceSessionID);
       const baseDirectory = entry.directory;
@@ -394,35 +397,30 @@ const tui: TuiPlugin.Definition = {
       const routeSessionID = route.type === 'session' ? route.sessionID : undefined;
 
       if (active) {
-        if (routeSessionID && presentable(active, routeSessionID)) return;
+        if (promptOpen(active) && routeSessionID && presentable(active, routeSessionID)) return;
         setActiveEntry(undefined);
       }
       if (!routeSessionID) return;
 
       for (const next of queue) {
-        if (next.socket.destroyed || !presentable(next, routeSessionID)) continue;
+        if (!promptOpen(next) || !presentable(next, routeSessionID)) continue;
         // A previous prompt may have granted access while this query waited.
         if (next !== fresh) {
           try {
             const decision = queryDecision(next, configStore.forDirectory(next.directory).load());
             if (decision !== 'ask') {
-              respondQuery(next, decision);
+              resolvePrompt(next, decision);
               continue;
             }
           } catch (error) {
             console.error('opencode-landstrip: Cannot recheck queued permission:', error);
-            respondQuery(next, 'deny');
+            resolvePrompt(next, 'deny');
             continue;
           }
         }
         setActiveEntry(next);
         return;
       }
-    }
-
-    function finishActive(): void {
-      setActiveEntry(undefined);
-      queueMicrotask(pump);
     }
 
     function notifyQuery(entry: QueueEntry): void {
@@ -491,37 +489,29 @@ const tui: TuiPlugin.Definition = {
       });
     }
 
-    function respondQuery(entry: QueueEntry, action: Verdict): void {
-      const { socket, queryId } = entry;
-      queue.delete(entry);
-      const pending = sockets.get(socket)?.pending;
-      if (pending?.get(queryId) !== entry) return;
-      pending.set(queryId, action);
-      flushReplies(socket, pending);
+    function resolvePrompt(entry: QueueEntry, verdict: Verdict): void {
+      if (!queue.delete(entry)) return;
+      entry.resolve(verdict);
+      if (activeEntry() !== entry) return;
+      setActiveEntry(undefined);
+      queueMicrotask(pump);
     }
 
-    function flushReplies(socket: NetSocket, pending: MonitorSession['pending']): void {
-      if (socket.writableNeedDrain) return;
-      for (const [id, decision] of pending) {
-        if (typeof decision !== 'string' || socket.destroyed) return;
-        pending.delete(id);
-        if (socket.write(decisionReply(id, decision))) continue;
-        socket.once('drain', () => flushReplies(socket, pending));
-        return;
-      }
+    function promptOpen({ socket, signal }: PromptState): boolean {
+      return !signal.aborted && !socket.destroyed && !socket.readableEnded && socket.writable;
     }
 
     function canAnswerPrompt(entry: QueueEntry): boolean {
       const route = context.ui.router.current();
       return (
         activeEntry() === entry &&
-        !entry.socket.destroyed &&
+        promptOpen(entry) &&
         route.type === 'session' &&
         presentable(entry, route.sessionID)
       );
     }
 
-    function resolveFsQuery(entry: FsQueryEntry, choice: QueryChoice): void {
+    function resolveFsQuery(entry: FsQuery & PromptState, choice: QueryChoice): void {
       if (!canAnswerPrompt(entry)) return;
       const verb = entry.operation === 'read' ? 'Read' : 'Write';
       let responseAction: Verdict = 'deny';
@@ -564,22 +554,18 @@ const tui: TuiPlugin.Definition = {
         console.error('opencode-landstrip: Filesystem grant failed:', error);
       }
 
-      try {
-        respondQuery(entry, responseAction);
-        context.ui.toast.show({
-          title: 'Sandbox',
-          message:
-            responseAction === 'deny'
-              ? `${verb} denied: ${entry.path}`
-              : `${verb} allowed (${choice}) under ${grantedUnder}`,
-          variant: responseAction === 'deny' ? 'warning' : 'success',
-        });
-      } finally {
-        finishActive();
-      }
+      resolvePrompt(entry, responseAction);
+      context.ui.toast.show({
+        title: 'Sandbox',
+        message:
+          responseAction === 'deny'
+            ? `${verb} denied: ${entry.path}`
+            : `${verb} allowed (${choice}) under ${grantedUnder}`,
+        variant: responseAction === 'deny' ? 'warning' : 'success',
+      });
     }
 
-    function resolveNetworkQuery(entry: NetworkQueryEntry, choice: QueryChoice): void {
+    function resolveNetworkQuery(entry: NetworkQuery & PromptState, choice: QueryChoice): void {
       if (!canAnswerPrompt(entry)) return;
       const action = choice === 'deny' ? 'deny' : 'allow';
       let responseAction: Verdict = action;
@@ -602,19 +588,15 @@ const tui: TuiPlugin.Definition = {
         responseAction = 'deny';
       }
 
-      try {
-        respondQuery(entry, responseAction);
-        context.ui.toast.show({
-          title: 'Sandbox',
-          message:
-            responseAction === 'deny'
-              ? `${entry.operation} denied: ${entry.target}`
-              : `${entry.operation} allowed (${choice}): ${entry.target}`,
-          variant: responseAction === 'deny' ? 'warning' : 'success',
-        });
-      } finally {
-        finishActive();
-      }
+      resolvePrompt(entry, responseAction);
+      context.ui.toast.show({
+        title: 'Sandbox',
+        message:
+          responseAction === 'deny'
+            ? `${entry.operation} denied: ${entry.target}`
+            : `${entry.operation} allowed (${choice}): ${entry.target}`,
+        variant: responseAction === 'deny' ? 'warning' : 'success',
+      });
     }
 
     const sockets = new Map<NetSocket, MonitorSession>();
@@ -630,78 +612,55 @@ const tui: TuiPlugin.Definition = {
         const routeSessionID = context.data.session.root(sourceSessionID);
         const sessionDirectory = source.location.directory || directory;
         const sessionConfig = configStore.forDirectory(sessionDirectory);
-        const pending: MonitorSession['pending'] = new Map();
-        sockets.set(socket, { source: sourceSessionID, root: routeSessionID, pending });
-        const decoder = new MonitorDecoder();
-        socket.on('data', (chunk: Buffer) => {
-          try {
-            let config: SandboxConfig | undefined;
-            for (const trap of decoder.frames(chunk)) {
-              if (!isQuestion(trap)) {
-                console.error(`opencode-landstrip: ${formatMonitorEvent(trap)}`);
-                continue;
-              }
-              if (pending.has(trap.question) || pending.size >= 1024) {
-                throw new TypeError('Invalid outstanding monitor question');
-              }
-              if (
-                trap.kind === 'filesystem'
-                  ? trap.pathBytes !== undefined
-                  : trap.targetBytes !== undefined
-              ) {
-                pending.set(trap.question, 'deny');
-                flushReplies(socket, pending);
-                continue;
-              }
+        sockets.set(socket, { source: sourceSessionID, root: routeSessionID });
+        attachMonitor(socket, {
+          onQuestion(trap, signal) {
+            if (
+              trap.kind === 'filesystem'
+                ? trap.pathBytes !== undefined
+                : trap.targetBytes !== undefined
+            ) {
+              return 'deny';
+            }
 
-              config ??= sessionConfig.load();
-              const query = {
+            const queryContext = {
+              sessionID: routeSessionID,
+              sourceSessionID,
+              directory: sessionDirectory,
+            };
+            const query: Query =
+              trap.kind === 'filesystem'
+                ? { ...queryContext, kind: 'fs-query', operation: trap.operation, path: trap.path }
+                : {
+                    ...queryContext,
+                    kind: 'net-query',
+                    operation: trap.operation,
+                    target: trap.target,
+                  };
+            const decision = queryDecision(query, sessionConfig.load());
+            if (decision !== 'ask') return decision;
+
+            return new Promise<Verdict>((resolve) => {
+              const cancel = () => resolvePrompt(entry, 'deny');
+              const entry: QueueEntry = {
+                ...query,
                 socket,
-                queryId: trap.question,
-                sessionID: routeSessionID,
-                sourceSessionID,
-                directory: sessionDirectory,
+                signal,
+                resolve: (verdict) => {
+                  signal.removeEventListener('abort', cancel);
+                  resolve(verdict);
+                },
               };
-              const entry: QueueEntry =
-                trap.kind === 'filesystem'
-                  ? { ...query, kind: 'fs-query', operation: trap.operation, path: trap.path }
-                  : { ...query, kind: 'net-query', operation: trap.operation, target: trap.target };
-              pending.set(entry.queryId, entry);
-              const decision = queryDecision(entry, config);
-              if (decision !== 'ask') {
-                respondQuery(entry, decision);
-                continue;
-              }
+              signal.addEventListener('abort', cancel, { once: true });
               queue.add(entry);
               pump(entry);
-            }
-          } catch (error) {
-            console.error('opencode-landstrip: invalid monitor call', error);
-            socket.destroy();
-          }
+            });
+          },
+          onReport: (report) => console.error(`opencode-landstrip: ${formatMonitorEvent(report)}`),
+          onError: (error) =>
+            console.error('opencode-landstrip: Monitor connection failed:', error),
+          onClose: () => sockets.delete(socket),
         });
-        socket.once('end', () => {
-          try {
-            decoder.end();
-          } catch (error) {
-            console.error('opencode-landstrip: truncated monitor call', error);
-            socket.destroy();
-          }
-        });
-
-        const cleanup = () => {
-          if (!sockets.delete(socket)) return;
-          if (!socket.destroyed) socket.destroy();
-          if (pending.size === 0) return;
-          for (const entry of pending.values()) {
-            if (typeof entry !== 'string') queue.delete(entry);
-          }
-          pending.clear();
-          if (activeEntry()?.socket === socket) finishActive();
-          else queueMicrotask(pump);
-        };
-        socket.on('error', cleanup);
-        socket.once('close', cleanup);
       });
 
       server.on('error', (error) => {
@@ -1058,12 +1017,9 @@ const tui: TuiPlugin.Definition = {
       unregisterPermissionReplied();
       unregisterSessionDeleted();
       sessionAllowances.clear();
-      // Deny any still-held queries so the sandboxed children don't hang, then
-      // close the listeners and any remaining monitor connections.
-      setActiveEntry(undefined);
-      for (const entry of queue) respondQuery(entry, 'deny');
       stopMonitor?.();
       for (const socket of sockets.keys()) socket.destroy();
+      for (const entry of queue) resolvePrompt(entry, 'deny');
       sockets.clear();
     };
   },

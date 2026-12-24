@@ -12,6 +12,8 @@ const { decodeFrame, decodeJson } = require('./protocol.js');
 
 const INTERFACE = 'io.github.landstrip.Monitor';
 const MAX_PAYLOAD_BYTES = 1024 * 1024 - 1; // Excludes the terminating NUL.
+const MAX_PENDING_QUESTIONS = 1024;
+const MAX_PENDING_QUESTION_BYTES = 4 * (MAX_PAYLOAD_BYTES + 1);
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const optionalString = (value) => value == null || typeof value === 'string';
 
@@ -23,14 +25,18 @@ function isQueryId(value) {
   );
 }
 
-function decodeNativeText(text) {
+function validateNativeText(text) {
   if (object(text) && typeof text.value === 'string') {
-    if (text.encoding === 'utf8') return text.value;
+    if (text.encoding === 'utf8') return;
     if (text.encoding === 'hex' && text.value.length % 2 === 0 && /^[0-9a-f]*$/.test(text.value)) {
-      return Buffer.from(text.value, 'hex').toString('utf8');
+      return;
     }
   }
   throw new TypeError('Invalid native text');
+}
+
+function decodeNativeText(text) {
+  return text.encoding === 'hex' ? Buffer.from(text.value, 'hex').toString('utf8') : text.value;
 }
 
 function encodeNativeText(display, bytes) {
@@ -40,8 +46,7 @@ function encodeNativeText(display, bytes) {
     : { encoding: 'hex', value: bytes };
 }
 
-/** Decode a Varlink call into a domain event, not a second wire protocol. */
-function decodeMonitorCall(call) {
+function validateMonitorCall(call) {
   if (
     !object(call) ||
     !object(call.parameters) ||
@@ -59,7 +64,7 @@ function decodeMonitorCall(call) {
     ) {
       throw new TypeError('Invalid monitor failure');
     }
-    return { kind: 'failure', error: parameters.error, parameters: parameters.parameters };
+    return 'failure';
   }
 
   const filesystem =
@@ -85,12 +90,7 @@ function decodeMonitorCall(call) {
   ) {
     throw new TypeError('Invalid monitor process');
   }
-  // Project nullable process fields to optional strings in the public API.
-  const origin = { pid: process.pid };
-  if (process.exe != null) origin.exe = process.exe;
-  if (process.cwd != null) origin.cwd = process.cwd;
 
-  let event;
   if (filesystem) {
     const { path, requestedPath, syscall, flags, reason } = parameters;
     if (
@@ -103,8 +103,37 @@ function decodeMonitorCall(call) {
     ) {
       throw new TypeError('Invalid filesystem denial');
     }
+    validateNativeText(path);
+    if (requestedPath != null) validateNativeText(requestedPath);
+    return 'filesystem';
+  }
+
+  if (operation !== 'connect' && operation !== 'bind') {
+    throw new TypeError('Invalid network denial');
+  }
+  validateNativeText(parameters.target);
+  return 'network';
+}
+
+/** Decode a Varlink call into a domain event, not a second wire protocol. */
+function decodeMonitorCall(call) {
+  const kind = validateMonitorCall(call);
+  const { parameters } = call;
+  if (kind === 'failure') {
+    return { kind, error: parameters.error, parameters: parameters.parameters };
+  }
+
+  const { process, operation } = parameters;
+  // Project nullable process fields to optional strings in the public API.
+  const origin = { pid: process.pid };
+  if (process.exe != null) origin.exe = process.exe;
+  if (process.cwd != null) origin.cwd = process.cwd;
+
+  let event;
+  if (kind === 'filesystem') {
+    const { path, requestedPath, syscall, flags, reason } = parameters;
     event = {
-      kind: 'filesystem',
+      kind,
       operation,
       path: decodeNativeText(path),
       syscall,
@@ -118,12 +147,9 @@ function decodeMonitorCall(call) {
       if (requestedPath.encoding === 'hex') event.requestedPathBytes = requestedPath.value;
     }
   } else {
-    if (operation !== 'connect' && operation !== 'bind') {
-      throw new TypeError('Invalid network denial');
-    }
     const { target } = parameters;
     event = {
-      kind: 'network',
+      kind,
       operation,
       target: decodeNativeText(target),
       syscall: operation,
@@ -131,7 +157,7 @@ function decodeMonitorCall(call) {
     };
     if (target.encoding === 'hex') event.targetBytes = target.value;
   }
-  if (question) event.question = parameters.id;
+  if (call.oneway !== true) event.question = parameters.id;
   return event;
 }
 
@@ -175,16 +201,15 @@ function serializeMonitorEvent(event) {
   const call = { method: `${INTERFACE}.${method}`, parameters };
   if (oneway) call.oneway = true;
   else parameters.id = question;
-  decodeMonitorCall(call);
+  validateMonitorCall(call);
   const json = JSON.stringify(call);
-  if (Buffer.byteLength(json) > MAX_PAYLOAD_BYTES) throw new RangeError('Varlink frame is too large');
+  if (Buffer.byteLength(json) > MAX_PAYLOAD_BYTES)
+    throw new RangeError('Varlink frame is too large');
   return `${json}\0`;
 }
 
-function decisionReply(id, verdict) {
-  if (!isQueryId(id) || !['allow', 'deny'].includes(verdict)) {
-    throw new TypeError('Invalid monitor decision');
-  }
+function encodeDecision(id, verdict) {
+  if (verdict !== 'allow' && verdict !== 'deny') throw new TypeError('Invalid monitor decision');
   return `${JSON.stringify({ parameters: { id, verdict } })}\0`;
 }
 
@@ -261,6 +286,107 @@ class VarlinkDecoder {
 class MonitorDecoder extends VarlinkDecoder {
   decodeFrame(frame) {
     return decodeMonitorCall(super.decodeFrame(frame));
+  }
+}
+
+class SessionDecoder extends MonitorDecoder {
+  decodeFrame(frame) {
+    return { event: super.decodeFrame(frame), bytes: frame.byteLength + 1 };
+  }
+}
+
+function attachMonitor(socket, { onQuestion, onReport, onError, onClose }) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const pending = new Map();
+  let decoder = new SessionDecoder();
+  let pendingBytes = 0;
+  let answering = false;
+
+  function finish(failure) {
+    if (signal.aborted) return;
+    socket.off('data', read);
+    socket.off('end', end);
+    decoder = undefined;
+    pending.clear();
+    socket.destroy();
+    controller.abort();
+    try {
+      if (failure) onError(failure.error);
+    } finally {
+      onClose?.();
+    }
+  }
+
+  function fail(error) {
+    finish({ error });
+  }
+
+  function end() {
+    try {
+      decoder.end();
+    } catch (error) {
+      fail(error);
+      return;
+    }
+    finish();
+  }
+
+  async function answer() {
+    if (answering || socket.destroyed || pending.size === 0) return;
+    const [id, { event, bytes }] = pending.entries().next().value;
+    answering = true;
+    try {
+      const verdict = onQuestion ? await onQuestion(event, signal) : 'deny';
+      if (socket.destroyed) return;
+      socket.write(encodeDecision(id, verdict), (error) => {
+        if (error) return fail(error);
+        if (socket.destroyed) return;
+        pending.delete(id);
+        pendingBytes -= bytes;
+        answering = false;
+        void answer();
+      });
+    } catch (error) {
+      if (!socket.destroyed) fail(error);
+    }
+  }
+
+  function read(chunk) {
+    try {
+      for (const { event, bytes } of decoder.frames(chunk)) {
+        if (isQuestion(event)) {
+          if (pending.has(event.question))
+            throw new TypeError('Duplicate outstanding monitor question');
+          if (
+            pending.size >= MAX_PENDING_QUESTIONS ||
+            pendingBytes + bytes > MAX_PENDING_QUESTION_BYTES
+          ) {
+            throw new RangeError('Too many pending monitor question bytes or frames');
+          }
+          pending.set(event.question, { event, bytes });
+          pendingBytes += bytes;
+        } else {
+          onReport?.(event);
+        }
+        if (socket.destroyed) return;
+      }
+      void answer();
+    } catch (error) {
+      fail(error);
+    }
+  }
+
+  socket.on('error', fail);
+  socket.once('close', () => {
+    socket.off('error', fail);
+    finish();
+  });
+  if (socket.destroyed) finish();
+  else if (socket.readableEnded) end();
+  else {
+    socket.once('end', end);
+    socket.on('data', read);
   }
 }
 
@@ -437,7 +563,7 @@ module.exports = {
   VarlinkDecoder,
   decodeMonitorCall,
   serializeMonitorEvent,
-  decisionReply,
+  attachMonitor,
   MonitorDecoder,
   parseMonitorFrame,
   parseMonitorEvents,

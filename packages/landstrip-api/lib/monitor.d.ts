@@ -46,14 +46,26 @@ export interface MonitorFailure {
 
 export type Denial = FilesystemDenial | NetworkDenial;
 export type Question = Denial & { question: string };
+export type MonitorReport = MonitorFailure | (Denial & { question?: never });
 export type MonitorEvent = Denial | MonitorFailure;
 export type Verdict = 'allow' | 'deny';
+
+export interface MonitorHandlers {
+  onQuestion?(
+    question: Question,
+    signal: AbortSignal,
+  ): Verdict | Promise<Verdict>;
+  onReport?(report: MonitorReport): void;
+  onError(error: unknown): void;
+  onClose?(): void;
+}
+
+export function attachMonitor(socket: Socket, handlers: MonitorHandlers): void;
 
 /** Validate a Varlink envelope and project its typed parameters. */
 export function decodeMonitorCall(call: unknown): MonitorEvent;
 /** Encode a domain event as one NUL-terminated Varlink call. */
 export function serializeMonitorEvent(event: MonitorEvent): string;
-export function decisionReply(id: string, verdict: Verdict): string;
 /** Strict incremental byte framing with a 1 MiB per-frame limit, including NUL. */
 export class VarlinkDecoder {
   push(chunk: Uint8Array): unknown[];

@@ -11,6 +11,7 @@ export type {
 
 export type {
   MonitorEvent,
+  MonitorReport,
   MonitorFailure,
   MonitorProcess,
   FilesystemDenial,
