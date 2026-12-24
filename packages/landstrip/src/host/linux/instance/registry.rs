@@ -11,8 +11,8 @@ use crate::host::linux::placement::cgroup::{Cgroup, Usage};
 use crate::host::linux::process::{ProcessStatus, open_pidfd};
 use anyhow::{Context, anyhow};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
-use nix::sys::signal::Signal;
 use nix::unistd::{Pid, Uid, geteuid};
+use rustix::process::{Signal, pidfd_send_signal};
 use std::fs::{self, File};
 use std::io;
 use std::iter;
@@ -107,23 +107,6 @@ impl Process {
         poll(&mut fds, PollTimeout::ZERO).is_ok_and(|ready| ready == 0)
     }
 
-    fn signal(&self, signal: Signal) -> io::Result<()> {
-        // SAFETY: pidfd_send_signal(2) reads no siginfo when it is null.
-        let result = unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_send_signal,
-                self.pidfd.as_raw_fd(),
-                signal as libc::c_int,
-                std::ptr::null::<libc::siginfo_t>(),
-                0,
-            )
-        };
-        if result < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
-
     /// The record this process published as a launcher, if any.
     fn published(&self) -> Option<InstanceRecord> {
         fs::read_dir(self.dir().join("fd"))
@@ -173,7 +156,8 @@ impl Running {
         if init.parent().ok() != Some(self.launcher.pid) || !self.launcher.is_alive() {
             return Err(LookupError::Exited);
         }
-        init.signal(Signal::SIGKILL)
+        pidfd_send_signal(&init.pidfd, Signal::KILL)
+            .map_err(io::Error::from)
             .with_context(|| format!("kill instance {}", self.record.id.as_str()))?;
         Ok(())
     }
