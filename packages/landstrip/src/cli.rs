@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 mod args;
+#[cfg(linux_supported)]
+mod env_fd;
 #[cfg(target_os = "windows")]
 #[path = "host/windows/cli/monitor_pipe.rs"]
 mod monitor_pipe;
@@ -138,6 +140,15 @@ fn run(command: &mut RunCommand, sandbox: Option<host::NativeSandbox>) -> Result
     if !matches!(command.roots, args::RunRoots::Host) {
         return run_private(command, sandbox.map(|sandbox| sandbox.shield));
     }
+    #[cfg(linux_supported)]
+    let environment = if let Some(fd) = command.env_fd.take() {
+        let Some(environment) = env_fd::read(fd)? else {
+            return Ok(CommandOutcome::Exit(1));
+        };
+        Some(environment)
+    } else {
+        None
+    };
     #[cfg(unix)]
     let inherited_fds = command
         .inherited_fds
@@ -153,6 +164,8 @@ fn run(command: &mut RunCommand, sandbox: Option<host::NativeSandbox>) -> Result
         monitor: &mut command.monitor_socket,
         #[cfg(any(linux_supported, target_os = "macos"))]
         inherited_fds: &inherited_fds,
+        #[cfg(linux_supported)]
+        environment: environment.as_ref(),
     };
     let Some(sandbox) = sandbox else {
         launch.limits = command

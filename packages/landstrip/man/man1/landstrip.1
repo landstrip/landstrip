@@ -22,6 +22,7 @@ landstrip \- supervise commands with resource limits and optional sandboxing
 .OP \-\-grace\-ms ms
 .RB [ \-\-inherit
 .IR fd ]...\&
+.OP \-\-env\-fd fd
 .RB [ \-\- ]
 .I program
 .RI [ arg ...]\&
@@ -331,6 +332,32 @@ Invoke the native executable for
 .B \-\-inherit
 or
 .BR "\-\-monitor fd:" \fIn\fR .
+.TP
+.BI "\-\-env\-fd " fd
+Replace the program's inherited environment.
+On x86-64 and AArch64 Linux, use with
+.B run
+without a shield or with a single container shield and host roots.
+Specify an absolute program path and invoke the native executable.
+.IP
+Supply a readable pipe or connected Unix stream socket on a descriptor of 3
+or greater, distinct from
+.B \-\-inherit
+and
+.BR \-\-monitor .
+Write a UTF-8 JSON array of pairs, each containing a name and a value as
+strings, such as
+.BR '[["NAME","value"]]' .
+Use
+.B []
+for an empty environment.
+Names must be nonempty and unique and cannot contain
+.BR = .
+Names and values cannot contain NUL.
+.IP
+Send at most 1 MiB, including whitespace, and terminate the input with EOF
+within five seconds.
+The launcher closes the descriptor before starting the program.
 .TP
 .BI "\-\-runtime " dir
 Mount the runtime read-only at

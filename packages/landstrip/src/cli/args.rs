@@ -91,6 +91,8 @@ pub(super) struct RunCommand {
     pub(super) monitor_pipe: Option<MonitorPipe>,
     #[cfg(unix)]
     pub(super) inherited_fds: Vec<OwnedFd>,
+    #[cfg(linux_supported)]
+    pub(super) env_fd: Option<OwnedFd>,
     pub(super) tool: OsString,
     pub(super) tool_args: Vec<OsString>,
 }
@@ -275,6 +277,11 @@ struct RunArgs {
     /// grant access to one descriptor (repeat per descriptor)
     #[argh(option, arg_name = "fd", from_str_fn(parse_fd))]
     inherit: Vec<RawFd>,
+
+    #[cfg(linux_supported)]
+    /// replace the program environment from a JSON descriptor
+    #[argh(option, arg_name = "fd", from_str_fn(parse_fd))]
+    env_fd: Option<RawFd>,
 
     #[argh(positional, greedy)]
     program: Vec<String>,
@@ -786,6 +793,20 @@ impl RunArgs {
             .map(|s| parse_monitor_socket(&input.native(s)))
             .transpose()
             .map_err(|message| Error::Usage { message })?;
+        #[cfg(linux_supported)]
+        let env_fd = self
+            .env_fd
+            .map(|fd| {
+                take_env_fd(
+                    fd,
+                    &self.shield,
+                    &roots,
+                    &tool,
+                    &self.inherit,
+                    monitor.as_ref(),
+                )
+            })
+            .transpose()?;
         #[cfg(unix)]
         let inherited_fds = {
             let mut fds = self.inherit;
@@ -832,10 +853,43 @@ impl RunArgs {
             monitor_pipe,
             #[cfg(unix)]
             inherited_fds,
+            #[cfg(linux_supported)]
+            env_fd,
             tool,
             tool_args: program.collect(),
         })
     }
+}
+
+#[cfg(linux_supported)]
+fn take_env_fd(
+    fd: RawFd,
+    shields: &[Shield],
+    roots: &RunRoots,
+    tool: &OsStr,
+    inherited: &[RawFd],
+    monitor: Option<&SocketTarget>,
+) -> Result<OwnedFd, Error> {
+    let usage = |message: &str| Error::Usage {
+        message: message.to_owned(),
+    };
+    if !matches!((shields, roots), ([] | [Shield::Container], RunRoots::Host)) {
+        return Err(usage(
+            "--env-fd requires native execution or a single container shield with host roots",
+        ));
+    }
+    if !Path::new(tool).is_absolute() {
+        return Err(usage("--env-fd requires an absolute PROGRAM"));
+    }
+    if inherited.contains(&fd)
+        || matches!(monitor, Some(SocketTarget::Fd(monitor_fd)) if *monitor_fd == fd)
+    {
+        return Err(usage(
+            "--env-fd must be distinct from --inherit and --monitor",
+        ));
+    }
+    // SAFETY: parse_fd validated the descriptor and no other option takes ownership of it.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
 #[cfg(target_os = "windows")]

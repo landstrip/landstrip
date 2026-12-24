@@ -44,6 +44,9 @@ impl NativeLaunch<'_> {
     pub(super) fn command(&self) -> Command {
         let mut command = Command::new(self.tool);
         command.args(self.args);
+        if let Some(environment) = self.environment {
+            command.env_clear().envs(environment);
+        }
         command
     }
 }

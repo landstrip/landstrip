@@ -31,6 +31,8 @@ use crate::protocol::outcome::DoctorReport;
 #[cfg(unix)]
 use crate::protocol::socket::Socket;
 use anyhow::Result;
+#[cfg(linux_supported)]
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 #[cfg(unix)]
 use std::os::fd::RawFd;
@@ -198,6 +200,8 @@ pub(crate) struct NativeLaunch<'a> {
     pub(crate) monitor: &'a mut Option<Socket>,
     #[cfg(any(linux_supported, target_os = "macos"))]
     pub(crate) inherited_fds: &'a [RawFd],
+    #[cfg(linux_supported)]
+    pub(crate) environment: Option<&'a BTreeMap<String, String>>,
 }
 
 #[cfg(any(linux_supported, target_os = "macos"))]
