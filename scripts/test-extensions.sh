@@ -82,25 +82,20 @@ if ((local_root)); then
   }
   binary="landstrip"
   [[ "$platform_package" == npm/win32-* ]] && binary="landstrip.exe"
-  local_tarballs=("$@")
   if (($# == 0)); then
+    # shellcheck source=pack-local.sh
+    source scripts/pack-local.sh
     pack_dir="$(mktemp -d)"
-    cargo build --locked --manifest-path packages/landstrip/Cargo.toml
-    mkdir -p "$platform_package/bin"
-    staged_binary="$platform_package/bin/$binary"
-    install -m 755 "packages/landstrip/target/debug/$binary" "$staged_binary"
-    if [[ "$(uname -s)" == "Darwin" ]]; then
-      codesign -s - -f "$staged_binary" 2>/dev/null || true
-    fi
-    for package_dir in "$platform_package" packages/landstrip-cli packages/landstrip-api; do
-      tarball="$("$NPM" pack "./$package_dir" --pack-destination "$pack_dir" --silent)"
-      local_tarballs+=("$pack_dir/$tarball")
-    done
+    cargo build --locked --manifest-path packages/landstrip/Cargo.toml \
+      --target-dir packages/landstrip/target
+    pack_local_packages "$pack_dir" "$platform_package" \
+      "packages/landstrip/target/debug/$binary"
   else
     (($# == 3)) || {
       printf 'expected platform, CLI and API tarballs\n' >&2
       exit 1
     }
+    local_tarballs=("$@")
     for tarball in "${local_tarballs[@]}"; do
       [[ "$tarball" == *.tgz && -f "$tarball" ]] || {
         printf 'invalid local tarball: %s\n' "$tarball" >&2

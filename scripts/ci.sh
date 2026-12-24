@@ -27,6 +27,8 @@ done
 repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" \
   || die "not inside a Git repository"
 cd "$repo_root"
+# shellcheck source=pack-local.sh
+source "$repo_root/scripts/pack-local.sh"
 
 host_platform="$(
   "$NODE" -e 'process.stdout.write(process.platform + "-" + process.arch)'
@@ -98,28 +100,18 @@ binary_name=landstrip
 
   # Stage a native, single-file development build for extension tests.
   printf '==> cargo build --locked\n'
-  "$CARGO" build --locked
+  "$CARGO" build --locked --target-dir target
 
   printf '==> cargo fmt --check\n'
   $CARGO fmt --check
 )
 
-printf '==> stage host binary for npm/%s\n' "$host_platform"
-mkdir -p "npm/$host_platform/bin"
-cp "packages/landstrip/target/debug/$binary_name" "npm/$host_platform/bin/$binary_name"
-chmod 755 "npm/$host_platform/bin/$binary_name" 2>/dev/null || true
-if [[ "$host_platform" == darwin-* ]]; then
-  codesign -s - -f "npm/$host_platform/bin/$binary_name" 2>/dev/null || true
-fi
-
-printf '==> npm install local CLI, API, and platform packages\n'
+printf '==> pack local CLI, API, and platform packages (%s)\n' "$host_platform"
 pack_dir="$(mktemp -d)"
 trap 'rm -rf "$pack_dir"' EXIT
-local_tarballs=()
-for package_dir in "npm/$host_platform" packages/landstrip-cli packages/landstrip-api; do
-  tarball="$("$NPM" pack "./$package_dir" --pack-destination "$pack_dir" --silent)"
-  local_tarballs+=("$pack_dir/$tarball")
-done
+pack_local_packages "$pack_dir" "npm/$host_platform" \
+  "packages/landstrip/target/debug/$binary_name"
+printf '==> npm install local CLI, API, and platform packages\n'
 "$NPM" install --package-lock=false --ignore-scripts --no-save "${local_tarballs[@]}"
 $NODE packages/landstrip-cli/bin/landstrip.js --version >/dev/null
 
