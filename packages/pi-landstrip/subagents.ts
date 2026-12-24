@@ -48,6 +48,8 @@ import {
   canonicalizeHost,
   canonicalizePath,
   type HostReadiness,
+  inspectPluginLaunch,
+  type LaunchInspection,
   probeHostReadiness,
   sandboxPlatform,
   sandboxShieldChoices,
@@ -90,6 +92,7 @@ import {
 import {
   clearAgentDisabledForScope,
   clearMaxSubagentsConfigForScope,
+  getPiConfigPaths,
   isProjectTrusted,
   loadAgentDisabledOverrides,
   loadMaxSubagentsSettings,
@@ -2373,9 +2376,12 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         const finish = (): void => done(undefined);
         let probe: AbortController | undefined;
         let readiness: HostReadiness | undefined;
+        let launch: LaunchInspection | undefined;
         let disposed = false;
         const refreshReadiness = (): void => {
           if (disposed || !overview) return;
+          const { globalPath, projectPath } = getPiConfigPaths(ctx.cwd, 'launch.json');
+          launch = inspectPluginLaunch(globalPath, projectTrusted ? projectPath : undefined);
           probe?.abort();
           const controller = new AbortController();
           probe = controller;
@@ -2755,7 +2761,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
                 ['Tab', 'next tab'],
                 ['← / →', 'select shields'],
                 ['Enter', `apply in ${overview.changeScope}`],
-                ['R', 'refresh host'],
+                ['R', 'refresh host and launch'],
                 ['Esc', 'close'],
               ]),
             );
@@ -2852,6 +2858,14 @@ export class SubagentRuntime implements CommandSubagentRuntime {
                   ),
                 ),
                 item('Session grants', String(overview.sessionGrantCount)),
+                '',
+                theme.fg('accent', 'Launch'),
+                ...(launch && 'error' in launch
+                  ? wrapTextWithAnsi(
+                      `Invalid launch: ${launch.error}`,
+                      Math.max(1, contentWidth - 2),
+                    ).map((line) => `  ${theme.fg('warning', line)}`)
+                  : (launch?.rows.map(([label, value]) => item(label, value)) ?? [])),
                 '',
                 theme.fg('accent', 'Configuration'),
                 item('Change scope', overview.changeScope === 'project' ? 'Project' : 'Global'),

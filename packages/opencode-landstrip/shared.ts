@@ -4,6 +4,7 @@
 import { binaryPath } from '@landstrip/landstrip-api';
 import {
   deepMergeSandboxConfig,
+  inspectPluginLaunch,
   isRecord,
   loadPluginLaunch,
   mergeArray,
@@ -79,6 +80,10 @@ export class SandboxConfigStore {
 
   loadLaunch() {
     return loadPluginLaunch(...this.launchPaths);
+  }
+
+  inspectLaunch() {
+    return inspectPluginLaunch(...this.launchPaths);
   }
   forDirectory(directory: string): SandboxConfigStore {
     return directory === this.baseDirectory

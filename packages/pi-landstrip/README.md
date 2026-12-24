@@ -80,6 +80,10 @@ and network rules and enable permission prompts.
 
 ### Configure launches
 
+Open `/sandbox` and scroll to **Launch** in **Overview**. Each configured limit
+shows its source: Global, Project, or both. **R** reloads the limits. The view
+flags unsupported limits and reports invalid files.
+
 Set limits for shell commands and subagents in `~/.pi/agent/launch.json` or a
 trusted project's `.pi/launch.json`. Both files are optional. Move any
 `resources` section out of `sandbox.json` before running commands.

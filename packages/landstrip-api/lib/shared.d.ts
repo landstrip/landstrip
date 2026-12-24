@@ -183,6 +183,15 @@ export function loadPluginLaunch(
   projectPath?: string,
 ): Launch<'run'>;
 
+export type LaunchInspection =
+  | { rows: readonly (readonly [label: string, value: string])[] }
+  | { error: string };
+
+export function inspectPluginLaunch(
+  globalPath: string,
+  projectPath?: string,
+): LaunchInspection;
+
 export function parseSandboxConfig(
   value: unknown,
   onUnknownField?: (field: string) => void,

@@ -22,6 +22,7 @@ import {
 import {
   type SandboxConfig,
   type HostReadiness,
+  type LaunchInspection,
   type ShieldSelection,
   evaluateReadAccess,
   evaluateWriteAccess,
@@ -693,6 +694,7 @@ const tui: TuiPlugin.Definition = {
     });
 
     const [landstripOpen, setLandstripOpen] = createSignal(false);
+    const [launch, setLaunch] = createSignal<LaunchInspection>();
     const [shieldChoice, setShieldChoice] = createSignal(0);
     const [confirmingEmpty, setConfirmingEmpty] = createSignal(false);
     const [sandboxRevision, setSandboxRevision] = createSignal(0);
@@ -720,14 +722,15 @@ const tui: TuiPlugin.Definition = {
       popLandstripMode = undefined;
       setConfirmingEmpty(false);
       setLandstripOpen(false);
+      setLaunch(undefined);
     };
     const moveShieldChoice = (step: number) => {
-      if (shieldsManagedByOptions) return;
+      if (launch() || shieldsManagedByOptions) return;
       setConfirmingEmpty(false);
       setShieldChoice((index) => (index + step + shieldChoices.length) % shieldChoices.length);
     };
     const applyShields = () => {
-      if (shieldsManagedByOptions) return;
+      if (launch() || shieldsManagedByOptions) return;
       const shields = shieldChoices[shieldChoice()]!;
       if (shields.length === 0 && !confirmingEmpty()) {
         setConfirmingEmpty(true);
@@ -765,10 +768,18 @@ const tui: TuiPlugin.Definition = {
           { id: 'landstrip-shields-next', bind: 'right', run: () => moveShieldChoice(1) },
           { id: 'landstrip-shields-apply', bind: 'return', run: applyShields },
           {
+            id: 'landstrip-launch',
+            bind: 'tab',
+            run: () => {
+              if (!confirmingEmpty()) setLaunch(launch() ? undefined : configStore.inspectLaunch());
+            },
+          },
+          {
             id: 'landstrip-refresh-host',
             bind: 'r',
             run: () => {
-              if (!confirmingEmpty()) refreshReadiness(sandboxShields(configStore.load()));
+              if (launch()) setLaunch(configStore.inspectLaunch());
+              else if (!confirmingEmpty()) refreshReadiness(sandboxShields(configStore.load()));
             },
           },
           { id: 'landstrip-cancel', bind: 'escape', run: cancelLandstrip },
@@ -789,6 +800,7 @@ const tui: TuiPlugin.Definition = {
       return Portal({
         get children() {
           if (!landstripOpen()) return null;
+          const inspection = launch();
           sandboxRevision();
           const ignored = [...ignoredOptions];
           const config = configStore.load(ignored);
@@ -831,54 +843,69 @@ const tui: TuiPlugin.Definition = {
                 paddingBottom: 1,
                 justifyContent: 'space-between',
                 children: [
-                  jsx('text', { fg: theme.primary, children: 'Sandbox' }),
+                  jsx('text', {
+                    fg: theme.primary,
+                    children: inspection ? 'Sandbox · Launch' : 'Sandbox',
+                  }),
                   jsx('text', {
                     fg: shields.length > 0 ? theme.primary : theme.warning,
                     children: status,
                   }),
                 ],
               }),
-              row('Host readiness', hostStatus),
-              readiness && readiness.status !== 'ready'
-                ? row('Diagnostic', readiness.reason)
-                : null,
-              ...ignored.map((field) => row('Ignored field', field)),
-              row('Shields', values(shields)),
-              shieldsManagedByOptions
-                ? null
-                : row('Select shields', values(shieldChoices[shieldChoice()]!)),
-              row(
-                'Network',
-                network === 'open' ? 'Unrestricted' : network === 'blocked' ? 'Blocked' : 'Proxied',
-              ),
-              row('Allowed Domains', values(config.network.allowedDomains)),
-              row('Denied Domains', values(config.network.deniedDomains)),
-              row('Allowed Reads', values(config.filesystem.allowRead)),
-              row('Denied Reads', values(config.filesystem.denyRead)),
-              row('Always Denied Reads', values(config.filesystem.denyReadAlways)),
-              row('Allowed Writes', values(config.filesystem.allowWrite)),
-              row('Denied Writes', values(config.filesystem.denyWrite)),
-              row('Always Denied Writes', values(config.filesystem.denyWriteAlways)),
-              row(
-                'Configuration Scope',
-                shieldsManagedByOptions
-                  ? 'Plugin options'
-                  : target.scope === 'project'
-                    ? 'Project'
-                    : 'Global',
-              ),
-              row('Configuration File', formatPath(target.path, directory)),
+              ...(inspection
+                ? 'error' in inspection
+                  ? [row('Invalid launch', inspection.error)]
+                  : inspection.rows.map(([label, value]) => row(label, value))
+                : [
+                    row('Host readiness', hostStatus),
+                    readiness && readiness.status !== 'ready'
+                      ? row('Diagnostic', readiness.reason)
+                      : null,
+                    ...ignored.map((field) => row('Ignored field', field)),
+                    row('Shields', values(shields)),
+                    shieldsManagedByOptions
+                      ? null
+                      : row('Select shields', values(shieldChoices[shieldChoice()]!)),
+                    row(
+                      'Network',
+                      network === 'open'
+                        ? 'Unrestricted'
+                        : network === 'blocked'
+                          ? 'Blocked'
+                          : 'Proxied',
+                    ),
+                    row('Allowed Domains', values(config.network.allowedDomains)),
+                    row('Denied Domains', values(config.network.deniedDomains)),
+                    row('Allowed Reads', values(config.filesystem.allowRead)),
+                    row('Denied Reads', values(config.filesystem.denyRead)),
+                    row('Always Denied Reads', values(config.filesystem.denyReadAlways)),
+                    row('Allowed Writes', values(config.filesystem.allowWrite)),
+                    row('Denied Writes', values(config.filesystem.denyWrite)),
+                    row('Always Denied Writes', values(config.filesystem.denyWriteAlways)),
+                    row(
+                      'Configuration Scope',
+                      shieldsManagedByOptions
+                        ? 'Plugin options'
+                        : target.scope === 'project'
+                          ? 'Project'
+                          : 'Global',
+                    ),
+                    row('Configuration File', formatPath(target.path, directory)),
+                  ]),
               jsx('box', { flexGrow: 1 }),
               jsx('text', {
                 fg: confirmingEmpty() ? theme.warning : theme.textMuted,
                 marginLeft: 2,
                 marginRight: 2,
                 marginBottom: 1,
-                children: confirmingEmpty()
-                  ? 'Run without shields? Landstrip still manages commands. Enter confirm · Esc cancel'
-                  : shieldsManagedByOptions
-                    ? 'Shields are managed by plugin options · R refresh host · Esc close'
-                    : '←/→ select shields · Enter apply · R refresh host · Esc close',
+                children: inspection
+                  ? 'Tab overview · R refresh limits · Esc close'
+                  : confirmingEmpty()
+                    ? 'Run without shields? Landstrip still manages commands. Enter confirm · Esc cancel'
+                    : shieldsManagedByOptions
+                      ? 'Shields set by plugin options · Tab launch · R refresh host · Esc close'
+                      : '←/→ shields · Enter apply · Tab launch · R refresh host · Esc close',
               }),
             ],
           });

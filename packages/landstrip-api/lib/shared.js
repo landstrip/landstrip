@@ -757,9 +757,12 @@ function parseLaunch(value, command) {
   return launch;
 }
 
-function loadPluginLaunch(globalPath, projectPath) {
+function resolvePluginLaunch(globalPath, projectPath, sources) {
   const launch = {};
-  for (const path of [globalPath, projectPath]) {
+  for (const [scope, path] of [
+    ['Global', globalPath],
+    ['Project', projectPath],
+  ]) {
     if (path === undefined || !lstatSync(path, { throwIfNoEntry: false })) continue;
     try {
       const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
@@ -790,6 +793,9 @@ function loadPluginLaunch(globalPath, projectPath) {
         for (const [key, limit] of Object.entries(fields)) {
           if (limits[key] === undefined || limit < limits[key]) {
             limits[key] = limit;
+            if (sources) sources[key] = scope;
+          } else if (sources && limit === limits[key]) {
+            sources[key] = 'Global + Project';
           }
         }
       }
@@ -798,6 +804,53 @@ function loadPluginLaunch(globalPath, projectPath) {
     }
   }
   return launch;
+}
+
+function loadPluginLaunch(globalPath, projectPath) {
+  return resolvePluginLaunch(globalPath, projectPath);
+}
+
+function inspectPluginLaunch(globalPath, projectPath) {
+  const sources = {};
+  let launch;
+  try {
+    launch = resolvePluginLaunch(globalPath, projectPath, sources);
+  } catch (error) {
+    return { error: stripVTControlCharacters(error.message).replace(/\s+/g, ' ') };
+  }
+  const { supervision = {}, resources = {} } = launch;
+  const platform = sandboxPlatform();
+  const duration = (ms) => (ms % 1000 === 0 ? `${ms / 1000} s` : `${ms} ms`);
+  const memory = (bytes) => {
+    const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+    let i = 0;
+    while (i < units.length - 1 && bytes % 1024 === 0) {
+      bytes /= 1024;
+      i++;
+    }
+    return `${bytes} ${units[i]}`;
+  };
+  const limit = (key, value, format = String, unsupported = false) => {
+    if (value === undefined) return 'Not set';
+    return `${format(value)} · ${sources[key]}${unsupported ? ' · Unsupported' : ''}`;
+  };
+  return {
+    rows: [
+      ['Timeout', limit('timeoutMs', supervision.timeoutMs, duration)],
+      ['Grace period', limit('graceMs', supervision.graceMs, duration)],
+      ['Memory', limit('memory', resources.memory, memory)],
+      ['CPU', limit('cpu', resources.cpu, String, platform === 'macos')],
+      [
+        'Processes',
+        limit(
+          'pids',
+          resources.pids,
+          String,
+          platform === 'macos' || (platform === 'windows' && resources.pids > 0xffffffff),
+        ),
+      ],
+    ],
+  };
 }
 
 function validateBooleanFields(value, fields, prefix = '') {
@@ -1913,6 +1966,7 @@ module.exports = {
   parseSandboxConfig,
   parseLaunch,
   loadPluginLaunch,
+  inspectPluginLaunch,
   writeSandboxConfigFile,
   sandboxPlatform,
   sandboxShieldChoices,
