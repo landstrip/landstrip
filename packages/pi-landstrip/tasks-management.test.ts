@@ -427,6 +427,8 @@ describe('Sandbox and Agents views', () => {
             };
             const theme = {
               fg: (_color: string, text: string) => text,
+              bg: (_color: string, text: string) => text,
+              inverse: (text: string) => text,
               bold: (text: string) => text,
             };
             capturedComponent = factory(tui, theme, {}, () => {});
@@ -463,8 +465,8 @@ describe('Sandbox and Agents views', () => {
       expect(capturedComponent).toBeDefined();
 
       const initialFrame = capturedComponent.render(100).join('\n');
-      expect(initialFrame).toMatch(/^ Sandbox ─/);
-      expect(initialFrame).toContain('[Overview]  Policy  Help');
+      expect(initialFrame).toMatch(/^┃ Sandbox +Landstrip /);
+      expect(initialFrame).toContain(' Overview   Policy  Help');
       expect(initialFrame).not.toContain('Subagent');
       expect(initialFrame).toContain('Read rules           8 · Workers only');
       expect(initialFrame).toContain('Write rules          13');
@@ -479,7 +481,7 @@ describe('Sandbox and Agents views', () => {
       capturedComponent.handleInput('\x1b');
       capturedComponent.handleInput('\t');
       const policyFrame = capturedComponent.render(100).join('\n');
-      expect(policyFrame).toContain('Overview  [Policy]  Help');
+      expect(policyFrame).toContain('Overview   Policy   Help');
       expect(policyFrame).toContain('Network');
       expect(policyFrame).toContain('Filesystem');
       expect(policyFrame).toContain('/secret-read');
@@ -497,8 +499,8 @@ describe('Sandbox and Agents views', () => {
       terminalRows = 30;
       await agentsCommand.handler('', ctx);
       const agentsFrame = capturedComponent.render(100).join('\n');
-      expect(agentsFrame).toMatch(/^ Agents ─/);
-      expect(agentsFrame).toContain('[Tasks]  Log  Subagent  Primary  Settings  Help');
+      expect(agentsFrame).toMatch(/^┃ Agents +Landstrip /);
+      expect(agentsFrame).toContain(' Tasks   Log  Subagent  Primary  Settings  Help');
       expect(agentsFrame).not.toContain('Overview');
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -593,6 +595,8 @@ describe('Foreground vs Background Task Differentiation', () => {
       const taskTool = mockApi.tools.get('task');
       const plainTheme = {
         fg: (_color: string, text: string) => text,
+        bg: (_color: string, text: string) => text,
+        inverse: (text: string) => text,
         bold: (text: string) => text,
       };
       const renderedResult = taskTool
@@ -1335,6 +1339,7 @@ describe('Subagent Markdown Report and Log Formatting', () => {
     fg: fgSpan,
     bg: (_color: string, text: string) => text,
     bold: boldSpan,
+    inverse: (text: string) => `\x1b[7m${text}\x1b[27m`,
     italic: (text: string) => `\x1b[3m${text}\x1b[23m`,
     underline: (text: string) => `\x1b[4m${text}\x1b[24m`,
     strikethrough: (text: string) => `\x1b[9m${text}\x1b[29m`,

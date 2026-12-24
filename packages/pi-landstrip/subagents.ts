@@ -120,6 +120,7 @@ import {
   upsertSubagentReportComponent,
 } from './markdown-view.ts';
 import { PermissionPanel } from './permission-panel.ts';
+import { PANEL_INSET, panelRow } from './panel.ts';
 import { PolicyInspector } from './policy-inspector.ts';
 import {
   AsyncQueue,
@@ -150,7 +151,9 @@ const TASK_TAB_CHROME_ROWS = 6;
 export function dialogTabs(theme: Theme, tabs: readonly string[], active: string): string {
   return tabs
     .map((tab) =>
-      tab === active ? theme.fg('accent', theme.bold(`[${tab}]`)) : theme.fg('muted', tab),
+      tab === active
+        ? theme.inverse(theme.fg('accent', theme.bold(` ${tab} `)))
+        : theme.fg('muted', tab),
     )
     .join('  ');
 }
@@ -163,18 +166,6 @@ export function dialogKeys(
   return hints
     .map(([key, description]) => `${theme.fg('accent', key)} ${theme.fg('muted', description)}`)
     .join(separator);
-}
-
-export function paneTop(theme: Theme, width: number, title: string): string {
-  if (width < 3) return truncateToWidth(theme.fg('accent', title), Math.max(1, width));
-  const label = theme.fg('accent', theme.bold(` ${title} `));
-  return `${label}${theme.fg('border', '─'.repeat(Math.max(0, width - visibleWidth(label))))}`;
-}
-
-export function paneRow(_theme: Theme, width: number, content = ''): string {
-  if (width < 2) return ' '.repeat(Math.max(0, width));
-  const line = truncateToWidth(content, Math.max(1, width - 2));
-  return ` ${line}${' '.repeat(Math.max(0, width - visibleWidth(line) - 1))}`;
 }
 
 const PI_THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
@@ -2558,7 +2549,8 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               deleting ? 'error' : disabled ? 'warning' : color,
               pad(enabled, enabledWidth),
             )} ${theme.fg(disabled ? 'muted' : 'dim', pad(runtime, runtimeWidth))}`;
-            lines.push(agent.name === this.primaryAgent?.name ? theme.bold(line) : line);
+            const row = agent.name === this.primaryAgent?.name ? theme.bold(line) : line;
+            lines.push(selected ? theme.bg('userMessageBg', row) : row);
           }
           if (listedAgents.length === 0) {
             lines.push(
@@ -2969,9 +2961,8 @@ export class SubagentRuntime implements CommandSubagentRuntime {
                 const progress = taskProgress(task);
                 const progressSuffix =
                   progress.length > 0 ? ` ${theme.fg('dim', `· ${progress.join(' · ')}`)}` : '';
-                listLines.push(
-                  `${cursor} ${selected} ${indent}${taskState(theme, task.state)} ${modeBadge} ${theme.fg('accent', tag)} ${theme.fg('text', task.description)}${progressSuffix} ${theme.fg('dim', task.id.slice(0, 8))}`,
-                );
+                const row = `${cursor} ${selected} ${indent}${taskState(theme, task.state)} ${modeBadge} ${theme.fg('accent', tag)} ${theme.fg('text', task.description)}${progressSuffix} ${theme.fg('dim', task.id.slice(0, 8))}`;
+                listLines.push(index === selectedTask ? theme.bg('userMessageBg', row) : row);
               }
               if (status) {
                 const navigation = '  ·  PgUp / PgDn page  ·  Home / End jump';
@@ -3459,19 +3450,22 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         };
         return {
           render: (width: number) => {
-            const contentWidth = Math.max(1, width - 2);
+            const contentWidth = Math.max(1, width - PANEL_INSET);
             const terminalRows = (tui as Partial<TUI>).terminal?.rows;
             const paneHeight = terminalRows
               ? Math.max(1, Math.floor(terminalRows * OVERLAY_HEIGHT_RATIO))
               : undefined;
             const pane = (lines: string[]) => {
-              const rows = [
-                paneTop(theme, width, viewScope === 'sandbox' ? 'Sandbox' : 'Agents'),
-                ...lines.map((line) => paneRow(theme, width, line)),
-              ];
-              if (paneHeight === undefined) return rows;
-              while (rows.length < paneHeight) rows.push(paneRow(theme, width));
-              return rows.slice(0, paneHeight);
+              const label = theme.bold(viewScope === 'sandbox' ? 'Sandbox' : 'Agents');
+              const brand = theme.fg('muted', 'Landstrip');
+              const gap = contentWidth - visibleWidth(label) - visibleWidth(brand);
+              const heading = gap > 1 ? label + ' '.repeat(gap) + brand : label;
+              const rows = [panelRow(theme, width, heading, true, 'accent')];
+              for (const line of lines) {
+                if (rows.length === paneHeight) break;
+                rows.push(panelRow(theme, width, line, false, 'accent'));
+              }
+              return rows;
             };
             const pad = (value: string, cellWidth: number): string => {
               const clipped = truncateToWidth(value, cellWidth);
@@ -3570,7 +3564,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       },
       {
         overlay: true,
-        overlayOptions: { anchor: 'bottom-center', width: '100%', maxHeight: '70%' },
+        overlayOptions: { anchor: 'center', width: 112, maxHeight: '70%' },
       },
     );
   }
