@@ -70,28 +70,36 @@ const NETWORK_CAPABILITY_SIDS: [WELL_KNOWN_SID_TYPE; 3] = [
     WinCapabilityPrivateNetworkClientServerSid,
 ];
 
-/// The Win32 error an `HRESULT` carries, when it carries one at all.
-fn hresult_win32(hr: i32) -> Option<u16> {
-    let hresult = hr.cast_unsigned();
+#[derive(Clone, Copy)]
+struct HResult(i32);
 
-    ((hresult >> 16) & 0x7ff == FACILITY_WIN32).then_some((hresult & 0xffff) as u16)
-}
+impl HResult {
+    /// The Win32 error this `HRESULT` carries, when it carries one at all.
+    fn win32(self) -> Option<u16> {
+        let hresult = self.0.cast_unsigned();
 
-/// What an `HRESULT` failure means. The profile APIs report an `HRESULT`, not a
-/// Win32 error code, and `io::Error` on Windows carries Win32 codes: handing it
-/// the `HRESULT` verbatim (`0x800700b7`, say) makes it render a message for an
-/// error nobody reported. Unwrap the Win32 error where the `HRESULT` wraps one,
-/// and report the raw value where it does not.
-fn hresult_cause(hr: i32) -> Cause {
-    match hresult_win32(hr).map(|code| io::Error::from_raw_os_error(i32::from(code))) {
-        Some(error) => error.into(),
-        None => format!("HRESULT 0x{:08x}", hr.cast_unsigned()).into(),
+        ((hresult >> 16) & 0x7ff == FACILITY_WIN32).then_some((hresult & 0xffff) as u16)
+    }
+
+    /// What this `HRESULT` failure means. The profile APIs report an `HRESULT`,
+    /// not a Win32 error code, and `io::Error` on Windows carries Win32 codes:
+    /// handing it the `HRESULT` verbatim (`0x800700b7`, say) makes it render a
+    /// message for an error nobody reported. Unwrap the Win32 error where the
+    /// `HRESULT` wraps one, and report the raw value where it does not.
+    fn cause(self) -> Cause {
+        match self
+            .win32()
+            .map(|code| io::Error::from_raw_os_error(i32::from(code)))
+        {
+            Some(error) => error.into(),
+            None => format!("HRESULT 0x{:08x}", self.0.cast_unsigned()).into(),
+        }
     }
 }
 
 pub(crate) fn execute(policy: &AccessPolicy, launch: &LaunchRequest<'_>) -> Result<i32> {
     validate_policy(policy)?;
-    let moniker = appcontainer_moniker(launch.tool, policy, policy.windows.allow_loopback);
+    let moniker = AppContainerProfile::moniker(launch.tool, policy, policy.windows.allow_loopback);
     let mut profile = AppContainerProfile::new(&moniker)?;
     if policy.windows.allow_loopback {
         tracing::warn!("AppContainer loopback exemption permits all local loopback services");
@@ -120,29 +128,6 @@ pub(super) fn validate_policy(policy: &AccessPolicy) -> landstrip_sandbox::error
     Ok(())
 }
 
-fn appcontainer_moniker(tool: &OsStr, policy: &AccessPolicy, loopback: bool) -> String {
-    let mut hasher = DefaultHasher::new();
-    Path::new(tool).hash(&mut hasher);
-    policy.hash(&mut hasher);
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos()
-        .hash(&mut hasher);
-    NEXT_PROFILE_ID
-        .fetch_add(1, Ordering::Relaxed)
-        .hash(&mut hasher);
-    let profile_id = hasher.finish();
-    if loopback {
-        format!(
-            "{LOOPBACK_PROFILE_PREFIX}{:x}.{profile_id:016x}",
-            std::process::id()
-        )
-    } else {
-        format!("landstrip.{:x}.{profile_id:016x}", std::process::id())
-    }
-}
-
 pub(super) struct AppContainerProfile<'a> {
     sid: OwnedSid,
     moniker: &'a str,
@@ -150,6 +135,38 @@ pub(super) struct AppContainerProfile<'a> {
 }
 
 impl<'a> AppContainerProfile<'a> {
+    fn moniker(tool: &OsStr, policy: &AccessPolicy, loopback: bool) -> String {
+        let mut hasher = DefaultHasher::new();
+        Path::new(tool).hash(&mut hasher);
+        policy.hash(&mut hasher);
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+            .hash(&mut hasher);
+        NEXT_PROFILE_ID
+            .fetch_add(1, Ordering::Relaxed)
+            .hash(&mut hasher);
+        let profile_id = hasher.finish();
+        if loopback {
+            format!(
+                "{LOOPBACK_PROFILE_PREFIX}{:x}.{profile_id:016x}",
+                std::process::id()
+            )
+        } else {
+            format!("landstrip.{:x}.{profile_id:016x}", std::process::id())
+        }
+    }
+
+    fn delete_profile(moniker: &str) -> Result<()> {
+        let moniker = moniker.to_wide_nul();
+        let hr = unsafe { DeleteAppContainerProfile(moniker.as_ptr()) };
+        if hr != 0 {
+            return Err(LandstripError::sandbox_setup(HResult(hr).cause()).into());
+        }
+        Ok(())
+    }
+
     fn new(moniker: &'a str) -> Result<Self> {
         let name = moniker.to_wide_nul();
         let display = "landstrip".to_wide_nul();
@@ -168,7 +185,7 @@ impl<'a> AppContainerProfile<'a> {
 
         // Each run owns a fresh profile. Never adopt or delete a colliding profile.
         if hr != 0 {
-            return Err(LandstripError::sandbox_setup(hresult_cause(hr)).into());
+            return Err(LandstripError::sandbox_setup(HResult(hr).cause()).into());
         }
 
         Ok(Self {
@@ -190,7 +207,7 @@ impl<'a> AppContainerProfile<'a> {
             .join("landstrip")
             .join("loopback");
         fs::create_dir_all(&state_dir).map_err(LandstripError::sandbox_setup)?;
-        cleanup_stale_loopback_profiles(&state_dir)?;
+        StaleLoopbackProfile::cleanup(&state_dir)?;
 
         let marker = state_dir.join(self.moniker);
         OpenOptions::new()
@@ -198,7 +215,7 @@ impl<'a> AppContainerProfile<'a> {
             .create_new(true)
             .open(&marker)
             .map_err(LandstripError::sandbox_setup)?;
-        if let Err(error) = update_loopback_config(Some(self.sid()), &[]) {
+        if let Err(error) = LoopbackConfig::update(Some(self.sid()), &[]) {
             if let Err(cleanup) = remove_marker(&marker) {
                 tracing::warn!(error = %format_args!("{cleanup:#}"), "roll back loopback marker");
             }
@@ -210,13 +227,13 @@ impl<'a> AppContainerProfile<'a> {
 
     fn remove(&self) -> Result<()> {
         let Some(marker) = &self.loopback_marker else {
-            return delete_appcontainer_profile(self.moniker);
+            return Self::delete_profile(self.moniker);
         };
 
         let _mutex =
             NamedMutex::lock(LOOPBACK_MUTEX_NAME).map_err(LandstripError::sandbox_setup)?;
-        update_loopback_config(None, &[self.sid()])?;
-        delete_appcontainer_profile(self.moniker)?;
+        LoopbackConfig::update(None, &[self.sid()])?;
+        Self::delete_profile(self.moniker)?;
         remove_marker(marker)
     }
 }
@@ -235,54 +252,56 @@ struct StaleLoopbackProfile {
     sid: OwnedSid,
 }
 
-fn cleanup_stale_loopback_profiles(state_dir: &Path) -> Result<()> {
-    let mut stale = Vec::new();
-    for entry in fs::read_dir(state_dir).map_err(LandstripError::sandbox_setup)? {
-        let entry = entry.map_err(LandstripError::sandbox_setup)?;
-        let Some(moniker) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        let Some(pid) = loopback_profile_pid(&moniker) else {
-            continue;
-        };
-        if process_is_running(pid) {
-            continue;
-        }
-        match derive_appcontainer_sid(&moniker) {
-            Ok(Some(sid)) => stale.push(StaleLoopbackProfile {
-                marker: entry.path(),
-                moniker,
-                sid,
-            }),
-            Ok(None) => remove_marker(&entry.path())?,
-            Err(error) => {
-                tracing::warn!(error = %format_args!("{error:#}"), "inspect stale loopback profile");
+impl StaleLoopbackProfile {
+    fn cleanup(state_dir: &Path) -> Result<()> {
+        let mut stale = Vec::new();
+        for entry in fs::read_dir(state_dir).map_err(LandstripError::sandbox_setup)? {
+            let entry = entry.map_err(LandstripError::sandbox_setup)?;
+            let Some(moniker) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let Some(pid) = Self::pid_from_moniker(&moniker) else {
+                continue;
+            };
+            if process_is_running(pid) {
+                continue;
+            }
+            match OwnedSid::derive(&moniker) {
+                Ok(Some(sid)) => stale.push(Self {
+                    marker: entry.path(),
+                    moniker,
+                    sid,
+                }),
+                Ok(None) => remove_marker(&entry.path())?,
+                Err(error) => {
+                    tracing::warn!(error = %format_args!("{error:#}"), "inspect stale loopback profile");
+                }
             }
         }
-    }
 
-    if stale.is_empty() {
-        return Ok(());
-    }
-    let stale_sids = stale
-        .iter()
-        .map(|profile| profile.sid.0)
-        .collect::<Vec<_>>();
-    update_loopback_config(None, &stale_sids)?;
-    for profile in stale {
-        if let Err(error) = delete_appcontainer_profile(&profile.moniker) {
-            tracing::warn!(error = %format_args!("{error:#}"), "delete stale loopback profile");
-            continue;
+        if stale.is_empty() {
+            return Ok(());
         }
-        remove_marker(&profile.marker)?;
+        let stale_sids = stale
+            .iter()
+            .map(|profile| profile.sid.0)
+            .collect::<Vec<_>>();
+        LoopbackConfig::update(None, &stale_sids)?;
+        for profile in stale {
+            if let Err(error) = AppContainerProfile::delete_profile(&profile.moniker) {
+                tracing::warn!(error = %format_args!("{error:#}"), "delete stale loopback profile");
+                continue;
+            }
+            remove_marker(&profile.marker)?;
+        }
+        Ok(())
     }
-    Ok(())
-}
 
-fn loopback_profile_pid(moniker: &str) -> Option<u32> {
-    let suffix = moniker.strip_prefix(LOOPBACK_PROFILE_PREFIX)?;
-    let (pid, _) = suffix.split_once('.')?;
-    u32::from_str_radix(pid, 16).ok()
+    fn pid_from_moniker(moniker: &str) -> Option<u32> {
+        let suffix = moniker.strip_prefix(LOOPBACK_PROFILE_PREFIX)?;
+        let (pid, _) = suffix.split_once('.')?;
+        u32::from_str_radix(pid, 16).ok()
+    }
 }
 
 fn process_is_running(pid: u32) -> bool {
@@ -297,28 +316,6 @@ fn process_is_running(pid: u32) -> bool {
     )
 }
 
-fn derive_appcontainer_sid(moniker: &str) -> Result<Option<OwnedSid>> {
-    let moniker = moniker.to_wide_nul();
-    let mut sid = ptr::null_mut();
-    let hr = unsafe { DeriveAppContainerSidFromAppContainerName(moniker.as_ptr(), &raw mut sid) };
-    if hresult_win32(hr).map(u32::from) == Some(ERROR_NOT_FOUND) {
-        return Ok(None);
-    }
-    if hr != 0 {
-        return Err(LandstripError::sandbox_setup(hresult_cause(hr)).into());
-    }
-    Ok(Some(OwnedSid(sid)))
-}
-
-fn delete_appcontainer_profile(moniker: &str) -> Result<()> {
-    let moniker = moniker.to_wide_nul();
-    let hr = unsafe { DeleteAppContainerProfile(moniker.as_ptr()) };
-    if hr != 0 {
-        return Err(LandstripError::sandbox_setup(hresult_cause(hr)).into());
-    }
-    Ok(())
-}
-
 fn remove_marker(marker: &Path) -> Result<()> {
     match fs::remove_file(marker) {
         Ok(()) => Ok(()),
@@ -327,45 +324,23 @@ fn remove_marker(marker: &Path) -> Result<()> {
     }
 }
 
-fn update_loopback_config(add: Option<PSID>, remove: &[PSID]) -> Result<()> {
-    if add.is_none() && remove.is_empty() {
-        return Ok(());
-    }
-    let config = LoopbackConfig::get()?;
-    let mut entries = config
-        .entries()
-        .iter()
-        .filter(|entry| {
-            !remove
-                .iter()
-                .any(|sid| unsafe { EqualSid(entry.Sid, *sid) != 0 })
-        })
-        .copied()
-        .collect::<Vec<_>>();
-    if let Some(sid) = add
-        && !entries
-            .iter()
-            .any(|entry| unsafe { EqualSid(entry.Sid, sid) != 0 })
-    {
-        entries.push(SID_AND_ATTRIBUTES {
-            Sid: sid,
-            Attributes: 0,
-        });
-    }
-    let count = u32::try_from(entries.len()).map_err(|_| LandstripError::IntegerTooLarge)?;
-    let entries_ptr = if entries.is_empty() {
-        ptr::null()
-    } else {
-        entries.as_ptr()
-    };
-    let status = unsafe { NetworkIsolationSetAppContainerConfig(count, entries_ptr) };
-    if status != 0 {
-        return Err(LandstripError::sandbox_setup(OsStatus::from_code(status)).into());
-    }
-    Ok(())
-}
-
 struct OwnedSid(PSID);
+
+impl OwnedSid {
+    fn derive(moniker: &str) -> Result<Option<Self>> {
+        let moniker = moniker.to_wide_nul();
+        let mut sid = ptr::null_mut();
+        let hr =
+            unsafe { DeriveAppContainerSidFromAppContainerName(moniker.as_ptr(), &raw mut sid) };
+        if HResult(hr).win32().map(u32::from) == Some(ERROR_NOT_FOUND) {
+            return Ok(None);
+        }
+        if hr != 0 {
+            return Err(LandstripError::sandbox_setup(HResult(hr).cause()).into());
+        }
+        Ok(Some(Self(sid)))
+    }
+}
 
 impl Drop for OwnedSid {
     fn drop(&mut self) {
@@ -397,6 +372,40 @@ impl LoopbackConfig {
             return &[];
         }
         unsafe { std::slice::from_raw_parts(self.entries, self.count as usize) }
+    }
+
+    fn update(add: Option<PSID>, remove: &[PSID]) -> Result<()> {
+        if add.is_none() && remove.is_empty() {
+            return Ok(());
+        }
+        let config = Self::get()?;
+        let same_sid =
+            |entry: &SID_AND_ATTRIBUTES, sid: PSID| unsafe { EqualSid(entry.Sid, sid) != 0 };
+        let mut entries = config
+            .entries()
+            .iter()
+            .filter(|entry| !remove.iter().any(|sid| same_sid(entry, *sid)))
+            .copied()
+            .collect::<Vec<_>>();
+        if let Some(sid) = add
+            && !entries.iter().any(|entry| same_sid(entry, sid))
+        {
+            entries.push(SID_AND_ATTRIBUTES {
+                Sid: sid,
+                Attributes: 0,
+            });
+        }
+        let count = u32::try_from(entries.len()).map_err(|_| LandstripError::IntegerTooLarge)?;
+        let entries_ptr = if entries.is_empty() {
+            ptr::null()
+        } else {
+            entries.as_ptr()
+        };
+        let status = unsafe { NetworkIsolationSetAppContainerConfig(count, entries_ptr) };
+        if status != 0 {
+            return Err(LandstripError::sandbox_setup(OsStatus::from_code(status)).into());
+        }
+        Ok(())
     }
 }
 
