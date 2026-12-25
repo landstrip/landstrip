@@ -6,7 +6,9 @@ use super::outcome::CommandOutcome;
 use super::{Empty, Endpoint, MAX_REPLY_BYTES};
 use crate::jobs::{Job, JobId, Start, State};
 use anyhow::{Result, ensure};
-use serde::{Deserialize, Serialize};
+use serde::de::{SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::fmt;
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "method", content = "parameters")]
@@ -35,8 +37,37 @@ pub(super) struct JobReply {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ListReply {
-    pub jobs: Vec<Job>,
+pub(super) struct ListReply<T> {
+    pub jobs: T,
+}
+
+struct ListStatus {
+    all_running: bool,
+}
+
+impl<'de> Deserialize<'de> for ListStatus {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct JobsVisitor;
+
+        impl<'de> Visitor<'de> for JobsVisitor {
+            type Value = ListStatus;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a sequence")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut jobs: A) -> Result<Self::Value, A::Error> {
+                let mut all_running = true;
+                // Keep parsing after terminal jobs so malformed records still take precedence.
+                while let Some(job) = jobs.next_element::<Job>()? {
+                    all_running &= job.state == State::Running;
+                }
+                Ok(ListStatus { all_running })
+            }
+        }
+
+        deserializer.deserialize_seq(JobsVisitor)
+    }
 }
 
 impl Request {
@@ -50,13 +81,9 @@ impl Request {
     fn validate(&self, body: &[u8]) -> Result<bool> {
         match self {
             Self::List => {
-                let reply: Reply<ListReply> = serde_json::from_slice(body)?;
+                let reply: Reply<ListReply<ListStatus>> = serde_json::from_slice(body)?;
                 ensure!(
-                    reply
-                        .parameters
-                        .jobs
-                        .iter()
-                        .all(|job| job.state == State::Running),
+                    reply.parameters.jobs.all_running,
                     "list returned a terminal job"
                 );
             }
