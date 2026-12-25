@@ -3,7 +3,7 @@
 
 //! Temporary filesystem grants for a leased sandbox account.
 
-use crate::acl::{FILESYSTEM_ACL_LOCK, PathAccessEntry};
+use crate::acl::{PathAccessEntry, Win32Call};
 use crate::win32::{LocalSid, OsStatus};
 use anyhow::Result;
 use landstrip_sandbox::error::Error as LandstripError;
@@ -73,8 +73,8 @@ impl GrantPlan {
             // the target inaccessible. Propagating failures may be partial, so they
             // remain hard errors and the full journal is retained for recovery.
             Err((api, error))
-                if api != FILESYSTEM_ACL_LOCK
-                    && (api == "GetNamedSecurityInfoW" || !entry.propagate)
+                if api != Win32Call::AclLock
+                    && (api == Win32Call::GetSecurityInfo || !entry.propagate)
                     && entry.access_mode == GRANT_ACCESS
                     && OsStatus::is_locked(&error) =>
             {
@@ -93,8 +93,8 @@ impl GrantPlan {
         match entry.revoke(sid) {
             Ok(()) => Ok(()),
             Err((api, error))
-                if api != FILESYSTEM_ACL_LOCK
-                    && api != "SetEntriesInAclW"
+                if api != Win32Call::AclLock
+                    && api != Win32Call::SetEntries
                     && OsStatus::is_missing(&error) =>
             {
                 Ok(())
