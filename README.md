@@ -1,4 +1,4 @@
-<img src="packages/landstrip.github.io/readme-header.png" width="720"
+<img src="packages/landstrip.github.io/readme-header.svg"
      alt="Landstrip: Restrict a command's file and network access on Linux,
      macOS or Windows.">
 
