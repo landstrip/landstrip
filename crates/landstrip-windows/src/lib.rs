@@ -4,12 +4,6 @@
 //! Windows `AppContainer` and restricted-user sandbox backend for Landstrip.
 
 #![cfg(target_os = "windows")]
-#![deny(clippy::all)]
-#![deny(clippy::pedantic)]
-#![deny(clippy::unwrap_used)]
-#![deny(clippy::expect_used)]
-#![deny(clippy::panic)]
-#![deny(clippy::todo, clippy::unimplemented, clippy::unreachable)]
 
 mod acl;
 mod appcontainer;

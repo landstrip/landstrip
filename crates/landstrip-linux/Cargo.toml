@@ -45,3 +45,6 @@ syscalls = { version = "0.8", default-features = false }
 thiserror = "2.0"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 xattr = "1.6"
+
+[lints]
+workspace = true

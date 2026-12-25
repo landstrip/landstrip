@@ -15,3 +15,6 @@ landstrip-sandbox.workspace = true
 libc = "0.2"
 nix = { version = "0.32", features = ["event", "fs", "poll", "resource", "signal", "user"] }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

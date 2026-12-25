@@ -50,3 +50,6 @@ thiserror = "2.0"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 which = "8.0"
 xattr = "1.6"
+
+[lints]
+workspace = true

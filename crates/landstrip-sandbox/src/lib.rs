@@ -4,13 +4,6 @@
 //! Access policies that every Landstrip sandbox backend enforces, and the
 //! interfaces between a backend and its launcher.
 
-#![deny(clippy::all)]
-#![deny(clippy::pedantic)]
-#![deny(clippy::unwrap_used)]
-#![deny(clippy::expect_used)]
-#![deny(clippy::panic)]
-#![deny(clippy::todo, clippy::unimplemented, clippy::unreachable)]
-
 pub mod control;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod descriptors;

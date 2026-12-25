@@ -4,13 +4,6 @@
 //! The Varlink boundary. Domain errors retain their sources until this point;
 //! only wire types own serialized diagnostics.
 
-#![deny(clippy::all)]
-#![deny(clippy::pedantic)]
-#![deny(clippy::unwrap_used)]
-#![deny(clippy::expect_used)]
-#![deny(clippy::panic)]
-#![deny(clippy::todo, clippy::unimplemented, clippy::unreachable)]
-
 mod client;
 pub mod diagnostics;
 pub mod failure;

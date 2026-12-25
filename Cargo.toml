@@ -28,3 +28,13 @@ landstrip-macos = { version = "0.27.10", path = "crates/landstrip-macos" }
 landstrip-protocol = { version = "0.27.10", path = "crates/landstrip-protocol" }
 landstrip-sandbox = { version = "0.27.10", path = "crates/landstrip-sandbox" }
 landstrip-windows = { version = "0.27.10", path = "crates/landstrip-windows" }
+
+[workspace.lints.clippy]
+all = "deny"
+pedantic = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
