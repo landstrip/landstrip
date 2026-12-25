@@ -10,6 +10,7 @@ use crate::launch::{Launch, Ownership};
 use crate::outcome::CommandOutcome;
 use crate::parameters::Parameters;
 use anyhow::{Result, ensure};
+use landstrip_sandbox::shield::ShieldOrder;
 use serde::de::{SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -128,7 +129,7 @@ pub struct Start {
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
-    pub shields: Vec<String>,
+    pub shields: ShieldOrder,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub policy: Option<String>,
     #[serde(default, deserialize_with = "Launch::object")]
@@ -147,13 +148,6 @@ impl Start {
         }
         if self.args.iter().any(|arg| arg.contains('\0')) {
             return Err("args");
-        }
-        if self
-            .shields
-            .iter()
-            .any(|s| s.is_empty() || s.contains('\0'))
-        {
-            return Err("shields");
         }
         if self.policy.as_deref() == Some("-") {
             return Err("policy");

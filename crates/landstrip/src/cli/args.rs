@@ -712,6 +712,48 @@ impl<'a> Argv<'a> {
     }
 }
 
+impl StartArgs {
+    fn into_command(self, input: &Argv<'_>) -> Result<Command, Error> {
+        // A leading NUL marks non-UTF-8 argv, which Jobs cannot represent.
+        if self
+            .program
+            .iter()
+            .chain(&self.shield)
+            .chain(&self.policy)
+            .any(|value| value.starts_with('\0'))
+        {
+            return Err(Error::usage(
+                "start requires UTF-8 for the program, its arguments, --shield and --policy",
+            ));
+        }
+        let mut words = self.program.into_iter();
+        let program = words
+            .next()
+            .ok_or_else(|| Error::usage("start requires a program"))?;
+        let launch = input.launch(self.launch)?;
+        if matches!(launch.supervision.owner, Some(Ownership::Parent {})) {
+            return Err(Error::usage("supervision.owner mode parent requires run"));
+        }
+        let layers = self
+            .shield
+            .iter()
+            .map(|name| Shield::parse_layer(name))
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Error::usage)?;
+        let shields = ShieldOrder::from_layers(&layers)?;
+        Ok(Command::Job(
+            input.endpoint(self.endpoint)?,
+            Request::Start(Box::new(Start {
+                program,
+                args: words.collect(),
+                launch,
+                shields,
+                policy: self.policy,
+            })),
+        ))
+    }
+}
+
 impl CliCommand {
     fn into_command(self, input: &Argv<'_>) -> Result<Command, Error> {
         let request =
@@ -724,38 +766,7 @@ impl CliCommand {
             };
         Ok(match self {
             Self::Run(args) => args.into_command(input)?,
-            Self::Start(args) => {
-                // A leading NUL marks non-UTF-8 argv, which Jobs cannot represent.
-                if args
-                    .program
-                    .iter()
-                    .chain(&args.shield)
-                    .chain(&args.policy)
-                    .any(|value| value.starts_with('\0'))
-                {
-                    return Err(Error::usage(
-                        "start requires UTF-8 for the program, its arguments, --shield and --policy",
-                    ));
-                }
-                let mut words = args.program.into_iter();
-                let program = words
-                    .next()
-                    .ok_or_else(|| Error::usage("start requires a program"))?;
-                let launch = input.launch(args.launch)?;
-                if matches!(launch.supervision.owner, Some(Ownership::Parent {})) {
-                    return Err(Error::usage("supervision.owner mode parent requires run"));
-                }
-                Command::Job(
-                    input.endpoint(args.endpoint)?,
-                    Request::Start(Box::new(Start {
-                        program,
-                        args: words.collect(),
-                        launch,
-                        shields: args.shield,
-                        policy: args.policy,
-                    })),
-                )
-            }
+            Self::Start(args) => args.into_command(input)?,
             Self::List(args) => Command::Job(input.endpoint(args.endpoint)?, Request::List),
             Self::Get(args) => {
                 Command::Job(input.endpoint(args.endpoint)?, Request::Get { id: args.id })
