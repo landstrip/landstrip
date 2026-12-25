@@ -31,8 +31,9 @@ ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=x86_64-linux-gnu-gcc \
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C linker-features=-lld -C link-arg=-fuse-ld=mold" \
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold"
 
-COPY packages/ /src/packages/
-WORKDIR /src/packages/landstrip
+COPY Cargo.toml Cargo.lock /src/
+COPY crates/ /src/crates/
+WORKDIR /src/crates/landstrip
 ARG SOURCE_DATE_EPOCH
 RUN cargo build --locked --release --no-default-features --features appimage \
     --bins --target "$RUST_TARGET"

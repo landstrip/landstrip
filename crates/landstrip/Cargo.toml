@@ -1,16 +1,16 @@
 
 [package]
-authors = ["Jarkko Sakkinen <jarkko.sakkinen@iki.fi>"]
+authors.workspace = true
 description = "Run a command with restricted file and network access"
-edition = "2024"
-license = "LGPL-2.1-or-later"
-homepage = "https://github.com/landstrip/landstrip"
-repository = "https://github.com/landstrip/landstrip"
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
 name = "landstrip"
 default-run = "landstrip"
 readme = "README.md"
-rust-version = "1.95"
-version = "0.27.9"
+rust-version.workspace = true
+version.workspace = true
 
 [[bin]]
 name = "landstrip-broker"

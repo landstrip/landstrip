@@ -33,7 +33,7 @@ if [[ "${BUILDARCH:?}" != "${TARGETARCH:?}" ]]; then
   list_dependencies=("${runner[@]}" -E LD_TRACE_LOADED_OBJECTS=1)
 fi
 
-release="target/$target/release"
+release="../../target/$target/release"
 appdir="$PWD/AppDir"
 host="$appdir/usr/bin/landstrip"
 broker="$appdir/usr/bin/landstrip-broker"

@@ -64,7 +64,7 @@ npm install --save-dev @landstrip/landstrip
 ```
 
 npm installs the native executable for x64 or arm64. See the
-[build instructions](packages/landstrip/README.md#build) for source builds.
+[build instructions](crates/landstrip/README.md#build) for source builds.
 
 ## Usage
 
@@ -209,13 +209,13 @@ The `landstrip` crate also ships the [Varlink interfaces] (Apache-2.0).
 
 See [Artwork](ARTWORK.md) for image and diagram licenses and font credits.
 
-[job-lifecycle]: packages/landstrip/docs/job-lifecycle.svg
-[landstrip]: packages/landstrip
+[job-lifecycle]: crates/landstrip/docs/job-lifecycle.svg
+[landstrip]: crates/landstrip
 [@landstrip/landstrip]: packages/landstrip-cli
 [@landstrip/landstrip-api]: packages/landstrip-api
 [opencode-landstrip]: packages/opencode-landstrip
 [pi-landstrip]: packages/pi-landstrip
-[Varlink interfaces]: packages/landstrip/varlink
+[Varlink interfaces]: crates/landstrip/varlink
 [Jobs reference]: https://landstrip.github.io/landstrip.1.html#Jobs
 [job ownership]:
   https://landstrip.github.io/landstrip.1.html#Job_ownership_and_timeouts

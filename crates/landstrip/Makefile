@@ -29,7 +29,7 @@ install:
 	$(CARGO) build --release
 	$(INSTALL) -d "$(DESTDIR)$(BINDIR)" "$(DESTDIR)$(MANDIR)/man1" \
 		"$(DESTDIR)$(VARLINKDIR)"
-	$(INSTALL) -m 755 target/release/landstrip "$(DESTDIR)$(BINDIR)/landstrip"
+	$(INSTALL) -m 755 ../../target/release/landstrip "$(DESTDIR)$(BINDIR)/landstrip"
 	$(INSTALL) -m 644 man/man1/landstrip.1 "$(DESTDIR)$(MANDIR)/man1/landstrip.1"
 	$(INSTALL) -m 644 $(INTERFACES) "$(DESTDIR)$(VARLINKDIR)/"
 

@@ -14,7 +14,7 @@ build script].
 
 [CC BY-SA 4.0]: https://creativecommons.org/licenses/by-sa/4.0/
 [OFL]: https://openfontlicense.org/open-font-license-official-text/
-[AppImage build script]: packages/landstrip/scripts/make-appimage.sh
+[AppImage build script]: crates/landstrip/scripts/make-appimage.sh
 
 ## Checking notices
 
@@ -39,7 +39,7 @@ require embedded metadata.
 | [Site header logo](packages/landstrip.github.io/src/landstrip-shield.png)              | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Header logo artwork                    |
 | [Browser tab icon](packages/landstrip.github.io/src/landstrip.ico)                     | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Icon derived from the header logo      |
 | [Landstrip — Mökkivieras](packages/landstrip.github.io/src/landstrip-mokkivieras.svg) | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Mökkivieras illustration               |
-| [Job lifecycle diagram](packages/landstrip/docs/job-lifecycle.svg)                    | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Job lifecycle diagram                  |
+| [Job lifecycle diagram](crates/landstrip/docs/job-lifecycle.svg)                    | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Job lifecycle diagram                  |
 | [Architecture diagram](README.md)                                                     | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Mermaid diagram only                   |
 | [Pi screenshot](packages/pi-landstrip/screenshot.png)                                 | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Acme demo material only                |
 | [OpenCode screenshot](packages/opencode-landstrip/screenshot.png)                     | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Acme demo material only                |

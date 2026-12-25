@@ -5,7 +5,7 @@ commands, launch settings, policies, and protocols.
 
 ## Build
 
-Use the Rust toolchain in [rust-toolchain.toml]. From `packages/landstrip`, run:
+Use the Rust toolchain in [rust-toolchain.toml]. From `crates/landstrip`, run:
 
 ```sh
 make all
@@ -15,10 +15,10 @@ Use `container` on Linux, `seatbelt` on macOS, or `appcontainer` on Windows. For
 example, check the Linux debug build:
 
 ```sh
-target/debug/landstrip doctor -s container
+../../target/debug/landstrip doctor -s container
 ```
 
-On Windows, use `target/debug/landstrip.exe`.
+On Windows, use `../../target/debug/landstrip.exe`.
 
 ## Source layout
 
@@ -67,7 +67,7 @@ printf '%s\0' '{"method":"io.github.landstrip.Policy.Resolve",
 See [manual examples] for Unix socket and Windows named pipe listeners.
 
 Change `Sandbox` errors in `src/protocol/failure/schema.rs`, then regenerate the
-interface from `packages/landstrip`:
+interface from `crates/landstrip`:
 
 ```sh
 interface=varlink/io.github.landstrip.Sandbox.varlink

@@ -93,7 +93,7 @@ head_commit="$(git rev-parse HEAD)"
 SOURCE_DATE_EPOCH="$(git show -s --format=%ct "$head_commit")"
 export SOURCE_DATE_EPOCH
 
-cargo_root="$repo_root/packages/landstrip"
+cargo_root="$repo_root"
 package_json="$repo_root/packages/landstrip-cli/package.json"
 [[ -f "$cargo_root/Cargo.toml" ]] || die "missing $cargo_root/Cargo.toml"
 [[ -f "$package_json" ]] || die "missing $package_json"
@@ -108,7 +108,7 @@ cargo_version="$(
   || die "package.json version $version does not match Cargo.toml $cargo_version"
 printf 'packaging landstrip %s (%s)\n' "$version" "${head_commit:0:12}"
 
-# Resolve relative CARGO_TARGET_DIR from packages/landstrip, where Cargo runs.
+# Resolve relative CARGO_TARGET_DIR from the repository root, where Cargo runs.
 package_target_root="$(
   "$NODE" -e '
     const [root, target] = process.argv.slice(1);
@@ -297,7 +297,7 @@ build_appimage() {
   esac
 
   mkdir -p "$context" || return 1
-  git archive "$head_commit" packages/landstrip \
+  git archive "$head_commit" Cargo.toml Cargo.lock crates \
     | "$TAR" -xf - -C "$context" || return 1
   if [[ -z "$runtime" && -f "$cache/runtime-20251108-$arch" ]]; then
     runtime="$cache/runtime-20251108-$arch"
@@ -314,7 +314,7 @@ build_appimage() {
 
   # Apple container otherwise exports into a linux_<arch> subdirectory.
   "$CONTAINER" build --platform "linux/$oci_arch" \
-    --file "$context/packages/landstrip/scripts/Containerfile" \
+    --file "$context/crates/landstrip/scripts/Containerfile" \
     --build-arg "RUST_TARGET=$target" --build-arg "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH" \
     --output "type=local,dest=$output,platform-split=false" "$context"
 }

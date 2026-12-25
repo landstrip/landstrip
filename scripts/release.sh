@@ -35,8 +35,8 @@ while IFS= read -r extension_dir; do
 done <<<"$extension_list"
 
 release_files=(
-  packages/landstrip/Cargo.toml
-  packages/landstrip/Cargo.lock
+  Cargo.toml
+  Cargo.lock
   package.json
   package-lock.json
   packages/landstrip-cli/package.json
@@ -47,7 +47,7 @@ release_files=(
   npm/linux-arm64/package.json
   npm/win32-x64/package.json
   npm/win32-arm64/package.json
-  packages/landstrip/man/man1/landstrip.1
+  crates/landstrip/man/man1/landstrip.1
 )
 for package_dir in "${extension_dirs[@]}"; do
   release_files+=("$package_dir/package.json" "$package_dir/package-lock.json")
@@ -97,7 +97,7 @@ git tag -s "$signing_check_tag" -m "landstrip release signing check" \
 git tag -d "$signing_check_tag" >/dev/null
 signing_check_tag=""
 
-core_ver="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' packages/landstrip/Cargo.toml | head -1)"
+core_ver="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' Cargo.toml | head -1)"
 [[ -n "$core_ver" ]] || die "cannot find version in Cargo.toml"
 version_parts "$core_ver"
 ver_gt "$next_a" "$next_b" "$next_c" "$VERSION_A" "$VERSION_B" "$VERSION_C" \
@@ -234,18 +234,15 @@ for (const packageDir of packageDirs) {
 fs.writeFileSync(rootLockPath, `${JSON.stringify(rootLock, null, 2)}\n`);
 NODE
 
-sed -E -i.bak "s/^([[:space:]]*version[[:space:]]*=[[:space:]]*)\"${core_ver//./\\.}\"/\1\"$next_ver\"/" packages/landstrip/Cargo.toml
-rm -f packages/landstrip/Cargo.toml.bak
-grep -q "^version = \"$next_ver\"" packages/landstrip/Cargo.toml \
+sed -E -i.bak "s/^([[:space:]]*version[[:space:]]*=[[:space:]]*)\"${core_ver//./\\.}\"/\1\"$next_ver\"/" Cargo.toml
+rm -f Cargo.toml.bak
+grep -q "^version = \"$next_ver\"" Cargo.toml \
   || die "failed to update version in Cargo.toml"
-(
-  cd packages/landstrip
-  cargo metadata --format-version 1 >/dev/null
-)
-grep -A2 '^name = "landstrip"' packages/landstrip/Cargo.lock | grep -Fx "version = \"$next_ver\"" >/dev/null \
+cargo metadata --format-version 1 >/dev/null
+grep -A2 '^name = "landstrip"' Cargo.lock | grep -Fx "version = \"$next_ver\"" >/dev/null \
   || die "failed to update version in Cargo.lock"
 
-manpage=packages/landstrip/man/man1/landstrip.1
+manpage=crates/landstrip/man/man1/landstrip.1
 header=".TH LANDSTRIP 1 $(date -u +%Y-%m-%d) \"landstrip $next_ver\""
 sed -i.bak "s/^\\.TH LANDSTRIP 1 .*/$header/" "$manpage"
 rm -f "$manpage.bak"
@@ -254,7 +251,6 @@ grep -Fxq "$header" "$manpage" || die "failed to update $manpage"
 npm run ci:extensions:local
 
 (
-  cd packages/landstrip
   cargo fmt --all --check
   features=selftest
   [[ "$(uname -s)" == Linux ]] && features+=,appimage

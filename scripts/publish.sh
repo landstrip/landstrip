@@ -246,7 +246,7 @@ complete_release() {
     distributions="$(NPM="$NPM" NODE="$NODE" "${check_npm[@]}")"
   fi
 
-  publish_cargo_package "$repo_root/packages/landstrip"
+  publish_cargo_package "$repo_root/crates/landstrip"
   "$NODE" scripts/update-npm-integrity.mjs "$version" "${extension_dirs[@]}" <<<"$distributions"
   git add -- "${lock_files[@]}"
   if ! git diff --cached --quiet; then
@@ -315,7 +315,7 @@ check_packaged_sources() {
   # tree with different content than the tag.
   if [[ "$tag_commit" != "$head_commit" ]] &&
     ! git diff --quiet "$tag_commit" "$head_commit" -- \
-      npm packages package-lock.json "$@"; then
+      npm packages package-lock.json crates Cargo.toml Cargo.lock "$@"; then
     die "packaged sources changed since tag $version"
   fi
 }
@@ -358,7 +358,7 @@ printf 'staging tag %s\n' "$version"
 
 cargo_version="$(
   sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' \
-    "$cargo_root/packages/landstrip/Cargo.toml"
+    "$cargo_root/Cargo.toml"
 )"
 cargo_version="${cargo_version%%$'\n'*}"
 [[ "$version" == "$cargo_version" ]] \
@@ -444,7 +444,7 @@ for package_dir in "${npm_package_dirs[@]}"; do
 done
 NPM="$NPM" NODE="$NODE" scripts/publish-npm-provenance.sh preflight "$version" "$workdir/release"
 
-publish_cargo_package "$cargo_root/packages/landstrip"
+publish_cargo_package "$cargo_root/crates/landstrip"
 stage_github_release
 github_release_exists || die "cannot find newly staged GitHub release $version"
 complete_release

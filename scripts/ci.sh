@@ -47,8 +47,6 @@ binary_name=landstrip
 [[ "$host_platform" == win32-* ]] && binary_name=landstrip.exe
 
 (
-  cd packages/landstrip
-
   # A concurrent cargo build can replace the executable between worker launches.
   mkdir -p target
   test_dir="$(mktemp -d target/selftest.XXXXXXXX)"
@@ -113,7 +111,7 @@ printf '==> pack local CLI, API, and platform packages (%s)\n' "$host_platform"
 pack_dir="$(mktemp -d)"
 trap 'rm -rf "$pack_dir"' EXIT
 pack_local_packages "$pack_dir" "npm/$host_platform" \
-  "packages/landstrip/target/debug/$binary_name"
+  "target/debug/$binary_name"
 printf '==> npm install local CLI, API, and platform packages\n'
 "$NPM" install --package-lock=false --ignore-scripts --no-save "${local_tarballs[@]}"
 "$NODE" packages/landstrip-cli/bin/landstrip.js --version >/dev/null
@@ -128,7 +126,7 @@ done
 cmp "$site/logo.png" "$pack_dir/site/logo.png"
 diff -r "$site/src/fonts" "$pack_dir/site/fonts"
 
-export PATH="$repo_root/packages/landstrip/target/debug:$PATH"
+export PATH="$repo_root/target/debug:$PATH"
 
 printf '==> extension checks\n'
 # npm run replaces NODE with its own executable.
@@ -136,13 +134,12 @@ CARGO="$CARGO" NODE="$NODE" NPM="$NPM" \
   ./scripts/test-extensions.sh --local-root "${local_tarballs[@]}"
 
 if [[ -n "${CI_MSRV:-}" ]]; then
-  version="$(sed -n 's/^[[:space:]]*rust-version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' packages/landstrip/Cargo.toml)"
+  version="$(sed -n 's/^[[:space:]]*rust-version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' Cargo.toml)"
   [[ -n "$version" ]] || die "no rust-version in Cargo.toml"
   printf '==> MSRV cargo +%s\n' "$version"
   require_command rustup
   rustup toolchain install "$version"
   (
-    cd packages/landstrip
     "$CARGO" +"$version" build
   )
 fi

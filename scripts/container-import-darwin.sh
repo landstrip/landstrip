@@ -10,7 +10,7 @@
 #
 # Env:
 #   CONTAINER   Container runtime to drive (default: docker)
-#   SDK_DIR     Target SDK directory (default: packages/landstrip/target/sdk)
+#   SDK_DIR     Target SDK directory (default: target/sdk)
 
 set -euo pipefail
 
@@ -23,7 +23,7 @@ cd "$repo_root"
 source "$script_dir/sha256.sh"
 
 CONTAINER="${CONTAINER:-docker}"
-SDK_DIR="${SDK_DIR:-packages/landstrip/target/sdk}"
+SDK_DIR="${SDK_DIR:-target/sdk}"
 IMAGE_BASE="ghcr.io/cross-rs/aarch64-apple-darwin-cross"
 IMAGE_TAG="${IMAGE_TAG:-local}"
 

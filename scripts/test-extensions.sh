@@ -70,7 +70,7 @@ restricted_user_setup=0
 
 cleanup_local_root() {
   if ((restricted_user_setup)); then
-    "packages/landstrip/target/debug/$binary" windows uninstall >/dev/null 2>&1 || true
+    "target/debug/$binary" windows uninstall >/dev/null 2>&1 || true
   fi
   [[ -z "${pack_dir:-}" ]] || rm -rf "$pack_dir"
 }
@@ -89,10 +89,9 @@ if ((local_root)); then
     # shellcheck source=pack-local.sh
     source scripts/pack-local.sh
     pack_dir="$(mktemp -d)"
-    "$CARGO" build --locked --manifest-path packages/landstrip/Cargo.toml \
-      --target-dir packages/landstrip/target
+    "$CARGO" build --locked --target-dir target
     pack_local_packages "$pack_dir" "$platform_package" \
-      "packages/landstrip/target/debug/$binary"
+      "target/debug/$binary"
   else
     (($# == 3)) || {
       printf 'expected platform, CLI and API tarballs\n' >&2
@@ -108,7 +107,7 @@ if ((local_root)); then
   fi
 
   if [[ "$platform_package" == npm/win32-* && "${CI:-}" == true ]]; then
-    "packages/landstrip/target/debug/$binary" windows install \
+    "target/debug/$binary" windows install \
       --restricted-accounts 2 --unrestricted-accounts 0
     restricted_user_setup=1
     export LANDSTRIP_TEST_RESTRICTED_USER=1
@@ -130,9 +129,9 @@ done
 
 "${extension_dirs[0]}/node_modules/.bin/oxfmt" --check \
   -c "${extension_dirs[0]}/.oxfmtrc.json" \
-  README.md packages/*/README.md packages/landstrip-api/lib/*.d.ts
+  README.md crates/*/README.md packages/*/README.md packages/landstrip-api/lib/*.d.ts
 
 if ((restricted_user_setup)); then
-  "packages/landstrip/target/debug/$binary" windows uninstall
+  "target/debug/$binary" windows uninstall
   restricted_user_setup=0
 fi

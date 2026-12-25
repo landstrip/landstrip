@@ -26,14 +26,14 @@ clippy: ## Lint with clippy
 check-artwork: ## Lint artwork copyright and license notices
 	$(NODE) scripts/check-artwork.mjs
 
-check-man: packages/landstrip/man/man1/landstrip.1 ## Lint landstrip(1)
+check-man: crates/landstrip/man/man1/landstrip.1 ## Lint landstrip(1)
 	$(LEXGROG) $<
 	$(MANDOC) -Tlint -Wstyle $<
 	@warnings="$$( $(GROFF) -man -Tutf8 -ww -z $< 2>&1 )" && test -z "$$warnings" || \
 		{ printf '%s\n' "$$warnings" >&2; exit 1; }
 
 package: ## Package release binaries
-	$(MAKE) -C packages/landstrip $@ CARGO="$(CARGO)" \
+	$(MAKE) -C crates/landstrip $@ CARGO="$(CARGO)" \
 		CARGO_ZIGBUILD="$(CARGO_ZIGBUILD)" CONTAINER="$(CONTAINER)" NODE="$(NODE)"
 
 install: ## Install landstrip
@@ -43,7 +43,7 @@ uninstall: ## Uninstall landstrip
 clean: ## Remove build artifacts
 
 all clippy install uninstall clean:
-	$(MAKE) -C packages/landstrip $@ CARGO="$(CARGO)" \
+	$(MAKE) -C crates/landstrip $@ CARGO="$(CARGO)" \
 		CARGO_ZIGBUILD="$(CARGO_ZIGBUILD)" NODE="$(NODE)"
 
 ci: ## Run the local CI script
