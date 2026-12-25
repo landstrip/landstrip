@@ -18,7 +18,6 @@ use landstrip_sandbox::policy::settings::SandboxDarwin;
 use landstrip_sandbox::policy::{
     AccessPolicy, Carveouts, DenialScope, NetworkAccess, ReadAccess, UnixSocketAccess,
 };
-use landstrip_sandbox::resources::ResourceLimits;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
@@ -31,30 +30,6 @@ use std::ptr;
 
 const SBPL_PROFILE_FLAGS: u64 = 0;
 const SANDBOX_FILTER_NONE: libc::c_int = 0;
-
-/// Limits that a child process applies to itself before `exec`.
-trait ProcessLimits {
-    fn apply_to_child(self);
-}
-
-impl ProcessLimits for ResourceLimits {
-    fn apply_to_child(self) {
-        use nix::sys::resource::{Resource, getrlimit, setrlimit};
-
-        if let Some(memory) = self.memory {
-            let resource = Resource::RLIMIT_DATA;
-            if let Err(error) = getrlimit(resource).and_then(|(soft, hard)| {
-                let cap = memory.bytes().min(hard);
-                setrlimit(resource, soft.min(cap), cap)
-            }) {
-                tracing::warn!(%error, "cannot set process data limit");
-            }
-        }
-        if self.cpu.is_some() || self.pids.is_some() {
-            tracing::warn!("macOS has no per-run CPU rate or process count limit");
-        }
-    }
-}
 
 /// The macOS Seatbelt sandbox.
 pub struct Seatbelt;
