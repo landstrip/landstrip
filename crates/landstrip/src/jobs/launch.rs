@@ -164,8 +164,8 @@ impl Launcher {
     fn command(&self, mut request: Start, id: &JobId) -> Result<(Command, Option<Capture>)> {
         let mut command = Command::new(&*self.executable);
         command.args(["run", "--job-id", id.as_str()]);
-        for shield in &request.shields {
-            command.arg("--shield").arg(shield);
+        for shield in request.shields.layers() {
+            command.arg("--shield").arg(shield.as_ref());
         }
         if let Some(policy) = &request.policy {
             let mut argument = OsString::from("--policy=");

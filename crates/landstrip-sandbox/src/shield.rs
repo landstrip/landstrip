@@ -115,6 +115,12 @@ impl ShieldOrder {
     }
 }
 
+impl Default for ShieldOrder {
+    fn default() -> Self {
+        Self::NATIVE
+    }
+}
+
 impl Serialize for ShieldOrder {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
         serializer.collect_seq(self.0.iter().map(AsRef::as_ref))
