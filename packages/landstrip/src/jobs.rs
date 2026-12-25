@@ -274,8 +274,15 @@ impl Control {
             (None, Ok(code)) => (code, State::Exited { exit_code: code }),
         };
         job.state = state;
-        store.save(&job)?;
-        result.map(|_| code)
+        match (result, store.save(&job)) {
+            (Ok(_), saved) => saved.map(|()| code),
+            (Err(error), saved) => {
+                if let Err(save_error) = saved {
+                    tracing::error!(id = %job.id, error = %format_args!("{save_error:#}"), "save final job state");
+                }
+                Err(error)
+            }
+        }
     }
 
     pub(crate) fn interval() -> Duration {
