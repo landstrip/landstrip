@@ -1061,28 +1061,14 @@ function taskTranscript(task: TaskRecord, page?: TranscriptPage): string {
   try {
     const session = SessionManager.open(task.sessionFile, task.sessionDir);
     const entries = session.buildContextEntries();
+    const noMessages = 'Child session has no messages yet.';
     if (page) {
       return (
         transcriptPage(sessionTranscriptFragments(entries, page.offset === undefined), page) ??
-        'Child session has no messages yet.'
+        noMessages
       );
     }
-
-    const lines: string[] = [];
-    for (const entry of entries) {
-      if (entry.type !== 'message') continue;
-      const message = entry.message as unknown;
-      if (!isRecord(message) || typeof message.role !== 'string') continue;
-
-      const content = messageContentText(message);
-      if (!content) continue;
-      const role =
-        message.role === 'toolResult' && typeof message.toolName === 'string'
-          ? `tool:${message.toolName}`
-          : message.role;
-      lines.push(`${role}: ${content}`);
-    }
-    return lines.length ? lines.join('\n') : 'Child session has no messages yet.';
+    return [...sessionTranscriptFragments(entries, false)].join('') || noMessages;
   } catch (error) {
     const message = `Could not read child session: ${formatError(error)}`;
     return page ? limitTranscriptPage(message) : message;
