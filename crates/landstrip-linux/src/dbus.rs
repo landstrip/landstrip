@@ -10,6 +10,7 @@ use nix::fcntl::{OFlag, open};
 use nix::poll::{PollFd, PollFlags, poll};
 use nix::sys::stat::{Mode, fstat};
 use nix::unistd::{UnlinkatFlags, mkdtemp, read, unlinkat};
+use socket2::SockRef;
 use std::collections::{HashMap, hash_map::Entry};
 use std::fs;
 use std::hash::BuildHasher;
@@ -80,18 +81,21 @@ impl<P, S: BuildHasher> ProxyCache for HashMap<InodeKey, P, S> {
     }
 }
 
+enum FlagReset {
+    None,
+    Nonblocking,
+    Original(i32),
+}
+
 /// Temporarily switches a socket descriptor to nonblocking mode.
-///
-/// The original flags are restored when the scope is dropped unless the
-/// descriptor was already nonblocking.
 pub struct NonblockScope<'a> {
     fd: BorrowedFd<'a>,
-    original_flags: i32,
-    was_nonblocking: bool,
+    reset: FlagReset,
 }
 
 impl<'a> NonblockScope<'a> {
-    /// Switches `fd` to nonblocking mode for the lifetime of the scope.
+    /// Switches `fd` to nonblocking mode and restores its original flags on
+    /// drop if the scope enabled nonblocking mode.
     ///
     /// # Errors
     ///
@@ -109,17 +113,35 @@ impl<'a> NonblockScope<'a> {
         {
             return Err(Errno::from_io(&io::Error::last_os_error(), Errno::EBADF));
         }
-        Ok(Self {
-            fd,
-            original_flags: flags,
-            was_nonblocking,
-        })
+        let reset = if was_nonblocking {
+            FlagReset::None
+        } else {
+            FlagReset::Original(flags)
+        };
+        Ok(Self { fd, reset })
+    }
+
+    /// Switches a socket to nonblocking mode, clearing only `O_NONBLOCK` on
+    /// drop if the scope enabled it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the kernel error from inspecting or updating the socket flags.
+    pub fn enter_socket(fd: BorrowedFd<'a>) -> io::Result<Self> {
+        let socket = SockRef::from(&fd);
+        let reset = if socket.nonblocking()? {
+            FlagReset::None
+        } else {
+            socket.set_nonblocking(true)?;
+            FlagReset::Nonblocking
+        };
+        Ok(Self { fd, reset })
     }
 
     /// Returns whether the descriptor was already nonblocking.
     #[must_use]
     pub const fn was_nonblocking(&self) -> bool {
-        self.was_nonblocking
+        matches!(self.reset, FlagReset::None)
     }
 }
 
@@ -131,8 +153,14 @@ impl AsFd for NonblockScope<'_> {
 
 impl Drop for NonblockScope<'_> {
     fn drop(&mut self) {
-        if !self.was_nonblocking {
-            let _ = unsafe { libc::fcntl(self.fd.as_raw_fd(), libc::F_SETFL, self.original_flags) };
+        match self.reset {
+            FlagReset::None => {}
+            FlagReset::Nonblocking => {
+                let _ = SockRef::from(&self.fd).set_nonblocking(false);
+            }
+            FlagReset::Original(flags) => {
+                let _ = unsafe { libc::fcntl(self.fd.as_raw_fd(), libc::F_SETFL, flags) };
+            }
         }
     }
 }

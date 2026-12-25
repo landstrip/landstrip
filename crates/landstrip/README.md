@@ -26,16 +26,15 @@ On Windows, use `../../target/debug/landstrip.exe`.
   and the traits every sandbox backend implements.
 - `crates/landstrip-protocol/`: Varlink interfaces, their wire types, the launch
   document, and the monitor encoding.
-- `crates/landstrip-linux/`: shared Linux kernel interfaces for path
-  resolution, mediation, namespaces, supervision, and placement.
+- `crates/landstrip-linux/`: shared Linux kernel interfaces for path resolution,
+  mediation, namespaces, supervision, and placement.
 - `crates/landstrip-container/`: Landlock and seccomp mediation for the
   container shield.
-- `crates/landstrip-machine/`: the KVM machine shield, guest memory,
-  syscall broker, and per-architecture code under `src/arch/`.
+- `crates/landstrip-machine/`: the KVM machine shield, guest memory, syscall
+  broker, and per-architecture code under `src/arch/`.
 - `crates/landstrip-macos/`: the Seatbelt profile and native process
   supervision.
-- `crates/landstrip-windows/`: the `AppContainer` and restricted-user
-  backends.
+- `crates/landstrip-windows/`: the `AppContainer` and restricted-user backends.
 - `crates/landstrip/`: the CLI, jobs, Varlink service, selftest, and host
   dispatcher.
 

@@ -132,7 +132,7 @@ impl SessionBusGrant {
                 return Ok(None);
             }
             let addr = SockAddr::unix(proc_path)?;
-            let scope = NonblockScope::enter(self.sock.as_fd())?;
+            let scope = NonblockScope::enter_socket(self.sock.as_fd())?;
             let sock = SockRef::from(&scope);
             let mut retry_dead_proxy = false;
             for step in 0..200 {
