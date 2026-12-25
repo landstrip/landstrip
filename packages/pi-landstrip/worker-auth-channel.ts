@@ -18,12 +18,17 @@ function isRequestId(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
-function record(value: unknown): value is Record<string, unknown> {
+function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function snapshot(value: unknown): value is WorkerAuthSnapshot {
-  if (!record(value) || !record(value.auth) || !record(value.auth.auth) || !record(value.model)) {
+  if (
+    !isRecord(value) ||
+    !isRecord(value.auth) ||
+    !isRecord(value.auth.auth) ||
+    !isRecord(value.model)
+  ) {
     return false;
   }
   const { auth, env } = value.auth;
@@ -35,9 +40,9 @@ function snapshot(value: unknown): value is WorkerAuthSnapshot {
     (auth.apiKey === undefined || typeof auth.apiKey === 'string') &&
     (auth.baseUrl === undefined || typeof auth.baseUrl === 'string') &&
     (auth.headers === undefined ||
-      (record(auth.headers) &&
+      (isRecord(auth.headers) &&
         Object.values(auth.headers).every((v) => v === null || typeof v === 'string'))) &&
-    (env === undefined || (record(env) && Object.values(env).every((v) => typeof v === 'string')))
+    (env === undefined || (isRecord(env) && Object.values(env).every((v) => typeof v === 'string')))
   );
 }
 
@@ -69,7 +74,7 @@ function frames(pipe: Duplex, receive: (value: Record<string, unknown>) => void,
       } catch {
         return bad();
       }
-      if (!record(value)) return bad();
+      if (!isRecord(value)) return bad();
       buffer = '';
       frameBytes = 0;
       start = end + 1;
