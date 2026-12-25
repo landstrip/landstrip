@@ -20,8 +20,6 @@
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=package-target.sh
-source "$script_dir/package-target.sh"
 # shellcheck source=../../../scripts/sha256.sh
 source "$script_dir/../../../scripts/sha256.sh"
 
@@ -336,7 +334,7 @@ for platform in "${requested[@]}"; do
     [[ -n "$rust_host_triple" ]] || die "cannot determine rustc host triple"
   fi
   IFS='|' read -r _ triple _ <<<"$entry"
-  if [[ "$(package_build_driver "$rust_host_triple" "$triple")" == zigbuild ]]; then
+  if [[ "$triple" != "$rust_host_triple" ]]; then
     needs_zigbuild=1
   fi
 done
@@ -414,7 +412,7 @@ for platform in "${requested[@]}"; do
     failed+=("$platform: rustup target not installed: $triple")
     printf 'fail: %s (rustup target add %s)\n' "$platform" "$triple" >&2
     continue
-  elif [[ "$(package_build_driver "$rust_host_triple" "$triple")" == cargo ]]; then
+  elif [[ "$triple" == "$rust_host_triple" ]]; then
     printf '==> %s (%s via cargo)\n' "$platform" "$triple"
     if ! build_with_cargo "$triple"; then
       failed+=("$platform: cargo build failed")
