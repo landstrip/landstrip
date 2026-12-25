@@ -9,23 +9,27 @@ use super::task::TaskCall;
 use super::{Process, Regs, SyscallArgs, ThreadState};
 use syscalls::{Errno, Sysno};
 
-pub(super) fn serve(
-    process: &Process,
-    thread: &mut ThreadState,
-    syscall: Sysno,
-    registers: &Regs,
-) -> Result<u64, Errno> {
-    if syscall.is_denied() {
-        return Err(Errno::EPERM);
-    }
-    let memory = &process.machine.memory;
-    SocketCall { process, registers }
+impl Process {
+    pub(super) fn serve(
+        &self,
+        thread: &mut ThreadState,
+        syscall: Sysno,
+        registers: &Regs,
+    ) -> Result<u64, Errno> {
+        if syscall.is_denied() {
+            return Err(Errno::EPERM);
+        }
+        let memory = &self.machine.memory;
+        SocketCall {
+            process: self,
+            registers,
+        }
         .dispatch(syscall)
         .or_else(|| {
             let call = Call {
-                process,
-                sink: &process.denials,
-                policy: &process.policy,
+                process: self,
+                sink: &self.denials,
+                policy: &self.policy,
                 syscall,
                 registers,
                 memory,
@@ -34,23 +38,36 @@ pub(super) fn serve(
                 .or_else(|| call.mutation_syscall())
                 .or_else(|| call.metadata_syscall())
         })
-        .or_else(|| MemoryCall { process, registers }.dispatch(syscall))
-        .or_else(|| DescriptorCall { process, registers }.dispatch(syscall))
-        .or_else(|| super::descriptor::epoll(syscall, registers, memory, thread))
+        .or_else(|| {
+            MemoryCall {
+                process: self,
+                registers,
+            }
+            .dispatch(syscall)
+        })
+        .or_else(|| {
+            let call = DescriptorCall {
+                process: self,
+                registers,
+            };
+            call.dispatch(syscall)
+                .or_else(|| call.epoll(syscall, thread))
+        })
         .or_else(|| {
             TaskCall {
-                process,
+                process: self,
                 registers,
                 thread,
             }
             .dispatch(syscall)
         })
-        .or_else(|| process.timers.dispatch(syscall, registers, memory))
-        .or_else(|| super::transfer::dispatch(syscall, registers, memory))
-        .or_else(|| super::ipc::dispatch(process.mqueue, registers, memory, syscall))
-        .or_else(|| SyscallArgs::plain_syscall(process, thread, syscall, registers, memory))
+        .or_else(|| self.timers.dispatch(syscall, registers, memory))
+        .or_else(|| super::transfer::IoCall::dispatch(syscall, registers, memory))
+        .or_else(|| self.mqueue.dispatch(registers, memory, syscall))
+        .or_else(|| SyscallArgs::plain_syscall(self, thread, syscall, registers, memory))
         .unwrap_or_else(|| {
             tracing::debug!(syscall = syscall.name(), "unhandled syscall");
             Err(Errno::ENOSYS)
         })
+    }
 }

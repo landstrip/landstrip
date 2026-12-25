@@ -4,25 +4,25 @@
 use super::{GuestFd, GuestMemory, Regs, SyscallArgs, WORD_SIZE};
 use syscalls::{Errno, Sysno};
 
-struct BufferIo {
+pub(super) struct BufferIo {
     fd: GuestFd,
     buffer: u64,
     count: u64,
 }
 
-struct PositionedIo {
+pub(super) struct PositionedIo {
     io: BufferIo,
     offset: u64,
 }
 
-struct Sendfile {
+pub(super) struct Sendfile {
     output: GuestFd,
     input: GuestFd,
     offset: u64,
     count: u64,
 }
 
-struct Splice {
+pub(super) struct Splice {
     input: GuestFd,
     input_offset: u64,
     output: GuestFd,
@@ -31,14 +31,14 @@ struct Splice {
     flags: u64,
 }
 
-struct Tee {
+pub(super) struct Tee {
     input: GuestFd,
     output: GuestFd,
     count: u64,
     flags: u64,
 }
 
-enum IoCall {
+pub(super) enum IoCall {
     Read(BufferIo),
     Write(BufferIo),
     Pread(PositionedIo),
@@ -127,39 +127,41 @@ impl IoCall {
     }
 }
 
-pub(super) fn dispatch(
-    syscall: Sysno,
-    registers: &Regs,
-    memory: &GuestMemory,
-) -> Option<Result<u64, Errno>> {
-    Some(match IoCall::decode(syscall, registers)? {
-        IoCall::Read(args) => args.forward(Sysno::read, memory, 0),
-        IoCall::Write(args) => args.forward(Sysno::write, memory, 0),
-        IoCall::Pread(args) => args.io.forward(Sysno::pread64, memory, args.offset),
-        IoCall::Pwrite(args) => args.io.forward(Sysno::pwrite64, memory, args.offset),
-        IoCall::Sendfile(args) => SyscallArgs::invoke(
-            Sysno::sendfile,
-            &[
-                args.output.syscall_fd(),
-                args.input.syscall_fd(),
-                memory.translated_address(args.offset, WORD_SIZE),
-                args.count,
-                0,
-                0,
-            ],
-        ),
-        IoCall::Splice(args) => args.forward(Sysno::splice, memory),
-        IoCall::CopyFileRange(args) => args.forward(Sysno::copy_file_range, memory),
-        IoCall::Tee(args) => SyscallArgs::invoke(
-            Sysno::tee,
-            &[
-                args.input.syscall_fd(),
-                args.output.syscall_fd(),
-                args.count,
-                args.flags,
-                0,
-                0,
-            ],
-        ),
-    })
+impl IoCall {
+    pub(super) fn dispatch(
+        syscall: Sysno,
+        registers: &Regs,
+        memory: &GuestMemory,
+    ) -> Option<Result<u64, Errno>> {
+        Some(match Self::decode(syscall, registers)? {
+            Self::Read(args) => args.forward(Sysno::read, memory, 0),
+            Self::Write(args) => args.forward(Sysno::write, memory, 0),
+            Self::Pread(args) => args.io.forward(Sysno::pread64, memory, args.offset),
+            Self::Pwrite(args) => args.io.forward(Sysno::pwrite64, memory, args.offset),
+            Self::Sendfile(args) => SyscallArgs::invoke(
+                Sysno::sendfile,
+                &[
+                    args.output.syscall_fd(),
+                    args.input.syscall_fd(),
+                    memory.translated_address(args.offset, WORD_SIZE),
+                    args.count,
+                    0,
+                    0,
+                ],
+            ),
+            Self::Splice(args) => args.forward(Sysno::splice, memory),
+            Self::CopyFileRange(args) => args.forward(Sysno::copy_file_range, memory),
+            Self::Tee(args) => SyscallArgs::invoke(
+                Sysno::tee,
+                &[
+                    args.input.syscall_fd(),
+                    args.output.syscall_fd(),
+                    args.count,
+                    args.flags,
+                    0,
+                    0,
+                ],
+            ),
+        })
+    }
 }

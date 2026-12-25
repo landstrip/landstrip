@@ -270,21 +270,21 @@ impl Ioctl {
     }
 }
 
-pub(super) fn epoll(
-    syscall: Sysno,
-    registers: &Regs,
-    memory: &GuestMemory,
-    thread: &mut ThreadState,
-) -> Option<Result<u64, Errno>> {
-    let call = EpollCall::decode(syscall, registers.arguments())?;
-    Some(call.forward(syscall, memory, thread))
-}
 pub(super) struct DescriptorCall<'a> {
     pub(super) process: &'a Process,
     pub(super) registers: &'a Regs,
 }
 
 impl DescriptorCall<'_> {
+    pub(super) fn epoll(
+        &self,
+        syscall: Sysno,
+        thread: &mut ThreadState,
+    ) -> Option<Result<u64, Errno>> {
+        let call = EpollCall::decode(syscall, self.registers.arguments())?;
+        Some(call.forward(syscall, &self.process.machine.memory, thread))
+    }
+
     pub(super) fn dispatch(&self, syscall: Sysno) -> Option<Result<u64, Errno>> {
         let registers = self.registers;
         let memory = &self.process.machine.memory;

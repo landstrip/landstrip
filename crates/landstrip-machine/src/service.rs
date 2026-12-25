@@ -825,7 +825,7 @@ impl Broker {
             Sysno::arch_prctl => {
                 registers.set_syscall_result(process.arch_prctl(vcpu.get_mut(), registers)?);
             }
-            _ => registers.set_syscall_result(dispatch::serve(process, thread, syscall, registers)),
+            _ => registers.set_syscall_result(process.serve(thread, syscall, registers)),
         }
         Ok(None)
     }
