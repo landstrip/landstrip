@@ -74,10 +74,8 @@ interface WindowsShellLaunch {
   args: readonly string[];
 }
 
-type ShellMonitor =
-  | { kind: 'tui'; path: string }
-  | { kind: 'output' }
-  | Awaited<ReturnType<typeof startMonitorServer>>;
+type HeadlessMonitor = Awaited<ReturnType<typeof startMonitorServer>>;
+type ShellMonitor = { kind: 'tui'; path: string } | { kind: 'output' } | HeadlessMonitor;
 
 type ShellProxy = FilterProxyHandle & Pick<ProxyCredentials, 'token'>;
 
@@ -89,8 +87,10 @@ interface BashSandboxState {
   readonly policyDir: string | undefined;
   readonly runArgs: readonly string[];
   readonly shields: ReturnType<typeof sandboxShields>;
+  readonly filesystem: SandboxConfig['filesystem'];
   readonly proxy: ShellProxy | null;
-  readonly monitor: ShellMonitor;
+  monitor: ShellMonitor;
+  headlessMonitor: HeadlessMonitor | undefined;
   readonly darwinLogTag?: string | undefined;
   watchdog: { phase: 'preparation' | 'launch'; timer: NodeJS.Timeout } | undefined;
   shell?: { readonly id: string; status: 'running' | 'exited' };
@@ -451,14 +451,12 @@ const plugin: Plugin.Plugin = {
     async function releaseBashResources(
       policyDir: string | undefined,
       proxy: FilterProxyHandle | null,
-      monitor: ShellMonitor,
+      monitor: HeadlessMonitor | undefined,
       drainMonitor: boolean,
     ): Promise<void> {
       const results = await Promise.allSettled([
         Promise.resolve().then(() => proxy?.stop()),
-        Promise.resolve().then(() =>
-          monitor.kind === 'server' ? monitor.stop(drainMonitor) : undefined,
-        ),
+        Promise.resolve().then(() => monitor?.stop(drainMonitor)),
       ]);
       const errors = results.flatMap((result) =>
         result.status === 'rejected' ? [result.reason] : [],
@@ -482,10 +480,12 @@ const plugin: Plugin.Plugin = {
       forgetPendingCommand(state, callID);
       if (state.shell) callByShellID.delete(state.shell.id);
 
-      const { policyDir, proxy, monitor } = state;
-      const cleanup = releaseBashResources(policyDir, proxy, monitor, drainMonitor).finally(() => {
-        cleaningBash.delete(callID);
-      });
+      const { policyDir, proxy, headlessMonitor } = state;
+      const cleanup = releaseBashResources(policyDir, proxy, headlessMonitor, drainMonitor).finally(
+        () => {
+          cleaningBash.delete(callID);
+        },
+      );
       cleaningBash.set(callID, cleanup);
       return cleanup;
     }
@@ -525,13 +525,26 @@ const plugin: Plugin.Plugin = {
       }
       checkDeadline();
     }
+
+    async function selectMonitor(
+      sessionID: string | undefined,
+      filesystem: SandboxConfig['filesystem'],
+      headless?: HeadlessMonitor,
+    ): Promise<ShellMonitor> {
+      if (process.platform === 'linux' && sessionID) {
+        const path = await new SessionMonitor(directory, sessionID).find();
+        if (path) return { kind: 'tui', path };
+      }
+      if (process.platform === 'win32') return { kind: 'output' };
+      return headless ?? startMonitorServer(filesystem, directory);
+    }
     async function prepareBash(
       callID: string,
       sessionID: string | undefined,
       args: ShellArgs,
       loadedConfig: SandboxConfig,
       env?: Record<string, string | undefined>,
-      overrideShell?: string,
+      invocation?: Pick<ShellCreateBefore, 'shell' | 'timeout'>,
       standalone = false,
       launch?: WindowsShellLaunch,
     ): Promise<void> {
@@ -548,9 +561,37 @@ const plugin: Plugin.Plugin = {
           inputCommand === existing.initialCommand ||
           inputCommand === existing.wrappedCommand)
       ) {
-        if (overrideShell !== undefined) {
-          const { initialCommand, originalCommand, runArgs, monitor } = existing;
-          const command = buildWrappedCommand(runArgs, overrideShell, originalCommand, monitor);
+        if (invocation) {
+          const { initialCommand, originalCommand, runArgs, filesystem } = existing;
+          let { monitor } = existing;
+          // Navigation can replace a TUI listener while the tool waits to launch.
+          if (
+            existing.watchdog?.phase === 'preparation' &&
+            existing.shields.length > 0 &&
+            process.platform === 'linux' &&
+            normalizedSessionID
+          ) {
+            monitor = await selectMonitor(
+              normalizedSessionID,
+              filesystem,
+              existing.headlessMonitor,
+            );
+            if (activeBash.get(callID) !== existing) {
+              if (monitor.kind === 'server' && monitor !== existing.headlessMonitor) {
+                await monitor.stop(false);
+              }
+              throw new Error('Shell sandbox preparation ended during monitor selection');
+            }
+            if (monitor.kind === 'server') existing.headlessMonitor = monitor;
+            shellEventsAbort.signal.throwIfAborted();
+          }
+          const command = buildWrappedCommand(
+            runArgs,
+            invocation.shell ?? process.env.SHELL ?? '/bin/sh',
+            originalCommand,
+            monitor,
+          );
+          existing.monitor = monitor;
           if (command !== existing.wrappedCommand) {
             // Keep the tool's initial wrapper as a lookup key for repeated hooks.
             const pending = pendingByCommand.get(initialCommand);
@@ -560,6 +601,7 @@ const plugin: Plugin.Plugin = {
             existing.wrappedCommand = command;
             if (pending && command !== initialCommand) pendingByCommand.set(command, pending);
           }
+          watchShell(callID, existing, { phase: 'launch', timeout: invocation.timeout });
         }
         applyBashSandbox(args, existing, env);
         return;
@@ -626,17 +668,7 @@ const plugin: Plugin.Plugin = {
             'opencode-landstrip-',
           );
           runArgs.push('--policy-root', directory, '-p', policy.path);
-          // The TUI owns interactive query handling. Fall back to an in-process
-          // broker when no TUI endpoint or session identity is available.
-          const tuiSocket =
-            process.platform === 'linux' && normalizedSessionID
-              ? await new SessionMonitor(directory, normalizedSessionID).find()
-              : undefined;
-          if (tuiSocket) {
-            monitor = { kind: 'tui', path: tuiSocket };
-          } else if (process.platform !== 'win32') {
-            monitor = await startMonitorServer(config.filesystem, directory);
-          }
+          monitor = await selectMonitor(normalizedSessionID, config.filesystem);
         } else {
           runArgs.push('--job-id', randomBytes(16).toString('hex'));
         }
@@ -649,7 +681,7 @@ const plugin: Plugin.Plugin = {
           ? originalCommand
           : buildWrappedCommand(
               runArgs,
-              overrideShell ?? process.env.SHELL ?? '/bin/sh',
+              invocation?.shell ?? process.env.SHELL ?? '/bin/sh',
               originalCommand,
               monitor,
             );
@@ -679,8 +711,10 @@ const plugin: Plugin.Plugin = {
           policyDir: policy?.dir,
           runArgs,
           shields,
+          filesystem: config.filesystem,
           proxy,
           monitor,
+          headlessMonitor: monitor.kind === 'server' ? monitor : undefined,
           darwinLogTag,
           watchdog: undefined,
           finishOnShellExit: standalone,
@@ -700,7 +734,9 @@ const plugin: Plugin.Plugin = {
             pendingByCommand.set(wrappedCommand, pending);
           }
           if (recovery) expiredByCommand.delete(state.initialCommand);
-          if (overrideShell === undefined) {
+          if (invocation) {
+            watchShell(callID, state, { phase: 'launch', timeout: invocation.timeout });
+          } else {
             // Release resources if authorization never reaches create.before. Keep a bounded
             // record so a delayed launch can rebuild with the same policy and session.
             watchShell(callID, state, {
@@ -711,7 +747,12 @@ const plugin: Plugin.Plugin = {
         }
       } catch (error) {
         try {
-          await releaseBashResources(policy?.dir, proxy, monitor, false);
+          await releaseBashResources(
+            policy?.dir,
+            proxy,
+            monitor.kind === 'server' ? monitor : undefined,
+            false,
+          );
         } catch (cleanupError) {
           throw new AggregateError([error, cleanupError], 'Shell sandbox setup and cleanup failed');
         }
@@ -832,11 +873,9 @@ const plugin: Plugin.Plugin = {
         invocation,
         config,
         invocation.env,
-        invocation.shell,
+        invocation,
         pending === undefined,
       );
-      const state = activeBash.get(callID);
-      if (state) watchShell(callID, state, { phase: 'launch', timeout: invocation.timeout });
     }
 
     function trackShell(
