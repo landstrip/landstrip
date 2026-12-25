@@ -15,9 +15,9 @@ use landstrip_linux::path_resolution::SymlinkMode;
 use landstrip_linux::sockaddr::{SOCK_TYPE_MASK, SockAddrExt, SocketClass, UnixTarget};
 use landstrip_sandbox::monitor::NetworkOperation;
 use landstrip_sandbox::policy::{SessionBusMode, UnixPathAccess, UnixSocketAccess};
+use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
 use socket2::SockRef;
 use std::ffi::{CString, OsStr, OsString};
-use std::mem;
 use std::net::SocketAddr;
 use std::os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -220,18 +220,8 @@ impl Verdict {
         if !matches!(info.ty, libc::SOCK_STREAM | libc::SOCK_SEQPACKET) {
             return true;
         }
-        let mut cred: libc::ucred = unsafe { mem::zeroed() };
-        let mut len = libc::socklen_t::try_from(mem::size_of::<libc::ucred>()).unwrap_or(0);
-        let rc = unsafe {
-            libc::getsockopt(
-                descriptor,
-                libc::SOL_SOCKET,
-                libc::SO_PEERCRED,
-                (&raw mut cred).cast(),
-                &raw mut len,
-            )
-        };
-        rc == 0 && cred.pid > 1
+        let descriptor = unsafe { BorrowedFd::borrow_raw(descriptor) };
+        getsockopt(&descriptor, PeerCredentials).is_ok_and(|credentials| credentials.pid() > 1)
     }
 
     pub(crate) fn mediate(

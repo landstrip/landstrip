@@ -14,6 +14,7 @@ use landstrip_sandbox::sync::MutexExt;
 use nix::fcntl::OFlag;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::signal::{self, SigSet, SigmaskHow};
+use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
 use nix::unistd::{pipe2, read};
 use serde::{Deserialize, Serialize};
 use socket2::{SockAddr, SockRef};
@@ -225,18 +226,8 @@ impl ProxyExt for Proxy {
         if expected_pid <= 1 {
             return false;
         }
-        let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
-        let mut len = libc::socklen_t::try_from(std::mem::size_of::<libc::ucred>()).unwrap_or(0);
-        let rc = unsafe {
-            libc::getsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                libc::SO_PEERCRED,
-                (&raw mut cred).cast(),
-                &raw mut len,
-            )
-        };
-        rc == 0 && cred.pid == expected_pid
+        let fd = unsafe { BorrowedFd::borrow_raw(fd) };
+        getsockopt(&fd, PeerCredentials).is_ok_and(|credentials| credentials.pid() == expected_pid)
     }
 
     fn launch(binary: &Path, upstream: BorrowedFd<'_>) -> Result<Self, Errno> {
