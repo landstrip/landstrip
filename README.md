@@ -205,7 +205,8 @@ privileges. See [service options] for path and environment handling and the
 | [opencode-landstrip]       | OpenCode plugin            | Apache-2.0        |
 | [pi-landstrip]             | Pi extension               | Apache-2.0        |
 
-The `landstrip-protocol` crate ships the [Varlink interfaces] (Apache-2.0).
+The [Varlink interfaces] use Apache-2.0 and ship in the `landstrip-protocol`
+crate.
 
 See [Artwork](ARTWORK.md) for image and diagram licenses and font credits.
 

@@ -266,7 +266,6 @@ pub struct Denial {
     pub reason: DenialReason,
     /// Whether the refusal rests on a rule the payload cannot argue with. A
     /// denial that is not is offered to a responder before it stands.
-    /// Whether the refusal can be queried by a responder.
     pub query: QueryPermission,
 }
 

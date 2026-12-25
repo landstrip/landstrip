@@ -79,7 +79,6 @@ use syscalls::Errno;
 const RAM_SIZE: usize = vm::ADDRESS_SPACE_SIZE;
 
 /// A KVM guest, alone or stacked with the container shield.
-/// A KVM guest, alone or stacked with the container shield.
 pub struct MachineShield {
     /// When the container layer is activated relative to the VM.
     pub layer: Option<Activation>,
@@ -100,14 +99,13 @@ impl MachineShield {
         namespace::probe()
     }
 
-    /// Continue a broker or reaper that re-executed this program, before the
-    /// command line is parsed. Returns `None` in any other process.
-    /// Continues a broker or reaper re-executed by the machine launch.
+    /// Continues a broker or reaper re-executed by the machine launch, before
+    /// the command line is parsed. Returns `None` in any other process.
     ///
     /// # Errors
     ///
-    /// Returns an error when the handoff descriptor is missing or invalid,
-    /// or when the resumed broker or reaper fails.
+    /// Returns an error when the handoff descriptor is missing or invalid, or
+    /// when the resumed broker or reaper fails.
     pub fn resume_if_requested(monitor: &'static dyn Monitor) -> Option<Result<i32>> {
         let mut args = std::env::args_os().skip(1);
         let mode = args.next()?;
