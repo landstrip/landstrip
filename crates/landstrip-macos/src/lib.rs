@@ -79,7 +79,8 @@ impl TryFrom<&AccessPolicy> for SeatbeltProfile {
     type Error = Error;
 
     fn try_from(policy: &AccessPolicy) -> std::result::Result<Self, Self::Error> {
-        let rendered = ProfileBuilder::render(policy).map_err(Error::sandbox_setup)?;
+        let rendered = ProfileBuilder::render(policy)
+            .map_err(|fmt::Error| Error::sandbox_setup("policy path is not valid UTF-8"))?;
         tracing::debug!(profile = %rendered, "seatbelt profile");
         CString::new(rendered).map(Self).map_err(|source| {
             Error::sandbox_setup(format!(
@@ -200,12 +201,12 @@ impl fmt::Display for PathFilter<'_> {
             Self::Literal(path) => write!(
                 f,
                 "(literal \"{}\")",
-                escape_sbpl_literal(path.to_string_lossy())
+                escape_sbpl_literal(Cow::Borrowed(path.to_str().ok_or(fmt::Error)?))
             ),
             Self::Subpath(path) => write!(
                 f,
                 "(subpath \"{}\")",
-                escape_sbpl_literal(path.to_string_lossy())
+                escape_sbpl_literal(Cow::Borrowed(path.to_str().ok_or(fmt::Error)?))
             ),
             Self::Regex(pattern) => write!(
                 f,
