@@ -11,7 +11,7 @@ use landstrip_linux::denial::Denial;
 use landstrip_linux::mediation::{Access, Mutation, Refusal, Request, Target};
 use landstrip_linux::mutations::MutationSpec;
 use landstrip_linux::path_resolution::SymlinkMode;
-use landstrip_sandbox::monitor::{FilesystemDenial, ProcessContext};
+use landstrip_sandbox::monitor::ProcessContext;
 use landstrip_sandbox::paths::PathExt;
 use landstrip_sandbox::policy::{AccessPolicy, WriteTarget};
 use std::os::fd::{AsFd, OwnedFd, RawFd};
@@ -541,30 +541,29 @@ impl AccessTarget {
     }
 }
 
-/// The record of `refusal` to `path`, which the payload spelled
-/// `requested_path`.
-fn refused(
-    refusal: Refusal,
-    path: PathBuf,
-    requested_path: PathBuf,
-    syscall: &'static str,
-    flags: Vec<&'static str>,
-    process: ProcessContext,
-) -> Denial {
-    Denial::Filesystem(FilesystemDenial {
-        operation: refusal.access.into(),
-        path,
-        requested_path,
-        syscall,
-        flags,
-        reason: refusal.reason,
-        process,
-    })
-}
-
 pub(super) struct FsBroker;
 
 impl FsBroker {
+    /// Records a refused filesystem access, reporting the payload's path.
+    fn denied(
+        refusal: Refusal,
+        path: PathBuf,
+        requested_path: PathBuf,
+        syscall: &'static str,
+        flags: Vec<&'static str>,
+        process: ProcessContext,
+    ) -> Denial {
+        Denial::filesystem(
+            refusal.access.into(),
+            path,
+            requested_path,
+            syscall,
+            flags,
+            refusal.reason,
+            process,
+        )
+    }
+
     fn open_flag_names(flags: i32) -> Vec<&'static str> {
         let mut names = Vec::new();
         match flags & libc::O_ACCMODE {
@@ -609,7 +608,7 @@ impl FsBroker {
         let Some(refusal) = refusal else {
             return Ok(NotificationResult::Continue);
         };
-        let denial = refused(
+        let denial = Self::denied(
             refusal,
             target.label,
             target.requested_path,
@@ -651,7 +650,7 @@ impl FsBroker {
         else {
             return Ok(NotificationResult::Continue);
         };
-        let denial = refused(
+        let denial = Self::denied(
             refusal,
             target.label,
             path,
@@ -711,7 +710,7 @@ impl FsBroker {
             _ => None,
         };
         let items = refusals.into_iter().map(|refusal| {
-            let denial = refused(
+            let denial = Self::denied(
                 refusal,
                 resolved.clone(),
                 path.clone(),
@@ -786,7 +785,7 @@ impl FsBroker {
             .into_iter()
             .map(|refusal| {
                 let (target, path) = &paths[refusal.index];
-                let denial = refused(
+                let denial = Self::denied(
                     refusal,
                     target.label.clone(),
                     path.clone(),
@@ -864,7 +863,7 @@ impl FsBroker {
         let Some(refusal) = refusal else {
             return Ok(NotificationResult::grant(operation));
         };
-        let denial = refused(
+        let denial = Self::denied(
             refusal,
             requested_path.clone(),
             requested_path,

@@ -13,7 +13,7 @@ use landstrip_linux::denial::{Denial, QueryPermission};
 use landstrip_linux::mediation::{Request, Target};
 use landstrip_linux::path_resolution::SymlinkMode;
 use landstrip_linux::sockaddr::{SockAddrExt, SocketClass, UnixTarget};
-use landstrip_sandbox::monitor::{FilesystemDenial, NetworkOperation};
+use landstrip_sandbox::monitor::NetworkOperation;
 use landstrip_sandbox::policy::SessionBusMode;
 use landstrip_sandbox::policy::{AccessPolicy, UnixPathAccess, UnixSocketAccess};
 use socket2::SockRef;
@@ -356,15 +356,15 @@ impl UnixSocketOp<'_> {
             .decide(policy)
             .first()
         {
-            let denial = Denial::Filesystem(FilesystemDenial {
-                operation: refusal.access.into(),
-                path: target.label.clone(),
-                requested_path: path,
-                syscall: "bind",
-                flags: Vec::new(),
-                reason: refusal.reason,
-                process: process.context(),
-            });
+            let denial = Denial::filesystem(
+                refusal.access.into(),
+                target.label.clone(),
+                path,
+                "bind",
+                Vec::new(),
+                refusal.reason,
+                process.context(),
+            );
             if !refusal.query.can_query() {
                 return denials.deny(denial, QueryPermission::Final, None);
             }

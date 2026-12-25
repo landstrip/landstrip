@@ -12,6 +12,7 @@ use serde::de::{Error, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{HashMap, hash_map::Entry};
 use std::ffi::OsString;
+use std::path::PathBuf;
 
 /// Whether a denial may be sent to the monitor for a user decision.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,6 +48,28 @@ pub enum Denial {
 }
 
 impl Denial {
+    /// Creates a filesystem denial.
+    #[must_use]
+    pub fn filesystem(
+        operation: FilesystemOperation,
+        path: PathBuf,
+        requested_path: PathBuf,
+        syscall: &'static str,
+        flags: Vec<&'static str>,
+        reason: DenialReason,
+        process: ProcessContext,
+    ) -> Self {
+        Self::Filesystem(FilesystemDenial {
+            operation,
+            path,
+            requested_path,
+            syscall,
+            flags,
+            reason,
+            process,
+        })
+    }
+
     /// Creates a network denial for the given operation and target.
     #[must_use]
     pub fn network(operation: NetworkOperation, target: OsString, process: ProcessContext) -> Self {

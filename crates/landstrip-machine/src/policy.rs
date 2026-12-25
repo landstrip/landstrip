@@ -280,6 +280,16 @@ impl Denial {
         }
     }
 
+    pub(crate) fn forbidden(access: Access, path: PathBuf, requested_path: PathBuf) -> Self {
+        Self {
+            access,
+            path,
+            requested_path,
+            reason: DenialReason::DenyMatch,
+            query: QueryPermission::Final,
+        }
+    }
+
     pub(crate) fn refused(refusal: Refusal, target: Target<'_>) -> Self {
         Self {
             access: refusal.access,
@@ -360,13 +370,7 @@ impl Policy {
         if Self::is_forbidden_proc_or_internal(&resolved.label)
             || Self::is_forbidden_proc_or_internal(&resolved.lexical)
         {
-            return Some(Denial {
-                access,
-                path: resolved.label,
-                requested_path: resolved.lexical,
-                reason: DenialReason::DenyMatch,
-                query: QueryPermission::Final,
-            });
+            return Some(Denial::forbidden(access, resolved.label, resolved.lexical));
         }
         if missing == Missing::Kernel && !resolved.present {
             return None;
@@ -420,13 +424,7 @@ impl Policy {
         if Self::is_forbidden_proc_or_internal(&resolved.label)
             || Self::is_forbidden_proc_or_internal(&resolved.lexical)
         {
-            return vec![Denial {
-                access,
-                path: resolved.label,
-                requested_path: resolved.lexical,
-                reason: DenialReason::DenyMatch,
-                query: QueryPermission::Final,
-            }];
+            return vec![Denial::forbidden(access, resolved.label, resolved.lexical)];
         }
         if missing == Missing::Kernel && !resolved.present {
             return Vec::new();
@@ -1111,13 +1109,11 @@ impl Policy {
             Self::is_forbidden_proc_or_internal(&target.label)
                 || Self::is_forbidden_proc_or_internal(&target.lexical)
         }) {
-            return vec![Denial {
-                access: Access::Write,
-                path: target.label.clone(),
-                requested_path: target.lexical.clone(),
-                reason: DenialReason::DenyMatch,
-                query: QueryPermission::Final,
-            }];
+            return vec![Denial::forbidden(
+                Access::Write,
+                target.label.clone(),
+                target.lexical.clone(),
+            )];
         }
         let targets: Vec<_> = paths.iter().map(Resolved::target).collect();
         Request::Mutation(mutation, &targets)

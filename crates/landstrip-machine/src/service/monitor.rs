@@ -13,8 +13,7 @@ use indexmap::IndexSet;
 use landstrip_linux::denial::{Approvals, Denial};
 use landstrip_linux::path_resolution::SymlinkMode;
 use landstrip_sandbox::monitor::{
-    Event, FilesystemDenial, Monitor, MonitorLink, NetworkOperation, QueryId, QuerySubject,
-    ReplyAction,
+    Event, Monitor, MonitorLink, NetworkOperation, QueryId, QuerySubject, ReplyAction,
 };
 use landstrip_sandbox::sync::MutexExt;
 use serde::{Deserialize, Serialize};
@@ -771,15 +770,15 @@ impl Denials {
         flags: Vec<&'static str>,
     ) -> Option<Errno> {
         let query = denial.query;
-        let denial = Denial::Filesystem(FilesystemDenial {
-            operation: denial.access.into(),
-            path: denial.path,
-            requested_path: denial.requested_path,
-            syscall: syscall.name(),
+        let denial = Denial::filesystem(
+            denial.access.into(),
+            denial.path,
+            denial.requested_path,
+            syscall.name(),
             flags,
-            reason: denial.reason,
-            process: policy.process_context(),
-        });
+            denial.reason,
+            policy.process_context(),
+        );
         if query.can_query() {
             match self.query(&denial) {
                 QueryOutcome::Allowed => return None,
