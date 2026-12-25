@@ -1,6 +1,6 @@
 {
   "name": "pi-landstrip",
-  "version": "1.9.9",
+  "version": "0.27.8",
   "description": "Restrict file and network access and limit resource use for Pi shell commands and subagents",
   "keywords": [
     "landstrip",
@@ -40,7 +40,7 @@
     "ci:test": "npm run test"
   },
   "dependencies": {
-    "@landstrip/landstrip-api": "^1.9.9",
+    "@landstrip/landstrip-api": "^0.27.8",
     "jsonc-parser": "^3.3.1",
     "minimatch": "^11.0.9",
     "semver": "^7.8.6",
