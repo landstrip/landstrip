@@ -12,6 +12,7 @@ const { isRecord, parseCommandReply, VarlinkError } = require('./protocol.js');
 const { parseLaunch } = require('./shared.js');
 
 const INTERFACE = 'io.github.landstrip.Jobs';
+const MAX_PAYLOAD_ENV_BYTES = 1024 * 1024;
 const startFields = new Set(['program', 'args', 'shields', 'policy', 'launch']);
 const runFields = new Set([
   'launch',
@@ -193,7 +194,11 @@ function runJob(args, options = {}) {
       throw new TypeError('Expected an environment object for payloadEnv');
     }
     const entries = [];
-    for (const [name, value] of Object.entries(payloadEnv)) {
+    const tooLarge = () => new RangeError('Payload environment exceeds 1 MiB');
+    let minimum = 2; // Outer brackets
+    for (const name in payloadEnv) {
+      if (!Object.hasOwn(payloadEnv, name)) continue;
+      const value = payloadEnv[name];
       if (value === undefined) continue;
       if (
         !name ||
@@ -204,12 +209,13 @@ function runJob(args, options = {}) {
       ) {
         throw new TypeError('Invalid payload environment name or value');
       }
+      // Each pair adds brackets, four quotes, and a comma before escaping.
+      minimum += name.length + value.length + 7 + (entries.length ? 1 : 0);
+      if (minimum > MAX_PAYLOAD_ENV_BYTES) throw tooLarge();
       entries.push([name, value]);
     }
     const json = JSON.stringify(entries);
-    if (Buffer.byteLength(json) > 1024 * 1024) {
-      throw new RangeError('Payload environment exceeds 1 MiB');
-    }
+    if (Buffer.byteLength(json) > MAX_PAYLOAD_ENV_BYTES) throw tooLarge();
     payload = json;
     stdio = typeof stdio === 'string' ? [stdio, stdio, stdio] : [...(stdio ?? [])];
     while (stdio.length < 3) stdio.push('pipe');
