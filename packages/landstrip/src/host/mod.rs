@@ -204,7 +204,7 @@ pub(crate) struct NativeLaunch<'a> {
     #[cfg(unix)]
     pub(crate) inherited_fds: Vec<OwnedFd>,
     #[cfg(linux_supported)]
-    pub(crate) environment: Option<&'a BTreeMap<String, String>>,
+    pub(crate) environment: Option<BTreeMap<String, String>>,
 }
 
 #[cfg(any(linux_supported, target_os = "macos"))]

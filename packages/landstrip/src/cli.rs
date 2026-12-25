@@ -149,7 +149,7 @@ fn run(command: &mut RunCommand, sandbox: Option<host::NativeSandbox>) -> Result
         #[cfg(unix)]
         inherited_fds: std::mem::take(&mut command.inherited_fds),
         #[cfg(linux_supported)]
-        environment: environment.as_ref(),
+        environment,
     };
     let Some(sandbox) = sandbox else {
         command.policy.load(launch.cwd, Some(launch.tool))?;

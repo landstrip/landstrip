@@ -70,15 +70,21 @@ impl Sandbox for NativeSandbox {
         let inherited_fds = std::mem::take(&mut launch.inherited_fds);
         let layer = match self.shield {
             Shield::Container => {
+                let NativeLaunch {
+                    tool,
+                    args,
+                    environment,
+                    ..
+                } = launch;
                 return Container::execute(
                     request,
                     policy,
                     launch.cwd,
                     launch.monitor.as_ref(),
                     inherited_fds,
-                    || {
-                        let error = launch.command().exec();
-                        Err(Error::launch(launch.tool, error).into())
+                    move || {
+                        let error = NativeLaunch::command(tool, args, environment.as_ref()).exec();
+                        Err(Error::launch(tool, error).into())
                     },
                 );
             }

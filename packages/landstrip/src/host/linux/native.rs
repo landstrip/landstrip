@@ -12,6 +12,8 @@ use crate::protocol::monitor::Call;
 use crate::protocol::outcome::DoctorReport;
 use anyhow::Result;
 use nix::mount::MsFlags;
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::io::PipeWriter;
 use std::os::fd::RawFd;
 use std::os::unix::process::CommandExt;
@@ -44,14 +46,20 @@ impl NativeLaunch<'_> {
             .map_err(|error| Error::sandbox_setup(error.into_boxed_dyn_error()))?;
         self.prepare_fds(writer, inherited_fds)
             .map_err(Error::supervise)?;
-        let error = self.command().current_dir(self.cwd).exec();
+        let error = Self::command(self.tool, self.args, self.environment.as_ref())
+            .current_dir(self.cwd)
+            .exec();
         Err(Error::launch(self.tool, error).into())
     }
 
-    pub(super) fn command(&self) -> Command {
-        let mut command = Command::new(self.tool);
-        command.args(self.args);
-        if let Some(environment) = self.environment {
+    pub(super) fn command(
+        tool: &OsStr,
+        args: &[OsString],
+        environment: Option<&BTreeMap<String, String>>,
+    ) -> Command {
+        let mut command = Command::new(tool);
+        command.args(args);
+        if let Some(environment) = environment {
             command.env_clear().envs(environment);
         }
         command
@@ -68,6 +76,7 @@ impl HostPayload for NativeLaunch<'_> {
     }
 
     fn supervise(self, launch: HostLaunch<'_>) -> Result<i32> {
+        drop(self.environment);
         launch.admit(|supervisor| supervisor.wait([]).map(HostSupervisor::exit_code))
     }
 }
