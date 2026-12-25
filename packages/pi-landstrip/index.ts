@@ -753,10 +753,8 @@ export function writeEnvFile(
   const lines: string[] = [];
   for (const [key, value] of Object.entries(env)) {
     if (value === undefined) continue;
-    // bash exports non-identifier names (e.g. a `BASH_FUNC_foo%%` function
-    // export) that `export NAME=...` rejects; emitting one makes `source` exit
-    // non-zero and the `&&`-chained command never runs. Skip what the shell
-    // itself cannot set.
+    // Bash exports non-identifier names (e.g. `BASH_FUNC_foo%%`) that
+    // `export NAME=...` rejects. Skip them so loading the file succeeds.
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
     lines.push(`export ${key}=${quoteShell([value])}`);
   }
@@ -788,19 +786,41 @@ export function writeEnvFile(
 
 export const POSIX_SHELL_PROVIDER_ID = 'posix';
 
+// Pi 0.82.0 does not export SHELL_COMMAND_ENV_VAR.
+const PI_BASH_COMMAND = 'PI_BASH_COMMAND';
+
 export function createPosixShellProvider(): LandstripShellProvider {
   return {
     id: POSIX_SHELL_PROVIDER_ID,
     prepare(options: LandstripShellPrepareOptions): LandstripShellInvocation {
       if (options.signal?.aborted) throw new Error('aborted');
-      const { shell, args } = getShellConfig(SettingsManager.create(options.cwd).getShellPath());
-      const envFile = writeEnvFile(options.env, null);
+      const config = getShellConfig(SettingsManager.create(options.cwd).getShellPath());
+      const transport = 'commandTransport' in config ? config.commandTransport : undefined;
+      if (transport === 'stdin') {
+        throw new Error(
+          `Landstrip does not support shells that read commands from stdin: ${config.shell}`,
+        );
+      }
+      if (transport !== undefined && transport !== 'argv' && transport !== 'env') {
+        throw new Error(`Unsupported Pi shell command transport: ${String(transport)}`);
+      }
+      const useEnv = transport === 'env';
+      // Do not restore the transport variable after Pi's bootstrap unsets it.
+      const env = useEnv
+        ? Object.fromEntries(
+            Object.entries(options.env).filter(([name]) => name.toUpperCase() !== PI_BASH_COMMAND),
+          )
+        : options.env;
+      const envFile = writeEnvFile(env, null);
+      const command = `. ${quoteShell([envFile.path])} && ${options.command}`;
+      const launcherEnv: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: process.env.HOME };
+      if (useEnv) launcherEnv[PI_BASH_COMMAND] = command;
       let disposed = false;
 
       return {
-        executable: shell,
-        args: [...args, `source ${quoteShell([envFile.path])} && ${options.command}`],
-        launcherEnv: { PATH: process.env.PATH, HOME: process.env.HOME },
+        executable: config.shell,
+        args: useEnv ? config.args : [...config.args, command],
+        launcherEnv,
         readPaths: [envFile.path],
         dispose() {
           if (disposed) return;
