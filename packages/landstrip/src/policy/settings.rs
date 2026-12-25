@@ -2,11 +2,11 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use crate::error::{Error, PolicyViolation, Result};
+use crate::paths::open_regular_file;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 use std::ffi::OsStr;
-use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
@@ -282,7 +282,7 @@ impl Loader {
         }
         tracing::debug!(path = %path.display(), "load configuration");
         let context = || format!("policy file {}", path.display());
-        let document = open_policy_file(path)
+        let document = open_regular_file(path, "policy")
             .and_then(|file| io::read_to_string(file.take(self.remaining as u64 + 1)))
             .map_err(|source| Error::policy_io(source).with_context(context()))?;
         self.merge(&document, format)
@@ -328,35 +328,6 @@ fn read_stdin(limit: usize) -> Result<String> {
     Ok(document)
 }
 
-fn open_policy_file(path: &Path) -> io::Result<fs::File> {
-    let mut options = fs::File::options();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    let file = options.open(path)?;
-    let not_regular = || {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected a regular policy file",
-        )
-    };
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, GetFileType};
-        if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK {
-            return Err(not_regular());
-        }
-    }
-    if !file.metadata()?.is_file() {
-        return Err(not_regular());
-    }
-    Ok(file)
-}
-
 fn resolve_executable(tool: &OsStr, cwd: &Path) -> Result<Option<PathBuf>> {
     let cwd = if cfg!(unix) {
         cwd.to_path_buf()
@@ -391,7 +362,7 @@ fn read_policy_bytes(exe: &Path, remaining: usize) -> Result<Option<Vec<u8>>> {
     let mut stream = exe.as_os_str().to_os_string();
     stream.push(":");
     stream.push(EXECUTABLE_POLICY_STREAM);
-    match open_policy_file(Path::new(&stream)) {
+    match open_regular_file(Path::new(&stream), "policy") {
         Ok(file) => {
             let mut bytes = Vec::new();
             file.take(remaining as u64 + 1)

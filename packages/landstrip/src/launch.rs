@@ -3,13 +3,13 @@
 
 pub(crate) mod resources;
 
+use crate::paths::open_regular_file;
 use anyhow::{Context, Result, ensure};
 use resources::ResourceLimits;
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::File;
 use std::io::Read;
 use std::marker::PhantomData;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -97,7 +97,7 @@ impl Launch {
             json.as_bytes()
         } else {
             let path = Path::new(source);
-            File::open(path)
+            open_regular_file(path, "launch")
                 .and_then(|file| file.take(Self::MAX_BYTES + 1).read_to_end(&mut bytes))
                 .with_context(|| format!("read {}", path.display()))?;
             &bytes

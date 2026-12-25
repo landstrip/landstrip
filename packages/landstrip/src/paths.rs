@@ -2,11 +2,42 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 pub(crate) mod glob;
 
 pub(crate) use glob::{GlobPattern, NormalizePatterns, OverridesDeny};
+
+pub(crate) fn open_regular_file(path: &Path, kind: &str) -> io::Result<fs::File> {
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A FIFO can block during open, before we can check its type.
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let not_regular = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("expected a regular {kind} file"),
+        )
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, GetFileType};
+        if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK {
+            return Err(not_regular());
+        }
+    }
+    if !file.metadata()?.is_file() {
+        return Err(not_regular());
+    }
+    Ok(file)
+}
 
 pub(crate) trait PathExt {
     fn is_under(&self, root: impl AsRef<Path>) -> bool;
