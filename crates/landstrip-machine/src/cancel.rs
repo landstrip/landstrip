@@ -334,10 +334,14 @@ impl Supervisor {
         Ok(())
     }
 
+    fn is_esrch_errno(error: &io::Error) -> bool {
+        error.raw_os_error() == Some(libc::ESRCH)
+    }
+
     fn is_esrch(error: &anyhow::Error) -> bool {
         error
             .downcast_ref::<io::Error>()
-            .is_some_and(|io_err| io_err.raw_os_error() == Some(libc::ESRCH))
+            .is_some_and(Self::is_esrch_errno)
     }
 
     fn host_tid(pid: i32, tid: u64) -> Result<i32> {
@@ -540,7 +544,7 @@ impl Supervisor {
                     };
                     cancel.cancelling = true;
                     match Self::ptrace(libc::PTRACE_INTERRUPT, tid, 0) {
-                        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {}
+                        Err(error) if Self::is_esrch_errno(&error) => {}
                         result => result?,
                     }
                 }
@@ -558,7 +562,7 @@ impl Supervisor {
                 {
                     match Self::ptrace(libc::PTRACE_INTERRUPT, host, 0) {
                         Ok(()) => return Ok(Some(host)),
-                        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {
+                        Err(error) if Self::is_esrch_errno(&error) => {
                             return Ok(None);
                         }
                         Err(error) => return Err(error.into()),
@@ -596,7 +600,7 @@ impl Supervisor {
             if !trace.exiting {
                 match Self::ptrace(libc::PTRACE_INTERRUPT, tid, 0) {
                     Ok(()) => {}
-                    Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {}
+                    Err(error) if Self::is_esrch_errno(&error) => {}
                     Err(error) => return Err(error.into()),
                 }
             }
@@ -680,7 +684,7 @@ impl Supervisor {
                     self.traced.remove(&tid);
                     Ok(false)
                 }
-                Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(true),
+                Err(error) if Self::is_esrch_errno(&error) => Ok(true),
                 Err(error) => Err(error.into()),
             };
         }
@@ -698,7 +702,7 @@ impl Supervisor {
             // Keep a group-stop until `SIGCONT`.
             match Self::ptrace(libc::PTRACE_LISTEN, tid, 0) {
                 Ok(()) => return Ok(true),
-                Err(error) if error.raw_os_error() == Some(libc::ESRCH) => return Ok(true),
+                Err(error) if Self::is_esrch_errno(&error) => return Ok(true),
                 Err(error) => return Err(error.into()),
             }
         }
@@ -740,7 +744,7 @@ impl Supervisor {
                     Self::respond(&reply, 0)?;
                     Ok(true)
                 }
-                Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {
+                Err(error) if Self::is_esrch_errno(&error) => {
                     Self::respond(&reply, 0)?;
                     Ok(true)
                 }
@@ -753,7 +757,7 @@ impl Supervisor {
                 Self::respond(&reply, 0)?;
                 Ok(false)
             }
-            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {
+            Err(error) if Self::is_esrch_errno(&error) => {
                 Self::respond(&reply, 0)?;
                 Ok(true)
             }
