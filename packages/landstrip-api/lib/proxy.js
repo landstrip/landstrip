@@ -484,6 +484,12 @@ function startFilterProxy(options) {
     response.end();
   }
 
+  function denyProxyAuthentication(response) {
+    denyHttpRequest(response, 407, 'Proxy Authentication Required', {
+      'Proxy-Authenticate': proxyAuthenticateChallenge,
+    });
+  }
+
   async function checkDomain(host, client) {
     if (stopped || client.destroyed) return false;
     const controller = new AbortController();
@@ -560,9 +566,7 @@ function startFilterProxy(options) {
       if (!gatewayMatch) {
         // Non-gateway origin-form request (transparent HTTP proxy with Host header).
         if (!isAuthorized(clientRequest.headers)) {
-          denyHttpRequest(clientResponse, 407, 'Proxy Authentication Required', {
-            'Proxy-Authenticate': proxyAuthenticateChallenge,
-          });
+          denyProxyAuthentication(clientResponse);
           return;
         }
         const authority = clientRequest.headers.host;
@@ -604,9 +608,7 @@ function startFilterProxy(options) {
       }
     }
     if (!authorized) {
-      denyHttpRequest(clientResponse, 407, 'Proxy Authentication Required', {
-        'Proxy-Authenticate': proxyAuthenticateChallenge,
-      });
+      denyProxyAuthentication(clientResponse);
       return;
     }
 
