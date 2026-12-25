@@ -53,13 +53,6 @@ export class SandboxConfigStore {
     private readonly optionOverrides: SandboxConfigOverrides = {},
   ) {}
 
-  static networkMode(
-    config: SandboxConfig,
-    shields: ShieldSelection,
-  ): 'open' | 'blocked' | 'proxied' {
-    if (!shields.length || config.network.allowNetwork) return 'open';
-    return shields[0] === 'appcontainer' && !config.windows?.allowLoopback ? 'blocked' : 'proxied';
-  }
   get globalPath(): string {
     const configHome = process.env.XDG_CONFIG_HOME;
     const configDirectory =

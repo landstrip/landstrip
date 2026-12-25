@@ -42,6 +42,7 @@ import {
   sandboxShields,
   isRecord,
   monitorEvents,
+  networkMode,
   normalizeBlockedPath,
   querySeatbeltDenials,
   restrictedUserProxyPortRange,
@@ -636,7 +637,7 @@ const plugin: Plugin.Plugin = {
           ? createDarwinLogTag('opencode-landstrip', config.macos?.logTag)
           : undefined;
       let proxy: ShellProxy | null = null;
-      if (SandboxConfigStore.networkMode(config, shields) === 'proxied') {
+      if (networkMode(config, shields) === 'proxied') {
         const { token, authorization } = createProxyCredentials();
         const handle = await startFilterProxy({
           isDomainAllowed: (domain) => isDomainAllowed(domain, network),

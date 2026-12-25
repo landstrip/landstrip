@@ -1075,6 +1075,11 @@ function sandboxShields(config, platform) {
   return resolveShields(os, config[os]?.shields);
 }
 
+function networkMode(config, shields) {
+  if (!shields.length || config.network.allowNetwork) return 'open';
+  return shields[0] === 'appcontainer' && !config.windows?.allowLoopback ? 'blocked' : 'proxied';
+}
+
 function deepMergeSandboxConfig(base, overrides) {
   rejectLaunchSettings(base);
   if (!overrides) return { ...base };
@@ -1876,6 +1881,7 @@ module.exports = {
   isRecord,
   globMagicIndex,
   hasGlobMagic,
+  networkMode,
   VarlinkError,
   parseCommandReply,
   parseProbeReply,

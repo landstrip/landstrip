@@ -78,6 +78,7 @@ import {
   globMagicIndex,
   globToRegExp,
   hasGlobMagic,
+  networkMode as sandboxNetworkMode,
   normalizePathSeparators,
   parseSeatbeltDenials,
   pathUnderDirectory,
@@ -592,8 +593,7 @@ class SessionGrants {
 }
 
 function shouldStartProxy(config: SandboxConfig, shields: ShieldSelection): boolean {
-  if (shields.length === 0 || config.network.allowNetwork) return false;
-  return shields[0] !== 'appcontainer' || config.windows.allowLoopback;
+  return sandboxNetworkMode(config, shields) === 'proxied';
 }
 
 export function matchesPattern(
@@ -2799,14 +2799,10 @@ function createLandstripIntegrationWithPrompts(
     const ignoredFields: string[] = [];
     const { config, sources } = store.snapshot(includeProject, ignoredFields);
     const shields = sandboxShields(config);
+    const network = sandboxNetworkMode(config, shields);
     return {
       running: sandboxState !== 'unavailable',
-      networkMode:
-        shields.length === 0 || config.network.allowNetwork
-          ? 'unrestricted'
-          : shields[0] === 'appcontainer' && !config.windows.allowLoopback
-            ? 'blocked'
-            : 'proxied',
+      networkMode: network === 'open' ? 'unrestricted' : network,
       shellReadMode: process.platform === 'win32' ? 'policy' : config.shell.readAccess,
       readRuleScope: enforcesShellReadPolicy(config.shell.readAccess)
         ? 'Workers and shell'

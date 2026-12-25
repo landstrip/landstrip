@@ -27,6 +27,7 @@ import {
   evaluateReadAccess,
   evaluateWriteAccess,
   matchesPathPattern,
+  networkMode,
   probeHostReadiness,
   readGrantScopesFor,
   writeGrantScopesFor,
@@ -787,7 +788,7 @@ const tui: TuiPlugin.Definition = {
           const ignored = [...ignoredOptions];
           const config = configStore.load(ignored);
           const shields = sandboxShields(config);
-          const network = SandboxConfigStore.networkMode(config, shields);
+          const network = networkMode(config, shields);
           const target = configStore.target();
           const snapshot = hostReadiness();
           const checked = snapshot?.selection === shields.join(' ');
@@ -939,7 +940,7 @@ const tui: TuiPlugin.Definition = {
         return jsx('text', { fg: theme.textMuted, children: 'sandbox · no shields' });
       }
 
-      const network = SandboxConfigStore.networkMode(config, shields);
+      const network = networkMode(config, shields);
       return jsx('text', {
         fg: network === 'open' ? theme.warning : theme.success,
         children: `sandbox · net ${network}`,

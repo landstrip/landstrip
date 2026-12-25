@@ -93,6 +93,14 @@ export function globMagicIndex(value: string): number;
 
 export function hasGlobMagic(value: string): boolean;
 
+export type SandboxNetworkMode = 'open' | 'blocked' | 'proxied';
+
+/** Classify network access for the selected shields and parsed sandbox config. */
+export function networkMode(
+  config: SandboxConfig,
+  shields: ShieldSelection,
+): SandboxNetworkMode;
+
 export function expandHomePath(path: string): string;
 
 export function expandPath(filePath: string, baseDirectory: string): string;
