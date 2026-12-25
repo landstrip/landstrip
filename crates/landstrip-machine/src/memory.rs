@@ -474,7 +474,6 @@ impl GuestMemory {
         Ok(())
     }
 
-    /// Host address of the start of guest physical memory.
     /// Returns the host address of guest physical address zero.
     #[must_use]
     pub fn base(&self) -> u64 {

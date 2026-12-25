@@ -254,7 +254,6 @@ impl ExecPolicy {
 }
 
 /// A refused access, described the way a monitor call reports it.
-/// A refused access, described the way a monitor call reports it.
 pub struct Denial {
     /// The access that was refused.
     pub access: Access,

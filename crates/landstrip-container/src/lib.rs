@@ -201,7 +201,7 @@ impl NotifySocket {
     }
 }
 
-/// Landlock and seccomp mediation on the host kernel.
+/// The container shield backed by namespaces, Landlock, and seccomp.
 pub struct ContainerShield;
 
 impl Sandbox for ContainerShield {

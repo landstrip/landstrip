@@ -75,7 +75,6 @@ impl<'a> Denials<'a> {
         self.query_enabled = false;
     }
 
-    /// Returns the subject if the reply could not be cached.
     /// Caches a monitor decision for a query subject.
     ///
     /// Returns the subject when the cache is full and the decision cannot be

@@ -80,7 +80,6 @@ impl Denial {
         })
     }
 
-    /// What a responder's answer for this denial covers.
     /// Returns the query subject covered by a responder's answer.
     #[must_use]
     pub fn subject(&self) -> QuerySubject {
@@ -90,8 +89,6 @@ impl Denial {
         }
     }
 
-    /// Whether the denial is reported only when the payload fails: a read no
-    /// root grants is what explains the failure, and is noise otherwise.
     /// Returns whether the denial explains a payload failure rather than
     /// being noise.
     #[must_use]
@@ -106,7 +103,6 @@ impl Denial {
         )
     }
 
-    /// Asks about the denial if it has a `query_id`, and reports it otherwise.
     /// Builds the monitor event for this denial.
     #[must_use]
     pub const fn event(&self, query_id: Option<QueryId>) -> Event<'_> {
