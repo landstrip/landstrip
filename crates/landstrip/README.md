@@ -30,24 +30,20 @@ On Windows, use `../../target/debug/landstrip.exe`.
   resolution, mediation, namespaces, supervision, and placement.
 - `crates/landstrip-container/`: Landlock and seccomp mediation for the
   container shield.
-- `crates/landstrip-machine/`: the KVM machine shield, guest memory, and
-  syscall broker.
-- `crates/landstrip-macos/`: the Seatbelt backend and native process
+- `crates/landstrip-machine/`: the KVM machine shield, guest memory,
+  syscall broker, and per-architecture code under `src/arch/`.
+- `crates/landstrip-macos/`: the Seatbelt profile and native process
   supervision.
-- `crates/landstrip-windows/`: the AppContainer and restricted-user
+- `crates/landstrip-windows/`: the `AppContainer` and restricted-user
   backends.
-- `crates/landstrip/`: the CLI, jobs, Varlink service, and sandbox backends.
+- `crates/landstrip/`: the CLI, jobs, Varlink service, selftest, and host
+  dispatcher.
 
-Keep platform-specific code of this crate under the most specific directory that
-applies:
-
-- `src/host/{apple,linux,windows}/`: code for one host.
-- `src/arch/{arm64,x64}/`: CPU-specific code shared across hosts.
-- `src/host/<host>/arch/<cpu>/`: code specific to both a host and a CPU.
-
-`src/host/linux/machine/vm.rs` defines the common KVM interface and selects
-`src/host/linux/arch/<cpu>/machine/vm.rs` for `arm64` (AArch64) or `x64`
-(x86-64). ELF machine IDs live in `src/arch/<cpu>/elf.rs`.
+Backend crates keep their platform code in `src/`, with architecture-specific
+machine code under `crates/landstrip-machine/src/arch/<cpu>/`. The machine
+crate's `vm.rs` defines the common KVM interface and selects `arch/<cpu>/vm.rs`
+for `arm64` (AArch64) or `x64` (x86-64). `src/lib.rs` selects the matching
+`syscall.rs`, and ELF machine IDs live in `src/arch/<cpu>/elf.rs`.
 
 ## Install on Unix
 

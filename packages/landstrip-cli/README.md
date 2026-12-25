@@ -85,4 +85,4 @@ The launcher uses [Apache-2.0][launcher license] and the native executable uses
 [launcher license]:
   https://github.com/landstrip/landstrip/blob/main/packages/landstrip-cli/LICENSE
 [native license]:
-  https://github.com/landstrip/landstrip/blob/main/packages/landstrip/LICENSE
+  https://github.com/landstrip/landstrip/blob/main/crates/landstrip/LICENSE
