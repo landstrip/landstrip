@@ -21,8 +21,10 @@ use super::vm::RESERVED_END;
 use anyhow::{Context, Result};
 use landstrip_linux::remote_memory::RemoteMemory;
 use linux_raw_sys::general::{FUTEX_OWNER_DIED, FUTEX_TID_MASK, FUTEX_WAITERS, ROBUST_LIST_LIMIT};
+use memmap2::MmapRaw;
 use std::cell::UnsafeCell;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use syscalls::{Errno, Sysno};
 use zerocopy::{FromBytes, IntoBytes};
 
@@ -64,9 +66,9 @@ thread_local! {
     };
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct RobustMirror {
-    address: u64,
+    mapping: Arc<MmapRaw>,
     end: u64,
 }
 
@@ -74,27 +76,18 @@ impl RobustMirror {
     pub(crate) fn reserve(memory: &GuestMemory) -> Result<Self> {
         let end = memory.size();
         let length = usize::try_from(end + 8).context("robust list mirror size")?;
-        // SAFETY: a fresh private anonymous mapping that is never unmapped.
-        let mirror = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                length,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
-                -1,
-                0,
-            )
-        };
-        if mirror == libc::MAP_FAILED {
-            return Err(std::io::Error::last_os_error()).context("reserve robust list mirror");
-        }
+        let mapping = memmap2::MmapOptions::new()
+            .len(length)
+            .no_reserve_swap()
+            .map_anon()
+            .context("reserve robust list mirror")?;
         Ok(Self {
-            address: mirror.expose_provenance() as u64,
+            mapping: Arc::new(MmapRaw::from(mapping)),
             end,
         })
     }
 
-    pub(crate) fn register(self, memory: &GuestMemory, guest: u64) {
+    pub(crate) fn register(&self, memory: &GuestMemory, guest: u64) {
         NATIVE.with(|native| {
             let head = native.get();
             let address = head.expose_provenance() as u64;
@@ -107,7 +100,7 @@ impl RobustMirror {
                     pending: 0,
                     guest,
                     tag: address ^ TAG_KEY,
-                    mirror: self.address,
+                    mirror: self.mapping.as_ptr().addr() as u64,
                     base: memory.base(),
                     end: self.end,
                 });

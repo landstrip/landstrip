@@ -195,7 +195,7 @@ impl ThreadState {
 
     /// Releases robust locks owned by `owner`: the thread, or the leader
     /// whose TID an exec caller takes, then forgets the list.
-    fn release_robust_list(&mut self, robust: RobustMirror, memory: &GuestMemory, owner: u64) {
+    fn release_robust_list(&mut self, robust: &RobustMirror, memory: &GuestMemory, owner: u64) {
         RobustMirror::release(memory, std::mem::take(&mut self.robust_list), owner);
         robust.register(memory, 0);
     }
@@ -545,7 +545,7 @@ impl Broker {
                     let _ = ThreadState::drain_private_signals();
                     SIGNAL_QUEUE.release_orphans(ThreadState::current_tid());
                     thread.release_robust_list(
-                        process.robust,
+                        &process.robust,
                         &process.machine.memory,
                         ThreadState::current_tid(),
                     );
@@ -626,7 +626,7 @@ impl Broker {
                 } else {
                     // In the in-place path the exec caller releases as the leader.
                     thread.release_robust_list(
-                        process.robust,
+                        &process.robust,
                         &process.machine.memory,
                         if caller { leader } else { tid },
                     );
@@ -1167,7 +1167,7 @@ impl Process {
         if caller != tid {
             ThreadState::drain_private_signals()?;
             SIGNAL_QUEUE.release_orphans(tid);
-            thread.release_robust_list(self.robust, &self.machine.memory, tid);
+            thread.release_robust_list(&self.robust, &self.machine.memory, tid);
             thread.release_child_tid(&self.machine.memory);
         }
         self.cancellation.request(CancelRequest::Retire(tid))?;
@@ -1511,7 +1511,7 @@ impl Process {
     ) -> Result<Replacement> {
         let loaded = &prepared.loaded;
         let memory = &self.machine.memory;
-        thread.release_robust_list(self.robust, memory, ThreadState::current_tid());
+        thread.release_robust_list(&self.robust, memory, ThreadState::current_tid());
         memory.reset(RESERVED_END)?;
         let launch = loaded.payload.load(memory)?;
         let stack = launch.initial_stack(
@@ -1648,7 +1648,7 @@ impl ForkSnapshot {
             error_pipe: self.error_pipe.map(Mutex::new),
             mqueue: process.mqueue,
             ptrace: Arc::clone(&process.ptrace),
-            robust: process.robust,
+            robust: process.robust.clone(),
             restart_image: process.restart_image.clone(),
             reaper: process.reaper.clone(),
             lease,
