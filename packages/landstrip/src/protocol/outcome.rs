@@ -123,7 +123,10 @@ impl CommandOutcome {
     pub(crate) fn write_to(&self, mut output: impl Write) -> io::Result<()> {
         match self {
             Self::Exit(_) => Ok(()),
-            Self::Report { frame, .. } => output.write_all(frame),
+            Self::Report { frame, .. } => {
+                output.write_all(frame)?;
+                output.flush()
+            }
         }
     }
 }
