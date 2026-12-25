@@ -229,8 +229,8 @@ impl UnixSocketOp<'_> {
 
     fn call(self) -> SocketAddrCall {
         match self {
-            Self::Connect { .. } => libc::connect,
-            Self::Bind => libc::bind,
+            Self::Connect { .. } => SocketAddrCall::Connect,
+            Self::Bind => SocketAddrCall::Bind,
         }
     }
 
@@ -268,7 +268,7 @@ impl UnixSocketOp<'_> {
                     Ok(NotificationResult::grant(SocketGrant::new(
                         socket.sock,
                         socket.addr,
-                        libc::bind,
+                        SocketAddrCall::Bind,
                         None,
                         abstract_name,
                     )))
