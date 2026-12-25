@@ -10,6 +10,12 @@ import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { editJsonDocument, parseJsonDocument } from './jsonc.ts';
 import { ensureFinalNewline, expandFileReferences, formatError, isRecord } from './util.ts';
 
+const ENV_READ_RULES = {
+  '**/*.env': 'ask',
+  '**/*.env.*': 'ask',
+  '**/*.env.example': 'allow',
+} as const;
+
 const BUILT_IN_LANDSTRIP_CONFIG = {
   maxSubagents: 0,
   agent: {
@@ -41,9 +47,7 @@ const BUILT_IN_LANDSTRIP_CONFIG = {
         '*': 'deny',
         read: {
           '*': 'allow',
-          '**/*.env': 'ask',
-          '**/*.env.*': 'ask',
-          '**/*.env.example': 'allow',
+          ...ENV_READ_RULES,
         },
         glob: 'allow',
         grep: 'allow',
@@ -59,9 +63,7 @@ const BUILT_IN_LANDSTRIP_CONFIG = {
         '*': 'deny',
         read: {
           '*': 'allow',
-          '**/*.env': 'ask',
-          '**/*.env.*': 'ask',
-          '**/*.env.example': 'allow',
+          ...ENV_READ_RULES,
         },
         glob: 'allow',
         grep: 'allow',
@@ -74,11 +76,7 @@ const BUILT_IN_LANDSTRIP_CONFIG = {
   },
   permission: {
     '*': 'allow',
-    read: {
-      '**/*.env': 'ask',
-      '**/*.env.*': 'ask',
-      '**/*.env.example': 'allow',
-    },
+    read: ENV_READ_RULES,
   },
 } satisfies Record<string, unknown>;
 
