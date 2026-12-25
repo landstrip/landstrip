@@ -4,7 +4,12 @@
 const { randomBytes } = require('node:crypto');
 
 const { lookup } = require('node:dns/promises');
-const { Agent, createServer: createHttpServer, request: requestHttp } = require('node:http');
+const {
+  Agent,
+  createServer: createHttpServer,
+  request: requestHttp,
+  validateHeaderValue,
+} = require('node:http');
 const { Agent: HttpsAgent, request: requestHttps } = require('node:https');
 const { connect, isIP } = require('node:net');
 const { pipeline } = require('node:stream');
@@ -88,9 +93,10 @@ function normalizeInjectedHeaders(headers, label) {
     if (forbiddenInjectedHeaders.has(lower)) {
       throw new TypeError(`${label} cannot override hop-by-hop or host header: ${name}`);
     }
-    if (typeof value !== 'string' || /[\r\n\u0000]/.test(value)) {
-      throw new TypeError(`${label} header "${name}" must be a single-line string`);
+    if (typeof value !== 'string') {
+      throw new TypeError(`${label} header "${name}" must be a string`);
     }
+    validateHeaderValue(`${label} header "${name}"`, value);
     entries.push([lower, value]);
   }
   return entries;
