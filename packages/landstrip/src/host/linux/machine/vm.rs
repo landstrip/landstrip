@@ -3,11 +3,8 @@
 
 //! Guest layout and vCPU bootstrap.
 //!
-//! The payload runs unprivileged without a guest kernel. The privileged level
-//! consists of a stub that the system call instruction enters, which exits to
-//! the VMM. Page tables and the stub are written into guest physical memory by
-//! the VMM before the vCPU starts, and the guest physical address of every
-//! payload byte equals its virtual address.
+//! The VMM writes the page tables and syscall stub before starting the vCPU.
+//! Each payload byte has the same virtual and guest physical address.
 //!
 //! Each architecture provides the same [`Machine`], [`VcpuState`], and
 //! [`Regs`] interface, so the syscall broker never names a guest register.

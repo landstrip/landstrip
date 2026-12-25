@@ -3,21 +3,10 @@
 
 //! Policy lowering from JSON settings to platform access rules.
 //!
-//! Filesystem policy follows the Seatbelt-compatible shape. Writes start
-//! denied; `allowWrite` grants roots and adds paths back from `denyWrite`
-//! denials, with the most specific rule winning; `denyWriteAlways` roots and
-//! descendants cannot be restored by any allow. Reads stay unrestricted unless
-//! `denyRead` or `denyReadAlways` is set. `allowRead` adds paths back from
-//! ordinary denials, with the most specific rule winning; `denyReadAlways`
-//! roots and descendants cannot be restored by any allow.
-//! Hard links and renames that would give a `denyRead` inode a readable name
-//! stay denied even when the destination is under `allowWrite`.
-//!
-//! Paths accept absolute names, names relative to the policy base, `~`, and the
-//! macOS-style `*`, `**`, `?`, and character-class globs. Globs are expanded
-//! while lowering the policy. Relative write-deny entries additionally anchor
-//! at every write root that is a directory, so the deny list follows the
-//! granted write scopes.
+//! Expand macOS-style globs (including character classes) during lowering.
+//! Relative write-deny entries also anchor at each directory write root.
+//! Hard links and renames cannot give a `denyRead` inode a readable name,
+//! even when the destination is under `allowWrite`.
 
 #[cfg(linux_supported)]
 #[path = "host/linux/policy/exec_state.rs"]
@@ -458,9 +447,7 @@ pub(crate) struct SupervisorSocketSet {
 
 #[cfg(target_os = "linux")]
 impl SupervisorSocketSet {
-    /// `None` selects the discovered defaults. An explicit list replaces them,
-    /// so a policy naming its own service manager is not also restricted by the
-    /// sockets this host happens to have.
+    /// `None` selects the discovered defaults; `Some` uses only the given paths.
     pub(crate) fn new(overrides: Option<Vec<PathBuf>>, allow_unix_sockets: &[PathBuf]) -> Self {
         match overrides {
             Some(mut paths) => {
