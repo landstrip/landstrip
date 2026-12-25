@@ -161,14 +161,18 @@ export interface PiLandstripRuntimeV3 {
   ): () => void;
 }
 
-interface RuntimeRegistration {
-  readonly version: 3;
+interface RuntimePublication {
   readonly runtime: PiLandstripRuntimeV3;
+  readonly withdrawal?: AbortSignal;
+}
+
+interface RuntimeRegistration extends RuntimePublication {
+  readonly version: 3;
 }
 
 interface RuntimeDiscovery {
   readonly version: 3;
-  register(runtime: PiLandstripRuntimeV3): void;
+  register(runtime: PiLandstripRuntimeV3, withdrawal?: AbortSignal): void;
 }
 
 interface EventBusLike {
@@ -218,23 +222,20 @@ function isPreparedProcess(value: unknown): value is LandstripPreparedProcess {
 
 function discoverLandstrip(
   pi: ExtensionAPI,
-  callback: (runtime: PiLandstripRuntimeV3) => void,
+  callback: (publication: RuntimePublication) => void,
   onInvalid?: (error: Error) => void,
 ): () => void {
   const events = eventBus(pi);
   if (!events) return () => undefined;
 
-  let current: PiLandstripRuntimeV3 | undefined;
   let disposed = false;
-  const register = (value: unknown): void => {
+  const register = (runtime: unknown, withdrawal?: unknown): void => {
     if (disposed) return;
-    if (!isRuntime(value)) {
+    if (!isRuntime(runtime)) {
       onInvalid?.(new Error('Invalid Landstrip runtime v3 declaration'));
       return;
     }
-    if (value === current) return;
-    current = value;
-    callback(value);
+    callback({ runtime, withdrawal: withdrawal instanceof AbortSignal ? withdrawal : undefined });
   };
   const unsubscribe = events.on(RUNTIME_REGISTER_EVENT, (value) => {
     if (disposed) return;
@@ -242,7 +243,7 @@ function discoverLandstrip(
       onInvalid?.(new Error('Invalid Landstrip runtime v3 registration'));
       return;
     }
-    register(value['runtime']);
+    register(value['runtime'], value['withdrawal']);
   });
   const dispose = (): void => {
     if (disposed) return;
@@ -265,17 +266,22 @@ export function useLandstrip(
   pi: ExtensionAPI,
   callback: (runtime: PiLandstripRuntimeV3) => void,
 ): () => void {
-  return discoverLandstrip(pi, callback);
+  let current: PiLandstripRuntimeV3 | undefined;
+  return discoverLandstrip(pi, ({ runtime }) => {
+    if (runtime === current) return;
+    current = runtime;
+    callback(runtime);
+  });
 }
 
 export function createLandstrip(pi: ExtensionAPI): Landstrip {
-  let runtime: PiLandstripRuntimeV3 | undefined;
+  let publication: RuntimePublication | undefined;
   let runtimeError: Error | undefined;
   let disposed = false;
   const stopDiscovery = discoverLandstrip(
     pi,
     (value) => {
-      runtime = value;
+      publication = value;
     },
     (error) => {
       runtimeError ??= error;
@@ -291,9 +297,10 @@ export function createLandstrip(pi: ExtensionAPI): Landstrip {
       if (disposed) throw new Error('Landstrip handle has been disposed');
       if (runtimeError) throw runtimeError;
       options.signal?.throwIfAborted();
-      if (!runtime) return undefined;
+      const current = publication;
+      if (!current || current.withdrawal?.aborted) return undefined;
 
-      const prepared: unknown = await runtime.prepareProcess(options);
+      const prepared: unknown = await current.runtime.prepareProcess(options);
       if (!isDisposableProcess(prepared)) {
         throw new Error('Landstrip returned a process without a disposal method');
       }
@@ -306,6 +313,7 @@ export function createLandstrip(pi: ExtensionAPI): Landstrip {
         options.signal?.throwIfAborted();
         if (disposed) throw new Error('Landstrip handle has been disposed');
         if (runtimeError) throw runtimeError;
+        if (current.withdrawal?.aborted) throw new Error('Landstrip runtime has been withdrawn');
         if (!isPreparedProcess(prepared)) {
           throw new Error('Landstrip returned an invalid prepared process');
         }
@@ -337,7 +345,7 @@ export function createLandstrip(pi: ExtensionAPI): Landstrip {
       if (disposed) return;
       disposed = true;
       stopDiscovery();
-      runtime = undefined;
+      publication = undefined;
     },
   };
 }
@@ -379,18 +387,25 @@ export function publishLandstripRuntime(
   const events = eventBus(pi);
   if (!events) return () => undefined;
 
+  const withdrawal = new AbortController();
   const unsubscribe = events.on(RUNTIME_DISCOVER_EVENT, (value) => {
     if (!isRecord(value) || value['version'] !== LANDSTRIP_RUNTIME_VERSION) return;
-    if (typeof value['register'] === 'function') value['register'](runtime);
+    if (typeof value['register'] === 'function') value['register'](runtime, withdrawal.signal);
   });
+  const withdraw = (): void => {
+    if (withdrawal.signal.aborted) return;
+    withdrawal.abort();
+    unsubscribe();
+  };
   try {
     events.emit(RUNTIME_REGISTER_EVENT, {
       version: LANDSTRIP_RUNTIME_VERSION,
       runtime,
+      withdrawal: withdrawal.signal,
     } satisfies RuntimeRegistration);
-    return unsubscribe;
+    return withdraw;
   } catch (error) {
-    unsubscribe();
+    withdraw();
     throw error;
   }
 }
