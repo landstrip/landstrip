@@ -82,6 +82,7 @@ impl Shield {
         }
     }
 
+    #[expect(clippy::needless_pass_by_value, reason = "platform execution contract")]
     pub(crate) fn execute(self, policy: &AccessPolicy, launch: NativeLaunch<'_>) -> Result<i32> {
         validate_common_policy(policy)?;
         match self {
