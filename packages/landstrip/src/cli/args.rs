@@ -4,9 +4,9 @@
 #[cfg(target_os = "windows")]
 use super::monitor_pipe::MonitorPipe;
 use crate::error::Error;
-use crate::host::{NativeSandbox, Shield, ShieldOrder};
 #[cfg(target_os = "windows")]
 use crate::host::{RESTRICTED_USER_RUNNER, WindowsCommand};
+use crate::host::{Shield, ShieldOrder};
 use crate::jobs::{JobId, Options, Start};
 use crate::launch::{Launch, Ownership, resources::ResourceLimits};
 use crate::policy::AccessPolicy;
@@ -47,7 +47,7 @@ pub(super) enum ParseOutcome {
 
 #[derive(Debug)]
 pub(super) enum Command {
-    Run(Option<NativeSandbox>, Box<RunCommand>, Options),
+    Run(Option<Shield>, Box<RunCommand>, Options),
     Job(Option<Box<Endpoint>>, Request),
     Check(Option<Box<Endpoint>>, ShieldOrder, PolicyRequest),
     Resolve(Option<Box<Endpoint>>, PolicyRequest),
@@ -56,7 +56,7 @@ pub(super) enum Command {
     #[cfg(any(linux_supported, target_os = "macos", windows))]
     Serve(Option<Box<Endpoint>>),
     #[cfg(feature = "selftest")]
-    Selftest(NativeSandbox, SelftestArgs),
+    Selftest(Shield, SelftestArgs),
     #[cfg(feature = "selftest")]
     SelftestWorker(WorkerArgs),
     #[cfg(target_os = "windows")]
@@ -837,9 +837,7 @@ impl RunArgs {
         if launch.execution.output.is_some() {
             return Err(Error::usage("execution.output requires start"));
         }
-        let sandbox = ShieldOrder::from_layers(&self.shield)?
-            .0
-            .map(|shield| NativeSandbox { shield });
+        let shield = ShieldOrder::from_layers(&self.shield)?.0;
         let mut program = self.program.into_iter().map(|arg| input.native(arg));
         let tool = program
             .next()
@@ -917,7 +915,7 @@ impl RunArgs {
             supervision: launch.supervision,
             output: self.capture_path,
         };
-        Ok(Command::Run(sandbox, Box::new(command), options))
+        Ok(Command::Run(shield, Box::new(command), options))
     }
 
     #[cfg(unix)]

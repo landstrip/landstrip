@@ -41,12 +41,14 @@ fn reply_frame(reply: impl Serialize) -> serde_json::Result<Vec<u8>> {
     Ok(frame)
 }
 
+#[cfg(any(linux_supported, target_os = "macos", windows, feature = "selftest"))]
 #[derive(Serialize)]
 struct Success<T> {
     parameters: T,
 }
 
 /// Encode typed parameters directly, without building a JSON value tree.
+#[cfg(any(linux_supported, target_os = "macos", windows, feature = "selftest"))]
 pub(crate) fn success_frame(parameters: impl Serialize) -> serde_json::Result<Vec<u8>> {
     reply_frame(Success { parameters })
 }

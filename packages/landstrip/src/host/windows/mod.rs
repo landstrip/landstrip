@@ -14,10 +14,9 @@ mod win32;
 pub(crate) use pipe::{Pipe, serve_pipe};
 pub(crate) use restricted_user::run_worker;
 
-use super::{NativeLaunch, NativeSandbox, Sandbox, Shield, WindowsCommand};
+use super::{NativeLaunch, Shield, WindowsCommand};
 use crate::error::PolicyViolation;
 use crate::policy::{AccessPolicy, ReadAccess};
-use crate::protocol::outcome::DoctorReport;
 use crate::protocol::windows::Status;
 use anyhow::{Context, Result, bail};
 use process::SpawnedProcess;
@@ -58,21 +57,21 @@ pub(crate) fn status() -> Result<Status> {
     Ok(restricted_user::status()?.unwrap_or_else(appcontainer::status))
 }
 
-impl Sandbox for NativeSandbox {
-    fn validate(&self, policy: &AccessPolicy) -> crate::error::Result<()> {
+impl Shield {
+    pub(crate) fn validate(self, policy: &AccessPolicy) -> crate::error::Result<()> {
         validate_common_policy(policy)?;
-        match self.shield {
-            Shield::AppContainer => appcontainer::validate_policy(policy),
-            Shield::RestrictedUser => {
+        match self {
+            Self::AppContainer => appcontainer::validate_policy(policy),
+            Self::RestrictedUser => {
                 restricted_user::validate(&restricted_user::Installation::load_installed()?, policy)
             }
         }
     }
 
-    fn probe(&self) -> Result<()> {
-        match self.shield {
-            Shield::AppContainer => appcontainer::probe_null_device(),
-            Shield::RestrictedUser => {
+    pub(crate) fn probe(self) -> Result<()> {
+        match self {
+            Self::AppContainer => appcontainer::probe_null_device(),
+            Self::RestrictedUser => {
                 let report = restricted_user::status()?
                     .context(restricted_user::Installation::NOT_INSTALLED)?;
                 if let Some(error) = report.error() {
@@ -83,15 +82,11 @@ impl Sandbox for NativeSandbox {
         }
     }
 
-    fn doctor(&self) -> Result<DoctorReport> {
-        Ok(DoctorReport::new(Some(self.shield), self.probe()))
-    }
-
-    fn execute(&self, policy: &AccessPolicy, launch: NativeLaunch<'_>) -> Result<i32> {
+    pub(crate) fn execute(self, policy: &AccessPolicy, launch: NativeLaunch<'_>) -> Result<i32> {
         validate_common_policy(policy)?;
-        match self.shield {
-            Shield::AppContainer => appcontainer::execute(policy, &launch),
-            Shield::RestrictedUser => restricted_user::execute(
+        match self {
+            Self::AppContainer => appcontainer::execute(policy, &launch),
+            Self::RestrictedUser => restricted_user::execute(
                 &restricted_user::Installation::load_installed()?,
                 policy,
                 &launch,

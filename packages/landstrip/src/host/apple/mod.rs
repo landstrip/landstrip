@@ -5,7 +5,7 @@
 
 mod native;
 
-use super::{NativeLaunch, NativeSandbox, Sandbox, Shield};
+use super::{NativeLaunch, Shield};
 use crate::error::{Error, PolicyViolation};
 use crate::launch::resources::ResourceLimits;
 use crate::paths::{GlobPattern, OverridesDeny, PathExt};
@@ -13,7 +13,6 @@ use crate::policy::settings::SandboxDarwin;
 use crate::policy::{
     AccessPolicy, Carveouts, DenialScope, NetworkAccess, ReadAccess, UnixSocketAccess,
 };
-use crate::protocol::outcome::DoctorReport;
 use anyhow::Result;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,29 +46,23 @@ impl ResourceLimits {
     }
 }
 
-impl Sandbox for NativeSandbox {
-    fn validate(&self, policy: &AccessPolicy) -> crate::error::Result<()> {
-        match self.shield {
-            Shield::Seatbelt => SeatbeltProfile::validate_policy(policy),
+impl Shield {
+    pub(crate) fn validate(self, policy: &AccessPolicy) -> crate::error::Result<()> {
+        match self {
+            Self::Seatbelt => SeatbeltProfile::validate_policy(policy),
         }
     }
 
-    fn probe(&self) -> Result<()> {
-        let operation = c"file-read-data";
-        let result =
-            unsafe { ffi::sandbox_check(libc::getpid(), operation.as_ptr(), SANDBOX_FILTER_NONE) };
-        if result < 0 {
-            return Err(Error::sandbox_setup(io::Error::last_os_error()).into());
+    pub(crate) fn probe(self) -> Result<()> {
+        match self {
+            Self::Seatbelt => SeatbeltProfile::probe(),
         }
-        Ok(())
     }
 
-    fn doctor(&self) -> Result<DoctorReport> {
-        Ok(DoctorReport::new(Some(self.shield), self.probe()))
-    }
-
-    fn execute(&self, policy: &AccessPolicy, launch: NativeLaunch<'_>) -> Result<i32> {
-        launch.supervise(Some(&SeatbeltProfile::try_from(policy)?))
+    pub(crate) fn execute(self, policy: &AccessPolicy, launch: NativeLaunch<'_>) -> Result<i32> {
+        match self {
+            Self::Seatbelt => launch.supervise(Some(&SeatbeltProfile::try_from(policy)?)),
+        }
     }
 }
 
@@ -91,6 +84,16 @@ impl TryFrom<&AccessPolicy> for SeatbeltProfile {
 }
 
 impl SeatbeltProfile {
+    fn probe() -> Result<()> {
+        let operation = c"file-read-data";
+        let result =
+            unsafe { ffi::sandbox_check(libc::getpid(), operation.as_ptr(), SANDBOX_FILTER_NONE) };
+        if result < 0 {
+            return Err(Error::sandbox_setup(io::Error::last_os_error()).into());
+        }
+        Ok(())
+    }
+
     fn validate_policy(policy: &AccessPolicy) -> crate::error::Result<()> {
         if let UnixSocketAccess::AllowPaths(paths) = policy.network_access.unix_socket_access() {
             for path in paths {

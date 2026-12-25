@@ -28,7 +28,7 @@ pub(crate) use windows::{
 
 use crate::error::Error;
 use crate::launch::resources::ResourceLimits;
-use crate::policy::AccessPolicy;
+#[cfg(any(linux_supported, target_os = "macos", windows))]
 use crate::protocol::outcome::DoctorReport;
 #[cfg(any(linux_supported, target_os = "macos"))]
 use crate::protocol::socket::Socket;
@@ -122,6 +122,18 @@ impl Shield {
         Err(format!("expected one shield: {names}"))
     }
 
+    #[cfg(any(linux_supported, target_os = "macos", windows))]
+    pub(crate) fn doctor(self) -> DoctorReport {
+        // Probe namespaces before the systemd client can start a runtime thread.
+        let probe = self.probe();
+        DoctorReport::new(
+            Some(self),
+            #[cfg(linux_supported)]
+            linux::placement::PlacementReport::probe(),
+            probe,
+        )
+    }
+
     #[cfg(feature = "selftest")]
     pub(crate) fn cli_args(&self) -> impl Iterator<Item = &str> {
         self.layers()
@@ -185,11 +197,6 @@ impl<'de> serde::Deserialize<'de> for ShieldOrder {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct NativeSandbox {
-    pub(crate) shield: Shield,
-}
-
 #[cfg_attr(
     not(any(linux_supported, target_os = "macos", windows)),
     allow(dead_code)
@@ -236,16 +243,4 @@ pub(crate) enum WindowsCommand {
     },
     PrepareAppContainer,
     Uninstall,
-}
-
-pub(crate) trait Sandbox: Sync {
-    /// Check whether this shield accepts the lowered policy.
-    fn validate(&self, policy: &AccessPolicy) -> crate::error::Result<()>;
-
-    fn probe(&self) -> Result<()>;
-
-    fn doctor(&self) -> Result<DoctorReport>;
-
-    /// Execute a command after validating its policy.
-    fn execute(&self, policy: &AccessPolicy, launch: NativeLaunch<'_>) -> Result<i32>;
 }

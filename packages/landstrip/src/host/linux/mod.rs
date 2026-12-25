@@ -23,53 +23,50 @@ mod supervision;
 use self::container::Container;
 use self::instance::HostRequest;
 use self::machine::MachineLaunch;
-use self::placement::PlacementReport;
-use super::{NativeLaunch, NativeSandbox, Sandbox, Shield};
+use super::{NativeLaunch, Shield};
 use crate::error::Error;
 use crate::policy::AccessPolicy;
-use crate::protocol::outcome::DoctorReport;
 use anyhow::Result;
 use std::os::unix::process::CommandExt;
 
-impl Sandbox for NativeSandbox {
-    fn probe(&self) -> Result<()> {
-        match self.shield {
-            Shield::Container => Container::probe().map_err(Into::into),
-            Shield::Machine => MachineLaunch::probe(),
-            Shield::ContainerMachine => {
+impl Shield {
+    pub(crate) fn probe(self) -> Result<()> {
+        match self {
+            Self::Container => Container::probe().map_err(Into::into),
+            Self::Machine => MachineLaunch::probe(),
+            Self::ContainerMachine => {
                 Container::probe()?;
                 MachineLaunch::probe()
             }
-            Shield::MachineContainer => {
+            Self::MachineContainer => {
                 MachineLaunch::probe()?;
                 Container::probe().map_err(Into::into)
             }
         }
     }
 
-    fn validate(&self, _policy: &AccessPolicy) -> crate::error::Result<()> {
+    #[expect(
+        clippy::unused_self,
+        clippy::unnecessary_wraps,
+        reason = "platform validation contract"
+    )]
+    pub(crate) fn validate(self, _policy: &AccessPolicy) -> crate::error::Result<()> {
         Ok(())
     }
 
-    fn doctor(&self) -> Result<DoctorReport> {
-        // Probe namespaces before the systemd client can start a runtime thread.
-        let probe = self.probe();
-        Ok(DoctorReport::new(
-            Some(self.shield),
-            PlacementReport::probe(),
-            probe,
-        ))
-    }
-
-    fn execute(&self, policy: &AccessPolicy, mut launch: NativeLaunch<'_>) -> Result<i32> {
+    pub(crate) fn execute(
+        self,
+        policy: &AccessPolicy,
+        mut launch: NativeLaunch<'_>,
+    ) -> Result<i32> {
         let request = HostRequest {
-            shield: Some(self.shield),
+            shield: Some(self),
             program: launch.tool,
             limits: launch.limits.as_ref(),
         };
         let inherited_fds = std::mem::take(&mut launch.inherited_fds);
-        let layer = match self.shield {
-            Shield::Container => {
+        let layer = match self {
+            Self::Container => {
                 let NativeLaunch {
                     tool,
                     args,
@@ -88,9 +85,9 @@ impl Sandbox for NativeSandbox {
                     },
                 );
             }
-            Shield::Machine => None,
-            Shield::ContainerMachine => Some(container::Activation::BeforeVm),
-            Shield::MachineContainer => Some(container::Activation::AfterVm),
+            Self::Machine => None,
+            Self::ContainerMachine => Some(container::Activation::BeforeVm),
+            Self::MachineContainer => Some(container::Activation::AfterVm),
         };
         request.run(
             inherited_fds,

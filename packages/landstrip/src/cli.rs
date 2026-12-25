@@ -10,7 +10,7 @@ mod monitor_pipe;
 
 use self::args::{Command, Invocation, ParseOutcome, RunCommand};
 use crate::error::Error;
-use crate::host::{self, Sandbox};
+use crate::host::{self, Shield};
 use crate::jobs::Control;
 use crate::protocol;
 use crate::protocol::monitor::Call;
@@ -79,9 +79,9 @@ fn init_logging(debug: bool) -> Result<()> {
 
 fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
     match &mut invocation.command {
-        Command::Run(sandbox, command, options) => {
+        Command::Run(shield, command, options) => {
             let program = command.tool.clone();
-            Control::supervise(options, &program, || run(command, *sandbox))
+            Control::supervise(options, &program, || run(command, *shield))
                 .map(CommandOutcome::Exit)
         }
         Command::Job(endpoint, request) => request.call(endpoint.as_deref()),
@@ -95,22 +95,25 @@ fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
         }
         .call(endpoint.as_deref()),
         Command::Doctor(endpoint, probe) => probe.call(endpoint.as_deref()),
+        #[cfg(any(linux_supported, target_os = "macos", windows))]
         Command::ProbeWorker(probe) => {
-            let report = match probe.shields.0 {
-                Some(shield) => host::NativeSandbox { shield }.doctor()?,
-                #[cfg(any(linux_supported, target_os = "macos", windows))]
-                None => host::NativeLaunch::doctor(),
-                #[cfg(not(any(linux_supported, target_os = "macos", windows)))]
-                None => return Err(Error::PlatformUnsupported.into()),
-            };
+            let report = probe
+                .shields
+                .0
+                .map_or_else(host::NativeLaunch::doctor, Shield::doctor);
             Ok(CommandOutcome::report(true, report)?)
+        }
+        #[cfg(not(any(linux_supported, target_os = "macos", windows)))]
+        Command::ProbeWorker(probe) => {
+            let _ = probe;
+            Err(Error::PlatformUnsupported.into())
         }
         #[cfg(any(linux_supported, target_os = "macos", windows))]
         Command::Serve(endpoint) => {
             protocol::service::serve(endpoint.as_deref()).map(|()| CommandOutcome::Exit(0))
         }
         #[cfg(feature = "selftest")]
-        Command::Selftest(sandbox, args) => args.run(*sandbox),
+        Command::Selftest(shield, args) => args.run(*shield),
         #[cfg(feature = "selftest")]
         Command::SelftestWorker(args) => Ok(args.run()),
         #[cfg(target_os = "windows")]
@@ -125,10 +128,10 @@ fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
     }
 }
 
-fn run(command: &mut RunCommand, sandbox: Option<host::NativeSandbox>) -> Result<i32> {
+fn run(command: &mut RunCommand, shield: Option<Shield>) -> Result<i32> {
     #[cfg(linux_supported)]
     if !matches!(command.roots, args::RunRoots::Host) {
-        return run_private(command, sandbox.map(|sandbox| sandbox.shield));
+        return run_private(command, shield);
     }
     #[cfg(linux_supported)]
     let environment = if let Some(fd) = command.env_fd.take() {
@@ -151,24 +154,24 @@ fn run(command: &mut RunCommand, sandbox: Option<host::NativeSandbox>) -> Result
         #[cfg(linux_supported)]
         environment,
     };
-    let Some(sandbox) = sandbox else {
+    let Some(shield) = shield else {
         command.policy.load(launch.cwd, Some(launch.tool))?;
         return launch.execute();
     };
     let policy = command.policy.resolve(launch.cwd, Some(launch.tool))?;
-    sandbox.validate(&policy)?;
-    sandbox.execute(&policy, launch)
+    shield.validate(&policy)?;
+    shield.execute(&policy, launch)
 }
 
 #[cfg(linux_supported)]
-fn run_private(command: &mut RunCommand, shield: Option<host::Shield>) -> Result<i32> {
+fn run_private(command: &mut RunCommand, shield: Option<Shield>) -> Result<i32> {
     use host::linux::container::PrivateLaunch;
     use std::path::Path;
 
     let args::RunRoots::Private { runtime, app } = &command.roots else {
         return Err(Error::usage("--runtime and --app must be specified together").into());
     };
-    if shield != Some(host::Shield::Container) {
+    if shield != Some(Shield::Container) {
         return Err(Error::usage("--runtime and --app require the container shield").into());
     }
     if !command.policy.paths.is_empty()

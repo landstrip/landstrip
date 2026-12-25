@@ -26,7 +26,7 @@ use self::context::SandboxContext;
 use self::machine::ScenarioMachine;
 use self::probe::Probe;
 use crate::error::Error;
-use crate::host::{NativeSandbox, Sandbox, Shield};
+use crate::host::Shield;
 use crate::protocol::outcome::CommandOutcome;
 use argh::FromArgs;
 use fastrand::Rng;
@@ -108,7 +108,7 @@ pub(crate) struct SelftestArgs {
 }
 
 impl SelftestArgs {
-    pub(crate) fn validate(&self) -> Result<NativeSandbox, Error> {
+    pub(crate) fn validate(&self) -> Result<Shield, Error> {
         if self.reproduce.is_some() && (self.cases.is_some() || self.seed.is_some()) {
             return Err(Error::Usage {
                 message: "--reproduce conflicts with --cases and --seed".to_owned(),
@@ -119,12 +119,11 @@ impl SelftestArgs {
                 message: "--reproduce requires exactly one scenario".to_owned(),
             });
         }
-        Shield::from_layers(&self.shield).map(|shield| NativeSandbox { shield })
+        Shield::from_layers(&self.shield)
     }
 
-    pub(crate) fn run(&self, sandbox: NativeSandbox) -> anyhow::Result<CommandOutcome> {
-        sandbox.probe()?;
-        let shield = sandbox.shield;
+    pub(crate) fn run(&self, shield: Shield) -> anyhow::Result<CommandOutcome> {
+        shield.probe()?;
         #[cfg(target_os = "linux")]
         let exe = "/proc/self/exe".into();
         #[cfg(not(target_os = "linux"))]

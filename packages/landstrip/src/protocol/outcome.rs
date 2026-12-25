@@ -105,6 +105,7 @@ pub(crate) enum CommandOutcome {
 }
 
 impl CommandOutcome {
+    #[cfg(any(linux_supported, target_os = "macos", windows, feature = "selftest"))]
     pub(crate) fn report(ok: bool, report: impl Serialize) -> serde_json::Result<Self> {
         // Encode the whole reply before writing anything.
         Ok(Self::Report {

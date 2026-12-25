@@ -3,7 +3,7 @@
 
 use super::{Diagnostics, write_frame};
 use crate::error::Error;
-use crate::host::{NativeSandbox, Sandbox, ShieldOrder};
+use crate::host::ShieldOrder;
 use crate::policy::settings::{Settings, Source};
 use crate::protocol::diagnostics::Probe;
 use crate::protocol::policy::{Input, Request, Resolved, write_failure};
@@ -70,7 +70,7 @@ impl Request {
                 let settings = input.load()?;
                 if let Some(shield) = shields.0 {
                     let policy = settings.resolve(&input.cwd, input.policy_root.as_deref())?;
-                    NativeSandbox { shield }.validate(&policy)?;
+                    shield.validate(&policy)?;
                     let (_, report) = Diagnostics::probe(&Probe { shields })
                         .map_err(|error| Error::sandbox_setup(error.into_boxed_dyn_error()))?;
                     if let Some(error) = report.error {
