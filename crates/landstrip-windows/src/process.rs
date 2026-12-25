@@ -131,7 +131,7 @@ impl SandboxJob {
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         job.set_limits(&limits).map_err(Error::sandbox_setup)?;
         if let Some(resources) = resources {
-            job.apply(resources, limits);
+            job.apply(resources, limits)?;
         }
         Ok(job)
     }
@@ -177,28 +177,28 @@ impl SandboxJob {
         Ok(())
     }
 
-    fn apply(&self, resources: ResourceLimits, mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION) {
+    fn apply(
+        &self,
+        resources: ResourceLimits,
+        mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    ) -> Result<()> {
         if let Some(memory) = resources.memory {
-            limits.JobMemoryLimit = usize::try_from(memory.bytes()).unwrap_or(usize::MAX);
+            limits.JobMemoryLimit = usize::try_from(memory.bytes())
+                .map_err(|_| Error::usage("memory limit exceeds the host address space"))?;
             limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
-            if let Err(error) = self.set_limits(&limits) {
-                tracing::warn!(%error, "cannot set job memory limit");
-                limits.BasicLimitInformation.LimitFlags &= !JOB_OBJECT_LIMIT_JOB_MEMORY;
-            }
+            self.set_limits(&limits).map_err(Error::sandbox_setup)?;
         }
         if let Some(pids) = resources.pids {
-            limits.BasicLimitInformation.ActiveProcessLimit =
-                u32::try_from(pids.count()).unwrap_or(u32::MAX);
+            limits.BasicLimitInformation.ActiveProcessLimit = u32::try_from(pids.count())
+                .map_err(|_| Error::usage("process limit exceeds the supported range"))?;
             limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
-            if let Err(error) = self.set_limits(&limits) {
-                tracing::warn!(%error, "cannot set job process limit");
-            }
+            self.set_limits(&limits).map_err(Error::sandbox_setup)?;
         }
-        if let Some(cpu) = resources.cpu
-            && let Err(error) = self.set_cpu_rate(cpu.quota_per_second_us())
-        {
-            tracing::warn!(%error, "cannot set job CPU rate");
+        if let Some(cpu) = resources.cpu {
+            self.set_cpu_rate(cpu.quota_per_second_us())
+                .map_err(Error::sandbox_setup)?;
         }
+        Ok(())
     }
 
     fn set_cpu_rate(&self, quota_us: u64) -> io::Result<()> {
