@@ -3,7 +3,6 @@
 
 //! Persistent installation state and DPAPI-protected account credentials.
 
-use super::account;
 use crate::win32::{
     AtomicFile, NamedMutex, OsStatus, OwnedLocal, OwnedSecurityDescriptor, ProcessToken, ToWideNul,
 };
@@ -40,6 +39,10 @@ pub(super) enum NetworkMode {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::unsafe_derive_deserialize,
+    reason = "account fields are plain data; Windows API calls validate their inputs"
+)]
 pub(super) struct Account {
     pub(super) name: String,
     pub(super) sid: String,
@@ -402,7 +405,7 @@ impl Installation {
 
     pub(super) fn health(&self) -> (bool, bool) {
         let accounts_healthy = self.accounts.iter().all(|provisioned| {
-            account::lookup_sid(&provisioned.name)
+            Account::lookup_sid(&provisioned.name)
                 .is_ok_and(|sid| sid.eq_ignore_ascii_case(&provisioned.sid))
         });
         (accounts_healthy, self.runner_path.is_file())

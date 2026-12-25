@@ -3,9 +3,8 @@
 
 //! Elevated restricted-user installation lifecycle.
 
-use super::account;
 use super::lease::Lease;
-use super::state::{INSTALLATION_VERSION, Installation, NetworkMode, StateStore};
+use super::state::{Account, INSTALLATION_VERSION, Installation, NetworkMode, StateStore};
 use super::wfp::{self, FILTERS_PER_RESTRICTED_ACCOUNT};
 use crate::RESTRICTED_USER_RUNNER;
 use crate::process::SpawnedProcess;
@@ -112,17 +111,17 @@ fn setup(
     proxy_port_high: u16,
 ) -> Result<()> {
     let store = StateStore::locate()?;
-    let id = account::random_identifier::<8>()?;
+    let id = Account::random_identifier::<8>()?;
     let restricted_count = usize::from(restricted_accounts);
     let filter_count = restricted_count
         .checked_mul(FILTERS_PER_RESTRICTED_ACCOUNT)
         .context("WFP filter count overflow")?;
     let mut wfp_filters = Vec::with_capacity(filter_count);
     for _ in 0..filter_count {
-        wfp_filters.push(account::random_identifier::<16>()?);
+        wfp_filters.push(Account::random_identifier::<16>()?);
     }
-    let wfp_provider = account::random_identifier::<16>()?;
-    let wfp_sublayer = account::random_identifier::<16>()?;
+    let wfp_provider = Account::random_identifier::<16>()?;
+    let wfp_sublayer = Account::random_identifier::<16>()?;
 
     if Installation::load_optional_from(&store)?.is_some() {
         remove_installation(&store).context("remove previous restricted-user installation")?;
@@ -189,7 +188,7 @@ fn provision_accounts(
     let prefix = &installation.id[..installation.id.len().min(8)];
     for index in 0..count {
         let name = format!("ls_{prefix}_{mode_tag}{index:02}");
-        let provisioned = account::provision(&name, network_mode)
+        let provisioned = Account::provision(&name, network_mode)
             .with_context(|| format!("provision restricted-user account {name}"))?;
         installation.accounts.push(provisioned);
         if let Err(error) = installation.save(store) {
@@ -197,7 +196,7 @@ fn provision_accounts(
                 .accounts
                 .pop()
                 .context("newly provisioned account disappeared from installation state")?;
-            return match account::remove(&provisioned.name) {
+            return match Account::remove(&provisioned.name) {
                 Ok(()) => Err(error),
                 Err(cleanup_error) => Err(error.context(format!(
                     "remove unrecorded restricted-user account also failed: {cleanup_error:#}"
@@ -222,7 +221,7 @@ fn remove_installation(store: &StateStore) -> Result<()> {
         .context("mark restricted-user installation unavailable")?;
     wfp::uninstall(&installation).context("remove restricted-user WFP policy")?;
     for provisioned in &installation.accounts {
-        account::remove(&provisioned.name)
+        Account::remove(&provisioned.name)
             .with_context(|| format!("remove restricted-user account {}", provisioned.name))?;
     }
     remove_runner(&installation.runner_path)?;

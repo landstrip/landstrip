@@ -51,7 +51,7 @@ pub(super) fn execute(
         .map_err(Error::sandbox_setup)?,
         state::NetworkMode::Unrestricted => None,
     };
-    let request_id = account::random_identifier::<16>().map_err(Error::sandbox_setup)?;
+    let request_id = state::Account::random_identifier::<16>().map_err(Error::sandbox_setup)?;
     let request_path = store.runs_dir().join(format!("{request_id}.json"));
     let mut grants = access::GrantPlan::new(policy, &request_path)?;
     let _request = worker::write_request(
