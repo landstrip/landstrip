@@ -5,7 +5,7 @@
 
 use super::lease::Lease;
 use super::state::{Account, INSTALLATION_VERSION, Installation, NetworkMode, StateStore};
-use super::wfp::{self, FILTERS_PER_RESTRICTED_ACCOUNT};
+use super::wfp::{FILTERS_PER_RESTRICTED_ACCOUNT, WfpPolicy};
 use crate::RESTRICTED_USER_RUNNER;
 use crate::process::SpawnedProcess;
 use crate::win32::{AtomicFile, NamedMutex, ProcessToken};
@@ -157,7 +157,7 @@ fn setup(
         ] {
             provision_accounts(&store, &mut installation, count, mode)?;
         }
-        wfp::install(&installation)?;
+        WfpPolicy::new(&installation).install()?;
         installation.complete = true;
         installation.save(&store)?;
         Ok(())
@@ -219,7 +219,9 @@ fn remove_installation(store: &StateStore) -> Result<()> {
     installation
         .save(store)
         .context("mark restricted-user installation unavailable")?;
-    wfp::uninstall(&installation).context("remove restricted-user WFP policy")?;
+    WfpPolicy::new(&installation)
+        .uninstall()
+        .context("remove restricted-user WFP policy")?;
     for provisioned in &installation.accounts {
         Account::remove(&provisioned.name)
             .with_context(|| format!("remove restricted-user account {}", provisioned.name))?;

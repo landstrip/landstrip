@@ -56,145 +56,103 @@ const NOT_FOUND_STATUSES: [u32; 2] = [
     FWP_E_NOT_FOUND.cast_unsigned(),
 ];
 
-pub(super) fn install(installation: &Installation) -> Result<()> {
-    let engine = Engine::open(0)?;
-    let transaction = Transaction::begin(&engine)?;
-    let provider = parse_key(&installation.wfp_provider)?;
-    let sublayer = parse_key(&installation.wfp_sublayer)?;
-
-    add_provider(engine.handle, provider)?;
-    add_sublayer(engine.handle, provider, sublayer)?;
-
-    let mut keys = installation.wfp_filters.iter().map(String::as_str);
-    for account in installation
-        .accounts
-        .iter()
-        .filter(|account| account.network_mode == NetworkMode::Restricted)
-    {
-        add_account_filters(engine.handle, account, provider, sublayer, &mut keys)?;
-    }
-    if keys.next().is_some() {
-        bail!("restricted-user state has surplus WFP filter keys");
-    }
-
-    transaction.commit()?;
-    Ok(())
+trait GuidExt: Sized {
+    fn parse(value: &str) -> Result<Self>;
+    fn matches(&self, other: &Self) -> bool;
 }
 
-pub(super) fn uninstall(installation: &Installation) -> Result<()> {
-    let engine = Engine::open(0)?;
-    let transaction = Transaction::begin(&engine)?;
-    let sublayer = parse_key(&installation.wfp_sublayer)?;
-    let provider = parse_key(&installation.wfp_provider)?;
+impl GuidExt for GUID {
+    fn parse(value: &str) -> Result<Self> {
+        let value = u128::from_str_radix(value, 16)
+            .with_context(|| format!("invalid WFP object key {value}"))?;
+        Ok(Self::from_u128(value))
+    }
 
-    if installation.version == LEGACY_INSTALLATION_VERSION {
-        // Old non-dynamic sessions left unrecorded permits behind. Find them
-        // only in this installation's provider/sublayer, before removing its
-        // blocks. Keep the whole removal atomic.
-        for (layer, _) in CONNECT_LAYERS {
-            for key in legacy_permit_keys(&engine, provider, sublayer, layer)? {
-                delete_filter(&engine, &key)?;
+    fn matches(&self, other: &Self) -> bool {
+        self.data1 == other.data1
+            && self.data2 == other.data2
+            && self.data3 == other.data3
+            && self.data4 == other.data4
+    }
+}
+
+/// Persistent and run-scoped Windows Filtering Platform rules.
+pub(super) struct WfpPolicy<'a> {
+    installation: &'a Installation,
+}
+
+impl<'a> WfpPolicy<'a> {
+    pub(super) const fn new(installation: &'a Installation) -> Self {
+        Self { installation }
+    }
+
+    pub(super) fn install(&self) -> Result<()> {
+        let installation = self.installation;
+        let engine = Engine::open(0)?;
+        let transaction = Transaction::begin(&engine)?;
+        let provider = GUID::parse(&installation.wfp_provider)?;
+        let sublayer = GUID::parse(&installation.wfp_sublayer)?;
+
+        engine.add_provider(provider)?;
+        engine.add_sublayer(provider, sublayer)?;
+
+        let mut keys = installation.wfp_filters.iter().map(String::as_str);
+        for account in installation
+            .accounts
+            .iter()
+            .filter(|account| account.network_mode == NetworkMode::Restricted)
+        {
+            engine.add_account_filters(account, provider, sublayer, &mut keys)?;
+        }
+        if keys.next().is_some() {
+            bail!("restricted-user state has surplus WFP filter keys");
+        }
+
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn uninstall(&self) -> Result<()> {
+        let installation = self.installation;
+        let engine = Engine::open(0)?;
+        let transaction = Transaction::begin(&engine)?;
+        let sublayer = GUID::parse(&installation.wfp_sublayer)?;
+        let provider = GUID::parse(&installation.wfp_provider)?;
+
+        if installation.version == LEGACY_INSTALLATION_VERSION {
+            // Old non-dynamic sessions left unrecorded permits behind. Find them
+            // only in this installation's provider/sublayer, before removing its
+            // blocks. Keep the whole removal atomic.
+            for (layer, _) in CONNECT_LAYERS {
+                for key in engine.legacy_permit_keys(provider, sublayer, layer)? {
+                    engine.delete_filter(&key)?;
+                }
             }
         }
-    }
-    for key in installation.wfp_filters.iter().rev() {
-        delete_filter(&engine, &parse_key(key)?)?;
-    }
+        for key in installation.wfp_filters.iter().rev() {
+            engine.delete_filter(&GUID::parse(key)?)?;
+        }
 
-    ensure_success_or(
-        unsafe { FwpmSubLayerDeleteByKey0(engine.handle, &raw const sublayer) },
-        "FwpmSubLayerDeleteByKey0",
-        &[
-            FWP_E_SUBLAYER_NOT_FOUND.cast_unsigned(),
-            FWP_E_NOT_FOUND.cast_unsigned(),
-        ],
-    )?;
-    ensure_success_or(
-        unsafe { FwpmProviderDeleteByKey0(engine.handle, &raw const provider) },
-        "FwpmProviderDeleteByKey0",
-        &[
-            FWP_E_PROVIDER_NOT_FOUND.cast_unsigned(),
-            FWP_E_NOT_FOUND.cast_unsigned(),
-        ],
-    )?;
-
-    transaction.commit()?;
-    Ok(())
-}
-
-fn delete_filter(engine: &Engine, key: &GUID) -> Result<()> {
-    ensure_success_or(
-        unsafe { FwpmFilterDeleteByKey0(engine.handle, key) },
-        "FwpmFilterDeleteByKey0",
-        &NOT_FOUND_STATUSES,
-    )
-}
-
-fn legacy_permit_keys(
-    engine: &Engine,
-    mut provider: GUID,
-    sublayer: GUID,
-    layer: GUID,
-) -> Result<Vec<GUID>> {
-    const PAGE_SIZE: u32 = 64;
-
-    let template = FWPM_FILTER_ENUM_TEMPLATE0 {
-        providerKey: &raw mut provider,
-        layerKey: layer,
-        flags: FWP_FILTER_ENUM_FLAG_INCLUDE_DISABLED,
-        actionMask: u32::MAX,
-        ..Default::default()
-    };
-    let mut handle = ptr::null_mut();
-    let status =
-        unsafe { FwpmFilterCreateEnumHandle0(engine.handle, &raw const template, &raw mut handle) };
-    if status == FWP_E_PROVIDER_NOT_FOUND.cast_unsigned() {
-        return Ok(Vec::new());
-    }
-    ensure_success_or(status, "FwpmFilterCreateEnumHandle0", &[])?;
-    let enumeration = FilterEnumeration { engine, handle };
-    let mut keys = Vec::new();
-    loop {
-        let mut entries = ptr::null_mut();
-        let mut count = 0;
-        ensure_success_or(
-            unsafe {
-                FwpmFilterEnum0(
-                    engine.handle,
-                    enumeration.handle,
-                    PAGE_SIZE,
-                    &raw mut entries,
-                    &raw mut count,
-                )
-            },
-            "FwpmFilterEnum0",
-            &[],
+        Engine::ensure_success_or(
+            unsafe { FwpmSubLayerDeleteByKey0(engine.handle, &raw const sublayer) },
+            "FwpmSubLayerDeleteByKey0",
+            &[
+                FWP_E_SUBLAYER_NOT_FOUND.cast_unsigned(),
+                FWP_E_NOT_FOUND.cast_unsigned(),
+            ],
         )?;
-        let page = FilterPage(entries);
-        if count == 0 {
-            return Ok(keys);
-        }
-        if page.0.is_null() || count > PAGE_SIZE {
-            bail!("FwpmFilterEnum0 returned an invalid filter page");
-        }
-        for &entry in unsafe { std::slice::from_raw_parts(page.0, count as usize) } {
-            let filter = unsafe { entry.as_ref() }.context("missing enumerated WFP filter")?;
-            if same_key(&filter.subLayerKey, &sublayer) && filter.action.r#type == FWP_ACTION_PERMIT
-            {
-                keys.push(filter.filterKey);
-            }
-        }
-        if count < PAGE_SIZE {
-            return Ok(keys);
-        }
-    }
-}
+        Engine::ensure_success_or(
+            unsafe { FwpmProviderDeleteByKey0(engine.handle, &raw const provider) },
+            "FwpmProviderDeleteByKey0",
+            &[
+                FWP_E_PROVIDER_NOT_FOUND.cast_unsigned(),
+                FWP_E_NOT_FOUND.cast_unsigned(),
+            ],
+        )?;
 
-fn same_key(left: &GUID, right: &GUID) -> bool {
-    left.data1 == right.data1
-        && left.data2 == right.data2
-        && left.data3 == right.data3
-        && left.data4 == right.data4
+        transaction.commit()?;
+        Ok(())
+    }
 }
 
 struct FilterEnumeration<'a> {
@@ -237,13 +195,12 @@ impl RunPermits {
         }
         let engine = Engine::open(FWPM_SESSION_FLAG_DYNAMIC)?;
         let transaction = Transaction::begin(&engine)?;
-        let provider = parse_key(&installation.wfp_provider)?;
-        let sublayer = parse_key(&installation.wfp_sublayer)?;
+        let provider = GUID::parse(&installation.wfp_provider)?;
+        let sublayer = GUID::parse(&installation.wfp_sublayer)?;
         let user = UserCondition::new(account_sid)?;
         for port in ports {
             for (layer, family) in CONNECT_LAYERS {
-                add_proxy_permit(
-                    engine.handle,
+                engine.add_proxy_permit(
                     Boundary {
                         provider,
                         sublayer,
@@ -259,158 +216,6 @@ impl RunPermits {
         transaction.commit()?;
         Ok(Some(Self { _engine: engine }))
     }
-}
-
-fn add_account_filters<'a>(
-    engine: HANDLE,
-    account: &Account,
-    provider: GUID,
-    sublayer: GUID,
-    keys: &mut impl Iterator<Item = &'a str>,
-) -> Result<()> {
-    let user = UserCondition::new(&account.sid)?;
-    for layer in CONNECT_LAYERS
-        .into_iter()
-        .map(|(layer, _)| layer)
-        .chain(INBOUND_LAYERS)
-    {
-        let boundary = Boundary {
-            provider,
-            sublayer,
-            layer,
-        };
-        let key = next_filter_key(keys)?;
-        add_block(engine, boundary, Guidelines::install(key), &user)?;
-    }
-    Ok(())
-}
-
-fn next_filter_key<'a>(keys: &mut impl Iterator<Item = &'a str>) -> Result<GUID> {
-    let key = keys
-        .next()
-        .context("restricted-user state is missing a WFP filter key")?;
-    parse_key(key)
-}
-
-fn add_provider(engine: HANDLE, key: GUID) -> Result<()> {
-    let name = "Landstrip restricted-user sandbox".to_wide_nul();
-    let provider = FWPM_PROVIDER0 {
-        providerKey: key,
-        displayData: display(&name),
-        flags: FWPM_PROVIDER_FLAG_PERSISTENT,
-        providerData: empty_blob(),
-        serviceName: ptr::null_mut(),
-    };
-    ensure_success_or(
-        unsafe { FwpmProviderAdd0(engine, &raw const provider, ptr::null_mut()) },
-        "FwpmProviderAdd0",
-        &[FWP_E_ALREADY_EXISTS.cast_unsigned()],
-    )
-}
-
-fn add_sublayer(engine: HANDLE, provider: GUID, key: GUID) -> Result<()> {
-    let name = "Landstrip restricted-user sandbox".to_wide_nul();
-    let mut provider = provider;
-    let sublayer = FWPM_SUBLAYER0 {
-        subLayerKey: key,
-        displayData: display(&name),
-        flags: FWPM_SUBLAYER_FLAG_PERSISTENT,
-        providerKey: &raw mut provider,
-        providerData: empty_blob(),
-        weight: u16::MAX,
-    };
-    ensure_success_or(
-        unsafe { FwpmSubLayerAdd0(engine, &raw const sublayer, ptr::null_mut()) },
-        "FwpmSubLayerAdd0",
-        &[FWP_E_ALREADY_EXISTS.cast_unsigned()],
-    )
-}
-
-fn add_proxy_permit(
-    engine: HANDLE,
-    boundary: Boundary,
-    guidelines: Guidelines,
-    family: AddressFamily,
-    port: u16,
-    user: &UserCondition,
-) -> Result<()> {
-    let mut port_range = FWP_RANGE0 {
-        valueLow: uint16_value(port),
-        valueHigh: uint16_value(port),
-    };
-    let mut v4_loopback = FWP_V4_ADDR_AND_MASK {
-        addr: u32::from_be_bytes([127, 0, 0, 0]),
-        mask: u32::from_be_bytes([255, 0, 0, 0]),
-    };
-    let mut v6_loopback = FWP_V6_ADDR_AND_MASK {
-        addr: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
-        prefixLength: 128,
-    };
-    let address_value = match family {
-        AddressFamily::V4 => FWP_CONDITION_VALUE0 {
-            r#type: FWP_V4_ADDR_MASK,
-            Anonymous: FWP_CONDITION_VALUE0_0 {
-                v4AddrMask: &raw mut v4_loopback,
-            },
-        },
-        AddressFamily::V6 => FWP_CONDITION_VALUE0 {
-            r#type: FWP_V6_ADDR_MASK,
-            Anonymous: FWP_CONDITION_VALUE0_0 {
-                v6AddrMask: &raw mut v6_loopback,
-            },
-        },
-    };
-    let mut conditions = vec![
-        user.filter_condition(),
-        FWPM_FILTER_CONDITION0 {
-            fieldKey: FWPM_CONDITION_IP_PROTOCOL,
-            matchType: FWP_MATCH_EQUAL,
-            conditionValue: FWP_CONDITION_VALUE0 {
-                r#type: FWP_UINT8,
-                Anonymous: FWP_CONDITION_VALUE0_0 { uint8: IPPROTO_TCP },
-            },
-        },
-        FWPM_FILTER_CONDITION0 {
-            fieldKey: FWPM_CONDITION_IP_REMOTE_ADDRESS,
-            matchType: FWP_MATCH_EQUAL,
-            conditionValue: address_value,
-        },
-        FWPM_FILTER_CONDITION0 {
-            fieldKey: FWPM_CONDITION_IP_REMOTE_PORT,
-            matchType: FWP_MATCH_RANGE,
-            conditionValue: FWP_CONDITION_VALUE0 {
-                r#type: FWP_RANGE_TYPE,
-                Anonymous: FWP_CONDITION_VALUE0_0 {
-                    rangeValue: &raw mut port_range,
-                },
-            },
-        },
-    ];
-    add_filter(
-        engine,
-        boundary,
-        guidelines,
-        FWP_ACTION_PERMIT,
-        FILTER_WEIGHT_PERMIT,
-        &mut conditions,
-    )
-}
-
-fn add_block(
-    engine: HANDLE,
-    boundary: Boundary,
-    guidelines: Guidelines,
-    user: &UserCondition,
-) -> Result<()> {
-    let mut conditions = [user.filter_condition()];
-    add_filter(
-        engine,
-        boundary,
-        guidelines,
-        FWP_ACTION_BLOCK,
-        FILTER_WEIGHT_BLOCK,
-        &mut conditions,
-    )
 }
 
 #[derive(Clone, Copy)]
@@ -440,55 +245,6 @@ impl Guidelines {
             persistent: false,
         }
     }
-}
-
-fn add_filter(
-    engine: HANDLE,
-    boundary: Boundary,
-    guidelines: Guidelines,
-    action: u32,
-    weight: u8,
-    conditions: &mut [FWPM_FILTER_CONDITION0],
-) -> Result<()> {
-    let name = "Landstrip restricted-user network boundary".to_wide_nul();
-    let mut provider = boundary.provider;
-    let flags = if guidelines.persistent {
-        FWPM_FILTER_FLAG_PERSISTENT
-    } else {
-        0
-    };
-    let filter = FWPM_FILTER0 {
-        filterKey: guidelines.key.unwrap_or_else(|| GUID::from_u128(0)),
-        displayData: display(&name),
-        flags,
-        providerKey: &raw mut provider,
-        providerData: empty_blob(),
-        layerKey: boundary.layer,
-        subLayerKey: boundary.sublayer,
-        weight: FWP_VALUE0 {
-            r#type: FWP_UINT8,
-            Anonymous: FWP_VALUE0_0 { uint8: weight },
-        },
-        numFilterConditions: u32::try_from(conditions.len())
-            .context("too many WFP filter conditions")?,
-        filterCondition: conditions.as_mut_ptr(),
-        action: FWPM_ACTION0 {
-            r#type: action,
-            Anonymous: FWPM_ACTION0_0 {
-                filterType: GUID::from_u128(0),
-            },
-        },
-        Anonymous: FWPM_FILTER0_0 { rawContext: 0 },
-        reserved: ptr::null_mut(),
-        filterId: 0,
-        effectiveWeight: empty_value(),
-    };
-    let mut id = 0;
-    ensure_success_or(
-        unsafe { FwpmFilterAdd0(engine, &raw const filter, ptr::null_mut(), &raw mut id) },
-        "FwpmFilterAdd0",
-        &[],
-    )
 }
 
 #[derive(Clone, Copy)]
@@ -539,7 +295,7 @@ impl Engine {
         let name = "Landstrip restricted-user management".to_wide_nul();
         let session = FWPM_SESSION0 {
             sessionKey: GUID::from_u128(0),
-            displayData: display(&name),
+            displayData: FWPM_DISPLAY_DATA0::from_name(&name),
             flags,
             txnWaitTimeoutInMSec: u32::MAX,
             processId: 0,
@@ -548,7 +304,7 @@ impl Engine {
             kernelMode: 0,
         };
         let mut handle = ptr::null_mut();
-        ensure_success_or(
+        Self::ensure_success_or(
             unsafe {
                 FwpmEngineOpen0(
                     ptr::null(),
@@ -562,6 +318,281 @@ impl Engine {
             &[],
         )?;
         Ok(Self { handle })
+    }
+
+    fn ensure_success_or(result: u32, operation: &str, allowed: &[u32]) -> Result<()> {
+        if result == 0 || allowed.contains(&result) {
+            Ok(())
+        } else {
+            bail!("{operation} failed with WFP status 0x{result:08x}")
+        }
+    }
+
+    fn delete_filter(&self, key: &GUID) -> Result<()> {
+        Self::ensure_success_or(
+            unsafe { FwpmFilterDeleteByKey0(self.handle, key) },
+            "FwpmFilterDeleteByKey0",
+            &NOT_FOUND_STATUSES,
+        )
+    }
+
+    fn legacy_permit_keys(
+        &self,
+        mut provider: GUID,
+        sublayer: GUID,
+        layer: GUID,
+    ) -> Result<Vec<GUID>> {
+        const PAGE_SIZE: u32 = 64;
+
+        let template = FWPM_FILTER_ENUM_TEMPLATE0 {
+            providerKey: &raw mut provider,
+            layerKey: layer,
+            flags: FWP_FILTER_ENUM_FLAG_INCLUDE_DISABLED,
+            actionMask: u32::MAX,
+            ..Default::default()
+        };
+        let mut handle = ptr::null_mut();
+        let status = unsafe {
+            FwpmFilterCreateEnumHandle0(self.handle, &raw const template, &raw mut handle)
+        };
+        if status == FWP_E_PROVIDER_NOT_FOUND.cast_unsigned() {
+            return Ok(Vec::new());
+        }
+        Self::ensure_success_or(status, "FwpmFilterCreateEnumHandle0", &[])?;
+        let enumeration = FilterEnumeration {
+            engine: self,
+            handle,
+        };
+        let mut keys = Vec::new();
+        loop {
+            let mut entries = ptr::null_mut();
+            let mut count = 0;
+            Self::ensure_success_or(
+                unsafe {
+                    FwpmFilterEnum0(
+                        self.handle,
+                        enumeration.handle,
+                        PAGE_SIZE,
+                        &raw mut entries,
+                        &raw mut count,
+                    )
+                },
+                "FwpmFilterEnum0",
+                &[],
+            )?;
+            let page = FilterPage(entries);
+            if count == 0 {
+                return Ok(keys);
+            }
+            if page.0.is_null() || count > PAGE_SIZE {
+                bail!("FwpmFilterEnum0 returned an invalid filter page");
+            }
+            for &entry in unsafe { std::slice::from_raw_parts(page.0, count as usize) } {
+                let filter = unsafe { entry.as_ref() }.context("missing enumerated WFP filter")?;
+                if filter.subLayerKey.matches(&sublayer)
+                    && filter.action.r#type == FWP_ACTION_PERMIT
+                {
+                    keys.push(filter.filterKey);
+                }
+            }
+            if count < PAGE_SIZE {
+                return Ok(keys);
+            }
+        }
+    }
+
+    fn add_provider(&self, key: GUID) -> Result<()> {
+        let name = "Landstrip restricted-user sandbox".to_wide_nul();
+        let provider = FWPM_PROVIDER0 {
+            providerKey: key,
+            displayData: FWPM_DISPLAY_DATA0::from_name(&name),
+            flags: FWPM_PROVIDER_FLAG_PERSISTENT,
+            providerData: FWP_BYTE_BLOB::empty(),
+            serviceName: ptr::null_mut(),
+        };
+        Self::ensure_success_or(
+            unsafe { FwpmProviderAdd0(self.handle, &raw const provider, ptr::null_mut()) },
+            "FwpmProviderAdd0",
+            &[FWP_E_ALREADY_EXISTS.cast_unsigned()],
+        )
+    }
+
+    fn add_sublayer(&self, provider: GUID, key: GUID) -> Result<()> {
+        let name = "Landstrip restricted-user sandbox".to_wide_nul();
+        let mut provider = provider;
+        let sublayer = FWPM_SUBLAYER0 {
+            subLayerKey: key,
+            displayData: FWPM_DISPLAY_DATA0::from_name(&name),
+            flags: FWPM_SUBLAYER_FLAG_PERSISTENT,
+            providerKey: &raw mut provider,
+            providerData: FWP_BYTE_BLOB::empty(),
+            weight: u16::MAX,
+        };
+        Self::ensure_success_or(
+            unsafe { FwpmSubLayerAdd0(self.handle, &raw const sublayer, ptr::null_mut()) },
+            "FwpmSubLayerAdd0",
+            &[FWP_E_ALREADY_EXISTS.cast_unsigned()],
+        )
+    }
+
+    fn add_account_filters<'a>(
+        &self,
+        account: &Account,
+        provider: GUID,
+        sublayer: GUID,
+        keys: &mut impl Iterator<Item = &'a str>,
+    ) -> Result<()> {
+        let user = UserCondition::new(&account.sid)?;
+        for layer in CONNECT_LAYERS
+            .into_iter()
+            .map(|(layer, _)| layer)
+            .chain(INBOUND_LAYERS)
+        {
+            let boundary = Boundary {
+                provider,
+                sublayer,
+                layer,
+            };
+            let key = keys
+                .next()
+                .context("restricted-user state is missing a WFP filter key")?;
+            self.add_block(boundary, Guidelines::install(GUID::parse(key)?), &user)?;
+        }
+        Ok(())
+    }
+
+    fn add_proxy_permit(
+        &self,
+        boundary: Boundary,
+        guidelines: Guidelines,
+        family: AddressFamily,
+        port: u16,
+        user: &UserCondition,
+    ) -> Result<()> {
+        let mut port_range = FWP_RANGE0 {
+            valueLow: FWP_VALUE0::uint16(port),
+            valueHigh: FWP_VALUE0::uint16(port),
+        };
+        let mut v4_loopback = FWP_V4_ADDR_AND_MASK {
+            addr: u32::from_be_bytes([127, 0, 0, 0]),
+            mask: u32::from_be_bytes([255, 0, 0, 0]),
+        };
+        let mut v6_loopback = FWP_V6_ADDR_AND_MASK {
+            addr: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+            prefixLength: 128,
+        };
+        let address_value = match family {
+            AddressFamily::V4 => FWP_CONDITION_VALUE0 {
+                r#type: FWP_V4_ADDR_MASK,
+                Anonymous: FWP_CONDITION_VALUE0_0 {
+                    v4AddrMask: &raw mut v4_loopback,
+                },
+            },
+            AddressFamily::V6 => FWP_CONDITION_VALUE0 {
+                r#type: FWP_V6_ADDR_MASK,
+                Anonymous: FWP_CONDITION_VALUE0_0 {
+                    v6AddrMask: &raw mut v6_loopback,
+                },
+            },
+        };
+        let mut conditions = vec![
+            user.filter_condition(),
+            FWPM_FILTER_CONDITION0 {
+                fieldKey: FWPM_CONDITION_IP_PROTOCOL,
+                matchType: FWP_MATCH_EQUAL,
+                conditionValue: FWP_CONDITION_VALUE0 {
+                    r#type: FWP_UINT8,
+                    Anonymous: FWP_CONDITION_VALUE0_0 { uint8: IPPROTO_TCP },
+                },
+            },
+            FWPM_FILTER_CONDITION0 {
+                fieldKey: FWPM_CONDITION_IP_REMOTE_ADDRESS,
+                matchType: FWP_MATCH_EQUAL,
+                conditionValue: address_value,
+            },
+            FWPM_FILTER_CONDITION0 {
+                fieldKey: FWPM_CONDITION_IP_REMOTE_PORT,
+                matchType: FWP_MATCH_RANGE,
+                conditionValue: FWP_CONDITION_VALUE0 {
+                    r#type: FWP_RANGE_TYPE,
+                    Anonymous: FWP_CONDITION_VALUE0_0 {
+                        rangeValue: &raw mut port_range,
+                    },
+                },
+            },
+        ];
+        self.add_filter(
+            boundary,
+            guidelines,
+            FWP_ACTION_PERMIT,
+            FILTER_WEIGHT_PERMIT,
+            &mut conditions,
+        )
+    }
+
+    fn add_block(
+        &self,
+        boundary: Boundary,
+        guidelines: Guidelines,
+        user: &UserCondition,
+    ) -> Result<()> {
+        let mut conditions = [user.filter_condition()];
+        self.add_filter(
+            boundary,
+            guidelines,
+            FWP_ACTION_BLOCK,
+            FILTER_WEIGHT_BLOCK,
+            &mut conditions,
+        )
+    }
+
+    fn add_filter(
+        &self,
+        boundary: Boundary,
+        guidelines: Guidelines,
+        action: u32,
+        weight: u8,
+        conditions: &mut [FWPM_FILTER_CONDITION0],
+    ) -> Result<()> {
+        let name = "Landstrip restricted-user network boundary".to_wide_nul();
+        let mut provider = boundary.provider;
+        let flags = if guidelines.persistent {
+            FWPM_FILTER_FLAG_PERSISTENT
+        } else {
+            0
+        };
+        let filter = FWPM_FILTER0 {
+            filterKey: guidelines.key.unwrap_or_else(|| GUID::from_u128(0)),
+            displayData: FWPM_DISPLAY_DATA0::from_name(&name),
+            flags,
+            providerKey: &raw mut provider,
+            providerData: FWP_BYTE_BLOB::empty(),
+            layerKey: boundary.layer,
+            subLayerKey: boundary.sublayer,
+            weight: FWP_VALUE0 {
+                r#type: FWP_UINT8,
+                Anonymous: FWP_VALUE0_0 { uint8: weight },
+            },
+            numFilterConditions: u32::try_from(conditions.len())
+                .context("too many WFP filter conditions")?,
+            filterCondition: conditions.as_mut_ptr(),
+            action: FWPM_ACTION0 {
+                r#type: action,
+                Anonymous: FWPM_ACTION0_0 {
+                    filterType: GUID::from_u128(0),
+                },
+            },
+            Anonymous: FWPM_FILTER0_0 { rawContext: 0 },
+            reserved: ptr::null_mut(),
+            filterId: 0,
+            effectiveWeight: FWP_VALUE0::empty(),
+        };
+        let mut id = 0;
+        Self::ensure_success_or(
+            unsafe { FwpmFilterAdd0(self.handle, &raw const filter, ptr::null_mut(), &raw mut id) },
+            "FwpmFilterAdd0",
+            &[],
+        )
     }
 }
 
@@ -582,7 +613,7 @@ struct Transaction<'a> {
 
 impl<'a> Transaction<'a> {
     fn begin(engine: &'a Engine) -> Result<Self> {
-        ensure_success_or(
+        Engine::ensure_success_or(
             unsafe { FwpmTransactionBegin0(engine.handle, 0) },
             "FwpmTransactionBegin0",
             &[],
@@ -594,7 +625,7 @@ impl<'a> Transaction<'a> {
     }
 
     fn commit(mut self) -> Result<()> {
-        ensure_success_or(
+        Engine::ensure_success_or(
             unsafe { FwpmTransactionCommit0(self.engine.handle) },
             "FwpmTransactionCommit0",
             &[],
@@ -614,46 +645,51 @@ impl Drop for Transaction<'_> {
     }
 }
 
-fn ensure_success_or(result: u32, operation: &str, allowed: &[u32]) -> Result<()> {
-    if result == 0 || allowed.contains(&result) {
-        Ok(())
-    } else {
-        bail!("{operation} failed with WFP status 0x{result:08x}")
+trait FwpValueExt: Sized {
+    fn uint16(value: u16) -> Self;
+    fn empty() -> Self;
+}
+
+impl FwpValueExt for FWP_VALUE0 {
+    fn uint16(value: u16) -> Self {
+        Self {
+            r#type: FWP_UINT16,
+            Anonymous: FWP_VALUE0_0 { uint16: value },
+        }
+    }
+
+    fn empty() -> Self {
+        Self {
+            r#type: FWP_EMPTY,
+            Anonymous: FWP_VALUE0_0 {
+                uint64: ptr::null_mut(),
+            },
+        }
     }
 }
 
-fn parse_key(value: &str) -> Result<GUID> {
-    let value = u128::from_str_radix(value, 16)
-        .with_context(|| format!("invalid WFP object key {value}"))?;
-    Ok(GUID::from_u128(value))
+trait FwpByteBlobExt: Sized {
+    fn empty() -> Self;
 }
 
-fn uint16_value(value: u16) -> FWP_VALUE0 {
-    FWP_VALUE0 {
-        r#type: FWP_UINT16,
-        Anonymous: FWP_VALUE0_0 { uint16: value },
+impl FwpByteBlobExt for FWP_BYTE_BLOB {
+    fn empty() -> Self {
+        Self {
+            size: 0,
+            data: ptr::null_mut(),
+        }
     }
 }
 
-fn empty_blob() -> FWP_BYTE_BLOB {
-    FWP_BYTE_BLOB {
-        size: 0,
-        data: ptr::null_mut(),
-    }
+trait FwpmDisplayDataExt: Sized {
+    fn from_name(name: &[u16]) -> Self;
 }
 
-fn empty_value() -> FWP_VALUE0 {
-    FWP_VALUE0 {
-        r#type: FWP_EMPTY,
-        Anonymous: FWP_VALUE0_0 {
-            uint64: ptr::null_mut(),
-        },
-    }
-}
-
-fn display(name: &[u16]) -> FWPM_DISPLAY_DATA0 {
-    FWPM_DISPLAY_DATA0 {
-        name: name.as_ptr().cast_mut(),
-        description: ptr::null_mut(),
+impl FwpmDisplayDataExt for FWPM_DISPLAY_DATA0 {
+    fn from_name(name: &[u16]) -> Self {
+        Self {
+            name: name.as_ptr().cast_mut(),
+            description: ptr::null_mut(),
+        }
     }
 }
