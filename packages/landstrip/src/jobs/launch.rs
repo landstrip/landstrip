@@ -3,6 +3,8 @@
 
 use super::{CAPTURE_READY, Job, JobId, Start, Store};
 use crate::launch::Ownership;
+#[cfg(unix)]
+use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
 use std::ffi::OsString;
 use std::fs::File;
@@ -10,6 +12,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::TempPath;
@@ -108,11 +112,43 @@ impl Start {
     }
 }
 
+#[cfg(unix)]
+#[derive(Default)]
+struct ReaperState {
+    running: bool,
+    launching: usize,
+    children: Vec<Child>,
+}
+
+#[cfg(unix)]
+impl ReaperState {
+    fn is_idle(&self) -> bool {
+        self.launching == 0 && self.children.is_empty()
+    }
+}
+
+#[cfg(unix)]
+struct LaunchSlot<'a>(&'a Mutex<ReaperState>);
+
+#[cfg(unix)]
+impl LaunchSlot<'_> {
+    fn track(self, child: Child) {
+        self.0.lock_ignore_poison().children.push(child);
+    }
+}
+
+#[cfg(unix)]
+impl Drop for LaunchSlot<'_> {
+    fn drop(&mut self) {
+        self.0.lock_ignore_poison().launching -= 1;
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Launcher {
     executable: Arc<Path>,
     #[cfg(unix)]
-    children: Arc<std::sync::Mutex<Vec<Child>>>,
+    reaper: Arc<Mutex<ReaperState>>,
 }
 
 impl Launcher {
@@ -120,45 +156,40 @@ impl Launcher {
         Ok(Self {
             executable: std::env::current_exe()?.into(),
             #[cfg(unix)]
-            children: Arc::default(),
+            reaper: Arc::default(),
         })
     }
 
     #[cfg(unix)]
-    fn track(&self, child: Child) -> Result<()> {
-        use std::sync::PoisonError;
-
-        let mut children = self.children.lock().unwrap_or_else(PoisonError::into_inner);
-        if children.is_empty() {
-            let active = Arc::clone(&self.children);
-            let reaper = thread::Builder::new()
+    fn reserve_reaper(&self) -> Result<LaunchSlot<'_>> {
+        let mut state = self.reaper.lock_ignore_poison();
+        if !state.running {
+            let active = Arc::clone(&self.reaper);
+            thread::Builder::new()
                 .name("job-reaper".into())
                 .spawn(move || {
                     loop {
-                        let mut running = active.lock().unwrap_or_else(PoisonError::into_inner);
-                        running.retain_mut(|child| match child.try_wait() {
+                        let mut running = active.lock_ignore_poison();
+                        running.children.retain_mut(|child| match child.try_wait() {
                             Ok(status) => status.is_none(),
                             Err(error) => {
                                 tracing::error!(pid = child.id(), %error, "reap supervisor");
                                 false
                             }
                         });
-                        if running.is_empty() {
+                        if running.is_idle() {
+                            *running = ReaperState::default();
                             break;
                         }
                         drop(running);
                         thread::sleep(Duration::from_millis(100));
                     }
-                });
-            if let Err(error) = reaper {
-                drop(children);
-                let mut child = child;
-                Self::kill_and_reap(&mut child)?;
-                return Err(error).context("start supervisor reaper");
-            }
+                })
+                .context("start supervisor reaper")?;
+            state.running = true;
         }
-        children.push(child);
-        Ok(())
+        state.launching += 1;
+        Ok(LaunchSlot(&self.reaper))
     }
 
     fn spawn(mut command: Command) -> io::Result<Child> {
@@ -203,6 +234,8 @@ impl Launcher {
     pub(crate) fn start(&self, request: Start) -> Result<Job> {
         let id = JobId::generate()?;
         let (command, capture) = request.command(&self.executable, &id)?;
+        #[cfg(unix)]
+        let slot = self.reserve_reaper()?;
         let mut child = Self::spawn(command).context("launch supervisor")?;
         let job = (|| {
             if let Some(capture) = capture {
@@ -216,7 +249,7 @@ impl Launcher {
             }
         })?;
         #[cfg(unix)]
-        self.track(child)?;
+        slot.track(child);
         Ok(job)
     }
 

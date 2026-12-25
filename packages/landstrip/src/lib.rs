@@ -25,7 +25,7 @@ pub(crate) mod protocol;
 mod random;
 #[cfg(feature = "selftest")]
 pub(crate) mod selftest;
-#[cfg(any(linux_supported, windows))]
+#[cfg(any(unix, windows))]
 pub(crate) mod sync;
 
 /// Handle a private KVM broker or reaper invocation before parsing CLI options.
