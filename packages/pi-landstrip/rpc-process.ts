@@ -403,7 +403,7 @@ export class RpcProcess {
     let resolveStarted!: () => void;
     let resolveExited!: () => void;
     let resolveSettled!: (error: Error) => void;
-    let stdoutEnded = child.stdout.readableEnded || child.stdout.destroyed;
+    let stdoutEnded = false;
     let stderrEnded = child.stderr.readableEnded || child.stderr.destroyed;
     let drainTimer: NodeJS.Timeout | undefined;
     let exitStatus: string;
@@ -470,6 +470,7 @@ export class RpcProcess {
       resolveExited();
     };
     const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+      clearTimeout(drainTimer);
       exitStatus = signal ? `signal ${signal}` : `code ${code ?? 'unknown'}`;
       markExited();
       if (stdoutEnded && stderrEnded) {
@@ -493,8 +494,17 @@ export class RpcProcess {
     const onStdinError = (error: Error): void =>
       this.handleChildError(session, error, 'RPC stdin error');
     const onStdoutClose = (): void => {
+      if (stdoutEnded) return;
       stdoutEnded = true;
-      finishDrain();
+      if (session.phase === 'draining') {
+        finishDrain();
+      } else {
+        // EOF can arrive before exit. Give exit a chance to supply its status,
+        // but keep the session attached so stop() can reap a live worker.
+        drainTimer = setTimeout(() => {
+          if (!this.fatalError) this.fail(this.withStderr('RPC stdout closed before process exit'));
+        }, DEFAULT_DRAIN_TIMEOUT_MS);
+      }
     };
     const onStdoutError = (error: Error): void => {
       this.handleChildError(session, error, 'RPC stdout error');
@@ -523,6 +533,7 @@ export class RpcProcess {
     child.on('error', onError);
     child.once('spawn', onSpawn);
     child.once('exit', onExit);
+    if (child.stdout.readableEnded || child.stdout.destroyed) onStdoutClose();
     if (this.options.onAuthPipe) {
       const pipe = this.authPipe(child);
       if (pipe instanceof Duplex) pipe.on('error', ignoreLateError);
@@ -694,6 +705,8 @@ export class RpcProcess {
     return (
       !!session &&
       (session.phase === 'starting' || session.phase === 'running') &&
+      !session.child.stdout.readableEnded &&
+      !session.child.stdout.destroyed &&
       !session.child.stdin.destroyed &&
       !session.child.stdin.writableEnded
     );
