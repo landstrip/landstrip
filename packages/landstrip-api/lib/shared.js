@@ -895,6 +895,13 @@ function rejectLaunchSettings(value) {
   }
 }
 
+function copySandboxFields(config, value, section, fields, copyField) {
+  for (const field of fields) {
+    if (value[section][field] === undefined) continue;
+    config[section][field] = copyField ? copyField(field) : value[section][field];
+  }
+}
+
 function parseSandboxConfig(value, onUnknownField) {
   requireSandboxObject(value, 'sandbox config');
   rejectLaunchSettings(value);
@@ -921,21 +928,17 @@ function parseSandboxConfig(value, onUnknownField) {
     validateBooleanFields(value.network, booleanFields, 'network.');
     validateStringArrayFields(value.network, arrayFields, 'network.');
     config.network = {};
-    for (const field of booleanFields) {
-      if (value.network[field] !== undefined) config.network[field] = value.network[field];
-    }
-    for (const field of arrayFields) {
-      if (value.network[field] !== undefined) config.network[field] = [...value.network[field]];
-    }
+    copySandboxFields(config, value, 'network', booleanFields);
+    copySandboxFields(config, value, 'network', arrayFields, (field) => [...value.network[field]]);
   }
 
   if (value.filesystem !== undefined) {
     requireSandboxObject(value.filesystem, 'filesystem');
     validateStringArrayFields(value.filesystem, filesystemFields, 'filesystem.');
     config.filesystem = {};
-    for (const field of filesystemFields) {
-      if (value.filesystem[field] !== undefined) config.filesystem[field] = [...value.filesystem[field]];
-    }
+    copySandboxFields(config, value, 'filesystem', filesystemFields, (field) => [
+      ...value.filesystem[field],
+    ]);
   }
 
   if (value.linux !== undefined) {
@@ -951,18 +954,13 @@ function parseSandboxConfig(value, onUnknownField) {
     if (value.macos.shields !== undefined) {
       config.macos.shields = validateShields('macos', value.macos.shields);
     }
-    if (value.macos.allowTrustd !== undefined) {
-      config.macos.allowTrustd = value.macos.allowTrustd;
-    }
-    if (value.macos.allowMachLookup !== undefined) {
-      config.macos.allowMachLookup = [...value.macos.allowMachLookup];
-    }
-    if (value.macos.allowAppleEvents !== undefined) {
-      config.macos.allowAppleEvents = value.macos.allowAppleEvents;
-    }
-    if (value.macos.allowPty !== undefined) {
-      config.macos.allowPty = value.macos.allowPty;
-    }
+    copySandboxFields(
+      config,
+      value,
+      'macos',
+      ['allowTrustd', 'allowMachLookup', 'allowAppleEvents', 'allowPty'],
+      (field) => (field === 'allowMachLookup' ? [...value.macos.allowMachLookup] : value.macos[field]),
+    );
     if (value.macos.logTag !== undefined) {
       validateDarwinLogTag(value.macos.logTag);
       config.macos.logTag = value.macos.logTag;
@@ -979,17 +977,10 @@ function parseSandboxConfig(value, onUnknownField) {
     ) {
       throw new Error('windows.appContainerMode must be lpac or standard');
     }
-    validateBooleanFields(value.windows, ['allowLoopback', 'allowAdditiveGrants'], 'windows.');
+    const booleanFields = ['allowLoopback', 'allowAdditiveGrants'];
+    validateBooleanFields(value.windows, booleanFields, 'windows.');
     config.windows = shields === undefined ? {} : { shields: validateShields('windows', shields) };
-    if (value.windows.appContainerMode !== undefined) {
-      config.windows.appContainerMode = value.windows.appContainerMode;
-    }
-    if (value.windows.allowLoopback !== undefined) {
-      config.windows.allowLoopback = value.windows.allowLoopback;
-    }
-    if (value.windows.allowAdditiveGrants !== undefined) {
-      config.windows.allowAdditiveGrants = value.windows.allowAdditiveGrants;
-    }
+    copySandboxFields(config, value, 'windows', ['appContainerMode', ...booleanFields]);
   }
 
   if (onUnknownField) {
