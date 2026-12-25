@@ -39,6 +39,16 @@ const {
   validateShields,
 } = require('./protocol.js');
 
+const GLOB_MAGIC_PATTERN = /[*?[\]]/;
+
+function globMagicIndex(value) {
+  return value.search(GLOB_MAGIC_PATTERN);
+}
+
+function hasGlobMagic(value) {
+  return globMagicIndex(value) !== -1;
+}
+
 async function probeHostReadiness(shields, options = {}) {
   const local = {};
   const controller = new AbortController();
@@ -160,7 +170,7 @@ function pathUnderDirectory(filePath, dir) {
 
 function sessionAllows(prefixes, filePath) {
   for (const prefix of prefixes) {
-    if (/[*?[\]]/.test(prefix)) {
+    if (hasGlobMagic(prefix)) {
       if (matchesPathPattern(filePath, [prefix])) return true;
     } else if (pathUnderDirectory(filePath, prefix)) {
       return true;
@@ -333,7 +343,7 @@ function canonicalizePath(filePath, baseDirectory) {
 
 function canonicalizeGlobPattern(pattern, baseDirectory) {
   const expanded = expandPath(pattern, baseDirectory);
-  const wildcard = expanded.search(/[*?[\]]/);
+  const wildcard = globMagicIndex(expanded);
   if (wildcard < 0) return canonicalizePath(expanded, baseDirectory);
 
   const prefix = expanded.slice(0, wildcard);
@@ -398,7 +408,7 @@ function globToRegExp(globPattern) {
 
 function resolvePathSelector(entry, baseDirectory) {
   if (typeof entry === 'string') {
-    return /[*?[\]]/.test(entry)
+    return hasGlobMagic(entry)
       ? canonicalizeGlobPattern(entry, baseDirectory)
       : canonicalizePath(entry, baseDirectory);
   }
@@ -427,7 +437,7 @@ function selectorParts(selector) {
   }
   const raw =
     isRecord(selector) && typeof selector.glob === 'string' ? selector.glob : String(selector);
-  return { raw, isGlob: /[*?[\]]/.test(raw) };
+  return { raw, isGlob: hasGlobMagic(raw) };
 }
 
 // Expand only glob roots; literal roots may not exist yet. Darwin also keeps lexical aliases.
@@ -444,7 +454,7 @@ function resolveWriteRoots(writeRoots, baseDirectory) {
       addRoot(lexical);
       continue;
     }
-    const wildcard = lexical.search(/[*?[\]]/);
+    const wildcard = globMagicIndex(lexical);
     const prefix = lexical.slice(0, wildcard);
     const start = prefix.endsWith(sep) ? resolve(prefix) : dirname(prefix);
     const tail = normalizePathSeparators(lexical.slice(wildcard));
@@ -1203,7 +1213,7 @@ function matchPathSpecificity(filePath, patterns, baseDirectory = process.cwd())
 }
 
 function globBase(absPattern) {
-  const wildcard = absPattern.search(/[*?[\]]/);
+  const wildcard = globMagicIndex(absPattern);
   if (wildcard === -1) return absPattern;
   const prefix = absPattern.slice(0, wildcard);
   const slash = prefix.lastIndexOf('/');
@@ -1864,6 +1874,8 @@ module.exports = {
   MonitorPipe,
   createMonitorPair,
   isRecord,
+  globMagicIndex,
+  hasGlobMagic,
   VarlinkError,
   parseCommandReply,
   parseProbeReply,

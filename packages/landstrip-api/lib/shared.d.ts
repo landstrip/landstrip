@@ -89,6 +89,10 @@ export type {
 
 export function isRecord(value: unknown): value is Record<string, unknown>;
 
+export function globMagicIndex(value: string): number;
+
+export function hasGlobMagic(value: string): boolean;
+
 export function expandHomePath(path: string): string;
 
 export function expandPath(filePath: string, baseDirectory: string): string;

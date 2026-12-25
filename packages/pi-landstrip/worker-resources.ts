@@ -12,6 +12,8 @@ import {
   SettingsManager,
 } from '@earendil-works/pi-coding-agent';
 
+import { hasGlobMagic } from '@landstrip/landstrip-api/shared';
+
 export interface WorkerResourceOptions {
   cwd: string;
   agentDir: string;
@@ -38,7 +40,7 @@ export function rustWorkerReadPaths(cwd: string, env: NodeJS.ProcessEnv): string
     join(home, '.cargo', 'registry'),
     join(home, '.cargo', 'git', 'checkouts'),
     join(home, '.cargo', 'git', 'db'),
-  ].filter((path) => !/[*?[\]]/.test(path) && existsSync(path) && realpathSync(path) === path);
+  ].filter((path) => !hasGlobMagic(path) && existsSync(path) && realpathSync(path) === path);
 }
 
 /** Resolve startup read grants without installing packages or executing extensions. */

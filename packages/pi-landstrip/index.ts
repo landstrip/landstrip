@@ -75,7 +75,9 @@ import {
   createDarwinLogTag,
   expandPath,
   findReportedSeatbeltDenial,
+  globMagicIndex,
   globToRegExp,
+  hasGlobMagic,
   normalizePathSeparators,
   parseSeatbeltDenials,
   pathUnderDirectory,
@@ -608,7 +610,7 @@ export function matchesPattern(
   return patterns.some((pattern) => {
     const absPattern = normalizePathSeparators(canonicalizeGlobPattern(pattern, cwd));
 
-    if (/[*?[\]]/.test(pattern)) {
+    if (hasGlobMagic(pattern)) {
       // Mirror landstrip's matcher: `**/` spans directories, `**` spans any run,
       // but a single `*` stops at `/` — so `/srv/*/pub` cannot reach
       // `/srv/a/secret/pub`. Compiling `*` to `.*` would over-match across `/`.
@@ -627,7 +629,7 @@ export function matchesPattern(
       let roots = explicitDenyGlobRoots.get(absPattern);
       if (!roots) {
         const resolvedRoots: string[] = [];
-        const wildcard = absPattern.search(/[*?[\]]/);
+        const wildcard = globMagicIndex(absPattern);
         const base = absPattern.slice(0, absPattern.lastIndexOf('/', wildcard) + 1);
         const suffix = absPattern.slice(base.length);
         const segments = suffix.match(/(?:\[[^\]]*\]|[^/])+/g) ?? [];
@@ -1837,7 +1839,7 @@ function createLandstripIntegrationWithPrompts(
         protectedPaths: [
           ...new Set(
             (options.protectedPaths ?? []).flatMap((path) => {
-              if (/[*?[\]]/.test(path)) {
+              if (hasGlobMagic(path)) {
                 throw new Error(
                   `Worker protected path "${path}" must be a concrete path, not a glob`,
                 );
@@ -1862,7 +1864,7 @@ function createLandstripIntegrationWithPrompts(
         ...new Set([options.cwd, options.command, ...processAllowances.readPaths]),
       ];
       for (const path of startupPaths) {
-        if (/[*?[\]]/.test(path)) {
+        if (hasGlobMagic(path)) {
           throw new Error(`Worker startup read path "${path}" must be a concrete path, not a glob`);
         }
         if (
