@@ -394,6 +394,7 @@ struct Threads {
     leader_active: bool,
     leader_parked: bool,
     handles: Vec<std::thread::JoinHandle<Vec<PendingSignal>>>,
+    retired_signals: Vec<PendingSignal>,
     pending: Option<PreparedExec>,
 }
 
@@ -408,6 +409,7 @@ impl Threads {
             leader_active: true,
             leader_parked: false,
             handles: Vec::new(),
+            retired_signals: Vec::new(),
             pending: None,
         }
     }
@@ -960,8 +962,19 @@ impl Broker {
                 .send(child_vcpu)
                 .map_err(|_| anyhow::anyhow!("guest worker did not accept its vCPU"))?;
             let tid = ready_rx.recv().context("guest worker did not start")?;
-            threads.workers.insert(tid);
-            threads.handles.retain(|handle| !handle.is_finished());
+            let handles = std::mem::take(&mut threads.handles);
+            let mut kept = Vec::with_capacity(handles.len() + 1);
+            for done in handles {
+                if done.is_finished() {
+                    threads.retired_signals.extend(
+                        done.join()
+                            .map_err(|_| anyhow::anyhow!("guest worker panicked"))?,
+                    );
+                } else {
+                    kept.push(done);
+                }
+            }
+            threads.handles = kept;
             threads.handles.push(handle);
             Ok(Ok(tid))
         } else {
@@ -1164,11 +1177,11 @@ impl Process {
         }
         let pending = guard.pending.take().context("missing prepared exec")?;
         let handles = std::mem::take(&mut guard.handles);
+        let mut private_signals = std::mem::take(&mut guard.retired_signals);
         guard.live = 1;
         guard.leader_active = true;
         guard.workers.insert(tid);
         drop(guard);
-        let mut private_signals = Vec::new();
         for handle in handles {
             private_signals.extend(
                 handle
