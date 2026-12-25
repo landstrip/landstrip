@@ -4,11 +4,13 @@
 use super::{Job, JobId, State};
 use anyhow::{Context, Result, ensure};
 use std::fs::{self, File, TryLockError};
-use std::io::{self, Read};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tempfile::NamedTempFile;
+
+const MAX_STATE_BYTES: u64 = 1024 * 1024;
 
 pub(crate) struct WaitSlots {
     available: AtomicUsize,
@@ -98,7 +100,15 @@ impl Store {
 
     pub(super) fn save(&self, job: &Job) -> Result<()> {
         let mut file = NamedTempFile::new_in(&self.0)?;
-        serde_json::to_writer(&mut file, job)?;
+        {
+            let mut writer = BufWriter::new(file.as_file_mut());
+            serde_json::to_writer(&mut writer, job)?;
+            writer.flush()?;
+        }
+        ensure!(
+            file.as_file().metadata()?.len() <= MAX_STATE_BYTES,
+            "job state exceeds the size limit"
+        );
         file.persist(self.0.join("state"))
             .map_err(io::Error::from)
             .context("persist job state")?;
@@ -182,12 +192,13 @@ impl Store {
         self.read_job(active).map(|(job, _)| job)
     }
 
-    fn read_job(&self, active: bool) -> Result<(Job, usize)> {
-        let mut bytes = Vec::new();
-        File::open(self.0.join("state"))?
-            .take(1024 * 1024)
-            .read_to_end(&mut bytes)?;
-        let mut job: Job = serde_json::from_slice(&bytes)?;
+    fn read_job(&self, active: bool) -> Result<(Job, u64)> {
+        // Read one extra byte to detect oversized records, including whitespace.
+        let limit = MAX_STATE_BYTES + 1;
+        let mut reader = BufReader::new(File::open(self.0.join("state"))?.take(limit));
+        let mut job: Job = serde_json::from_reader(&mut reader)?;
+        let bytes = limit - reader.get_ref().limit();
+        ensure!(bytes <= MAX_STATE_BYTES, "job state exceeds the size limit");
         ensure!(
             self.0.file_name() == Some(job.id.as_str().as_ref()),
             "inconsistent job id"
@@ -195,10 +206,10 @@ impl Store {
         if !active && job.state == State::Running {
             job.state = State::Failed { exit_code: None };
         }
-        Ok((job, bytes.len()))
+        Ok((job, bytes))
     }
 
-    fn running(&self) -> Result<Option<(Job, usize)>> {
+    fn running(&self) -> Result<Option<(Job, u64)>> {
         if !Self::active(&self.lease()?)? {
             return Ok(None);
         }
@@ -216,7 +227,7 @@ impl Store {
             match Self(entry.path()).running() {
                 Ok(Some((job, bytes))) => {
                     budget = budget
-                        .checked_sub(bytes as u64)
+                        .checked_sub(bytes)
                         .context("job list exceeds the frame limit")?;
                     jobs.push(job);
                 }
