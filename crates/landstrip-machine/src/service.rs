@@ -867,6 +867,32 @@ impl Broker {
         Ok(false)
     }
 
+    fn allocate_child_vcpu(process: &Process) -> Result<Result<BrokerHandle<VcpuFd>, Errno>> {
+        if let Some(recycled) = process.machine.pop_idle_vcpu() {
+            return Ok(Ok(recycled));
+        }
+        match process.machine.allocate_vcpu() {
+            Ok(vcpu) => Ok(Ok(vcpu)),
+            Err(error) => {
+                let errno = error
+                    .downcast_ref::<io::Error>()
+                    .and_then(io::Error::raw_os_error)
+                    .or_else(|| {
+                        error
+                            .downcast_ref::<kvm_ioctls::Error>()
+                            .map(|err| err.errno())
+                    });
+                if matches!(
+                    errno,
+                    Some(libc::EAGAIN | libc::ENOSPC | libc::ENOMEM | libc::EMFILE | libc::ENFILE)
+                ) {
+                    return Ok(Err(Errno::EAGAIN));
+                }
+                Err(error)
+            }
+        }
+    }
+
     fn spawn_thread(
         process: &Arc<Process>,
         vcpu: &VcpuFd,
@@ -891,34 +917,9 @@ impl Broker {
         };
         let state = process.machine.state(vcpu)?;
         let child_regs = registers.child(registers.arguments()[1]);
-        let mut child_vcpu = match process.machine.pop_idle_vcpu() {
-            Some(recycled) => recycled,
-            None => match process.machine.allocate_vcpu() {
-                Ok(vcpu) => vcpu,
-                Err(error) => {
-                    let errno = error
-                        .downcast_ref::<io::Error>()
-                        .and_then(io::Error::raw_os_error)
-                        .or_else(|| {
-                            error
-                                .downcast_ref::<kvm_ioctls::Error>()
-                                .map(|err| err.errno())
-                        });
-                    if matches!(
-                        errno,
-                        Some(
-                            libc::EAGAIN
-                                | libc::ENOSPC
-                                | libc::ENOMEM
-                                | libc::EMFILE
-                                | libc::ENFILE
-                        )
-                    ) {
-                        return Ok(Err(Errno::EAGAIN));
-                    }
-                    return Err(error);
-                }
-            },
+        let mut child_vcpu = match Self::allocate_child_vcpu(process)? {
+            Ok(vcpu) => vcpu,
+            Err(errno) => return Ok(Err(errno)),
         };
         process
             .machine
