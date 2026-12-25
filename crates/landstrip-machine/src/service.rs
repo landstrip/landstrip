@@ -211,21 +211,17 @@ impl ThreadState {
         let Ok(addr) = usize::try_from(host_address) else {
             return;
         };
+        Self::futex_wake(addr, libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG, 1);
+        Self::futex_wake(addr, libc::FUTEX_WAKE, 1);
+    }
+
+    fn futex_wake(addr: usize, flags: libc::c_int, count: usize) {
         unsafe {
             let _ = syscalls::syscall!(
                 Sysno::futex,
                 addr,
-                (libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG).cast_unsigned() as usize,
-                1_usize,
-                0_usize,
-                0_usize,
-                0_usize
-            );
-            let _ = syscalls::syscall!(
-                Sysno::futex,
-                addr,
-                libc::FUTEX_WAKE.cast_unsigned() as usize,
-                1_usize,
+                flags.cast_unsigned() as usize,
+                count,
                 0_usize,
                 0_usize,
                 0_usize
