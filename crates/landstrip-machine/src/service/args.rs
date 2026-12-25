@@ -160,7 +160,7 @@ impl SyscallArgs {
         specs: &[Arg<'_>],
     ) -> std::result::Result<TranslatedArgs, Errno> {
         let mut done = [false; 6];
-        let mut owned = Vec::with_capacity(specs.len());
+        let mut owned = Vec::new();
         for spec in specs {
             let index = match *spec {
                 Arg::Fd(idx) | Arg::DirFd(idx) | Arg::BorrowedFd(idx, _) | Arg::InvalidFd(idx) => {
@@ -185,10 +185,9 @@ impl SyscallArgs {
                 Arg::CString(_) => {
                     let copied = HostCString::read(memory, *slot)?;
                     if let Some(cstr) = copied.into_inner() {
+                        let pointer = cstr.as_ptr().expose_provenance() as u64;
                         owned.push(cstr);
-                        owned
-                            .last()
-                            .map_or(0, |stored| stored.as_ptr().expose_provenance() as u64)
+                        pointer
                     } else {
                         0
                     }
