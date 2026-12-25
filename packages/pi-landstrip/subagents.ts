@@ -968,11 +968,12 @@ function limitTranscriptPage(text: string, marker = '', tail = false): string {
   return tail ? marker + content : content + marker;
 }
 
-function commandTranscriptPage(path: string, page: TranscriptPage): string {
+function commandTranscriptPage(path: string, page: TranscriptPage): string | undefined {
   const fd = openSync(path, 'r');
   try {
     const { size } = fstatSync(fd);
-    if (!size) return 'Command running... (no output yet)';
+    // A nonempty file can still yield an empty page.
+    if (!size) return undefined;
     const limit = MAX_TASK_OUTPUT_BYTES;
     if (page.offset === undefined) {
       const start = Math.max(0, size - limit);
@@ -1029,18 +1030,28 @@ function commandTranscriptPage(path: string, page: TranscriptPage): string {
   }
 }
 
+function readCommandTranscript(task: CommandTaskRecord, page?: TranscriptPage): string | undefined {
+  if (!task.outputFile) return undefined;
+  try {
+    if (page) return commandTranscriptPage(task.outputFile, page);
+    const content = readFileSync(task.outputFile, 'utf8');
+    return content.trim() ? content : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function commandOutputUnavailable(task: CommandTaskRecord): string {
+  return isActive(task) ? 'Command output is not available yet.' : 'No command output available.';
+}
+
 function taskTranscript(task: TaskRecord, page?: TranscriptPage): string {
   const fallbackText = (text: string) => (page ? (transcriptPage([text], page) ?? '') : text);
   if (task.kind === 'command') {
-    if (task.outputFile) {
-      try {
-        if (page) return commandTranscriptPage(task.outputFile, page);
-        const content = readFileSync(task.outputFile, 'utf8');
-        return content.trim() ? content : 'Command running... (no output yet)';
-      } catch {}
-    }
-    const fallback = task.error ?? task.output ?? 'Command output is not available yet.';
-    return fallbackText(fallback);
+    return (
+      readCommandTranscript(task, page) ??
+      fallbackText(task.error || task.output || commandOutputUnavailable(task))
+    );
   }
 
   if (!task.sessionFile || !existsSync(task.sessionFile)) {
@@ -1105,22 +1116,15 @@ function renderFormattedTaskLog(
   tailRows?: number,
 ): string[] {
   if (task.kind === 'command') {
-    if (task.outputFile) {
-      try {
-        // Follow mode only needs the viewport. Keep full history available for scrolling and search.
-        const content =
-          tailRows === undefined
-            ? readFileSync(task.outputFile, 'utf8')
-            : commandTranscriptPage(task.outputFile, { lines: tailRows });
-        if (content.trim() !== '') {
-          return renderPlainLines(content, contentWidth, theme, 'toolOutput');
-        }
-        return [theme.fg('muted', 'Command running... (no output yet)')];
-      } catch {}
-    }
+    // Follow mode only needs the viewport. Keep full history available for scrolling and search.
+    const content = readCommandTranscript(
+      task,
+      tailRows === undefined ? undefined : { lines: tailRows },
+    );
+    if (content?.trim()) return renderPlainLines(content, contentWidth, theme, 'toolOutput');
     if (task.error) return renderPlainLines(task.error, contentWidth, theme, 'error');
     if (task.output) return renderPlainLines(task.output, contentWidth, theme, 'toolOutput');
-    return [theme.fg('muted', 'Command output is not available yet.')];
+    return [theme.fg('muted', commandOutputUnavailable(task))];
   }
 
   if (!task.sessionFile || !existsSync(task.sessionFile)) {
