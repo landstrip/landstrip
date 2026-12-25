@@ -200,7 +200,10 @@ function mergeValue(base: unknown, override: unknown): unknown {
   if (isRecord(base) && isRecord(override)) {
     const result: ConfigObject = { ...base };
     for (const [key, value] of Object.entries(override)) {
-      result[key] = mergeValue(result[key], value);
+      const merged = mergeValue(result[key], value);
+      // Move overrides to the end because the last matching permission rule wins.
+      delete result[key];
+      result[key] = merged;
     }
     return result;
   }
