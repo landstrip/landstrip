@@ -285,11 +285,12 @@ cd "$repo_root"
 
 [[ -z "$(git status --porcelain)" ]] || die "working directory is not clean"
 
+extension_list="$(NODE="$NODE" scripts/test-extensions.sh --list)"
+[[ -n "$extension_list" ]] || die "no extension workspaces found"
 extension_dirs=()
 while IFS= read -r extension_dir; do
   extension_dirs+=("$extension_dir")
-done < <(scripts/test-extensions.sh --list)
-((${#extension_dirs[@]} > 0)) || die "no extension workspaces found"
+done <<<"$extension_list"
 
 lock_files=(package-lock.json)
 for extension_dir in "${extension_dirs[@]}"; do

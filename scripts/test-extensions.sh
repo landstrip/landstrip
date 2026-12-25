@@ -56,14 +56,15 @@ case "${1:-}" in
     ;;
 esac
 
-extension_dirs=()
-while IFS= read -r extension_dir; do
-  extension_dirs+=("$extension_dir")
-done < <(list_extensions)
-((${#extension_dirs[@]} > 0)) || {
+extension_list="$(list_extensions)"
+[[ -n "$extension_list" ]] || {
   printf 'no extension workspaces found\n' >&2
   exit 1
 }
+extension_dirs=()
+while IFS= read -r extension_dir; do
+  extension_dirs+=("$extension_dir")
+done <<<"$extension_list"
 
 restricted_user_setup=0
 

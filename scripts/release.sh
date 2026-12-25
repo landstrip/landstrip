@@ -27,11 +27,12 @@ version_parts() {
   VERSION_C="${BASH_REMATCH[3]}"
 }
 
+extension_list="$(scripts/test-extensions.sh --list)"
+[[ -n "$extension_list" ]] || die "no extension workspaces found"
 extension_dirs=()
 while IFS= read -r extension_dir; do
   extension_dirs+=("$extension_dir")
-done < <(scripts/test-extensions.sh --list)
-((${#extension_dirs[@]} > 0)) || die "no extension workspaces found"
+done <<<"$extension_list"
 
 release_files=(
   packages/landstrip/Cargo.toml
