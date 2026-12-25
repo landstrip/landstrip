@@ -14,12 +14,12 @@
 //! `ELR_EL1` and `SPSR_EL1`, so writing the payload's program counter never
 //! races the program counter advance that completes an MMIO exit.
 
-use super::super::memory::GuestMemory;
 use super::{
     ADDRESS_SPACE_BYTES, ExitReason, FPE_FLTINV, GIB_BYTES, GuestFault, HUGE_PAGE_SIZE, PAGE_BYTES,
     PAGE_LEN, PT_ARENA_BASE, RESERVED_END, SEGV_ACCERR, SEGV_MAPERR, TABLE_ENTRIES,
     USER_ADDRESS_BYTES, VcpuPool,
 };
+use crate::memory::GuestMemory;
 use anyhow::{Context, Result, bail};
 use kvm_bindings::{
     KVM_REG_ARM_CORE, KVM_REG_ARM64, KVM_REG_ARM64_SYSREG, KVM_REG_ARM64_SYSREG_CRM_SHIFT,
@@ -424,7 +424,7 @@ impl HugeBlock {
 pub(crate) struct Machine {
     pub(crate) memory: GuestMemory,
     pub(super) vm: super::BrokerHandle<VmFd>,
-    pub(in super::super) device: super::BrokerHandle<super::Kvm>,
+    pub(crate) device: super::BrokerHandle<super::Kvm>,
     target: kvm_vcpu_init,
     pub(super) pool: VcpuPool,
 }
@@ -439,7 +439,7 @@ impl Machine {
         memory: GuestMemory,
         tls: Option<u64>,
     ) -> Result<(Self, super::BrokerHandle<VcpuFd>)> {
-        let _range = super::super::fds::Range::occupy_unused()?;
+        let _range = crate::fds::Range::occupy_unused()?;
         let (machine, mut vcpu) = Self::attach(memory, self.clone_device()?)?;
         machine.restore(vcpu.get_mut(), trapped)?;
         if let Some(pointer) = tls {
@@ -546,7 +546,7 @@ impl Machine {
 
     /// Allocates a fresh vCPU above the payload descriptor ceiling.
     pub(crate) fn allocate_vcpu(&self) -> Result<super::BrokerHandle<VcpuFd>> {
-        let _range = super::super::fds::Range::occupy_unused()?;
+        let _range = crate::fds::Range::occupy_unused()?;
         let id = self.pool.next_id()?;
         self.vm
             .get()

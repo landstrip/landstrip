@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::ErrnoExt;
-use super::super::abi::Sigevent;
 use super::{
     GuestFd, GuestMemory, GuestReg, ITIMERSPEC_BYTES, Regs, SyscallArgs, TIMESPEC_BYTES,
     TIMEVAL_BYTES,
 };
+use crate::ErrnoExt;
+use crate::abi::Sigevent;
 use anyhow::{Context, Result};
 use landstrip_sandbox::sync::MutexExt;
 use std::collections::HashSet;

@@ -3,13 +3,13 @@
 
 //! Guest virtual memory map bookkeeping.
 
-use super::super::ErrnoExt;
-use super::super::fds::GuestFd;
-use super::super::memory::GuestMemory;
-use super::super::payload::MappedSegment;
-pub(super) use super::super::vm::MAPPING_CEILING;
-use super::super::vm::{Machine, PAGE_BYTES, RESERVED_END, Regs, STACK_TOP, USER_ADDRESS_BYTES};
 use super::{GuestReg, Process, SyscallArgs, WORD_SIZE};
+use crate::ErrnoExt;
+use crate::fds::GuestFd;
+use crate::memory::GuestMemory;
+use crate::payload::MappedSegment;
+pub(super) use crate::vm::MAPPING_CEILING;
+use crate::vm::{Machine, PAGE_BYTES, RESERVED_END, Regs, STACK_TOP, USER_ADDRESS_BYTES};
 use anyhow::Result;
 use landstrip_sandbox::sync::MutexExt;
 #[cfg(target_arch = "x86_64")]

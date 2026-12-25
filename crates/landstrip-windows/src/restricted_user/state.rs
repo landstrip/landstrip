@@ -3,10 +3,10 @@
 
 //! Persistent installation state and DPAPI-protected account credentials.
 
-use super::super::win32::{
+use super::account;
+use crate::win32::{
     AtomicFile, NamedMutex, OsStatus, OwnedLocal, OwnedSecurityDescriptor, ProcessToken, ToWideNul,
 };
-use super::account;
 use anyhow::{Context, Result, bail};
 use landstrip_sandbox::error::{Error as LandstripError, PolicyViolation};
 use landstrip_sandbox::policy::AccessPolicy;

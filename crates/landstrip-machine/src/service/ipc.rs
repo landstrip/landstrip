@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::ErrnoExt;
-use super::super::abi::Sigevent;
-use super::super::fds::BrokerFd;
-use super::super::memory::HostCString;
 use super::{GuestFd, GuestMemory, GuestReg, Regs, SyscallArgs, TIMESPEC_BYTES, WORD_SIZE};
+use crate::ErrnoExt;
+use crate::abi::Sigevent;
+use crate::fds::BrokerFd;
+use crate::memory::HostCString;
 use nix::sys::stat::fstat;
 use std::mem::size_of;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
@@ -19,10 +19,10 @@ const SEMID64_BYTES: usize = 88;
 const NOTIFY_COOKIE_LEN: usize = 32;
 
 #[derive(Clone, Copy)]
-pub(in super::super) struct MqueueNamespace(Result<libc::dev_t, Errno>);
+pub(crate) struct MqueueNamespace(Result<libc::dev_t, Errno>);
 
 impl MqueueNamespace {
-    pub(in super::super) fn probe() -> Self {
+    pub(crate) fn probe() -> Self {
         const NAME: &std::ffi::CStr = c"/landstrip-broker-mqueue";
         let mut attr: libc::mq_attr = unsafe { std::mem::zeroed() };
         attr.mq_maxmsg = 1;

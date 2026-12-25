@@ -3,9 +3,9 @@
 
 //! Elevated broker that starts a worker under a leased local account.
 
-use super::super::process::{CommandLine, SandboxJob, SpawnedProcess};
-use super::super::win32::ToWideNul;
 use super::state::{Account, SecretWide};
+use crate::process::{CommandLine, SandboxJob, SpawnedProcess};
+use crate::win32::ToWideNul;
 use anyhow::Result;
 use landstrip_sandbox::control::Control;
 use landstrip_sandbox::error::Error as LandstripError;

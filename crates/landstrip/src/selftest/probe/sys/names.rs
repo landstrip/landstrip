@@ -3,8 +3,8 @@
 
 //! Exec names are observed on the host rather than inferred from argv or ELF paths.
 
-use super::super::ProbeReply;
 use super::{OsResult, Probe, ProbeError, ProbeResult, SysProbe};
+use crate::selftest::probe::ProbeReply;
 use std::ffi::{CStr, CString};
 use std::io;
 use std::os::fd::AsRawFd;

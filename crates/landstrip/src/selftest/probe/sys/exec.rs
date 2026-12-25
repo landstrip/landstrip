@@ -67,7 +67,7 @@ impl SysCheck {
                     }
                     let result =
                         Self::replace_thread_image(self == Self::ExecThreadState, &executable);
-                    let code = super::super::ProbeReply::from(result).send();
+                    let code = crate::selftest::probe::ProbeReply::from(result).send();
                     let code = io::stdout().flush().map_or(1, |()| code);
                     unsafe { libc::_exit(code) }
                 });
@@ -89,7 +89,7 @@ impl SysCheck {
                         ready.wait();
                         let result =
                             Self::replace_thread_image(false, Path::new(SysProbe::SELF_EXE));
-                        let code = super::super::ProbeReply::from(result).send();
+                        let code = crate::selftest::probe::ProbeReply::from(result).send();
                         let code = io::stdout().flush().map_or(1, |()| code);
                         unsafe { libc::_exit(code) }
                     });

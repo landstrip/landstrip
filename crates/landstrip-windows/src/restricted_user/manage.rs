@@ -3,13 +3,13 @@
 
 //! Elevated restricted-user installation lifecycle.
 
-use super::super::RESTRICTED_USER_RUNNER;
-use super::super::process::SpawnedProcess;
-use super::super::win32::{AtomicFile, NamedMutex, ProcessToken};
 use super::account;
 use super::lease::Lease;
 use super::state::{INSTALLATION_VERSION, Installation, NetworkMode, StateStore};
 use super::wfp::{self, FILTERS_PER_RESTRICTED_ACCOUNT};
+use crate::RESTRICTED_USER_RUNNER;
+use crate::process::SpawnedProcess;
+use crate::win32::{AtomicFile, NamedMutex, ProcessToken};
 use anyhow::{Context, Result, bail};
 use landstrip_sandbox::windows::Status;
 use std::env;

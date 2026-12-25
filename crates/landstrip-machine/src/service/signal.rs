@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::ErrnoExt;
-use super::super::abi::{SigAction, SigFault, SigInfo, StackT, Timespec};
-use super::super::memory::GuestMemory;
-use super::super::vm::{
-    GuestFault, Machine, RESERVED_END, Regs, SEGV_ACCERR, SEGV_MAPERR, VcpuState,
-};
 use super::{
     Arg, ExitKind, GuestReg, Process, SIGINFO_BYTES, SyscallArgs, SysnoExt, ThreadState, WORD_SIZE,
 };
+use crate::ErrnoExt;
+use crate::abi::{SigAction, SigFault, SigInfo, StackT, Timespec};
+use crate::memory::GuestMemory;
+use crate::vm::{GuestFault, Machine, RESERVED_END, Regs, SEGV_ACCERR, SEGV_MAPERR, VcpuState};
 use anyhow::{Context, Result};
 use kvm_ioctls::VcpuFd;
 use landstrip_sandbox::sync::MutexExt;

@@ -3,9 +3,9 @@
 
 //! Exclusive account leasing and crash-recovery journals.
 
-use super::super::win32::NamedMutex;
 use super::access::GrantPlan;
 use super::state::{Account, Installation, NetworkMode, StateStore};
+use crate::win32::NamedMutex;
 use anyhow::{Context, Result};
 use landstrip_sandbox::error::Error as LandstripError;
 use serde::{Deserialize, Serialize};

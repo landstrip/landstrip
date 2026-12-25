@@ -24,14 +24,18 @@ fn set_raw(which: u64, who: u64, priority: u64) -> io::Result<libc::c_long> {
     unsafe { libc::syscall(libc::SYS_ioprio_set, which, who, priority) }.os_result()
 }
 
-pub(in super::super) fn get(which: i32, who: i32) -> io::Result<libc::c_long> {
+pub(in crate::selftest::probe) fn get(which: i32, who: i32) -> io::Result<libc::c_long> {
     get_raw(
         u64::from(which.cast_unsigned()),
         u64::from(who.cast_unsigned()),
     )
 }
 
-pub(in super::super) fn set(which: i32, who: i32, priority: i32) -> io::Result<libc::c_long> {
+pub(in crate::selftest::probe) fn set(
+    which: i32,
+    who: i32,
+    priority: i32,
+) -> io::Result<libc::c_long> {
     set_raw(
         u64::from(which.cast_unsigned()),
         u64::from(who.cast_unsigned()),

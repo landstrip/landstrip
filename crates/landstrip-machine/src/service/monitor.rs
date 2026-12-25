@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::cancel::Client;
-use super::super::fds::{BrokerFd, GuestFd};
-use super::super::memory::HostCString;
-use super::super::policy::{self, Access, DirBase, Missing, Policy, ResolveFlags};
-use super::super::vm::Regs;
-use super::super::{ErrnoExt, MachineLaunch};
 use super::WORD_SIZE;
+use crate::cancel::Client;
+use crate::fds::{BrokerFd, GuestFd};
+use crate::memory::HostCString;
+use crate::policy::{self, Access, DirBase, Missing, Policy, ResolveFlags};
+use crate::vm::Regs;
+use crate::{ErrnoExt, MachineLaunch};
 use anyhow::{Context, Result};
 use indexmap::IndexSet;
 use landstrip_linux::denial::{Approvals, Denial};
@@ -71,7 +71,7 @@ pub(super) type PendingDenials = IndexSet<String>;
 /// that one is reported when the payload fails, because the failed read is what
 /// explains the failure. Only the process the payload started reports those, so
 /// a process the payload forks hands its own to it over [`Channel`].
-pub(in super::super) struct Denials {
+pub(crate) struct Denials {
     monitor: &'static dyn Monitor,
     stream: Option<BrokerFd>,
     channel: Channel,
@@ -142,14 +142,14 @@ impl Denials {
 
     pub(super) fn keep_channel(
         &self,
-        inherit: &mut super::super::handoff::Inherited,
+        inherit: &mut crate::handoff::Inherited,
     ) -> Result<[RawFd; 2]> {
         self.channel.keep(inherit)
     }
 
     pub(super) fn keep_monitor(
         &self,
-        inherit: &mut super::super::handoff::Inherited,
+        inherit: &mut crate::handoff::Inherited,
     ) -> Result<Option<RawFd>> {
         self.stream
             .as_ref()
@@ -465,7 +465,7 @@ impl Denials {
 
     /// Emit the host's final broker diagnostic. In machine-only mode the
     /// stream is shared directly with the payload's forked processes.
-    pub(in super::super) fn emit_host_record(record: &str, monitor: MonitorLink<'_>) {
+    pub(crate) fn emit_host_record(record: &str, monitor: MonitorLink<'_>) {
         let _frame = if let Some(stream) = monitor.stream() {
             match MonitorLock::acquire(stream, MonitorLock::WRITE, &AtomicBool::new(false)) {
                 Ok(guard) => Some(guard),
@@ -576,10 +576,7 @@ impl Channel {
         self.writer.close_for_forked_parent();
     }
 
-    pub(super) fn keep(
-        &self,
-        inherit: &mut super::super::handoff::Inherited,
-    ) -> Result<[RawFd; 2]> {
+    pub(super) fn keep(&self, inherit: &mut crate::handoff::Inherited) -> Result<[RawFd; 2]> {
         Ok([
             inherit.keep(self.reader.as_fd())?,
             inherit.keep(self.writer.as_fd())?,
@@ -587,7 +584,7 @@ impl Channel {
     }
 
     pub(super) fn from_exec([reader, writer]: [RawFd; 2], floor: RawFd) -> Result<Self> {
-        use super::super::handoff::Inherited;
+        use crate::handoff::Inherited;
         Ok(Self {
             reader: Inherited::adopt(reader, floor)?,
             writer: Inherited::adopt(writer, floor)?,

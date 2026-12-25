@@ -3,8 +3,8 @@
 
 //! Temporary filesystem grants for a leased sandbox account.
 
-use super::super::acl::{FILESYSTEM_ACL_LOCK, PathAccessEntry};
-use super::super::win32::{LocalSid, OsStatus};
+use crate::acl::{FILESYSTEM_ACL_LOCK, PathAccessEntry};
+use crate::win32::{LocalSid, OsStatus};
 use anyhow::Result;
 use landstrip_sandbox::error::Error as LandstripError;
 use landstrip_sandbox::policy::AccessPolicy;

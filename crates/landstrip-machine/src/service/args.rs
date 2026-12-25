@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::ErrnoExt;
-use super::super::abi::{
-    Cmsghdr, FutexWaitv, Iovec, Mmsghdr, Msghdr, PollFd, Rlimit, SigInfo, SigsetArg, Timespec,
-};
-use super::super::cancel::Client;
-use super::super::fds::{BrokerFd, GuestFd};
-use super::super::memory::{GuardedBuffer, GuestMemory, HostCString};
-use super::super::policy::{DirBase, Policy};
-use super::super::ptrace::PtraceTable;
-use super::super::vm::Regs;
 use super::{
     ARG_BYTES_LIMIT, GuestReg, Process, SIGINFO_BYTES, TIMESPEC_BYTES, TIMEVAL_BYTES, ThreadState,
     WORD_SIZE,
 };
+use crate::ErrnoExt;
+use crate::abi::{
+    Cmsghdr, FutexWaitv, Iovec, Mmsghdr, Msghdr, PollFd, Rlimit, SigInfo, SigsetArg, Timespec,
+};
+use crate::cancel::Client;
+use crate::fds::{BrokerFd, GuestFd};
+use crate::memory::{GuardedBuffer, GuestMemory, HostCString};
+use crate::policy::{DirBase, Policy};
+use crate::ptrace::PtraceTable;
+use crate::vm::Regs;
 use landstrip_linux::path_resolution::SymlinkMode;
 use linux_raw_sys::general::{
     FUTEX_CMD_MASK, FUTEX_CMP_REQUEUE, FUTEX_CMP_REQUEUE_PI, FUTEX_LOCK_PI, FUTEX_LOCK_PI2,

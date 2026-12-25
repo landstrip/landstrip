@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::ErrnoExt;
-use super::super::fds::{BrokerFd, GuestFd};
-use super::super::memory::{GuestMemory, HostCString};
-use super::super::policy::{
-    self, Access, DirBase, Mutation, Policy, Resolution, ResolveFlags, Resolved,
-};
-use super::super::vm::{PAGE_BYTES, Regs};
 #[cfg(target_arch = "x86_64")]
 use super::TIMEVAL_BYTES;
 use super::{Arg, Denials, GuestReg, Process, Request, SyscallArgs, TIMESPEC_BYTES, Target};
+use crate::ErrnoExt;
+use crate::fds::{BrokerFd, GuestFd};
+use crate::memory::{GuestMemory, HostCString};
+use crate::policy::{self, Access, DirBase, Mutation, Policy, Resolution, ResolveFlags, Resolved};
+use crate::vm::{PAGE_BYTES, Regs};
 use landstrip_linux::mutations::{MutationSpec, PathSpec};
 use landstrip_linux::path_resolution::SymlinkMode;
 use linux_raw_sys::general::{

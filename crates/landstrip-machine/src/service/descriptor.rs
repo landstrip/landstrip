@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::abi::{FOwnerEx, FileCloneRange};
-use super::super::fds::GuestFd;
 use super::monitor::Request;
 use super::{Arg, GuestMemory, GuestReg, Process, Regs, SyscallArgs, TIMESPEC_BYTES, ThreadState};
+use crate::abi::{FOwnerEx, FileCloneRange};
+use crate::fds::GuestFd;
 use linux_raw_sys::general::termios2;
 use linux_raw_sys::general::{
     F_ADD_SEALS, F_DUPFD, F_DUPFD_CLOEXEC, F_GET_FILE_RW_HINT, F_GET_RW_HINT, F_GET_SEALS, F_GETFD,

@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::abi::CapUserHeader;
-use super::super::cancel::Request as CancelRequest;
-use super::super::robust::HEAD_BYTES as ROBUST_HEAD_BYTES;
 #[cfg(target_arch = "x86_64")]
 use super::Arg;
 use super::signal::GuestSignals;
 use super::{GuestMemory, GuestReg, Process, Regs, SyscallArgs, TIMESPEC_BYTES, ThreadState};
+use crate::abi::CapUserHeader;
+use crate::cancel::Request as CancelRequest;
+use crate::robust::HEAD_BYTES as ROBUST_HEAD_BYTES;
 use linux_raw_sys::general::{
     _LINUX_CAPABILITY_VERSION_1, _LINUX_CAPABILITY_VERSION_2, _LINUX_CAPABILITY_VERSION_3,
     membarrier_cmd, membarrier_cmd_flag,

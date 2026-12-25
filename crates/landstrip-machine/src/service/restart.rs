@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::{
+use super::{
+    Broker, BrokerFiles, Channel, Client, GuestFd, GuestMemory, GuestSignals, Machine,
+    MqueueNamespace, PendingDenials, PreparedExec, Process, QueryState, Regs, SIGNAL_QUEUE,
+    ThreadState,
+};
+use crate::{
     MachineLaunch, RAM_SIZE,
     dbus::ExecProxies,
     fds::{BrokerHandle, Range, SavedFdLimits},
@@ -11,11 +16,6 @@ use super::super::{
     ptrace::PtraceTable,
     reaper::{Lease, Reaper},
     robust::RobustMirror,
-};
-use super::{
-    Broker, BrokerFiles, Channel, Client, GuestFd, GuestMemory, GuestSignals, Machine,
-    MqueueNamespace, PendingDenials, PreparedExec, Process, QueryState, Regs, SIGNAL_QUEUE,
-    ThreadState,
 };
 use anyhow::{Context, Result, ensure};
 use landstrip_sandbox::monitor::Monitor;
@@ -46,7 +46,7 @@ mod serde_mqueue_device {
 }
 
 #[derive(Deserialize, Serialize)]
-pub(in super::super) struct State {
+pub(crate) struct State {
     fd_limits: SavedFdLimits,
     #[serde(with = "serde_mqueue_device")]
     mqueue_device: std::result::Result<libc::dev_t, Errno>,
@@ -149,7 +149,7 @@ impl Process {
 }
 
 impl State {
-    pub(in super::super) fn resume(capsule: RawFd, monitor: &'static dyn Monitor) -> Result<i32> {
+    pub(crate) fn resume(capsule: RawFd, monitor: &'static dyn Monitor) -> Result<i32> {
         ensure!(
             RestartImage::can_restart_self(),
             "broker restart requires an executable without runtime library search paths"

@@ -3,8 +3,8 @@
 
 //! Registration and owner-death state models: thread exit, exec and a killed process.
 
-use super::super::proc::Mapping;
 use super::{OsResult, Probe, ProbeError, ProbeResult, SysProbe};
+use crate::selftest::probe::proc::Mapping;
 use std::io;
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};

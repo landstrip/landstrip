@@ -3,9 +3,9 @@
 
 //! An outside sentinel shares the launcher's group, never the test runner's.
 
-use super::super::{Probe, ProbeReply, sys::ioprio};
 use super::{OsResult, ProbeError, ProbeResult, ProcProbe};
 use crate::selftest::context::ShieldArgs;
+use crate::selftest::probe::{Probe, ProbeReply, sys::ioprio};
 use landstrip_sandbox::shield::ShieldOrder;
 use nix::sys::signal::{SigSet, Signal};
 use nix::unistd::{getpgrp, getpid, getuid};

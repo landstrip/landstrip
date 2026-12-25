@@ -3,8 +3,8 @@
 
 //! Memory mapping and advice behaviour, compared with the host by `compat`.
 
-use super::super::proc::Mapping;
 use super::{OsResult, Probe, ProbeError, ProbeResult, SysProbe};
+use crate::selftest::probe::proc::Mapping;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;

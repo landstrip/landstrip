@@ -9,12 +9,12 @@
 //! stub are written into guest physical memory by the VMM before the vCPU
 //! starts.
 
-use super::super::memory::GuestMemory;
 use super::{
     ExitReason, FPE_FLTINV, GIB_BYTES, GuestFault, HUGE_PAGE_SIZE, PAGE_BYTES, PAGE_LEN,
     PT_ARENA_BASE, RESERVED_END, SEGV_ACCERR, SEGV_MAPERR, TABLE_ENTRIES, USER_ADDRESS_BYTES,
     VcpuPool,
 };
+use crate::memory::GuestMemory;
 use anyhow::{Context, Result, bail};
 use kvm_bindings::{
     CpuId, KVM_MAX_CPUID_ENTRIES, Msrs, kvm_fpu, kvm_msr_entry, kvm_regs, kvm_segment, kvm_sregs,
@@ -366,7 +366,7 @@ impl HugeBlock {
 pub(crate) struct Machine {
     pub(crate) memory: GuestMemory,
     pub(super) vm: super::BrokerHandle<VmFd>,
-    pub(in super::super) device: super::BrokerHandle<super::Kvm>,
+    pub(crate) device: super::BrokerHandle<super::Kvm>,
     cpuid: CpuId,
     xcr0: Option<u64>,
     nxe: bool,
@@ -385,7 +385,7 @@ impl Machine {
         memory: GuestMemory,
         tls: Option<u64>,
     ) -> Result<(Self, super::BrokerHandle<VcpuFd>)> {
-        let _range = super::super::fds::Range::occupy_unused()?;
+        let _range = crate::fds::Range::occupy_unused()?;
         let (machine, mut vcpu) = Self::attach(memory, self.clone_device()?)?;
         let mut sregs = machine.raw_sregs(vcpu.get())?;
         sregs.fs = trapped.sregs.fs;
@@ -507,7 +507,7 @@ impl Machine {
     pub(crate) fn allocate_vcpu(&self) -> Result<super::BrokerHandle<VcpuFd>> {
         let id;
         let mut vcpu = {
-            let _range = super::super::fds::Range::occupy_unused()?;
+            let _range = crate::fds::Range::occupy_unused()?;
             id = self.pool.next_id()?;
             super::BrokerHandle::register(
                 self.vm

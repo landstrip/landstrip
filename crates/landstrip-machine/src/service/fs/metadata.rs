@@ -152,7 +152,7 @@ impl Metadata {
 }
 
 impl Call<'_> {
-    pub(in super::super) fn metadata_syscall(self) -> Option<Result<u64, Errno>> {
+    pub(in crate::service) fn metadata_syscall(self) -> Option<Result<u64, Errno>> {
         let call = Metadata::decode(self.syscall, self.registers.arguments())?;
         Some(call.forward(self))
     }

@@ -3,9 +3,9 @@
 
 //! Restricted-account worker process.
 
-use super::super::process::{CommandLine, SpawnedProcess};
-use super::super::win32::{OwnedSecurityDescriptor, ProcessToken, ToWideNul};
 use super::state::StateStore;
+use crate::process::{CommandLine, SpawnedProcess};
+use crate::win32::{OwnedSecurityDescriptor, ProcessToken, ToWideNul};
 use anyhow::{Context, Result, bail};
 use landstrip_sandbox::error::Error as LandstripError;
 use serde::{Deserialize, Serialize};
