@@ -1,9 +1,6 @@
-<img align="left" src="packages/landstrip.github.io/src/landstrip-shield.png"
-     alt="" width="96" height="96">
-
-<h1>Landstrip</h1>
-
-Restrict a command's file and network access on Linux, macOS or Windows.
+<img src="packages/landstrip.github.io/readme-header.png" width="720"
+     alt="Landstrip: Restrict a command's file and network access on Linux,
+     macOS or Windows.">
 
 See [Usage](#usage) and [Resource limits](#resource-limits).
 

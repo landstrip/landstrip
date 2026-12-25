@@ -5,8 +5,9 @@ International][CC BY-SA 4.0] notices below apply only to the material named in
 the scope column. The screenshot grants do not cover third-party interfaces or
 marks shown in the screenshots.
 
-The wordmark uses BlexMono Nerd Font, based on IBM Plex Mono © 2017 IBM Corp.
-The font software is licensed under the [SIL Open Font License 1.1][OFL].
+The wordmark uses BlexMono Nerd Font, based on IBM Plex Mono. The README header
+uses the site's IBM Plex Mono and IBM Plex Sans. IBM Plex © 2017 IBM Corp. is
+licensed under the [SIL Open Font License 1.1][OFL].
 
 The artwork license grants no trademark rights. It does not change the software
 or manual licenses, or cover the 1×1 placeholder icon embedded in the [AppImage
@@ -37,6 +38,7 @@ require embedded metadata.
 | [Landstrip wordmark](packages/landstrip.github.io/logo.png)                           | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Wordmark                               |
 | [Landstrip — Vieras](packages/landstrip.github.io/src/landstrip.png)                  | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Vieras illustration                    |
 | [Site header logo](packages/landstrip.github.io/src/landstrip-shield.png)              | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Header logo artwork                    |
+| [README header](packages/landstrip.github.io/readme-header.png)                       | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Header layout and shield artwork       |
 | [Browser tab icon](packages/landstrip.github.io/src/landstrip.ico)                     | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Icon derived from the header logo      |
 | [Landstrip — Mökkivieras](packages/landstrip.github.io/src/landstrip-mokkivieras.svg) | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Mökkivieras illustration               |
 | [Job lifecycle diagram](crates/landstrip/docs/job-lifecycle.svg)                    | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Job lifecycle diagram                  |
