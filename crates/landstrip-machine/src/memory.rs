@@ -176,17 +176,20 @@ impl GuestMemory {
         if mapped == libc::MAP_FAILED {
             return Err(io::Error::last_os_error()).context("map guest memory");
         }
-        let memory = Self {
-            pointer: mapped.cast(),
+        let pointer: *mut u8 = mapped.cast();
+        if pointer.is_null() {
+            // SAFETY: `pointer` is null, which `munmap` rejects without
+            // touching any mapping.
+            let _ = unsafe { libc::munmap(pointer.cast(), size) };
+            bail!("guest memory mapped at address zero");
+        }
+        Ok(Self {
+            pointer,
             size,
             pid: unsafe { libc::getpid() },
             owned: AtomicBool::new(true),
             custom_mappings: AtomicBool::new(false),
-        };
-        if memory.pointer.is_null() {
-            bail!("guest memory mapped at address zero");
-        }
-        Ok(memory)
+        })
     }
 
     /// Wraps the mapping this process inherited from its parent.
