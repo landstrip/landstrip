@@ -1,4 +1,3 @@
-
 [package]
 authors.workspace = true
 description = "Run a command with restricted file and network access"
@@ -33,7 +32,6 @@ anyhow = "1.0"
 argh = { version = "0.1.19", default-features = false, features = ["help"] }
 dirs = "7.0.0"
 fastrand = { version = "2.5", optional = true }
-getrandom = { version = "0.4", features = ["std"] }
 globset = "0.4.21"
 hex = "0.4"
 landstrip-protocol.workspace = true
