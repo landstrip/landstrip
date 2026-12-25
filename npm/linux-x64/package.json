@@ -1,6 +1,6 @@
 {
   "name": "@landstrip/landstrip-linux-x64",
-  "version": "0.27.7",
+  "version": "0.27.8",
   "description": "Linux x64 binary for landstrip",
   "homepage": "https://github.com/landstrip/landstrip#readme",
   "license": "LGPL-2.1-or-later",

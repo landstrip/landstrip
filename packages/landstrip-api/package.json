@@ -1,6 +1,6 @@
 {
   "name": "@landstrip/landstrip-api",
-  "version": "0.27.7",
+  "version": "0.27.8",
   "description": "Node.js client and TypeScript declarations for Landstrip",
   "homepage": "https://github.com/landstrip/landstrip#readme",
   "bugs": {
@@ -44,7 +44,7 @@
     "access": "public"
   },
   "dependencies": {
-    "@landstrip/landstrip": "0.27.7",
+    "@landstrip/landstrip": "0.27.8",
     "ipaddr.js": "^2.5.0",
     "picomatch": "^4.0.7"
   },
