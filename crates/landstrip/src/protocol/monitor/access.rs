@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::{Call, Decision, Method, ReplyAction};
-use crate::policy::DenialReason;
+use landstrip_sandbox::policy::DenialReason;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};

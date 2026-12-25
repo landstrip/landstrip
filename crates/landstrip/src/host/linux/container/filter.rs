@@ -3,9 +3,9 @@
 
 use super::super::sockaddr;
 use super::supervise::SyscallClass;
-use crate::error::Error as LandstripError;
-use crate::policy::AccessPolicy;
 use anyhow::Result;
+use landstrip_sandbox::error::Error as LandstripError;
+use landstrip_sandbox::policy::AccessPolicy;
 use linux_raw_sys::ptrace::{AUDIT_ARCH_AARCH64, AUDIT_ARCH_X86_64};
 use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,

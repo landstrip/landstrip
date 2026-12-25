@@ -19,7 +19,7 @@ all:
 	$(CARGO) build
 
 clippy:
-	$(CARGO) clippy --all-targets
+	$(CARGO) clippy --workspace --all-targets
 
 package:
 	CARGO_ZIGBUILD="$(CARGO_ZIGBUILD)" CONTAINER="$(CONTAINER)" NODE="$(NODE)" \

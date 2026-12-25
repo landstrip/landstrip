@@ -11,8 +11,6 @@ use crate::host::linux::container::supervise::{Denials, SyscallClass};
 use crate::host::linux::denial::{Denial, QueryPermission, QuerySubject};
 use crate::host::linux::machine::memory::GuardedBuffer;
 use crate::host::linux::path_resolution::SymlinkMode;
-use crate::policy::DenialReason;
-use crate::policy::settings::{SandboxNetwork, Settings};
 use crate::protocol::monitor::{
     FilesystemDenial, FilesystemOperation, NetworkOperation, ProcessContext, ReplyAction,
 };
@@ -20,6 +18,8 @@ use crate::protocol::socket::Socket;
 use crate::selftest::context::{MonitorRecord, SandboxContext};
 use anyhow::{Context, Result, ensure};
 use fastrand::Rng;
+use landstrip_sandbox::policy::DenialReason;
+use landstrip_sandbox::policy::settings::{SandboxNetwork, Settings};
 use nix::sys::signal::Signal;
 use nix::sys::wait::WaitStatus;
 use nix::unistd::Pid;

@@ -7,8 +7,8 @@
 //! [`Request::decide`] to apply the same access rules.
 
 use super::denial::QueryPermission;
-use crate::policy::{AccessPolicy, DenialReason, WriteTarget};
 use crate::protocol::monitor::FilesystemOperation;
+use landstrip_sandbox::policy::{AccessPolicy, DenialReason, WriteTarget};
 use std::path::Path;
 
 /// Kind of access a syscall asks for.

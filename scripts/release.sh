@@ -234,7 +234,7 @@ for (const packageDir of packageDirs) {
 fs.writeFileSync(rootLockPath, `${JSON.stringify(rootLock, null, 2)}\n`);
 NODE
 
-sed -E -i.bak "s/^([[:space:]]*version[[:space:]]*=[[:space:]]*)\"${core_ver//./\\.}\"/\1\"$next_ver\"/" Cargo.toml
+sed -E -i.bak "s/^((landstrip-[a-z]+ = \{ )?version = )\"${core_ver//./\\.}\"/\1\"$next_ver\"/" Cargo.toml
 rm -f Cargo.toml.bak
 grep -q "^version = \"$next_ver\"" Cargo.toml \
   || die "failed to update version in Cargo.toml"

@@ -8,9 +8,7 @@ use super::super::supervision::HostSupervisor;
 use super::filter::FilterSet;
 use super::landlock::{Grant, LandlockRuleset};
 use super::mounts;
-use crate::error::Error;
 use crate::host::posix::fd::close_inherited_fds;
-use crate::policy::settings::EXECUTABLE_POLICY_XATTR;
 use crate::protocol::monitor::Call;
 use crate::protocol::socket::Socket;
 use anyhow::{Context, Result, ensure};
@@ -19,6 +17,8 @@ use goblin::elf::header::EM_AARCH64 as NATIVE_MACHINE;
 #[cfg(target_arch = "x86_64")]
 use goblin::elf::header::EM_X86_64 as NATIVE_MACHINE;
 use goblin::elf::header::{EI_CLASS, EI_DATA, ELFCLASS64, ELFDATA2LSB, ET_DYN, ET_EXEC, header64};
+use landstrip_sandbox::error::Error;
+use landstrip_sandbox::policy::settings::EXECUTABLE_POLICY_XATTR;
 use nix::fcntl::{AT_FDCWD, AtFlags, OFlag, OpenHow, ResolveFlag, openat2};
 use nix::poll::{PollFd, PollFlags};
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};

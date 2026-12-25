@@ -7,9 +7,9 @@
 //! supported by landstrip.
 
 use super::{NativeLaunch, Shield};
-use crate::error::Error;
-use crate::policy::AccessPolicy;
 use anyhow::Result;
+use landstrip_sandbox::error::Error;
+use landstrip_sandbox::policy::AccessPolicy;
 
 impl Shield {
     #[cfg(feature = "selftest")]
@@ -19,7 +19,7 @@ impl Shield {
         }
     }
 
-    pub(crate) fn validate(self, _policy: &AccessPolicy) -> crate::error::Result<()> {
+    pub(crate) fn validate(self, _policy: &AccessPolicy) -> landstrip_sandbox::error::Result<()> {
         match self {
             Self::Container => Err(Error::PlatformUnsupported),
         }

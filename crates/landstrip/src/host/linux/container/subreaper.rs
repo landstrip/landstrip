@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::super::process::ProcessStatus;
-use crate::error::Error as LandstripError;
 use anyhow::Result;
+use landstrip_sandbox::error::Error as LandstripError;
 use nix::errno::Errno;
 use nix::sys::prctl;
 use nix::sys::signal::{Signal, kill};

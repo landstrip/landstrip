@@ -24,9 +24,9 @@ use self::container::Container;
 use self::instance::HostRequest;
 use self::machine::MachineLaunch;
 use super::{NativeLaunch, Shield};
-use crate::error::Error;
-use crate::policy::AccessPolicy;
 use anyhow::Result;
+use landstrip_sandbox::error::Error;
+use landstrip_sandbox::policy::AccessPolicy;
 use std::os::unix::process::CommandExt;
 
 impl Shield {
@@ -50,7 +50,7 @@ impl Shield {
         clippy::unnecessary_wraps,
         reason = "platform validation contract"
     )]
-    pub(crate) fn validate(self, _policy: &AccessPolicy) -> crate::error::Result<()> {
+    pub(crate) fn validate(self, _policy: &AccessPolicy) -> landstrip_sandbox::error::Result<()> {
         Ok(())
     }
 

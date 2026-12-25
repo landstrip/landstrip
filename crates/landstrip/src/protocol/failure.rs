@@ -3,7 +3,7 @@
 
 mod schema;
 
-use crate::error::{Error, PolicyViolation};
+use landstrip_sandbox::error::{Error, PolicyViolation};
 use serde::Serialize;
 use std::io;
 

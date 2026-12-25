@@ -161,5 +161,5 @@ fn random_password() -> Result<String> {
 }
 
 fn fill_random(buffer: &mut [u8]) -> Result<()> {
-    crate::random::fill(buffer).context("generate sandbox account randomness")
+    getrandom::fill(buffer).context("generate sandbox account randomness")
 }

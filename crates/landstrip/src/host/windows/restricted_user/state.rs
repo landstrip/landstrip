@@ -7,9 +7,9 @@ use super::super::win32::{
     AtomicFile, NamedMutex, OsStatus, OwnedLocal, OwnedSecurityDescriptor, ProcessToken, ToWideNul,
 };
 use super::account;
-use crate::error::{Error as LandstripError, PolicyViolation};
-use crate::policy::AccessPolicy;
 use anyhow::{Context, Result, bail};
+use landstrip_sandbox::error::{Error as LandstripError, PolicyViolation};
+use landstrip_sandbox::policy::AccessPolicy;
 use serde::{Deserialize, Serialize};
 use std::cell::OnceCell;
 use std::env;
@@ -342,13 +342,13 @@ impl Installation {
     pub(in crate::host::windows) const NOT_INSTALLED: &str =
         "restricted-user is not installed; run landstrip windows install";
 
-    pub(in crate::host::windows) fn load_installed() -> crate::error::Result<Self> {
+    pub(in crate::host::windows) fn load_installed() -> landstrip_sandbox::error::Result<Self> {
         Self::load_optional()
             .and_then(|installation| installation.context(Self::NOT_INSTALLED))
             .map_err(|error| LandstripError::sandbox_setup(error.into_boxed_dyn_error()))
     }
 
-    pub(super) fn ensure_ready(&self) -> crate::error::Result<()> {
+    pub(super) fn ensure_ready(&self) -> landstrip_sandbox::error::Result<()> {
         if self.version != INSTALLATION_VERSION {
             return Err(LandstripError::sandbox_setup(
                 "restricted-user WFP policy needs an upgrade; stop older Landstrip processes \
@@ -363,7 +363,10 @@ impl Installation {
         Ok(())
     }
 
-    pub(super) fn validate_policy(&self, policy: &AccessPolicy) -> crate::error::Result<()> {
+    pub(super) fn validate_policy(
+        &self,
+        policy: &AccessPolicy,
+    ) -> landstrip_sandbox::error::Result<()> {
         self.ensure_ready()?;
         let (accounts_healthy, runner_healthy) = self.health();
         if !accounts_healthy || !runner_healthy {
@@ -378,7 +381,7 @@ impl Installation {
     pub(super) fn resolve_network_mode(
         &self,
         policy: &AccessPolicy,
-    ) -> crate::error::Result<NetworkMode> {
+    ) -> landstrip_sandbox::error::Result<NetworkMode> {
         if !policy.windows.allow_additive_grants {
             return Err(LandstripError::sandbox_setup(
                 "restricted-user isolation cannot enforce allowRead/allowWrite allowlists; \
@@ -405,7 +408,10 @@ impl Installation {
         (accounts_healthy, self.runner_path.is_file())
     }
 
-    fn validate_restricted_network(&self, policy: &AccessPolicy) -> crate::error::Result<()> {
+    fn validate_restricted_network(
+        &self,
+        policy: &AccessPolicy,
+    ) -> landstrip_sandbox::error::Result<()> {
         if policy.windows.allow_loopback {
             return Err(LandstripError::sandbox_setup(
                 "windows.allowLoopback is not supported by restricted-user isolation",

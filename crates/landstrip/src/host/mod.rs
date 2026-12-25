@@ -26,13 +26,13 @@ pub(crate) use windows::{
     status as windows_status,
 };
 
-use crate::error::Error;
-use crate::launch::resources::ResourceLimits;
 #[cfg(any(linux_supported, target_os = "macos", windows))]
 use crate::protocol::outcome::DoctorReport;
 #[cfg(any(linux_supported, target_os = "macos"))]
 use crate::protocol::socket::Socket;
 use anyhow::Result;
+use landstrip_sandbox::error::Error;
+use landstrip_sandbox::resources::ResourceLimits;
 #[cfg(linux_supported)]
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -81,7 +81,7 @@ pub(crate) enum Shield {
 }
 
 impl Shield {
-    pub(crate) fn from_layers(layers: &[Self]) -> crate::error::Result<Self> {
+    pub(crate) fn from_layers(layers: &[Self]) -> landstrip_sandbox::error::Result<Self> {
         Self::VARIANTS
             .iter()
             .copied()
@@ -147,7 +147,7 @@ impl Shield {
 pub(crate) struct ShieldOrder(pub(crate) Option<Shield>);
 
 impl ShieldOrder {
-    pub(crate) fn from_layers(layers: &[Shield]) -> crate::error::Result<Self> {
+    pub(crate) fn from_layers(layers: &[Shield]) -> landstrip_sandbox::error::Result<Self> {
         (!layers.is_empty())
             .then(|| Shield::from_layers(layers))
             .transpose()

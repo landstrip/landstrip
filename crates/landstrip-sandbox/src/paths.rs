@@ -5,41 +5,19 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-pub(crate) mod glob;
+pub mod glob;
 
-pub(crate) use glob::{GlobPattern, NormalizePatterns, OverridesDeny};
+pub use glob::{GlobPattern, NormalizePatterns, OverridesDeny};
 
-pub(crate) fn open_regular_file(path: &Path, kind: &str) -> io::Result<fs::File> {
-    let mut options = fs::File::options();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // A FIFO can block during open, before we can check its type.
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    let file = options.open(path)?;
-    let not_regular = || {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("expected a regular {kind} file"),
-        )
-    };
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, GetFileType};
-        if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK {
-            return Err(not_regular());
-        }
-    }
-    if !file.metadata()?.is_file() {
-        return Err(not_regular());
-    }
-    Ok(file)
-}
+pub trait PathExt {
+    /// Opens a regular file without blocking on a FIFO or device.
+    ///
+    /// # Errors
+    ///
+    /// Returns the open error, or [`io::ErrorKind::InvalidInput`] when the path
+    /// names something other than a regular file.
+    fn open_regular(&self, kind: &str) -> io::Result<fs::File>;
 
-pub(crate) trait PathExt {
     fn is_under(&self, root: impl AsRef<Path>) -> bool;
     fn is_strictly_under(&self, root: impl AsRef<Path>) -> bool;
 
@@ -59,6 +37,36 @@ pub(crate) trait PathExt {
 }
 
 impl PathExt for Path {
+    fn open_regular(&self, kind: &str) -> io::Result<fs::File> {
+        let mut options = fs::File::options();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // A FIFO can block during open, before we can check its type.
+            options.custom_flags(libc::O_NONBLOCK);
+        }
+        let file = options.open(self)?;
+        let not_regular = || {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("expected a regular {kind} file"),
+            )
+        };
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, GetFileType};
+            if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK {
+                return Err(not_regular());
+            }
+        }
+        if !file.metadata()?.is_file() {
+            return Err(not_regular());
+        }
+        Ok(file)
+    }
+
     fn is_under(&self, root: impl AsRef<Path>) -> bool {
         self.starts_with(root)
     }
@@ -131,8 +139,7 @@ impl PathExt for Path {
     }
 }
 
-pub(crate) trait NormalizeRoots {
-    #[cfg(any(target_os = "linux", target_os = "windows", feature = "selftest"))]
+pub trait NormalizeRoots {
     fn normalize_roots(&mut self);
     fn sort_and_dedup(&mut self);
 
@@ -144,7 +151,6 @@ pub(crate) trait NormalizeRoots {
 }
 
 impl NormalizeRoots for Vec<PathBuf> {
-    #[cfg(any(target_os = "linux", target_os = "windows", feature = "selftest"))]
     fn normalize_roots(&mut self) {
         for path in self.iter_mut() {
             *path = path.clean_lexically();

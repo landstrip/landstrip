@@ -6,8 +6,8 @@
 use super::super::process::{CommandLine, SpawnedProcess};
 use super::super::win32::{OwnedSecurityDescriptor, ProcessToken, ToWideNul};
 use super::state::StateStore;
-use crate::error::Error as LandstripError;
 use anyhow::{Context, Result, bail};
+use landstrip_sandbox::error::Error as LandstripError;
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};

@@ -18,13 +18,15 @@ use crate::host::linux::machine::vm::{
 };
 use crate::host::linux::path_resolution::SymlinkMode;
 use crate::host::linux::sockaddr::UnixTarget;
-use crate::policy::settings::{PathSelector, SandboxFilesystem, SandboxNetwork, Settings};
 use crate::selftest::context::SandboxContext;
 use anyhow::{Context, Result, ensure};
 use fastrand::Rng;
 use goblin::elf::header::{ET_DYN, ET_EXEC};
 use goblin::elf::program_header::program_header64::SIZEOF_PHDR;
 use goblin::elf::program_header::{PT_INTERP, PT_LOAD};
+use landstrip_sandbox::policy::settings::{
+    PathSelector, SandboxFilesystem, SandboxNetwork, Settings,
+};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;

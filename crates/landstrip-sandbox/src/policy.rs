@@ -8,16 +8,15 @@
 //! Hard links and renames cannot give a `denyRead` inode a readable name,
 //! even when the destination is under `allowWrite`.
 
-#[cfg(linux_supported)]
-#[path = "host/linux/policy/exec_state.rs"]
-pub(crate) mod exec_state;
+#[cfg(target_os = "linux")]
+pub mod exec_state;
 mod lowering;
-pub(crate) mod settings;
+pub mod settings;
 
 #[cfg(target_os = "linux")]
 use crate::paths::NormalizeRoots;
 use crate::paths::{GlobPattern, OverridesDeny, PathExt};
-#[cfg(linux_supported)]
+#[cfg(target_os = "linux")]
 use nix::sys::stat::fstat;
 use serde::Serialize;
 #[cfg(target_os = "macos")]
@@ -28,112 +27,121 @@ use settings::SandboxWindows;
 use std::env;
 #[cfg(target_os = "linux")]
 use std::ffi::{OsStr, OsString};
-#[cfg(linux_supported)]
+#[cfg(target_os = "linux")]
 use std::fs;
-#[cfg(linux_supported)]
+#[cfg(target_os = "linux")]
 use std::os::fd::BorrowedFd;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-#[cfg(linux_supported)]
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-#[cfg(linux_supported)]
+#[cfg(target_os = "linux")]
 use walkdir::DirEntryExt as _;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct AccessPolicy {
-    pub(crate) write_roots: Vec<PathBuf>,
-    pub(crate) write_denials: DenialScope,
-    pub(crate) write_denied_links: DeniedLinks,
-    pub(crate) read_access: ReadAccess,
-    pub(crate) read_denials: DenialScope,
-    pub(crate) network_access: NetworkAccess,
+pub struct AccessPolicy {
+    pub write_roots: Vec<PathBuf>,
+    pub write_denials: DenialScope,
+    pub write_denied_links: DeniedLinks,
+    pub read_access: ReadAccess,
+    pub read_denials: DenialScope,
+    pub network_access: NetworkAccess,
     #[cfg(target_os = "linux")]
-    pub(crate) supervisor_sockets: SupervisorSocketSet,
+    pub supervisor_sockets: SupervisorSocketSet,
     #[cfg(target_os = "macos")]
-    pub(crate) macos: MacosPolicy,
+    pub macos: MacosPolicy,
     #[cfg(target_os = "windows")]
-    pub(crate) windows: SandboxWindows,
+    pub windows: SandboxWindows,
 }
 
 /// Seatbelt rules that only the macOS sandbox lowers.
 #[cfg(target_os = "macos")]
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct MacosPolicy {
+pub struct MacosPolicy {
     /// Retain the empty `readSymlinks` array in serialized policies.
-    pub(crate) read_symlinks: Vec<PathBuf>,
+    pub read_symlinks: Vec<PathBuf>,
     #[serde(flatten)]
-    pub(crate) seatbelt: SandboxDarwin,
+    pub seatbelt: SandboxDarwin,
 }
 
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Carveouts {
-    pub(crate) roots: Vec<PathBuf>,
-    pub(crate) patterns: Vec<GlobPattern>,
+pub struct Carveouts {
+    pub roots: Vec<PathBuf>,
+    pub patterns: Vec<GlobPattern>,
 }
 
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct DenialScope {
-    pub(crate) roots: Vec<PathBuf>,
+pub struct DenialScope {
+    pub roots: Vec<PathBuf>,
     #[cfg(not(target_os = "windows"))]
-    pub(crate) patterns: Vec<GlobPattern>,
-    pub(crate) carveouts: Carveouts,
+    pub patterns: Vec<GlobPattern>,
+    pub carveouts: Carveouts,
     #[cfg(not(target_os = "windows"))]
-    pub(crate) always_roots: Vec<PathBuf>,
+    pub always_roots: Vec<PathBuf>,
     #[cfg(not(target_os = "windows"))]
-    pub(crate) always_patterns: Vec<GlobPattern>,
+    pub always_patterns: Vec<GlobPattern>,
 }
 
-#[cfg(linux_supported)]
+#[cfg(target_os = "linux")]
 impl DenialScope {
-    pub(crate) fn denied(&self) -> DenyRuleSet<'_> {
+    #[must_use]
+    pub fn denied(&self) -> DenyRuleSet<'_> {
         DenyRuleSet::with_carveouts(&self.roots, &self.patterns, &self.carveouts)
     }
 
-    pub(crate) fn always(&self) -> DenyRuleSet<'_> {
+    #[must_use]
+    pub fn always(&self) -> DenyRuleSet<'_> {
         DenyRuleSet::new(&self.always_roots, &self.always_patterns)
     }
 
-    pub(crate) fn is_denied(&self, path: &Path) -> bool {
+    #[must_use]
+    pub fn is_denied(&self, path: &Path) -> bool {
         self.always().matches(path) || self.denied().matches(path)
     }
 
-    pub(crate) fn is_denied_pair(&self, canonical: &Path, lexical: &Path) -> bool {
+    #[must_use]
+    pub fn is_denied_pair(&self, canonical: &Path, lexical: &Path) -> bool {
         self.is_denied(canonical) || (lexical != canonical && self.is_denied(lexical))
     }
 
-    pub(crate) fn is_denied_always(&self, canonical: &Path, lexical: &Path) -> bool {
+    #[must_use]
+    pub fn is_denied_always(&self, canonical: &Path, lexical: &Path) -> bool {
         let always = self.always();
         always.matches(canonical) || (lexical != canonical && always.matches(lexical))
     }
 
-    pub(crate) fn has_denied_under(&self, dir: &Path) -> bool {
+    #[must_use]
+    pub fn has_denied_under(&self, dir: &Path) -> bool {
         self.has_denied_always_under(dir) || self.denied().has_denied_under(dir)
     }
 
-    pub(crate) fn has_denied_always_under(&self, dir: &Path) -> bool {
+    #[must_use]
+    pub fn has_denied_always_under(&self, dir: &Path) -> bool {
         self.always().has_denied_under(dir)
     }
 }
 
 impl Carveouts {
-    #[cfg(any(linux_supported, target_os = "macos"))]
-    pub(crate) fn has_patterns(&self) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[must_use]
+    pub fn has_patterns(&self) -> bool {
         !self.patterns.is_empty()
     }
 
-    #[cfg(linux_supported)]
-    pub(crate) fn matches_pattern(&self, path: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn matches_pattern(&self, path: &Path) -> bool {
         self.patterns
             .iter()
             .any(|pattern| pattern.matches_tree(path))
     }
 
-    pub(crate) fn overrides<D: ?Sized>(&self, deny: &D, path: &Path) -> bool
+    pub fn overrides<D: ?Sized>(&self, deny: &D, path: &Path) -> bool
     where
         PathBuf: OverridesDeny<D>,
         GlobPattern: OverridesDeny<D>,
@@ -152,7 +160,7 @@ impl Carveouts {
 /// even by broker approval.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum DenialTier {
+pub enum DenialTier {
     Queryable,
     Always,
 }
@@ -162,13 +170,14 @@ pub(crate) enum DenialTier {
 /// sandbox started.
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct DeniedLink {
-    pub(crate) path: PathBuf,
-    pub(crate) tier: DenialTier,
+pub struct DeniedLink {
+    pub path: PathBuf,
+    pub tier: DenialTier,
 }
 
 impl DeniedLink {
-    pub(crate) fn new(path: PathBuf, tier: DenialTier) -> Self {
+    #[must_use]
+    pub fn new(path: PathBuf, tier: DenialTier) -> Self {
         Self { path, tier }
     }
 }
@@ -177,10 +186,11 @@ impl DeniedLink {
 /// The ordering is an invariant of the type, so membership is a binary search.
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq, Serialize)]
 #[serde(transparent)]
-pub(crate) struct DeniedLinks(Vec<DeniedLink>);
+pub struct DeniedLinks(Vec<DeniedLink>);
 
 impl DeniedLinks {
-    pub(crate) fn new(mut links: Vec<DeniedLink>) -> Self {
+    #[must_use]
+    pub fn new(mut links: Vec<DeniedLink>) -> Self {
         links.sort_by(|left, right| {
             let strength = |link: &DeniedLink| u8::from(link.tier == DenialTier::Always);
             left.path
@@ -191,12 +201,11 @@ impl DeniedLinks {
         Self(links)
     }
 
-    #[cfg(any(linux_supported, target_os = "macos", feature = "selftest"))]
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &DeniedLink> {
+    pub fn iter(&self) -> impl Iterator<Item = &DeniedLink> {
         self.0.iter()
     }
 
-    #[cfg(linux_supported)]
+    #[cfg(target_os = "linux")]
     fn find(&self, path: &Path) -> Option<&DeniedLink> {
         self.0
             .binary_search_by(|link| link.path.as_path().cmp(path))
@@ -204,50 +213,51 @@ impl DeniedLinks {
             .map(|index| &self.0[index])
     }
 
-    #[cfg(linux_supported)]
-    pub(crate) fn contains(&self, path: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn contains(&self, path: &Path) -> bool {
         self.find(path).is_some()
     }
 
-    #[cfg(linux_supported)]
-    pub(crate) fn contains_always(&self, path: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn contains_always(&self, path: &Path) -> bool {
         self.find(path)
             .is_some_and(|link| link.tier == DenialTier::Always)
     }
 }
 
-#[cfg(linux_supported)]
+#[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, strum::IntoStaticStr)]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
-pub(crate) enum DenialReason {
+pub enum DenialReason {
     DenyMatch,
     AllowMiss,
 }
 
-#[cfg(linux_supported)]
+#[cfg(target_os = "linux")]
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WriteTarget {
+pub enum WriteTarget {
     Named,
     Unnamed,
 }
 
 // The write broker that consults these lives on Linux.
-#[cfg(linux_supported)]
+#[cfg(target_os = "linux")]
 impl AccessPolicy {
-    pub(crate) fn is_denied_link(&self, path: &Path) -> bool {
+    #[must_use]
+    pub fn is_denied_link(&self, path: &Path) -> bool {
         self.write_denied_links.contains(path)
     }
 
-    pub(crate) fn is_denied_link_always(&self, path: &Path) -> bool {
+    #[must_use]
+    pub fn is_denied_link_always(&self, path: &Path) -> bool {
         self.write_denied_links.contains_always(path)
     }
 
-    pub(crate) fn write_reason(
-        &self,
-        canonical: &Path,
-        target: WriteTarget,
-    ) -> Option<DenialReason> {
+    #[must_use]
+    pub fn write_reason(&self, canonical: &Path, target: WriteTarget) -> Option<DenialReason> {
         if self.write_denials.is_denied(canonical) {
             Some(DenialReason::DenyMatch)
         } else if target == WriteTarget::Named
@@ -260,7 +270,8 @@ impl AccessPolicy {
         }
     }
 
-    pub(crate) fn read_reason(&self, path: &Path) -> Option<DenialReason> {
+    #[must_use]
+    pub fn read_reason(&self, path: &Path) -> Option<DenialReason> {
         match &self.read_access {
             ReadAccess::Unrestricted => None,
             ReadAccess::AllowRoots(roots) => {
@@ -292,11 +303,8 @@ impl AccessPolicy {
         }
     }
 
-    pub(crate) fn read_access_reason(
-        &self,
-        canonical: &Path,
-        lexical: &Path,
-    ) -> Option<DenialReason> {
+    #[must_use]
+    pub fn read_access_reason(&self, canonical: &Path, lexical: &Path) -> Option<DenialReason> {
         self.read_reason(canonical).or_else(|| {
             self.read_denials
                 .is_denied_pair(canonical, lexical)
@@ -307,7 +315,7 @@ impl AccessPolicy {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase", tag = "mode", content = "roots")]
-pub(crate) enum ReadAccess {
+pub enum ReadAccess {
     Unrestricted,
     AllowRoots(Vec<PathBuf>),
     #[cfg(target_os = "linux")]
@@ -320,7 +328,7 @@ pub(crate) enum ReadAccess {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase", tag = "mode")]
-pub(crate) enum NetworkAccess {
+pub enum NetworkAccess {
     Unrestricted {
         unix_socket_access: UnixSocketAccess,
     },
@@ -333,18 +341,20 @@ pub(crate) enum NetworkAccess {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum IpBindAccess {
+pub enum IpBindAccess {
     Deny,
     Localhost,
 }
 
-#[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 impl NetworkAccess {
-    pub(crate) fn is_unrestricted(&self) -> bool {
+    #[must_use]
+    pub fn is_unrestricted(&self) -> bool {
         matches!(self, Self::Unrestricted { .. })
     }
 
-    pub(crate) fn connect_tcp_ports(&self) -> &[u16] {
+    #[must_use]
+    pub fn connect_tcp_ports(&self) -> &[u16] {
         match self {
             Self::Unrestricted { .. } => &[],
             Self::Restricted {
@@ -353,7 +363,8 @@ impl NetworkAccess {
         }
     }
 
-    pub(crate) fn unix_socket_access(&self) -> &UnixSocketAccess {
+    #[must_use]
+    pub fn unix_socket_access(&self) -> &UnixSocketAccess {
         match self {
             Self::Unrestricted { unix_socket_access }
             | Self::Restricted {
@@ -362,7 +373,8 @@ impl NetworkAccess {
         }
     }
 
-    pub(crate) fn allows_local_binding(&self) -> bool {
+    #[must_use]
+    pub fn allows_local_binding(&self) -> bool {
         matches!(
             self,
             Self::Restricted {
@@ -372,8 +384,9 @@ impl NetworkAccess {
         )
     }
 
-    #[cfg(linux_supported)]
-    pub(crate) fn restricts_bind_ip(&self) -> bool {
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn restricts_bind_ip(&self) -> bool {
         matches!(
             self,
             Self::Restricted {
@@ -383,15 +396,16 @@ impl NetworkAccess {
         )
     }
 
-    #[cfg(linux_supported)]
-    pub(crate) fn restricts_connect_tcp(&self) -> bool {
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn restricts_connect_tcp(&self) -> bool {
         matches!(self, Self::Restricted { .. })
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase", tag = "mode", content = "paths")]
-pub(crate) enum UnixSocketAccess {
+pub enum UnixSocketAccess {
     Unrestricted,
     AllowPaths(Vec<PathBuf>),
     Denied,
@@ -399,15 +413,16 @@ pub(crate) enum UnixSocketAccess {
 
 #[cfg(target_os = "windows")]
 impl UnixSocketAccess {
-    pub(crate) fn is_denied(&self) -> bool {
+    #[must_use]
+    pub fn is_denied(&self) -> bool {
         matches!(self, Self::Denied)
     }
 }
 
 /// Decision for a Unix socket `connect` or `bind` target.
-#[cfg(linux_supported)]
+#[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) enum UnixPathAccess<'a> {
+pub enum UnixPathAccess<'a> {
     Allowed,
     /// Denied by policy; the interactive supervisor may offer a grant.
     Denied,
@@ -423,9 +438,9 @@ pub(crate) enum UnixPathAccess<'a> {
 
 #[cfg(target_os = "linux")]
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct SessionBus {
-    pub(crate) path: PathBuf,
-    pub(crate) allowed: bool,
+pub struct SessionBus {
+    pub path: PathBuf,
+    pub allowed: bool,
 }
 
 /// Sockets a sandboxed child could use to ask an unsandboxed service manager to
@@ -437,18 +452,19 @@ pub(crate) struct SessionBus {
 #[cfg(target_os = "linux")]
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
 #[serde(transparent)]
-pub(crate) struct SupervisorSocketSet {
-    pub(crate) all: Vec<PathBuf>,
+pub struct SupervisorSocketSet {
+    pub all: Vec<PathBuf>,
     #[serde(skip)]
-    pub(crate) system: Vec<PathBuf>,
+    pub system: Vec<PathBuf>,
     #[serde(skip)]
-    pub(crate) session_buses: Vec<SessionBus>,
+    pub session_buses: Vec<SessionBus>,
 }
 
 #[cfg(target_os = "linux")]
 impl SupervisorSocketSet {
     /// `None` selects the discovered defaults; `Some` uses only the given paths.
-    pub(crate) fn new(overrides: Option<Vec<PathBuf>>, allow_unix_sockets: &[PathBuf]) -> Self {
+    #[must_use]
+    pub fn new(overrides: Option<Vec<PathBuf>>, allow_unix_sockets: &[PathBuf]) -> Self {
         match overrides {
             Some(mut paths) => {
                 paths.normalize_roots();
@@ -462,8 +478,9 @@ impl SupervisorSocketSet {
         }
     }
 
-    #[cfg(linux_supported)]
-    pub(crate) fn access(
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn access(
         &self,
         target: &Path,
         object: Option<BorrowedFd<'_>>,
@@ -500,7 +517,7 @@ impl SupervisorSocketSet {
         })
     }
 
-    #[cfg(linux_supported)]
+    #[cfg(target_os = "linux")]
     fn matches(candidate: &Path, target: &Path, object: Option<BorrowedFd<'_>>) -> bool {
         target.is_under(candidate) || object.is_some_and(|fd| Self::same_inode(fd, candidate))
     }
@@ -567,7 +584,7 @@ impl SupervisorSocketSet {
     }
 
     /// All valid pathname sockets in a `;`-separated D-Bus server address list.
-    pub(crate) fn bus_paths(addresses: &OsStr) -> Vec<PathBuf> {
+    pub fn bus_paths(addresses: &OsStr) -> Vec<PathBuf> {
         addresses
             .as_bytes()
             .split(|byte| *byte == b';')
@@ -608,7 +625,7 @@ impl SupervisorSocketSet {
         Some(out)
     }
 
-    #[cfg(linux_supported)]
+    #[cfg(target_os = "linux")]
     fn same_inode(left: BorrowedFd<'_>, right: &Path) -> bool {
         let Ok(stat) = fstat(left) else {
             return true;
@@ -638,20 +655,21 @@ impl SupervisorSocketSet {
     }
 }
 
-#[cfg(linux_supported)]
+#[cfg(target_os = "linux")]
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SessionBusMode {
+pub enum SessionBusMode {
     Proxy,
     Reject,
 }
 
-#[cfg(linux_supported)]
+#[cfg(target_os = "linux")]
 impl AccessPolicy {
     /// Service manager sockets stay denied whatever the unix socket policy
     /// says: raw access would start an unsandboxed process on the host.
     /// On `connect`, discovered user D-Bus
     /// session sockets are mediated through `xdg-dbus-proxy` instead.
-    pub(crate) fn unix_path_access(
+    #[must_use]
+    pub fn unix_path_access(
         &self,
         target: &Path,
         object: Option<BorrowedFd<'_>>,
@@ -677,14 +695,15 @@ impl AccessPolicy {
     }
 }
 #[derive(Clone, Copy)]
-pub(crate) struct DenyRuleSet<'a> {
+pub struct DenyRuleSet<'a> {
     roots: &'a [PathBuf],
     patterns: &'a [GlobPattern],
     carveouts: Option<&'a Carveouts>,
 }
 
 impl<'a> DenyRuleSet<'a> {
-    pub(crate) fn new(roots: &'a [PathBuf], patterns: &'a [GlobPattern]) -> Self {
+    #[must_use]
+    pub fn new(roots: &'a [PathBuf], patterns: &'a [GlobPattern]) -> Self {
         Self {
             roots,
             patterns,
@@ -692,8 +711,8 @@ impl<'a> DenyRuleSet<'a> {
         }
     }
 
-    #[cfg(any(linux_supported, feature = "selftest"))]
-    pub(crate) fn with_carveouts(
+    #[must_use]
+    pub fn with_carveouts(
         roots: &'a [PathBuf],
         patterns: &'a [GlobPattern],
         carveouts: &'a Carveouts,
@@ -705,7 +724,8 @@ impl<'a> DenyRuleSet<'a> {
         }
     }
 
-    pub(crate) fn matches(self, path: &Path) -> bool {
+    #[must_use]
+    pub fn matches(self, path: &Path) -> bool {
         self.roots.iter().any(|root| {
             path.is_under(root)
                 && !self
@@ -714,7 +734,8 @@ impl<'a> DenyRuleSet<'a> {
         }) || self.matches_patterns(path)
     }
 
-    pub(crate) fn matches_patterns(self, path: &Path) -> bool {
+    #[must_use]
+    pub fn matches_patterns(self, path: &Path) -> bool {
         self.patterns.iter().any(|pattern| {
             pattern.matches_tree(path)
                 && !self
@@ -723,8 +744,9 @@ impl<'a> DenyRuleSet<'a> {
         })
     }
 
-    #[cfg(linux_supported)]
-    pub(crate) fn has_denied_under(self, dir: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn has_denied_under(self, dir: &Path) -> bool {
         let root_denied = self
             .roots
             .iter()

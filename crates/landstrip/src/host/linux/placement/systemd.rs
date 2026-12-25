@@ -5,10 +5,10 @@
 
 use super::super::instance::InstanceName;
 use super::cgroup::{Cgroup, Controllers};
-use crate::launch::resources::ResourceLimits;
 use anyhow::{Context, Result, bail, ensure};
 use debus::address::{Address, parse_address_list};
 use debus::{Connection, Message, MessageType, Value};
+use landstrip_sandbox::resources::ResourceLimits;
 use nix::sys::socket::{AddressFamily, SockFlag, SockType, UnixAddr, connect, socket};
 use nix::unistd::{Pid, Uid, geteuid, getuid};
 use std::cell::Cell;

@@ -59,9 +59,9 @@ use super::syscall::{CLONE_CHILD_TID_ARGUMENT, CLONE_TLS_ARGUMENT};
 use super::vm::{ExitReason, Machine, PAGE_BYTES, RESERVED_END, Regs, VcpuState};
 use crate::protocol::monitor::{Call as MonitorCall, Monitor};
 use crate::protocol::socket::Socket;
-use crate::sync::{CondvarExt, MutexExt};
 use anyhow::{Context, Result, bail};
 use kvm_ioctls::VcpuFd;
+use landstrip_sandbox::sync::{CondvarExt, MutexExt};
 use linux_raw_sys::general::{
     CLONE_CHILD_CLEARTID, CLONE_CHILD_SETTID, CLONE_FILES, CLONE_FS, CLONE_NEWCGROUP, CLONE_NEWIPC,
     CLONE_NEWNET, CLONE_NEWNS, CLONE_NEWPID, CLONE_NEWTIME, CLONE_NEWUSER, CLONE_NEWUTS,

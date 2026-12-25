@@ -10,9 +10,9 @@ use super::super::vm::{
 use super::{
     Arg, ExitKind, GuestReg, Process, SIGINFO_BYTES, SyscallArgs, SysnoExt, ThreadState, WORD_SIZE,
 };
-use crate::sync::MutexExt;
 use anyhow::{Context, Result};
 use kvm_ioctls::VcpuFd;
+use landstrip_sandbox::sync::MutexExt;
 use linux_raw_sys::general::{
     SA_NODEFER, SA_ONSTACK, SA_RESETHAND, SA_RESTART, SA_RESTORER, SS_AUTODISARM,
 };

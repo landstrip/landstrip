@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use crate::error::Error;
 use anyhow::Result;
+use landstrip_sandbox::error::Error;
 use std::io;
 use std::marker::PhantomData;
 use std::mem;

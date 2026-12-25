@@ -14,10 +14,10 @@ use super::process::{
     BreakawayError, CommandLine, ExtendedCommand, HostJob, SandboxJob, SpawnedProcess,
 };
 use super::win32::{LocalSid, NamedMutex, OsStatus, ToWideNul};
-use crate::error::{Cause, Error as LandstripError, PolicyViolation};
-use crate::policy::AccessPolicy;
-use crate::policy::settings::AppContainerMode;
 use anyhow::{Context, Result};
+use landstrip_sandbox::error::{Cause, Error as LandstripError, PolicyViolation};
+use landstrip_sandbox::policy::AccessPolicy;
+use landstrip_sandbox::policy::settings::AppContainerMode;
 use std::collections::hash_map::DefaultHasher;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
@@ -113,7 +113,7 @@ pub(crate) fn execute(policy: &AccessPolicy, launch: &NativeLaunch<'_>) -> Resul
     Ok(job.wait(&process)?.cast_signed())
 }
 
-pub(super) fn validate_policy(policy: &AccessPolicy) -> crate::error::Result<()> {
+pub(super) fn validate_policy(policy: &AccessPolicy) -> landstrip_sandbox::error::Result<()> {
     if !policy.network_access.connect_tcp_ports().is_empty() {
         return Err(PolicyViolation::AppContainerTcpPortsUnsupported.into());
     }

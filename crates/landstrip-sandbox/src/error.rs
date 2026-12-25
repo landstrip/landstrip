@@ -8,33 +8,26 @@ use std::path::PathBuf;
 /// What went wrong underneath a landstrip error: an [`io::Error`] from a
 /// syscall, an OS sandbox library's own error, or a message where the platform
 /// reports no structured cause. The Varlink boundary preserves typed causes.
-pub(crate) type Cause = Box<dyn StdError + Send + Sync>;
-pub(crate) type Result<T> = std::result::Result<T, Error>;
+pub type Cause = Box<dyn StdError + Send + Sync>;
+pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(
     Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize, thiserror::Error,
 )]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum PolicyViolation {
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub enum PolicyViolation {
     #[error("unrestricted reads are unsupported by the active Windows sandbox")]
     UnrestrictedRead,
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     #[error("denyReadAlways is unsupported on Windows")]
     DenyReadAlwaysUnsupported,
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     #[error("denyWriteAlways is unsupported on Windows")]
     DenyWriteAlwaysUnsupported,
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     #[error("local binding is unsupported by the active Windows sandbox")]
     LocalBindingUnsupported,
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     #[error("per-port TCP policy is unsupported by AppContainer; use restricted-user isolation")]
     AppContainerTcpPortsUnsupported,
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     #[error("Unix socket policy is unsupported by the active Windows sandbox")]
     UnixSocketUnsupported,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     #[error("an allowed Unix socket path exists but is not a socket")]
     UnixSocketPath,
     #[error("proxy ports must be between 1 and 65535")]
@@ -58,7 +51,7 @@ pub(crate) enum PolicyViolation {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum Error {
+pub enum Error {
     #[error("{message}")]
     Usage { message: String },
     #[error("cannot parse {}", .context.as_deref().unwrap_or("policy"))]
@@ -73,86 +66,71 @@ pub(crate) enum Error {
     },
     #[error(transparent)]
     Policy(#[from] PolicyViolation),
-    #[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
     #[error("cannot set up sandbox")]
     SandboxSetupFailed { source: Cause },
-    #[cfg_attr(not(any(linux_supported, target_os = "windows")), allow(dead_code))]
     #[error("cannot supervise sandbox")]
     SuperviseFailed { source: Cause },
-    #[cfg_attr(
-        not(any(linux_supported, target_os = "macos", target_os = "windows")),
-        allow(dead_code)
-    )]
     #[error("cannot launch {}", .tool.display())]
     LaunchFailed { tool: PathBuf, source: Cause },
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     #[error(
         "the host Job Object prevents creating the sandbox job; start the host outside the debugger or permit child-process breakaway"
     )]
     HostJobIncompatible { source: Cause },
-    #[cfg_attr(not(any(linux_supported, target_os = "windows")), allow(dead_code))]
     #[error("integer exceeds the supported range")]
     IntegerTooLarge,
-    #[cfg_attr(
-        any(linux_supported, target_os = "macos", target_os = "windows"),
-        allow(dead_code)
-    )]
     #[error("sandboxing is unsupported on this platform")]
     PlatformUnsupported,
 }
 
 impl Error {
-    pub(crate) fn usage(message: impl Into<String>) -> Self {
+    pub fn usage(message: impl Into<String>) -> Self {
         Self::Usage {
             message: message.into(),
         }
     }
 
-    #[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
-    pub(crate) fn sandbox_setup(source: impl Into<Cause>) -> Self {
+    pub fn sandbox_setup(source: impl Into<Cause>) -> Self {
         Self::SandboxSetupFailed {
             source: source.into(),
         }
     }
 
-    #[cfg_attr(not(any(linux_supported, target_os = "windows")), allow(dead_code))]
-    pub(crate) fn supervise(source: impl Into<Cause>) -> Self {
+    pub fn supervise(source: impl Into<Cause>) -> Self {
         Self::SuperviseFailed {
             source: source.into(),
         }
     }
 
-    #[cfg(linux_supported)]
-    pub(crate) fn supervise_errno(errno: nix::errno::Errno) -> Self {
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn supervise_errno(errno: nix::errno::Errno) -> Self {
         Self::supervise(io::Error::from_raw_os_error(errno as i32))
     }
 
-    #[cfg_attr(
-        not(any(linux_supported, target_os = "macos", target_os = "windows")),
-        allow(dead_code)
-    )]
-    pub(crate) fn launch(tool: impl Into<PathBuf>, source: impl Into<Cause>) -> Self {
+    pub fn launch(tool: impl Into<PathBuf>, source: impl Into<Cause>) -> Self {
         Self::LaunchFailed {
             tool: tool.into(),
             source: source.into(),
         }
     }
 
-    pub(crate) fn parse_failed(source: impl StdError + Send + Sync + 'static) -> Self {
+    pub fn parse_failed(source: impl StdError + Send + Sync + 'static) -> Self {
         Self::PolicyParseFailed {
             context: None,
             source: Box::new(source),
         }
     }
 
-    pub(crate) fn policy_io(source: io::Error) -> Self {
+    #[must_use]
+    pub fn policy_io(source: io::Error) -> Self {
         Self::PolicyIoFailed {
             context: None,
             source,
         }
     }
 
-    pub(crate) fn with_context(mut self, context: impl Into<String>) -> Self {
+    #[must_use]
+    pub fn with_context(mut self, context: impl Into<String>) -> Self {
         if let Self::PolicyParseFailed { context: field, .. }
         | Self::PolicyIoFailed { context: field, .. } = &mut self
         {
@@ -161,14 +139,14 @@ impl Error {
         self
     }
 
-    pub(crate) fn find_in(error: &anyhow::Error) -> Option<&Self> {
+    pub fn find_in(error: &anyhow::Error) -> Option<&Self> {
         error
             .chain()
             .find_map(<dyn StdError + 'static>::downcast_ref::<Self>)
     }
 }
 
-pub(crate) trait PathIo {
+pub trait PathIo {
     fn is_opaque(&self) -> bool;
     fn is_transport_failed(&self) -> bool;
 }

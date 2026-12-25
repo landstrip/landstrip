@@ -8,9 +8,9 @@ use crate::host::windows::process::{
     BreakawayError, ExtendedCommand, HostJob, SandboxJob, SpawnedProcess,
 };
 use crate::host::windows::win32::OwnedSecurityDescriptor;
-use crate::policy::settings::AppContainerMode;
 use crate::protocol::windows::Status;
 use anyhow::{Context, Result, anyhow, bail};
+use landstrip_sandbox::policy::settings::AppContainerMode;
 use std::io;
 use std::mem;
 use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};

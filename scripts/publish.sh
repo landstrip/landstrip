@@ -28,6 +28,11 @@ if ! command -v sha256sum >/dev/null 2>&1 && \
   ! command -v shasum >/dev/null 2>&1; then
   die "neither sha256sum nor shasum is available"
 fi
+# Dependencies come before the crates that use them.
+cargo_packages=(
+  landstrip-sandbox
+  landstrip
+)
 platforms=(
   darwin-arm64
   darwin-x64
@@ -94,20 +99,25 @@ pack_npm_package() {
 }
 
 publish_cargo_package() {
-  local output cargo_root="$1"
+  local output package="$1"
 
-  if output="$($CARGO info --registry crates-io "landstrip@$version" 2>&1)"; then
-    printf '%s\n' "landstrip@$version is already published"
+  if output="$($CARGO info --registry crates-io "$package@$version" 2>&1)"; then
+    printf '%s\n' "$package@$version is already published"
     return
   fi
-  if [[ "$output" != *"could not find \`landstrip@$version\`"* ]]; then
+  if [[ "$output" != *"could not find \`$package@$version\`"* ]]; then
     printf '%s\n' "$output" >&2
-    die "cannot query landstrip@$version from crates.io"
+    die "cannot query $package@$version from crates.io"
   fi
-  (
-    cd "$cargo_root" || exit 1
-    $CARGO publish --locked
-  )
+  $CARGO publish --locked -p "$package"
+}
+
+publish_cargo_packages() {
+  local package
+
+  for package in "${cargo_packages[@]}"; do
+    publish_cargo_package "$package"
+  done
 }
 
 github_retry() {
@@ -246,7 +256,7 @@ complete_release() {
     distributions="$(NPM="$NPM" NODE="$NODE" "${check_npm[@]}")"
   fi
 
-  publish_cargo_package "$repo_root/crates/landstrip"
+  publish_cargo_packages
   "$NODE" scripts/update-npm-integrity.mjs "$version" "${extension_dirs[@]}" <<<"$distributions"
   git add -- "${lock_files[@]}"
   if ! git diff --cached --quiet; then
@@ -353,12 +363,11 @@ if ! git cat-file -e "$remote_main^{commit}" >/dev/null 2>&1; then
 fi
 git merge-base --is-ancestor "$tag_commit" "$remote_main" \
   || die "push the release commit to origin/main before staging the release"
-cargo_root="$repo_root"
 printf 'staging tag %s\n' "$version"
 
 cargo_version="$(
   sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' \
-    "$cargo_root/Cargo.toml"
+    Cargo.toml
 )"
 cargo_version="${cargo_version%%$'\n'*}"
 [[ "$version" == "$cargo_version" ]] \
@@ -444,7 +453,7 @@ for package_dir in "${npm_package_dirs[@]}"; do
 done
 NPM="$NPM" NODE="$NODE" scripts/publish-npm-provenance.sh preflight "$version" "$workdir/release"
 
-publish_cargo_package "$cargo_root/crates/landstrip"
+publish_cargo_packages
 stage_github_release
 github_release_exists || die "cannot find newly staged GitHub release $version"
 complete_release

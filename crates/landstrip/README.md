@@ -22,8 +22,12 @@ On Windows, use `../../target/debug/landstrip.exe`.
 
 ## Source layout
 
-Keep shared modules in `src/`. For platform-specific code, preserve the module's
-relative path under the most specific directory that applies:
+- `crates/landstrip-sandbox/`: policy documents, their lowering to access rules,
+  and the types every backend shares.
+- `crates/landstrip/`: the CLI, jobs, Varlink service and sandbox backends.
+
+Keep platform-specific code of this crate under the most specific directory that
+applies:
 
 - `src/host/posix/`: code shared by Unix hosts.
 - `src/host/{apple,linux,windows}/`: code for one host.

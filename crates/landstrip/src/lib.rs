@@ -15,18 +15,12 @@
 mod arch;
 mod cli;
 pub use cli::execute;
-pub(crate) mod error;
 pub(crate) mod host;
 pub(crate) mod jobs;
 pub(crate) mod launch;
-pub(crate) mod paths;
-pub(crate) mod policy;
 pub(crate) mod protocol;
-mod random;
 #[cfg(feature = "selftest")]
 pub(crate) mod selftest;
-#[cfg(any(unix, windows))]
-pub(crate) mod sync;
 
 /// Handle a private KVM broker or reaper invocation before parsing CLI options.
 #[cfg(linux_supported)]

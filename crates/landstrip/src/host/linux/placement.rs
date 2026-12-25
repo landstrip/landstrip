@@ -9,9 +9,9 @@ pub(super) mod cgroup;
 mod systemd;
 
 use super::instance::InstanceName;
-use crate::launch::resources::ResourceLimits;
 use anyhow::{Context, Result};
-use cgroup::{Cgroup, ControllerNames, Controllers};
+use cgroup::{Cgroup, CgroupLimits, ControllerNames, Controllers};
+use landstrip_sandbox::resources::ResourceLimits;
 use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;

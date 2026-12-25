@@ -22,15 +22,15 @@ use super::errno::ErrnoExt;
 use super::instance::{HostLaunch, HostPayload, HostRequest};
 use super::namespace::{self, NamespaceChild};
 use super::supervision::{HostEvents, HostSupervisor};
-use crate::error::Error as LandstripError;
 use crate::host::posix::fd::close_inherited_fds;
 use crate::jobs::Control;
-use crate::policy::{AccessPolicy, ReadAccess};
 use crate::protocol::monitor::Call;
 use crate::protocol::socket::Socket;
 use anyhow::Result;
 use filter::FilterSet;
 use landlock::LandlockRuleset;
+use landstrip_sandbox::error::Error as LandstripError;
+use landstrip_sandbox::policy::{AccessPolicy, ReadAccess};
 use nix::errno::Errno;
 use nix::mount::MsFlags;
 use nix::sys::socket::{ControlMessageOwned, MsgFlags, recvmsg, setsockopt, sockopt};
@@ -199,7 +199,7 @@ pub(super) struct Container<'a> {
 }
 
 impl Container<'_> {
-    pub(super) fn probe() -> crate::error::Result<()> {
+    pub(super) fn probe() -> landstrip_sandbox::error::Result<()> {
         let seccomp_error = |error: anyhow::Error| match error.downcast::<LandstripError>() {
             Ok(LandstripError::SuperviseFailed { source }) => LandstripError::sandbox_setup(source),
             Ok(error) => error,

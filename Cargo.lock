@@ -361,11 +361,11 @@ dependencies = [
  "kvm-bindings",
  "kvm-ioctls",
  "landlock",
+ "landstrip-sandbox",
  "libc",
  "linux-raw-sys",
  "memmap2",
  "nix",
- "path-clean",
  "rand",
  "rustix",
  "seccompiler",
@@ -380,12 +380,34 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "varlink",
- "walkdir",
  "which",
  "windows-sys 0.101.0",
  "xattr",
  "zerocopy",
  "zeroize",
+]
+
+[[package]]
+name = "landstrip-sandbox"
+version = "0.27.9"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "globset",
+ "hex",
+ "libc",
+ "nix",
+ "path-clean",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "strum",
+ "thiserror",
+ "tracing",
+ "walkdir",
+ "which",
+ "windows-sys 0.101.0",
+ "xattr",
 ]
 
 [[package]]

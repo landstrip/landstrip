@@ -25,7 +25,7 @@ fn is_glob_component(component: Component<'_>) -> bool {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct GlobPattern {
+pub struct GlobPattern {
     pattern: String,
     base: PathBuf,
     suffix_offset: usize,
@@ -61,11 +61,22 @@ impl Hash for GlobPattern {
 }
 
 impl GlobPattern {
-    pub(crate) fn parse(raw: &str) -> Result<Option<Self>> {
+    /// Parses `raw`, or returns `None` when it has no glob component.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PolicyViolation::GlobTooLong`] for an oversized pattern or a
+    /// parse error for invalid glob syntax.
+    pub fn parse(raw: &str) -> Result<Option<Self>> {
         Self::parse_at(None, Path::new(raw))
     }
 
-    pub(crate) fn under(root: &Path, relative: &str) -> Result<Option<Self>> {
+    /// Parses `relative` as a glob anchored at `root`.
+    ///
+    /// # Errors
+    ///
+    /// Fails under the same conditions as [`Self::parse`].
+    pub fn under(root: &Path, relative: &str) -> Result<Option<Self>> {
         Self::parse_at(Some(root), Path::new(relative))
     }
 
@@ -141,12 +152,13 @@ impl GlobPattern {
         })
     }
 
-    #[cfg(linux_supported)]
-    pub(crate) fn exec_parts(&self) -> (std::ffi::OsString, String) {
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn exec_parts(&self) -> (std::ffi::OsString, String) {
         (self.base.clone().into_os_string(), self.suffix().to_owned())
     }
 
-    #[cfg(linux_supported)]
+    #[cfg(target_os = "linux")]
     pub(crate) fn from_exec_parts(base: &Path, suffix: &str) -> Result<Self> {
         Self::from_parts(base.clean_lexically(), suffix)
     }
@@ -155,33 +167,34 @@ impl GlobPattern {
         &self.pattern[self.suffix_offset..]
     }
 
-    pub(crate) fn base(&self) -> &Path {
+    #[must_use]
+    pub fn base(&self) -> &Path {
         &self.base
     }
 
-    pub(crate) fn is_recursive(&self) -> bool {
+    #[must_use]
+    pub fn is_recursive(&self) -> bool {
         self.suffix().contains("**")
     }
 
-    pub(crate) fn matches_path(&self, path: &Path) -> bool {
+    #[must_use]
+    pub fn matches_path(&self, path: &Path) -> bool {
         self.matcher.is_match(path)
     }
 
-    pub(crate) fn matches_tree(&self, path: &Path) -> bool {
+    #[must_use]
+    pub fn matches_tree(&self, path: &Path) -> bool {
         path.ancestors().any(|ancestor| self.matches_path(ancestor))
     }
 
-    #[cfg(linux_supported)]
-    pub(crate) fn matches_under(&self, root: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn matches_under(&self, root: &Path) -> bool {
         self.has_unexcused_under(root, |_| true)
     }
 
-    #[cfg(linux_supported)]
-    pub(crate) fn has_unexcused_under(
-        &self,
-        root: &Path,
-        is_denied: impl FnMut(&Path) -> bool,
-    ) -> bool {
+    #[cfg(target_os = "linux")]
+    pub fn has_unexcused_under(&self, root: &Path, is_denied: impl FnMut(&Path) -> bool) -> bool {
         if self.base.is_under(root) {
             return true;
         }
@@ -192,7 +205,12 @@ impl GlobPattern {
     }
 
     /// Append match spellings directly, reporting whether the glob matched anything.
-    pub(crate) fn expand_into(&self, roots: &mut Vec<PathBuf>) -> Result<bool> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the glob base or a directory below it cannot be
+    /// read.
+    pub fn expand_into(&self, roots: &mut Vec<PathBuf>) -> Result<bool> {
         let before = roots.len();
         match fs::symlink_metadata(&self.base) {
             Ok(_) => {
@@ -297,11 +315,17 @@ impl GlobPattern {
     }
 
     #[cfg(target_os = "macos")]
-    pub(crate) fn sbpl_regex(&self) -> &str {
+    #[must_use]
+    pub fn sbpl_regex(&self) -> &str {
         &self.sbpl_regex
     }
 
-    pub(crate) fn into_spellings(self) -> Result<impl Iterator<Item = Self>> {
+    /// Yields the pattern and, when its base is a symlink, the canonical one.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the canonical pattern is not a valid glob.
+    pub fn into_spellings(self) -> Result<impl Iterator<Item = Self>> {
         let canonical = self.base.canonicalize_existing_prefix().clean_lexically();
         let alias = (canonical != self.base)
             .then(|| Self::from_parts(canonical, self.suffix()))
@@ -322,7 +346,7 @@ impl fmt::Display for GlobPattern {
     }
 }
 
-pub(crate) trait NormalizePatterns {
+pub trait NormalizePatterns {
     fn normalize_patterns(&mut self);
 }
 
@@ -333,7 +357,7 @@ impl NormalizePatterns for Vec<GlobPattern> {
     }
 }
 
-pub(crate) trait OverridesDeny<Rhs: ?Sized> {
+pub trait OverridesDeny<Rhs: ?Sized> {
     fn overrides_deny(&self, deny: &Rhs) -> bool;
 }
 

@@ -17,8 +17,8 @@ use super::fds::{BrokerHandle, GuestFd};
 use super::payload::RANDOM_SIZE;
 use super::robust::{NativeHead, RobustMirror};
 use super::syscall;
-use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
+use landstrip_sandbox::sync::MutexExt;
 use linux_raw_sys::general::{FUTEX_PRIVATE_FLAG, FUTEX_WAKE};
 use linux_raw_sys::ptrace::{
     PTRACE_GET_SYSCALL_INFO, PTRACE_SYSCALL_INFO_ENTRY, PTRACE_SYSCALL_INFO_EXIT,
@@ -415,7 +415,7 @@ impl Supervisor {
                 return Self::respond(&reply, libc::EINVAL);
             }
             let mut bytes = [0; RANDOM_SIZE];
-            if let Err(error) = crate::random::fill(&mut bytes) {
+            if let Err(error) = getrandom::fill(&mut bytes) {
                 tracing::error!(%error, "generate AT_RANDOM bytes");
                 return Self::respond(&reply, libc::EIO);
             }

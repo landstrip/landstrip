@@ -9,7 +9,7 @@ use super::error::{BrokerError, SysResult};
 use super::notify::{NotificationChannel, NotificationResponse};
 use super::process::{ResolvedPath, TargetProcess};
 use super::procfs::{Anchor, OpenHow, ProcFd};
-use crate::policy::{AccessPolicy, WriteTarget};
+use landstrip_sandbox::policy::{AccessPolicy, WriteTarget};
 use nix::errno::Errno as NixErrno;
 use nix::sys::stat::fstat;
 use socket2::{SockAddr, SockRef};

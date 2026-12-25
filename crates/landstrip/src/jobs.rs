@@ -32,7 +32,7 @@ pub(crate) struct InvalidJobId;
 impl JobId {
     fn generate() -> Result<Self> {
         let mut bytes = [0; 16];
-        crate::random::fill(&mut bytes)?;
+        getrandom::fill(&mut bytes)?;
         Ok(Self(hex::encode(bytes)))
     }
 

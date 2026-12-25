@@ -25,11 +25,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 impl Settings {
-    pub(crate) fn resolve(
-        self,
-        cwd: &Path,
-        filesystem_root: Option<&Path>,
-    ) -> Result<AccessPolicy> {
+    /// Lowers settings to rules, resolving relative paths against `cwd` and
+    /// filesystem paths inside `filesystem_root` when given.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`PolicyViolation`] for rules the platform cannot express, or
+    /// an I/O error when a policy path cannot be inspected.
+    pub fn resolve(self, cwd: &Path, filesystem_root: Option<&Path>) -> Result<AccessPolicy> {
         #[cfg(target_os = "windows")]
         if !self.filesystem.deny_read_always.is_empty() {
             return Err(PolicyViolation::DenyReadAlwaysUnsupported.into());

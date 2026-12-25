@@ -6,8 +6,8 @@
 use super::super::win32::NamedMutex;
 use super::access::GrantPlan;
 use super::state::{Account, Installation, NetworkMode, StateStore};
-use crate::error::Error as LandstripError;
 use anyhow::{Context, Result};
+use landstrip_sandbox::error::Error as LandstripError;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;

@@ -3,7 +3,7 @@
 
 //! Linux descriptor passing for io.github.landstrip.Attestation.Identify.
 
-use crate::sync::MutexExt;
+use landstrip_sandbox::sync::MutexExt;
 use rustix::net::{
     RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, recv, recvmsg,
 };

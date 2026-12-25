@@ -6,14 +6,14 @@
 mod native;
 
 use super::{NativeLaunch, Shield};
-use crate::error::{Error, PolicyViolation};
-use crate::launch::resources::ResourceLimits;
-use crate::paths::{GlobPattern, OverridesDeny, PathExt};
-use crate::policy::settings::SandboxDarwin;
-use crate::policy::{
+use anyhow::Result;
+use landstrip_sandbox::error::{Error, PolicyViolation};
+use landstrip_sandbox::paths::{GlobPattern, OverridesDeny, PathExt};
+use landstrip_sandbox::policy::settings::SandboxDarwin;
+use landstrip_sandbox::policy::{
     AccessPolicy, Carveouts, DenialScope, NetworkAccess, ReadAccess, UnixSocketAccess,
 };
-use anyhow::Result;
+use landstrip_sandbox::resources::ResourceLimits;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
@@ -27,7 +27,12 @@ use std::ptr;
 const SBPL_PROFILE_FLAGS: u64 = 0;
 const SANDBOX_FILTER_NONE: libc::c_int = 0;
 
-impl ResourceLimits {
+/// Limits that a child process applies to itself before `exec`.
+trait ProcessLimits {
+    fn apply_to_child(self);
+}
+
+impl ProcessLimits for ResourceLimits {
     fn apply_to_child(self) {
         use nix::sys::resource::{Resource, getrlimit, setrlimit};
 
@@ -47,7 +52,7 @@ impl ResourceLimits {
 }
 
 impl Shield {
-    pub(crate) fn validate(self, policy: &AccessPolicy) -> crate::error::Result<()> {
+    pub(crate) fn validate(self, policy: &AccessPolicy) -> landstrip_sandbox::error::Result<()> {
         match self {
             Self::Seatbelt => SeatbeltProfile::validate_policy(policy),
         }
@@ -94,7 +99,7 @@ impl SeatbeltProfile {
         Ok(())
     }
 
-    fn validate_policy(policy: &AccessPolicy) -> crate::error::Result<()> {
+    fn validate_policy(policy: &AccessPolicy) -> landstrip_sandbox::error::Result<()> {
         if let UnixSocketAccess::AllowPaths(paths) = policy.network_access.unix_socket_access() {
             for path in paths {
                 match fs::symlink_metadata(path) {

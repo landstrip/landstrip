@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-pub(crate) mod resources;
-
-use crate::paths::open_regular_file;
 use anyhow::{Context, Result, ensure};
-use resources::ResourceLimits;
+use landstrip_sandbox::paths::PathExt;
+use landstrip_sandbox::resources::ResourceLimits;
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::ffi::OsStr;
@@ -97,7 +95,7 @@ impl Launch {
             json.as_bytes()
         } else {
             let path = Path::new(source);
-            open_regular_file(path, "launch")
+            path.open_regular("launch")
                 .and_then(|file| file.take(Self::MAX_BYTES + 1).read_to_end(&mut bytes))
                 .with_context(|| format!("read {}", path.display()))?;
             &bytes

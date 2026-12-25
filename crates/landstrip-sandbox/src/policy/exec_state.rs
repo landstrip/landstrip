@@ -17,7 +17,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 #[derive(Deserialize, Serialize)]
-pub(crate) struct Rules {
+pub struct Rules {
     write_roots: Vec<OsString>,
     write_denials: Denials,
     write_denied_links: Vec<(OsString, bool)>,
@@ -161,7 +161,8 @@ impl Network {
 }
 
 impl Rules {
-    pub(crate) fn save(policy: &AccessPolicy) -> Self {
+    #[must_use]
+    pub fn save(policy: &AccessPolicy) -> Self {
         let sockets = &policy.supervisor_sockets;
         Self {
             write_roots: save_paths(&policy.write_roots),
@@ -199,7 +200,12 @@ impl Rules {
         }
     }
 
-    pub(crate) fn restore(self) -> Result<AccessPolicy> {
+    /// Rebuilds the lowered policy without resolving any path again.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a saved glob is not valid.
+    pub fn restore(self) -> Result<AccessPolicy> {
         Ok(AccessPolicy {
             write_roots: load_paths(self.write_roots),
             write_denials: self.write_denials.restore()?,

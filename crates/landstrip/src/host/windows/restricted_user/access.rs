@@ -5,9 +5,9 @@
 
 use super::super::acl::{FILESYSTEM_ACL_LOCK, PathAccessEntry};
 use super::super::win32::{LocalSid, OsStatus};
-use crate::error::Error as LandstripError;
-use crate::policy::AccessPolicy;
 use anyhow::Result;
+use landstrip_sandbox::error::Error as LandstripError;
+use landstrip_sandbox::policy::AccessPolicy;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use windows_sys::Win32::Security::Authorization::{GRANT_ACCESS, REVOKE_ACCESS};

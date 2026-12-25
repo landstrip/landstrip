@@ -4,9 +4,9 @@
 use super::namespace::{NamespaceParent, wait_for_init};
 use super::process::open_pidfd;
 use super::signals::{ForwardSignals, PendingSignals};
-use crate::error::Error;
 use crate::jobs::Control;
 use anyhow::Result;
+use landstrip_sandbox::error::Error;
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, ppoll};
 use nix::sys::signal::Signal;

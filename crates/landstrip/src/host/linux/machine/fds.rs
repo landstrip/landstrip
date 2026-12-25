@@ -5,8 +5,8 @@
 
 use super::ErrnoExt;
 use super::vm::{RESERVED_END, USER_ADDRESS_BYTES};
-use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context, Result, bail, ensure};
+use landstrip_sandbox::sync::{MutexExt, RwLockExt};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::{self, File};

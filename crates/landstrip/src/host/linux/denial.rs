@@ -3,11 +3,11 @@
 
 //! Access denials and monitor decisions shared by both Linux shields.
 
-use crate::policy::DenialReason;
 use crate::protocol::monitor::{
     Call, FilesystemDenial, FilesystemOperation, NetworkOperation, ProcessContext, QueryId,
     ReplyAction,
 };
+use landstrip_sandbox::policy::DenialReason;
 use serde::de::{Error, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{HashMap, hash_map::Entry};

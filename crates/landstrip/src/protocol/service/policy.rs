@@ -2,13 +2,13 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::{Diagnostics, write_frame};
-use crate::error::Error;
 use crate::host::ShieldOrder;
-use crate::policy::settings::{Settings, Source};
 use crate::protocol::diagnostics::Probe;
 use crate::protocol::policy::{Input, Request, Resolved, write_failure};
 use crate::protocol::{Empty, MAX_REPLY_CAPACITY, bounded_success_frame, success_frame};
 use anyhow::{Context, Result, bail};
+use landstrip_sandbox::error::Error;
+use landstrip_sandbox::policy::settings::{Settings, Source};
 use serde::Deserialize;
 use serde_json::Value;
 use std::io::ErrorKind;

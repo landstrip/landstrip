@@ -9,17 +9,18 @@ use std::num::NonZeroU64;
 /// Limits that apply to every process in one sandbox together.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
-pub(crate) struct ResourceLimits {
+pub struct ResourceLimits {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) memory: Option<MemoryLimit>,
+    pub memory: Option<MemoryLimit>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) cpu: Option<CpuLimit>,
+    pub cpu: Option<CpuLimit>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) pids: Option<TaskLimit>,
+    pub pids: Option<TaskLimit>,
 }
 
 impl ResourceLimits {
-    pub(crate) const fn is_empty(&self) -> bool {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
         self.memory.is_none() && self.cpu.is_none() && self.pids.is_none()
     }
 }
@@ -29,10 +30,11 @@ impl ResourceLimits {
 /// (powers of 1024).
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(try_from = "MemoryInput", into = "u64")]
-pub(crate) struct MemoryLimit(NonZeroU64);
+pub struct MemoryLimit(NonZeroU64);
 
 impl MemoryLimit {
-    pub(crate) const fn bytes(self) -> u64 {
+    #[must_use]
+    pub const fn bytes(self) -> u64 {
         self.0.get()
     }
 }
@@ -73,7 +75,7 @@ impl TryFrom<MemoryInput> for MemoryLimit {
 /// worth of time per second across all of its threads.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(try_from = "f64", into = "f64")]
-pub(crate) struct CpuLimit {
+pub struct CpuLimit {
     quota_per_second_us: NonZeroU64,
 }
 
@@ -85,7 +87,8 @@ impl CpuLimit {
     const MAX_CPUS: f64 = 1_048_576.0;
 
     /// The CPU time allowed per second of wall time, in microseconds.
-    pub(crate) const fn quota_per_second_us(self) -> u64 {
+    #[must_use]
+    pub const fn quota_per_second_us(self) -> u64 {
         self.quota_per_second_us.get()
     }
 }
@@ -124,16 +127,17 @@ impl From<CpuLimit> for f64 {
 /// The number of processes and threads the sandbox may have at once.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(transparent)]
-pub(crate) struct TaskLimit(NonZeroU64);
+pub struct TaskLimit(NonZeroU64);
 
 impl TaskLimit {
-    pub(crate) const fn count(self) -> u64 {
+    #[must_use]
+    pub const fn count(self) -> u64 {
         self.0.get()
     }
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum LimitError {
+pub enum LimitError {
     #[error("memory must be a positive byte count with or without a K, M, G, or T suffix")]
     Memory,
     #[error("cpu must be a number of CPUs of at least 0.001")]

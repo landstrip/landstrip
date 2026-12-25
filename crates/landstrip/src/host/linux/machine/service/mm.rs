@@ -8,8 +8,8 @@ use super::super::payload::MappedSegment;
 pub(super) use super::super::vm::MAPPING_CEILING;
 use super::super::vm::{Machine, PAGE_BYTES, RESERVED_END, Regs, STACK_TOP, USER_ADDRESS_BYTES};
 use super::{GuestReg, Process, SyscallArgs, WORD_SIZE};
-use crate::sync::MutexExt;
 use anyhow::Result;
+use landstrip_sandbox::sync::MutexExt;
 #[cfg(target_arch = "x86_64")]
 use linux_raw_sys::general::MAP_32BIT;
 use linux_raw_sys::general::{

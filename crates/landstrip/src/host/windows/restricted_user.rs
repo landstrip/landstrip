@@ -13,9 +13,9 @@ mod wfp;
 mod worker;
 
 use super::NativeLaunch;
-use crate::error::Error;
-use crate::policy::AccessPolicy;
 use anyhow::Result;
+use landstrip_sandbox::error::Error;
+use landstrip_sandbox::policy::AccessPolicy;
 
 pub(super) use manage::{install, status, uninstall};
 pub(super) use state::Installation;
@@ -102,6 +102,6 @@ pub(super) fn execute(
 pub(super) fn validate(
     installation: &state::Installation,
     policy: &AccessPolicy,
-) -> crate::error::Result<()> {
+) -> landstrip_sandbox::error::Result<()> {
     installation.validate_policy(policy)
 }

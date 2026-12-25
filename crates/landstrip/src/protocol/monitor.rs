@@ -165,8 +165,8 @@ impl From<&anyhow::Error> for Call {
     }
 }
 
-impl From<crate::error::Error> for Call {
-    fn from(error: crate::error::Error) -> Self {
+impl From<landstrip_sandbox::error::Error> for Call {
+    fn from(error: landstrip_sandbox::error::Error) -> Self {
         Self::from(&anyhow::Error::from(error))
     }
 }

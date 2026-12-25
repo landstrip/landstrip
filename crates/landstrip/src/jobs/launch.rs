@@ -3,9 +3,9 @@
 
 use super::{CAPTURE_READY, Job, JobId, Start, Store};
 use crate::launch::Ownership;
-#[cfg(unix)]
-use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
+#[cfg(unix)]
+use landstrip_sandbox::sync::MutexExt;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Write};

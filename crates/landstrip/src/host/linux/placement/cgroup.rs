@@ -3,8 +3,8 @@
 
 //! cgroup v2 directories under the unified hierarchy.
 
-use crate::launch::resources::{CpuLimit, ResourceLimits};
 use anyhow::{Context, Result, bail, ensure};
+use landstrip_sandbox::resources::{CpuLimit, ResourceLimits};
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::statfs::{CGROUP2_SUPER_MAGIC, statfs};
@@ -19,6 +19,13 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const MOUNT: &str = "/sys/fs/cgroup";
+
+/// The cgroup controllers behind a set of resource limits.
+pub(crate) trait CgroupLimits: Sized {
+    /// Drops every limit whose controller is not in `available`.
+    fn supported_by(self, available: Controllers) -> Self;
+    fn controllers(&self) -> Controllers;
+}
 
 macro_rules! controller {
     ($($name:ident => $field:ident),+ $(,)?) => {
@@ -51,8 +58,8 @@ macro_rules! controller {
             }
         }
 
-        impl ResourceLimits {
-            pub(super) fn supported_by(mut self, available: Controllers) -> Self {
+        impl CgroupLimits for ResourceLimits {
+            fn supported_by(mut self, available: Controllers) -> Self {
                 for controller in self.controllers() & !available {
                     tracing::warn!(controller = controller.name(), "unavailable cgroup controller");
                     match controller {
@@ -62,7 +69,7 @@ macro_rules! controller {
                 self
             }
 
-            pub(crate) fn controllers(&self) -> Controllers {
+            fn controllers(&self) -> Controllers {
                 [$(self.$field.map(|_| Controller::$name),)+].into_iter().flatten().collect()
             }
         }
@@ -97,25 +104,22 @@ impl<'de> Deserialize<'de> for ControllerNames {
     }
 }
 
-impl ResourceLimits {
-    fn settings(&self) -> impl Iterator<Item = (Controller, String)> {
+impl Controller {
+    fn settings(limits: &ResourceLimits) -> impl Iterator<Item = (Self, String)> {
         [
-            self.memory
-                .map(|m| (Controller::Memory, m.bytes().to_string())),
-            self.pids.map(|p| (Controller::Pids, p.count().to_string())),
-            self.cpu.map(|c| (Controller::Cpu, c.max_line())),
+            limits.memory.map(|m| (Self::Memory, m.bytes().to_string())),
+            limits.pids.map(|p| (Self::Pids, p.count().to_string())),
+            limits.cpu.map(|c| (Self::Cpu, Self::cpu_max(c))),
         ]
         .into_iter()
         .flatten()
     }
-}
 
-impl CpuLimit {
     /// The `cpu.max` line: the default 100 ms period, or one second when a
     /// shorter period would put the quota below the kernel's 1 ms minimum.
-    fn max_line(self) -> String {
+    fn cpu_max(limit: CpuLimit) -> String {
         const MIN_QUOTA_US: u64 = 1_000;
-        let per_second = self.quota_per_second_us();
+        let per_second = limit.quota_per_second_us();
         let period = if per_second / 10 >= MIN_QUOTA_US {
             100_000
         } else {
@@ -424,7 +428,7 @@ impl Cgroup {
     }
 
     pub(super) fn apply(&self, parent: &Self, limits: &ResourceLimits) {
-        for (controller, value) in limits.settings() {
+        for (controller, value) in Controller::settings(limits) {
             let file = controller.file();
             if let Err(error) = parent
                 .enable(controller.into())
@@ -440,7 +444,7 @@ impl Cgroup {
     pub(crate) fn verify(&self, limits: &ResourceLimits) -> Result<()> {
         // A service manager picks its own CPU period, so only check that a
         // quota exists there.
-        for (controller, value) in limits.settings() {
+        for (controller, value) in Controller::settings(limits) {
             let file = controller.file();
             let actual = self.read(file)?;
             let actual = actual.trim_end();

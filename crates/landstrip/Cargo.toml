@@ -30,8 +30,8 @@ fastrand = { version = "2.5", optional = true }
 getrandom = { version = "0.4", features = ["std"] }
 globset = "0.4.21"
 hex = "0.4"
+landstrip-sandbox.workspace = true
 libc = "0.2"
-path-clean = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_norway = "0.9"
@@ -45,7 +45,6 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
     "tracing-log",
 ] }
 varlink = "13.0"
-walkdir = "2.5"
 which = "8.0"
 
 [target.'cfg(unix)'.dependencies]

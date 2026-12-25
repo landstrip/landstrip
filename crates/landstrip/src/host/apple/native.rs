@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::SeatbeltProfile;
-use crate::error::Error;
+use super::{ProcessLimits, SeatbeltProfile};
 use crate::host::NativeLaunch;
 use crate::jobs::{Action, Control};
 use crate::protocol::monitor::Call;
 use crate::protocol::outcome::DoctorReport;
 use anyhow::{Result, ensure};
+use landstrip_sandbox::error::Error;
 use nix::errno::Errno;
 use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent, Kqueue};
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, kill, killpg, sigaction};

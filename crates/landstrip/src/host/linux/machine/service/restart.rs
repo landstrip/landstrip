@@ -18,8 +18,8 @@ use super::{
     ThreadState,
 };
 use crate::protocol::monitor::{Call, Monitor};
-use crate::sync::MutexExt;
 use anyhow::{Context, Result, ensure};
+use landstrip_sandbox::sync::MutexExt;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::convert::Infallible;
 use std::ffi::OsString;

@@ -4,9 +4,9 @@
 use super::super::denial::{Denial, QueryPermission, QuerySubject};
 use super::super::remote_memory::RemoteMemory;
 use super::grant::Grant;
-use crate::error::Error as LandstripError;
 use crate::protocol::monitor::QueryId;
 use anyhow::Result;
+use landstrip_sandbox::error::Error as LandstripError;
 use nix::errno::Errno;
 use std::io;
 use std::mem;
@@ -96,7 +96,7 @@ impl<'a> NotificationChannel<'a> {
         Self(fd)
     }
 
-    pub(super) fn ensure_supported() -> crate::error::Result<()> {
+    pub(super) fn ensure_supported() -> landstrip_sandbox::error::Result<()> {
         let mut action = libc::SECCOMP_RET_USER_NOTIF;
         Self::probe(
             libc::SECCOMP_GET_ACTION_AVAIL,
@@ -113,7 +113,10 @@ impl<'a> NotificationChannel<'a> {
             .map_err(|error| LandstripError::sandbox_setup(error.into_boxed_dyn_error()))
     }
 
-    fn probe(operation: libc::c_uint, data: *mut libc::c_void) -> crate::error::Result<()> {
+    fn probe(
+        operation: libc::c_uint,
+        data: *mut libc::c_void,
+    ) -> landstrip_sandbox::error::Result<()> {
         let rc = unsafe { libc::syscall(libc::SYS_seccomp, operation, 0, data) };
         if rc < 0 {
             return Err(LandstripError::sandbox_setup(io::Error::last_os_error()));

@@ -9,7 +9,6 @@ use super::probe::Probe;
 #[cfg(unix)]
 use super::probe::ProbeReply;
 use super::state::SandboxState;
-use crate::error::{Error, PolicyViolation};
 use crate::protocol;
 use crate::protocol::outcome::CommandOutcome;
 #[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
@@ -17,6 +16,7 @@ use crate::protocol::outcome::DoctorReport;
 use crate::protocol::windows::Status;
 use anyhow::{Context, ensure};
 use fastrand::Rng;
+use landstrip_sandbox::error::{Error, PolicyViolation};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;

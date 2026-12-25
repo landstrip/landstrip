@@ -2,9 +2,9 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::win32::{NamedMutex, OsStatus, OwnedLocal, OwnedSecurityDescriptor, ToWideNul};
-use crate::error::{Error, PolicyViolation};
-use crate::paths::PathExt;
-use crate::policy::{AccessPolicy, ReadAccess};
+use landstrip_sandbox::error::{Error, PolicyViolation};
+use landstrip_sandbox::paths::PathExt;
+use landstrip_sandbox::policy::{AccessPolicy, ReadAccess};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
@@ -38,7 +38,9 @@ pub(super) struct PathAccessEntry {
 }
 
 impl PathAccessEntry {
-    pub(super) fn policy_entries(policy: &AccessPolicy) -> crate::error::Result<Vec<Self>> {
+    pub(super) fn policy_entries(
+        policy: &AccessPolicy,
+    ) -> landstrip_sandbox::error::Result<Vec<Self>> {
         let read_roots = match &policy.read_access {
             ReadAccess::AllowRoots(read_roots) => read_roots,
             ReadAccess::Unrestricted => {
@@ -151,7 +153,7 @@ impl PathAccessEntry {
         root: &Path,
         carved: &[&Path],
         access: u32,
-    ) -> crate::error::Result<()> {
+    ) -> landstrip_sandbox::error::Result<()> {
         let mut stack = vec![root.to_path_buf()];
         while let Some(current) = stack.pop() {
             if current.is_under_any(carved) {

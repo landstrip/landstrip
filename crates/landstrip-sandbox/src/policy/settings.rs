@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use crate::error::{Error, PolicyViolation, Result};
-use crate::paths::open_regular_file;
+use crate::paths::PathExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -16,14 +16,19 @@ const MAX_INLINE_STDIN_BYTES: usize = 64 * 1024;
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, strum::EnumString)]
 #[serde(rename_all = "lowercase")]
 #[strum(serialize_all = "lowercase")]
-pub(crate) enum PolicyFormat {
+pub enum PolicyFormat {
     #[default]
     Json,
     Yaml,
 }
 
 impl PolicyFormat {
-    pub(crate) fn parse_document(self, document: &str) -> Result<Value> {
+    /// Parses a document into its merged JSON form.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::PolicyParseFailed`] when the document is not a policy.
+    pub fn parse_document(self, document: &str) -> Result<Value> {
         let mut value: Value = match self {
             Self::Json => serde_json::from_str(document).map_err(Error::parse_failed)?,
             Self::Yaml => serde_norway::from_str(document).map_err(Error::parse_failed)?,
@@ -76,7 +81,7 @@ impl PolicyFormat {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
-pub(crate) enum Source {
+pub enum Source {
     File {
         path: PathBuf,
         format: PolicyFormat,
@@ -88,7 +93,13 @@ pub(crate) enum Source {
 }
 
 impl Source {
-    pub(crate) fn stdin(format: PolicyFormat) -> Result<Self> {
+    /// Reads an inline policy document from standard input.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::PolicyIoFailed`] when the document cannot be read, or
+    /// [`Error::PolicyParseFailed`] when it exceeds 64 KiB.
+    pub fn stdin(format: PolicyFormat) -> Result<Self> {
         let document = read_stdin(MAX_INLINE_STDIN_BYTES)?;
         Ok(Self::Inline { document, format })
     }
@@ -96,37 +107,42 @@ impl Source {
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
-pub(crate) struct Settings {
-    pub(crate) filesystem: SandboxFilesystem,
-    pub(crate) network: SandboxNetwork,
-    pub(crate) macos: SandboxDarwin,
-    pub(crate) windows: SandboxWindows,
+pub struct Settings {
+    pub filesystem: SandboxFilesystem,
+    pub network: SandboxNetwork,
+    pub macos: SandboxDarwin,
+    pub windows: SandboxWindows,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
-pub(crate) enum PathSelector {
+pub enum PathSelector {
     Literal { literal: String },
     Glob { glob: String },
     Bare(String),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum SelectorMode {
+pub enum SelectorMode {
     Literal,
     Glob,
     Bare,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum SelectorPath<'a> {
+pub enum SelectorPath<'a> {
     Rooted(&'a str),
     Home(Option<&'a str>),
     Relative(&'a str),
 }
 
 impl PathSelector {
-    pub(crate) fn parse(&self) -> Result<(SelectorMode, SelectorPath<'_>)> {
+    /// Splits a selector into its mode and anchor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PolicyViolation::EmptyPath`] when the path is empty.
+    pub fn parse(&self) -> Result<(SelectorMode, SelectorPath<'_>)> {
         let (mode, raw) = match self {
             Self::Literal { literal } => (SelectorMode::Literal, literal.as_str()),
             Self::Glob { glob } => (SelectorMode::Glob, glob.as_str()),
@@ -154,26 +170,26 @@ fn has_root_or_prefix(path: &Path) -> bool {
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
-pub(crate) struct SandboxFilesystem {
-    pub(crate) allow_write: Vec<PathSelector>,
-    pub(crate) deny_write: Vec<PathSelector>,
-    pub(crate) allow_read: Vec<PathSelector>,
-    pub(crate) deny_read: Vec<PathSelector>,
-    pub(crate) deny_read_always: Vec<PathSelector>,
-    pub(crate) deny_write_always: Vec<PathSelector>,
+pub struct SandboxFilesystem {
+    pub allow_write: Vec<PathSelector>,
+    pub deny_write: Vec<PathSelector>,
+    pub allow_read: Vec<PathSelector>,
+    pub deny_read: Vec<PathSelector>,
+    pub deny_read_always: Vec<PathSelector>,
+    pub deny_write_always: Vec<PathSelector>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
-pub(crate) struct SandboxNetwork {
-    pub(crate) allow_network: bool,
-    pub(crate) allow_local_binding: bool,
-    pub(crate) allow_all_unix_sockets: bool,
-    pub(crate) allow_unix_sockets: Vec<PathSelector>,
+pub struct SandboxNetwork {
+    pub allow_network: bool,
+    pub allow_local_binding: bool,
+    pub allow_all_unix_sockets: bool,
+    pub allow_unix_sockets: Vec<PathSelector>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) supervisor_sockets: Option<Vec<PathSelector>>,
-    pub(crate) http_proxy_port: Option<u16>,
-    pub(crate) socks_proxy_port: Option<u16>,
+    pub supervisor_sockets: Option<Vec<PathSelector>>,
+    pub http_proxy_port: Option<u16>,
+    pub socks_proxy_port: Option<u16>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -182,18 +198,18 @@ pub(crate) struct SandboxNetwork {
     clippy::struct_field_names,
     reason = "field names match the JSON policy schema"
 )]
-pub(crate) struct SandboxDarwin {
-    pub(crate) allow_trustd: bool,
-    pub(crate) allow_mach_lookup: Vec<String>,
-    pub(crate) allow_apple_events: bool,
-    pub(crate) allow_pty: bool,
+pub struct SandboxDarwin {
+    pub allow_trustd: bool,
+    pub allow_mach_lookup: Vec<String>,
+    pub allow_apple_events: bool,
+    pub allow_pty: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) log_tag: Option<String>,
+    pub log_tag: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum AppContainerMode {
+pub enum AppContainerMode {
     #[default]
     Lpac,
     Standard,
@@ -201,17 +217,22 @@ pub(crate) enum AppContainerMode {
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
-pub(crate) struct SandboxWindows {
-    pub(crate) app_container_mode: AppContainerMode,
-    pub(crate) allow_loopback: bool,
+pub struct SandboxWindows {
+    pub app_container_mode: AppContainerMode,
+    pub allow_loopback: bool,
     /// Accept the grants added to the sandbox account's own rights.
     /// Without this setting the restricted-user shield refuses to run
     /// an allowlist policy it cannot enforce.
-    pub(crate) allow_additive_grants: bool,
+    pub allow_additive_grants: bool,
 }
 
 impl Settings {
-    pub(crate) fn load(
+    /// Loads and merges policy files; `-` reads standard input.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a source cannot be read or is not a policy.
+    pub fn load(
         policy_paths: &[PathBuf],
         format: PolicyFormat,
         tool: Option<&OsStr>,
@@ -231,7 +252,12 @@ impl Settings {
         loader.finish(format, tool, cwd)
     }
 
-    pub(crate) fn load_sources(
+    /// Loads and merges policy files and inline documents.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a source cannot be read or is not a policy.
+    pub fn load_sources(
         sources: &[Source],
         tool_format: PolicyFormat,
         tool: Option<&OsStr>,
@@ -282,7 +308,8 @@ impl Loader {
         }
         tracing::debug!(path = %path.display(), "load configuration");
         let context = || format!("policy file {}", path.display());
-        let document = open_regular_file(path, "policy")
+        let document = path
+            .open_regular("policy")
             .and_then(|file| io::read_to_string(file.take(self.remaining as u64 + 1)))
             .map_err(|source| Error::policy_io(source).with_context(context()))?;
         self.merge(&document, format)
@@ -351,7 +378,7 @@ fn resolve_executable(tool: &OsStr, cwd: &Path) -> Result<Option<PathBuf>> {
 /// supplements. A sysadmin who wants it root-only protects the executable
 /// itself, the same way they would protect a `sandbox.json`.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) const EXECUTABLE_POLICY_XATTR: &str = "user.landstrip.policy";
+pub const EXECUTABLE_POLICY_XATTR: &str = "user.landstrip.policy";
 
 /// The alternate data stream carrying the same policy on Windows.
 #[cfg(target_os = "windows")]
@@ -362,7 +389,7 @@ fn read_policy_bytes(exe: &Path, remaining: usize) -> Result<Option<Vec<u8>>> {
     let mut stream = exe.as_os_str().to_os_string();
     stream.push(":");
     stream.push(EXECUTABLE_POLICY_STREAM);
-    match open_regular_file(Path::new(&stream), "policy") {
+    match Path::new(&stream).open_regular("policy") {
         Ok(file) => {
             let mut bytes = Vec::new();
             file.take(remaining as u64 + 1)

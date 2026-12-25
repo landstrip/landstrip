@@ -15,10 +15,10 @@ pub(crate) use pipe::{Pipe, serve_pipe};
 pub(crate) use restricted_user::run_worker;
 
 use super::{NativeLaunch, Shield, WindowsCommand};
-use crate::error::PolicyViolation;
-use crate::policy::{AccessPolicy, ReadAccess};
 use crate::protocol::windows::Status;
 use anyhow::{Context, Result, bail};
+use landstrip_sandbox::error::PolicyViolation;
+use landstrip_sandbox::policy::{AccessPolicy, ReadAccess};
 use process::SpawnedProcess;
 use win32::ProcessToken;
 
@@ -58,7 +58,7 @@ pub(crate) fn status() -> Result<Status> {
 }
 
 impl Shield {
-    pub(crate) fn validate(self, policy: &AccessPolicy) -> crate::error::Result<()> {
+    pub(crate) fn validate(self, policy: &AccessPolicy) -> landstrip_sandbox::error::Result<()> {
         validate_common_policy(policy)?;
         match self {
             Self::AppContainer => appcontainer::validate_policy(policy),
@@ -96,7 +96,7 @@ impl Shield {
     }
 }
 
-fn validate_common_policy(policy: &AccessPolicy) -> crate::error::Result<()> {
+fn validate_common_policy(policy: &AccessPolicy) -> landstrip_sandbox::error::Result<()> {
     if matches!(policy.read_access, ReadAccess::Unrestricted) {
         return Err(PolicyViolation::UnrestrictedRead.into());
     }

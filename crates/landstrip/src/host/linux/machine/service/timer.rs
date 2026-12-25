@@ -7,8 +7,8 @@ use super::{
     GuestFd, GuestMemory, GuestReg, ITIMERSPEC_BYTES, Regs, SyscallArgs, TIMESPEC_BYTES,
     TIMEVAL_BYTES,
 };
-use crate::sync::MutexExt;
 use anyhow::{Context, Result};
+use landstrip_sandbox::sync::MutexExt;
 use std::collections::HashSet;
 use std::sync::Mutex;
 use syscalls::{Errno, Sysno};

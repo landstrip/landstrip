@@ -4,8 +4,8 @@
 mod walk;
 
 use super::errno::ErrnoExt;
-use crate::paths::PathExt;
 use bitflags::bitflags;
+use landstrip_sandbox::paths::PathExt;
 use linux_raw_sys::general::{
     RESOLVE_BENEATH, RESOLVE_CACHED, RESOLVE_IN_ROOT, RESOLVE_NO_MAGICLINKS, RESOLVE_NO_SYMLINKS,
     RESOLVE_NO_XDEV, open_how,

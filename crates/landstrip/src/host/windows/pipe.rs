@@ -5,8 +5,8 @@
 
 use super::win32::{OsStatus, OwnedSecurityDescriptor, ProcessToken, ToWideNul};
 use crate::protocol::service::MAX_CLIENTS;
-use crate::sync::MutexExt;
 use anyhow::{Context, Result};
+use landstrip_sandbox::sync::MutexExt;
 use std::io::{self, Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::panic::{AssertUnwindSafe, catch_unwind};

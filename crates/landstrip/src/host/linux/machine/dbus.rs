@@ -8,7 +8,7 @@
 use super::super::dbus::{self, InodeKey, Invocation, LaunchFds, Proxy as SharedProxy, StartError};
 use super::ErrnoExt;
 use super::fds::{BrokerFd, GuestFd};
-use crate::sync::MutexExt;
+use landstrip_sandbox::sync::MutexExt;
 use nix::fcntl::OFlag;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::signal::{self, SigSet, SigmaskHow};

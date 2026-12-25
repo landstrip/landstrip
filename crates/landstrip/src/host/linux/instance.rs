@@ -13,11 +13,11 @@ use super::namespace::{ForkResult, Launch, NamespaceChild, NamespaceParent, kill
 pub(crate) use super::placement::cgroup::Usage;
 use super::placement::{Placement, PlacementRecord};
 use super::supervision::HostSupervisor;
-use crate::error::Error;
 use crate::host::{Shield, ShieldOrder};
 use crate::jobs::Control;
-use crate::launch::resources::ResourceLimits;
 use anyhow::{Context, Result, ensure};
+use landstrip_sandbox::error::Error;
+use landstrip_sandbox::resources::ResourceLimits;
 use nix::fcntl::{FcntlArg, SealFlag, fcntl};
 use nix::sys::memfd::{MFdFlags, memfd_create};
 use nix::unistd::{Pid, getpid};
@@ -36,7 +36,7 @@ pub(crate) struct InstanceName(String);
 impl InstanceName {
     fn generate() -> Result<Self> {
         let mut bytes = [0_u8; 8];
-        crate::random::fill(&mut bytes).context("generate sandbox name")?;
+        getrandom::fill(&mut bytes).context("generate sandbox name")?;
         Ok(Self(format!(
             "landstrip-{:016x}",
             u64::from_be_bytes(bytes)
@@ -215,7 +215,7 @@ impl Instance {
         supervise(init).inspect_err(cleanup)
     }
 
-    fn establish(mode: LaunchMode<'_>, init: Pid) -> crate::error::Result<Self> {
+    fn establish(mode: LaunchMode<'_>, init: Pid) -> landstrip_sandbox::error::Result<Self> {
         let id = InstanceName::generate().map_err(Error::supervise)?;
         let (program, shield, layout, placement) = match mode {
             LaunchMode::Host(request) => (

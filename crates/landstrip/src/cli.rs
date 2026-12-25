@@ -9,7 +9,6 @@ mod env_fd;
 mod monitor_pipe;
 
 use self::args::{Command, Invocation, ParseOutcome, RunCommand};
-use crate::error::Error;
 use crate::host::{self, Shield};
 use crate::jobs::Control;
 use crate::protocol;
@@ -19,6 +18,7 @@ use crate::protocol::monitor::Monitor;
 use crate::protocol::outcome::CommandOutcome;
 use crate::protocol::policy::Request as PolicyRequest;
 use anyhow::Result;
+use landstrip_sandbox::error::Error;
 use std::io::{self, Write};
 use std::process;
 use tracing_subscriber::EnvFilter;
