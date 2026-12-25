@@ -32,12 +32,12 @@ impl GrantPlan {
         // Keep the full plan intact until every propagating update succeeds.
         let mut applied = Vec::with_capacity(self.entries.len());
         for entry in &self.entries {
-            match apply_restricted_entry(entry, sid.as_ptr()) {
+            match Self::apply_restricted_entry(entry, sid.as_ptr()) {
                 Ok(updated) => applied.push(updated),
                 Err(error) => {
                     for (entry, updated) in self.entries.iter().zip(applied).rev() {
                         if updated {
-                            let _ = revoke_restricted_entry(entry, sid.as_ptr());
+                            let _ = Self::revoke_restricted_entry(entry, sid.as_ptr());
                         }
                     }
                     return Err(error);
@@ -53,7 +53,7 @@ impl GrantPlan {
         let sid = LocalSid::try_from(sid).map_err(LandstripError::sandbox_setup)?;
         let mut first_error = None;
         for entry in self.entries.iter().rev() {
-            let error = revoke_restricted_entry(entry, sid.as_ptr()).err();
+            let error = Self::revoke_restricted_entry(entry, sid.as_ptr()).err();
             if first_error.is_none() {
                 first_error = error;
             }
@@ -65,38 +65,43 @@ impl GrantPlan {
     }
 }
 
-fn apply_restricted_entry(entry: &PathAccessEntry, sid: PSID) -> Result<bool> {
-    match entry.apply(sid) {
-        Ok(()) => Ok(true),
-        // A failed non-propagating grant did not alter descendants and leaves
-        // the target inaccessible. Propagating failures may be partial, so they
-        // remain hard errors and the full journal is retained for recovery.
-        Err((api, error))
-            if api != FILESYSTEM_ACL_LOCK
-                && (api == "GetNamedSecurityInfoW" || !entry.propagate)
-                && entry.access_mode == GRANT_ACCESS
-                && OsStatus::is_locked(&error) =>
-        {
-            Ok(false)
-        }
-        Err((api, error)) => {
-            Err(PathAccessEntry::format_error(&entry.path, entry.access_mode, api, &error).into())
+impl GrantPlan {
+    fn apply_restricted_entry(entry: &PathAccessEntry, sid: PSID) -> Result<bool> {
+        match entry.apply(sid) {
+            Ok(()) => Ok(true),
+            // A failed non-propagating grant did not alter descendants and leaves
+            // the target inaccessible. Propagating failures may be partial, so they
+            // remain hard errors and the full journal is retained for recovery.
+            Err((api, error))
+                if api != FILESYSTEM_ACL_LOCK
+                    && (api == "GetNamedSecurityInfoW" || !entry.propagate)
+                    && entry.access_mode == GRANT_ACCESS
+                    && OsStatus::is_locked(&error) =>
+            {
+                Ok(false)
+            }
+            Err((api, error)) => {
+                Err(
+                    PathAccessEntry::format_error(&entry.path, entry.access_mode, api, &error)
+                        .into(),
+                )
+            }
         }
     }
-}
 
-fn revoke_restricted_entry(entry: &PathAccessEntry, sid: PSID) -> Result<()> {
-    match entry.revoke(sid) {
-        Ok(()) => Ok(()),
-        Err((api, error))
-            if api != FILESYSTEM_ACL_LOCK
-                && api != "SetEntriesInAclW"
-                && OsStatus::is_missing(&error) =>
-        {
-            Ok(())
-        }
-        Err((api, error)) => {
-            Err(PathAccessEntry::format_error(&entry.path, REVOKE_ACCESS, api, &error).into())
+    fn revoke_restricted_entry(entry: &PathAccessEntry, sid: PSID) -> Result<()> {
+        match entry.revoke(sid) {
+            Ok(()) => Ok(()),
+            Err((api, error))
+                if api != FILESYSTEM_ACL_LOCK
+                    && api != "SetEntriesInAclW"
+                    && OsStatus::is_missing(&error) =>
+            {
+                Ok(())
+            }
+            Err((api, error)) => {
+                Err(PathAccessEntry::format_error(&entry.path, REVOKE_ACCESS, api, &error).into())
+            }
         }
     }
 }
