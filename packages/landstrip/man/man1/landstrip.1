@@ -137,7 +137,10 @@ uses user, PID, and mount namespaces and prevents the program from gaining
 privileges during exec.
 On macOS, it creates a session and cleans up the remaining processes in
 the program's process group.
-On Windows, it runs the program in a Job Object under the caller's account.
+On Windows, it runs the program in a Job Object. An unshielded program runs
+under the caller's account; the
+.B restricted\-user
+shield uses a separate local account.
 .TP
 .BI "start " program
 Register a background job and return its record.
