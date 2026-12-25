@@ -8,8 +8,8 @@
 #![deny(clippy::panic)]
 #![deny(clippy::todo, clippy::unimplemented, clippy::unreachable)]
 
-//! Sandbox library: policy loading and lowering, platform enforcement, and
-//! structured Varlink replies and monitor calls.
+//! Sandbox launcher: the command line, jobs, the Varlink service, and platform
+//! enforcement.
 
 #[cfg(linux_supported)]
 mod arch;
@@ -17,16 +17,18 @@ mod cli;
 pub use cli::execute;
 pub(crate) mod host;
 pub(crate) mod jobs;
-pub(crate) mod launch;
-pub(crate) mod protocol;
 #[cfg(feature = "selftest")]
 pub(crate) mod selftest;
+#[cfg(any(linux_supported, target_os = "macos", windows))]
+mod service;
 
 /// Handle a private KVM broker or reaper invocation before parsing CLI options.
 #[cfg(linux_supported)]
 #[doc(hidden)]
 pub fn run_broker() {
-    if let Some(result) = host::resume_if_requested() {
+    if let Some(result) =
+        host::MachineShield::resume_if_requested(&landstrip_protocol::monitor::Varlink)
+    {
         std::process::exit(result.unwrap_or_else(|error| {
             eprintln!("broker restart: {error:#}");
             127

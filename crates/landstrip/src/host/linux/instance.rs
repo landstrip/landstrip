@@ -13,11 +13,12 @@ use super::namespace::{ForkResult, Launch, NamespaceChild, NamespaceParent, kill
 pub(crate) use super::placement::cgroup::Usage;
 use super::placement::{Placement, PlacementRecord};
 use super::supervision::HostSupervisor;
-use crate::host::{Shield, ShieldOrder};
-use crate::jobs::Control;
 use anyhow::{Context, Result, ensure};
+use landstrip_sandbox::control::Control;
 use landstrip_sandbox::error::Error;
+use landstrip_sandbox::launch::LaunchRequest;
 use landstrip_sandbox::resources::ResourceLimits;
+use landstrip_sandbox::shield::{Shield, ShieldOrder};
 use nix::fcntl::{FcntlArg, SealFlag, fcntl};
 use nix::sys::memfd::{MFdFlags, memfd_create};
 use nix::unistd::{Pid, getpid};
@@ -74,16 +75,18 @@ pub(super) trait HostPayload {
 }
 
 pub(super) struct HostRequest<'a> {
-    pub(super) shield: Option<Shield>,
+    pub(super) shields: ShieldOrder,
     pub(super) program: &'a OsStr,
     pub(super) limits: Option<&'a ResourceLimits>,
+    pub(super) control: &'a dyn Control,
 }
 
 impl HostRequest<'_> {
     pub(super) fn run(self, inherited_fds: Vec<OwnedFd>, payload: impl HostPayload) -> Result<i32> {
         let setup_error = |error: anyhow::Error| Error::sandbox_setup(error.into_boxed_dyn_error());
         let launch = Launch::new().map_err(setup_error)?;
-        let isolate_ipc = self.shield.is_some();
+        let isolate_ipc = !self.shields.is_empty();
+        let control = self.control;
         let (reader, writer) = io::pipe().map_err(Error::supervise)?;
         let raw_fds: Vec<_> = inherited_fds.iter().map(AsRawFd::as_raw_fd).collect();
         match unsafe { launch.fork_with_ipc(isolate_ipc) }.map_err(setup_error)? {
@@ -98,7 +101,7 @@ impl HostRequest<'_> {
                     request: self,
                     init,
                 })?;
-                Control::check_startup(reader).map_err(Error::supervise)?;
+                LaunchRequest::check_startup(control, reader).map_err(Error::supervise)?;
                 Ok(code)
             }
         }
@@ -110,14 +113,18 @@ pub(super) struct HostLaunch<'a> {
     init: NamespaceParent,
 }
 
-impl HostLaunch<'_> {
+impl<'a> HostLaunch<'a> {
     pub(super) fn pid(&self) -> Pid {
         self.init.pid()
     }
 
-    pub(super) fn admit<T>(self, supervise: impl FnOnce(HostSupervisor) -> Result<T>) -> Result<T> {
+    pub(super) fn admit<T>(
+        self,
+        supervise: impl FnOnce(HostSupervisor<'a>) -> Result<T>,
+    ) -> Result<T> {
+        let control = self.request.control;
         Instance::admit(LaunchMode::Host(self.request), self.init, |init| {
-            supervise(HostSupervisor::new(init)?)
+            supervise(HostSupervisor::new(init, control)?)
         })
     }
 }
@@ -217,16 +224,16 @@ impl Instance {
 
     fn establish(mode: LaunchMode<'_>, init: Pid) -> landstrip_sandbox::error::Result<Self> {
         let id = InstanceName::generate().map_err(Error::supervise)?;
-        let (program, shield, layout, placement) = match mode {
+        let (program, shields, layout, placement) = match mode {
             LaunchMode::Host(request) => (
                 request.program,
-                request.shield,
+                request.shields,
                 Layout::Host,
                 Placement::new(&id, init, request.limits),
             ),
             LaunchMode::PrivateContainer(program) => (
                 program,
-                Some(Shield::Container),
+                ShieldOrder::from_layers(&[Shield::Container])?,
                 Layout::Private,
                 Placement::pid(),
             ),
@@ -238,7 +245,7 @@ impl Instance {
             .map_err(Error::supervise)?;
         let record = InstanceRecord {
             id,
-            shields: ShieldOrder(shield),
+            shields,
             layout,
             program: program.to_string_lossy().into_owned(),
             launcher_pid: getpid().as_raw(),
@@ -249,7 +256,7 @@ impl Instance {
         tracing::debug!(
             instance_id = record.id.as_str(),
             init_pid = record.init_pid,
-            ?shield,
+            shields = ?shields.layers(),
             "publish sandbox instance"
         );
         let publication = record.publish().map_err(Error::supervise)?;

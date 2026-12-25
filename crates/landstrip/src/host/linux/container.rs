@@ -21,16 +21,17 @@ pub(crate) use self::private::PrivateLaunch;
 use super::errno::ErrnoExt;
 use super::instance::{HostLaunch, HostPayload, HostRequest};
 use super::namespace::{self, NamespaceChild};
+use super::native::Native;
 use super::supervision::{HostEvents, HostSupervisor};
-use crate::host::posix::fd::close_inherited_fds;
-use crate::jobs::Control;
-use crate::protocol::monitor::Call;
-use crate::protocol::socket::Socket;
 use anyhow::Result;
 use filter::FilterSet;
 use landlock::LandlockRuleset;
+use landstrip_sandbox::descriptors::Retained;
 use landstrip_sandbox::error::Error as LandstripError;
+use landstrip_sandbox::launch::{LaunchRequest, Sandbox};
+use landstrip_sandbox::monitor::{Event, MAX_RECORD_BYTES, Monitor, MonitorLink};
 use landstrip_sandbox::policy::{AccessPolicy, ReadAccess};
+use landstrip_sandbox::shield::{Shield, ShieldOrder};
 use nix::errno::Errno;
 use nix::mount::MsFlags;
 use nix::sys::socket::{ControlMessageOwned, MsgFlags, recvmsg, setsockopt, sockopt};
@@ -43,6 +44,7 @@ use std::io::{IoSliceMut, PipeWriter, Read, Write};
 use std::mem;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use subreaper::Subreaper;
 use supervise::{NamespaceId, Supervisor};
@@ -93,8 +95,8 @@ impl NotifySocket {
         Ok(())
     }
 
-    fn send_call(&mut self, monitor: &Call) -> Result<()> {
-        let payload = monitor.encode()?;
+    fn send_failure(&mut self, monitor: &dyn Monitor, error: &anyhow::Error) -> Result<()> {
+        let payload = monitor.encode(&Event::Failure(error))?;
         let length = u32::try_from(payload.len())
             .map_err(|_| LandstripError::supervise("notify: monitor call is too large"))?;
 
@@ -110,7 +112,7 @@ impl NotifySocket {
         Ok(())
     }
 
-    fn receive(&mut self, host: Option<&mut HostSupervisor>) -> Result<NotifyStartup> {
+    fn receive(&mut self, host: Option<&mut HostSupervisor<'_>>) -> Result<NotifyStartup> {
         let cancelled = match host {
             Some(host) => host.wait_readable(self.socket.as_fd())?,
             None => false,
@@ -172,7 +174,7 @@ impl NotifySocket {
                     .read_exact(&mut length)
                     .map_err(LandstripError::supervise)?;
                 let length = usize::try_from(u32::from_be_bytes(length)).unwrap_or(usize::MAX);
-                if length > 1_048_576 {
+                if length > MAX_RECORD_BYTES {
                     return Err(
                         LandstripError::supervise("notify: monitor call is too large").into(),
                     );
@@ -191,15 +193,11 @@ impl NotifySocket {
     }
 }
 
-pub(super) struct Container<'a> {
-    cwd: &'a Path,
-    tool: &'a OsStr,
-    monitor_socket: Option<&'a Socket>,
-    layer: Layer<'a>,
-}
+/// Landlock and seccomp mediation on the host kernel.
+pub(crate) struct ContainerShield;
 
-impl Container<'_> {
-    pub(super) fn probe() -> landstrip_sandbox::error::Result<()> {
+impl Sandbox for ContainerShield {
+    fn probe(&self, monitor: &'static dyn Monitor) -> Result<()> {
         let seccomp_error = |error: anyhow::Error| match error.downcast::<LandstripError>() {
             Ok(LandstripError::SuperviseFailed { source }) => LandstripError::sandbox_setup(source),
             Ok(error) => error,
@@ -213,7 +211,7 @@ impl Container<'_> {
                 let listener = LandlockRuleset::probe().and_then(|()| FilterSet::probe_listener());
                 let result = match listener {
                     Ok(listener) => child.send_listener(listener.as_fd()),
-                    Err(error) => child.send_call(&Call::from(&error)),
+                    Err(error) => child.send_failure(monitor, &error),
                 };
                 if let Err(error) = result {
                     tracing::debug!(error = %format_args!("{error:#}"), "seccomp listener probe child");
@@ -221,36 +219,63 @@ impl Container<'_> {
             },
             move || match parent.receive(None)? {
                 NotifyStartup::Ready(..) => Ok(()),
-                NotifyStartup::Call(monitor) => Err(anyhow::anyhow!("{monitor}")),
+                NotifyStartup::Call(record) => Err(anyhow::anyhow!("{record}")),
                 NotifyStartup::Closed { .. } => Err(LandstripError::supervise("notify: unexpected eof").into()),
             },
         )
         .map_err(|error| LandstripError::sandbox_setup(error.into_boxed_dyn_error()))?
-        .map_err(seccomp_error)
+        .map_err(|error| seccomp_error(error).into())
     }
 
-    pub(super) fn execute(
-        request: HostRequest<'_>,
-        policy: &AccessPolicy,
-        cwd: &Path,
-        monitor_socket: Option<&Socket>,
-        inherited_fds: Vec<OwnedFd>,
-        payload: impl FnOnce() -> Result<i32>,
-    ) -> Result<i32> {
-        let (host, layer) = Layer::prepare(policy, monitor_socket.is_some(), false)?;
-        let shield = ContainerLaunch {
+    fn validate(&self, _policy: &AccessPolicy) -> landstrip_sandbox::error::Result<()> {
+        Ok(())
+    }
+
+    fn execute(&self, policy: &AccessPolicy, launch: LaunchRequest<'_>) -> Result<i32> {
+        let LaunchRequest {
+            cwd,
+            tool,
+            args,
+            limits,
+            control,
+            monitor,
+            monitor_stream,
+            inherited_fds,
+            environment,
+        } = launch;
+        let monitor = MonitorLink::new(monitor, monitor_stream.as_ref().map(AsFd::as_fd));
+        let request = HostRequest {
+            shields: ShieldOrder::from_layers(&[Shield::Container])?,
+            program: tool,
+            limits: limits.as_ref(),
+            control,
+        };
+        let (host, layer) = Layer::prepare(policy, monitor.stream().is_some(), false)?;
+        let payload = ContainerLaunch {
             container: Container {
                 cwd,
-                tool: request.program,
-                monitor_socket,
+                tool,
+                monitor,
                 layer,
             },
-            payload,
+            payload: move || {
+                let error = Native::command(tool, args, environment.as_ref()).exec();
+                Err(LandstripError::launch(tool, error).into())
+            },
             host,
         };
-        request.run(inherited_fds, shield)
+        request.run(inherited_fds, payload)
     }
+}
 
+struct Container<'a> {
+    cwd: &'a Path,
+    tool: &'a OsStr,
+    monitor: MonitorLink<'a>,
+    layer: Layer<'a>,
+}
+
+impl Container<'_> {
     fn enforce(
         &mut self,
         child: NamespaceChild,
@@ -264,16 +289,23 @@ impl Container<'_> {
             .map_err(|error| LandstripError::launch(self.tool, error))?;
 
         let socket = self.layer.as_raw_fd();
-        let excluded: &[RawFd] = match self.monitor_socket {
-            Some(monitor_socket) => &[socket, startup, monitor_socket.as_raw_fd()],
+        let until_exec: &[RawFd] = match self.monitor.stream() {
+            Some(stream) => &[socket, startup, stream.as_raw_fd()],
             None => &[socket, startup],
         };
-        close_inherited_fds(excluded, inherited_fds).map_err(LandstripError::supervise)?;
+        Retained {
+            until_exec,
+            inherited: inherited_fds,
+        }
+        .close_others()
+        .map_err(LandstripError::supervise)?;
         self.layer.activate()
     }
 }
 
-pub(super) enum Activation {
+/// When a machine enters its container layer.
+#[derive(Clone, Copy)]
+pub(crate) enum Activation {
     BeforeVm,
     AfterVm,
 }
@@ -345,15 +377,15 @@ pub(super) struct ContainerHost<'a> {
 impl<F: FnOnce() -> Result<i32>> HostPayload for ContainerLaunch<'_, F> {
     fn exec(mut self, child: NamespaceChild, startup: PipeWriter, inherited_fds: &[RawFd]) -> ! {
         drop(self.host.parent);
-        let monitor_socket = self.container.monitor_socket;
+        let monitor = self.container.monitor;
         if let Err(error) = self
             .container
             .enforce(child, startup.as_raw_fd(), inherited_fds)
         {
-            Control::report_failure(startup);
-            let monitor = Call::from(&error);
-            if self.container.layer.socket.send_call(&monitor).is_err() {
-                monitor.emit_with_fd(monitor_socket);
+            LaunchRequest::report_failure(startup);
+            let socket = &mut self.container.layer.socket;
+            if socket.send_failure(monitor.monitor(), &error).is_err() {
+                monitor.emit(&Event::Failure(&error));
             }
             unsafe { libc::_exit(1) }
         }
@@ -361,8 +393,8 @@ impl<F: FnOnce() -> Result<i32>> HostPayload for ContainerLaunch<'_, F> {
         let status = match (self.payload)() {
             Ok(status) => status,
             Err(error) => {
-                Control::report_failure(startup);
-                Call::from(&error).emit_with_fd(monitor_socket);
+                LaunchRequest::report_failure(startup);
+                monitor.emit(&Event::Failure(&error));
                 1
             }
         };
@@ -373,7 +405,7 @@ impl<F: FnOnce() -> Result<i32>> HostPayload for ContainerLaunch<'_, F> {
         drop(self.container.layer);
         drop(self.payload);
         self.host
-            .supervise(launch, self.container.monitor_socket, None, None)
+            .supervise(launch, self.container.monitor, None, None)
     }
 }
 
@@ -381,7 +413,7 @@ impl ContainerHost<'_> {
     pub(super) fn supervise(
         mut self,
         launch: HostLaunch<'_>,
-        monitor: Option<&Socket>,
+        monitor: MonitorLink<'_>,
         machine: Option<&mut dyn HostEvents>,
         relay: Option<UnixStream>,
     ) -> Result<i32> {
@@ -417,7 +449,7 @@ impl ContainerHost<'_> {
                 Ok(1)
             }
             NotifyStartup::Call(record) => {
-                Call::emit_record(&record, monitor);
+                monitor.emit_record(&record);
                 host.wait([])?;
                 Ok(1)
             }

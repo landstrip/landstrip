@@ -2,10 +2,16 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::probe::Probe;
-use crate::host::Shield;
-#[cfg(unix)]
-use crate::protocol::monitor::{Decision, ReplyAction};
 use anyhow::{Context, Error, Result, ensure};
+#[cfg(unix)]
+use landstrip_protocol::frame::Frame;
+#[cfg(unix)]
+use landstrip_protocol::monitor::Decision;
+#[cfg(unix)]
+use landstrip_sandbox::monitor::{MAX_RECORD_BYTES, ReplyAction};
+#[cfg(windows)]
+use landstrip_sandbox::shield::Shield;
+use landstrip_sandbox::shield::ShieldOrder;
 use serde::Deserialize;
 use serde_json::Value;
 use std::io::{Read, Write};
@@ -36,7 +42,20 @@ pub enum ResponderMode {
 #[derive(Debug, Clone)]
 pub struct SandboxContext {
     pub exe: PathBuf,
-    pub shield: Shield,
+    pub shields: ShieldOrder,
+}
+
+/// Selects the same shields for a nested run.
+pub trait ShieldArgs {
+    fn cli_args(self) -> impl Iterator<Item = &'static str>;
+}
+
+impl ShieldArgs for ShieldOrder {
+    fn cli_args(self) -> impl Iterator<Item = &'static str> {
+        self.layers()
+            .iter()
+            .flat_map(|shield| ["--shield", shield.as_ref()])
+    }
 }
 
 impl SandboxContext {
@@ -197,7 +216,7 @@ impl SandboxContext {
     ) -> Result<RunResult> {
         let mut cmd = Command::new(&self.exe);
         if let [name @ ("run" | "check" | "doctor"), args @ ..] = subcmd {
-            cmd.arg(name).args(self.shield.cli_args()).args(args);
+            cmd.arg(name).args(self.shields.cli_args()).args(args);
         } else {
             cmd.args(subcmd);
         }
@@ -221,7 +240,7 @@ impl SandboxContext {
         };
         let stage = scratch.path();
         let mut cmd = Command::new(&self.exe);
-        cmd.arg("run").args(self.shield.cli_args());
+        cmd.arg("run").args(self.shields.cli_args());
         for &(key, val) in spec.env_overrides {
             cmd.env(key, val);
         }
@@ -233,7 +252,7 @@ impl SandboxContext {
             cmd.arg("--inherit").arg(fd.to_string());
         }
         #[cfg(windows)]
-        if self.shield == Shield::RestrictedUser {
+        if self.shields.layers() == [Shield::RestrictedUser] {
             let path = stage.join("restricted-user.json");
             std::fs::write(&path, br#"{"windows":{"allowAdditiveGrants":true}}"#)
                 .context("write restricted-user test policy")?;
@@ -359,7 +378,7 @@ impl SandboxContext {
             frame.clear();
             if reader
                 .by_ref()
-                .take(crate::protocol::monitor::MAX_CALL_BYTES as u64)
+                .take(MAX_RECORD_BYTES as u64)
                 .read_until(0, &mut frame)
                 .context("read monitor frame")?
                 == 0
@@ -372,7 +391,7 @@ impl SandboxContext {
             if let Some(verdict) = action
                 && let Some(id) = current.query_id()
             {
-                let frame = crate::protocol::success_frame(Decision {
+                let frame = Frame::success(Decision {
                     id: id.into(),
                     verdict,
                 })?;

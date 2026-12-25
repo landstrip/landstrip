@@ -8,16 +8,17 @@ use crate::host::linux::container::network::{
 use crate::host::linux::container::process::{MissingTarget, TargetFilesystem, TargetProcess};
 use crate::host::linux::container::procfs::{OpenHow, ProcFd, ProcPath};
 use crate::host::linux::container::supervise::{Denials, SyscallClass};
-use crate::host::linux::denial::{Denial, QueryPermission, QuerySubject};
+use crate::host::linux::denial::{Denial, QueryPermission};
 use crate::host::linux::machine::memory::GuardedBuffer;
 use crate::host::linux::path_resolution::SymlinkMode;
-use crate::protocol::monitor::{
-    FilesystemDenial, FilesystemOperation, NetworkOperation, ProcessContext, ReplyAction,
-};
-use crate::protocol::socket::Socket;
 use crate::selftest::context::{MonitorRecord, SandboxContext};
 use anyhow::{Context, Result, ensure};
 use fastrand::Rng;
+use landstrip_protocol::monitor::Varlink;
+use landstrip_sandbox::monitor::{
+    FilesystemDenial, FilesystemOperation, MonitorLink, NetworkOperation, ProcessContext,
+    QuerySubject, ReplyAction,
+};
 use landstrip_sandbox::policy::DenialReason;
 use landstrip_sandbox::policy::settings::{SandboxNetwork, Settings};
 use nix::sys::signal::Signal;
@@ -78,8 +79,8 @@ fn draw_sample_denial(rng: &mut Rng) -> Denial {
             },
             process,
         }),
-        4 => Denial::Network(NetworkOperation::Connect, "1.1.1.1:443".into(), process),
-        _ => Denial::Network(NetworkOperation::Bind, "0.0.0.0:8080".into(), process),
+        4 => Denial::network(NetworkOperation::Connect, "1.1.1.1:443".into(), process),
+        _ => Denial::network(NetworkOperation::Bind, "0.0.0.0:8080".into(), process),
     }
 }
 
@@ -92,9 +93,9 @@ struct DenialsModel<'a> {
 }
 
 impl<'a> DenialsModel<'a> {
-    fn new(monitor_socket: &'a Socket) -> Self {
+    fn new(monitor: MonitorLink<'a>) -> Self {
         Self {
-            sut: Denials::new(Some(monitor_socket)),
+            sut: Denials::new(monitor),
             query_enabled: true,
             next_query_id: 1,
             decisions: HashMap::new(),
@@ -605,8 +606,7 @@ pub fn check_supervise_laws(rng: &mut Rng) -> Result<()> {
     let use_signal = !exit_zero && rng.bool();
     let nonzero_code = rng.i32(1..=125);
     let (stream, mut peer) = UnixStream::pair().context("trap stream pair")?;
-    let monitor_socket = Socket::from(OwnedFd::from(stream));
-    let mut denials = Denials::new(Some(&monitor_socket));
+    let mut denials = Denials::new(MonitorLink::new(&Varlink, Some(stream.as_fd())));
     let process = ProcessContext {
         pid: 99,
         exe: None,
@@ -632,7 +632,7 @@ pub fn check_supervise_laws(rng: &mut Rng) -> Result<()> {
         reason: DenialReason::DenyMatch,
         process: process.clone(),
     }));
-    denials.record(Denial::Network(
+    denials.record(Denial::network(
         NetworkOperation::Connect,
         "93.184.216.34:80".into(),
         process,
@@ -645,7 +645,7 @@ pub fn check_supervise_laws(rng: &mut Rng) -> Result<()> {
         WaitStatus::Exited(Pid::from_raw(99), nonzero_code)
     };
     let code = denials.emit(status);
-    drop(monitor_socket);
+    drop(stream);
     let expected = if exit_zero {
         0
     } else if use_signal {
@@ -664,8 +664,7 @@ pub fn check_supervise_laws(rng: &mut Rng) -> Result<()> {
     ensure!(records == if exit_zero { 2 } else { 3 });
 
     let (sm_stream, _sm_peer) = UnixStream::pair().context("denials trap pair")?;
-    let sm_trap_fd = Socket::from(OwnedFd::from(sm_stream));
-    let mut model = DenialsModel::new(&sm_trap_fd);
+    let mut model = DenialsModel::new(MonitorLink::new(&Varlink, Some(sm_stream.as_fd())));
     model
         .query_state_matches()
         .context("initial denial state")?;

@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::process::open_pidfd;
-use crate::host::posix::fd::close_inherited_fds;
 use anyhow::{Context, Result, bail, ensure};
+use landstrip_sandbox::descriptors::Retained;
 use linux_raw_sys::general::_LINUX_CAPABILITY_VERSION_3;
 use nix::errno::Errno;
 use nix::mount::{MsFlags, mount};
@@ -172,7 +172,12 @@ impl NamespaceChild {
             }
             nix::unistd::ForkResult::Parent { child } => {
                 drop(inherited.take());
-                close_inherited_fds(retained, &[]).context("close namespace init descriptors")?;
+                Retained {
+                    until_exec: retained,
+                    inherited: &[],
+                }
+                .close_others()
+                .context("close namespace init descriptors")?;
                 signals.reap(child)
             }
         }

@@ -4,10 +4,11 @@
 //! Transient scopes through the systemd service manager on the message bus.
 
 use super::super::instance::InstanceName;
-use super::cgroup::{Cgroup, Controllers};
+use super::cgroup::Cgroup;
 use anyhow::{Context, Result, bail, ensure};
 use debus::address::{Address, parse_address_list};
 use debus::{Connection, Message, MessageType, Value};
+use landstrip_sandbox::placement::Controllers;
 use landstrip_sandbox::resources::ResourceLimits;
 use nix::sys::socket::{AddressFamily, SockFlag, SockType, UnixAddr, connect, socket};
 use nix::unistd::{Pid, Uid, geteuid, getuid};

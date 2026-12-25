@@ -11,7 +11,7 @@ use super::notify::NotificationResult;
 use super::process::{MissingTarget, TargetProcess};
 use super::procfs::ProcFd;
 use super::supervise::Denials;
-use crate::protocol::monitor::{FilesystemDenial, NetworkOperation};
+use landstrip_sandbox::monitor::{FilesystemDenial, NetworkOperation};
 use landstrip_sandbox::policy::SessionBusMode;
 use landstrip_sandbox::policy::{AccessPolicy, UnixPathAccess, UnixSocketAccess};
 use socket2::SockRef;
@@ -157,7 +157,7 @@ impl TargetSocket {
         let target = endpoint.to_string();
         let process = TargetProcess::from_raw(pid).context();
         denials.deny(
-            Denial::Network(operation, target.into(), process),
+            Denial::network(operation, target.into(), process),
             QueryPermission::Ask,
             Some(Grant::from(self.into_grant(call))),
         )
@@ -257,7 +257,7 @@ impl UnixSocketOp<'_> {
                 }
             };
         }
-        denials.record(Denial::Network(
+        denials.record(Denial::network(
             self.operation(),
             "abstract".into(),
             process.context(),
@@ -364,7 +364,7 @@ impl UnixSocketOp<'_> {
         }
         if let UnixPathAccess::Denied = access {
             items.push((
-                Denial::Network(
+                Denial::network(
                     operation,
                     target.label.as_os_str().to_owned(),
                     process.context(),
@@ -404,7 +404,7 @@ impl UnixSocketOp<'_> {
         }
         if denials.can_query(QueryPermission::Ask) {
             return denials.deny(
-                Denial::Network(
+                Denial::network(
                     self.operation(),
                     label.as_os_str().to_owned(),
                     process.context(),
@@ -601,7 +601,7 @@ impl NetBroker {
                     Ok(NotificationResult::Continue)
                 } else {
                     denials.deny(
-                        Denial::Network(
+                        Denial::network(
                             NetworkOperation::Connect,
                             endpoint.to_string().into(),
                             target.context(),
@@ -622,7 +622,7 @@ impl NetBroker {
                     Ok(NotificationResult::Continue)
                 } else {
                     denials.deny(
-                        Denial::Network(
+                        Denial::network(
                             NetworkOperation::Connect,
                             endpoint.to_string().into(),
                             target.context(),
@@ -661,7 +661,7 @@ impl NetBroker {
                 policy.network_access.unix_socket_access(),
                 UnixSocketAccess::Unrestricted
             ) {
-                denials.record(Denial::Network(
+                denials.record(Denial::network(
                     NetworkOperation::Connect,
                     "abstract".into(),
                     target.context(),
@@ -701,7 +701,7 @@ impl NetBroker {
                 Err(BrokerError::PolicyDenied)
             }
             UnixPathAccess::Denied => denials.deny(
-                Denial::Network(
+                Denial::network(
                     NetworkOperation::Connect,
                     resolved.label.as_os_str().to_owned(),
                     target.context(),

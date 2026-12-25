@@ -5,27 +5,29 @@
 use super::monitor_pipe::MonitorPipe;
 #[cfg(target_os = "windows")]
 use crate::host::{RESTRICTED_USER_RUNNER, WindowsCommand};
-use crate::host::{Shield, ShieldOrder};
-use crate::jobs::{JobId, Options, Start};
-use crate::launch::{Launch, Ownership};
-use crate::protocol::policy::{Input, Tool};
-#[cfg(unix)]
-use crate::protocol::socket::Socket;
-use crate::protocol::{Endpoint, diagnostics::Probe, jobs::Request};
+use crate::jobs::Options;
 #[cfg(feature = "selftest")]
 use crate::selftest::{SelftestArgs, WorkerArgs};
 use argh::{EarlyExit, FromArgs};
+use landstrip_protocol::Endpoint;
+use landstrip_protocol::diagnostics::Probe;
+use landstrip_protocol::jobs::{JobId, Request, Start};
+use landstrip_protocol::launch::{Launch, Ownership};
+use landstrip_protocol::policy::{Input, Tool};
+#[cfg(unix)]
+use landstrip_protocol::socket::Socket;
 use landstrip_sandbox::error::Error;
 use landstrip_sandbox::policy::AccessPolicy;
 use landstrip_sandbox::policy::settings::{PolicyFormat, Settings, Source};
 use landstrip_sandbox::resources::ResourceLimits;
+use landstrip_sandbox::shield::{Shield, ShieldOrder};
 use std::borrow::Cow;
 use std::env;
 use std::ffi::{OsStr, OsString};
 #[cfg(target_os = "windows")]
 use std::num::NonZeroU16;
 #[cfg(unix)]
-use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, FromRawFd, OwnedFd, RawFd};
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -48,7 +50,7 @@ pub(super) enum ParseOutcome {
 
 #[derive(Debug)]
 pub(super) enum Command {
-    Run(Option<Shield>, Box<RunCommand>, Options),
+    Run(ShieldOrder, Box<RunCommand>, Options),
     Job(Option<Box<Endpoint>>, Request),
     Check(Option<Box<Endpoint>>, ShieldOrder, PolicyRequest),
     Resolve(Option<Box<Endpoint>>, PolicyRequest),
@@ -57,7 +59,7 @@ pub(super) enum Command {
     #[cfg(any(linux_supported, target_os = "macos", windows))]
     Serve(Option<Box<Endpoint>>),
     #[cfg(feature = "selftest")]
-    Selftest(Shield, SelftestArgs),
+    Selftest(ShieldOrder, SelftestArgs),
     #[cfg(feature = "selftest")]
     SelftestWorker(WorkerArgs),
     #[cfg(target_os = "windows")]
@@ -87,7 +89,7 @@ pub(super) struct RunCommand {
     #[cfg(linux_supported)]
     pub(super) roots: RunRoots,
     #[cfg(unix)]
-    pub(super) monitor_socket: Option<Socket>,
+    pub(super) monitor_stream: Option<OwnedFd>,
     #[cfg(target_os = "windows")]
     pub(super) monitor_pipe: Option<MonitorPipe>,
     #[cfg(unix)]
@@ -838,7 +840,7 @@ impl RunArgs {
         if launch.execution.output.is_some() {
             return Err(Error::usage("execution.output requires start"));
         }
-        let shield = ShieldOrder::from_layers(&self.shield)?.0;
+        let shields = ShieldOrder::from_layers(&self.shield)?;
         let mut program = self.program.into_iter().map(|arg| input.native(arg));
         let tool = program
             .next()
@@ -885,7 +887,7 @@ impl RunArgs {
         #[cfg(unix)]
         let inherited_fds = Self::take_inherited_fds(self.inherit, monitor.as_ref())?;
         #[cfg(unix)]
-        let monitor_socket = monitor.map(SocketTarget::connect).transpose()?;
+        let monitor_stream = monitor.map(SocketTarget::connect).transpose()?;
         #[cfg(target_os = "windows")]
         let monitor_pipe = self
             .monitor
@@ -901,7 +903,7 @@ impl RunArgs {
             #[cfg(linux_supported)]
             roots,
             #[cfg(unix)]
-            monitor_socket,
+            monitor_stream,
             #[cfg(target_os = "windows")]
             monitor_pipe,
             #[cfg(unix)]
@@ -916,7 +918,7 @@ impl RunArgs {
             supervision: launch.supervision,
             output: self.capture_path,
         };
-        Ok(Command::Run(shield, Box::new(command), options))
+        Ok(Command::Run(shields, Box::new(command), options))
     }
 
     #[cfg(unix)]
@@ -1060,13 +1062,14 @@ fn parse_pipe_endpoint(value: &str) -> Result<String, String> {
 
 #[cfg(unix)]
 impl SocketTarget {
-    fn connect(self) -> Result<Socket, Error> {
+    fn connect(self) -> Result<OwnedFd, Error> {
         match self {
             Self::Fd(fd) => {
                 // SAFETY: parse_fd established that the inherited descriptor is open,
                 // and the monitor option transfers unique ownership to this process.
-                let socket = Socket::from(unsafe { OwnedFd::from_raw_fd(fd) });
-                if !socket.is_stream_socket() {
+                let stream = unsafe { OwnedFd::from_raw_fd(fd) };
+                let socket = Socket::from(stream.as_fd());
+                if !socket.is_stream() {
                     return Err(Error::usage("--monitor requires a stream socket"));
                 }
                 socket.check_connected().map_err(|error| {
@@ -1074,7 +1077,7 @@ impl SocketTarget {
                         "--monitor requires a connected stream socket: {error}"
                     ))
                 })?;
-                Ok(socket)
+                Ok(stream)
             }
             Self::Path(path) => Socket::connect(&path).map_err(|error| {
                 Error::usage(format!("monitor socket {}: {error}", path.display()))

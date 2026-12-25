@@ -11,88 +11,109 @@ mod process;
 mod restricted_user;
 mod win32;
 
-pub(crate) use pipe::{Pipe, serve_pipe};
-pub(crate) use restricted_user::run_worker;
+pub(crate) use pipe::Pipe;
+pub(crate) use process::Native;
 
-use super::{NativeLaunch, Shield, WindowsCommand};
-use crate::protocol::windows::Status;
+use super::WindowsCommand;
 use anyhow::{Context, Result, bail};
 use landstrip_sandbox::error::PolicyViolation;
+use landstrip_sandbox::launch::{LaunchRequest, Sandbox};
+use landstrip_sandbox::monitor::Monitor;
 use landstrip_sandbox::policy::{AccessPolicy, ReadAccess};
+use landstrip_sandbox::windows::Status;
 use process::SpawnedProcess;
+use std::path::Path;
 use win32::ProcessToken;
 
 pub(crate) const RESTRICTED_USER_RUNNER: &str = "landstrip-restricted-user-runner.exe";
 
-pub(crate) fn manage(command: &WindowsCommand) -> Result<Status> {
-    match command {
-        WindowsCommand::PrepareAppContainer => {
-            if ProcessToken::is_current_elevated()? {
-                null_device::prepare()?;
-                appcontainer::LookupRoots::discover().prepare()?;
-            } else {
-                SpawnedProcess::elevate("windows prepare-appcontainer")?;
-            }
-            appcontainer::probe_null_device()?;
-        }
-        WindowsCommand::Install {
-            restricted_accounts,
-            unrestricted_accounts,
-            proxy_port_low,
-            proxy_port_high,
-            requesting_sid,
-        } => restricted_user::install(
-            *restricted_accounts,
-            *unrestricted_accounts,
-            *proxy_port_low,
-            *proxy_port_high,
-            requesting_sid.as_deref(),
-        )?,
-        WindowsCommand::Uninstall => restricted_user::uninstall()?,
-    }
-    status()
-}
+pub(crate) struct Management;
 
-pub(crate) fn status() -> Result<Status> {
-    Ok(restricted_user::status()?.unwrap_or_else(appcontainer::status))
-}
-
-impl Shield {
-    pub(crate) fn validate(self, policy: &AccessPolicy) -> landstrip_sandbox::error::Result<()> {
-        validate_common_policy(policy)?;
-        match self {
-            Self::AppContainer => appcontainer::validate_policy(policy),
-            Self::RestrictedUser => {
-                restricted_user::validate(&restricted_user::Installation::load_installed()?, policy)
-            }
-        }
-    }
-
-    pub(crate) fn probe(self) -> Result<()> {
-        match self {
-            Self::AppContainer => appcontainer::probe_null_device(),
-            Self::RestrictedUser => {
-                let report = restricted_user::status()?
-                    .context(restricted_user::Installation::NOT_INSTALLED)?;
-                if let Some(error) = report.error() {
-                    bail!("{error}");
+impl Management {
+    pub(crate) fn apply(command: &WindowsCommand) -> Result<Status> {
+        match command {
+            WindowsCommand::PrepareAppContainer => {
+                if ProcessToken::is_current_elevated()? {
+                    null_device::prepare()?;
+                    appcontainer::LookupRoots::discover().prepare()?;
+                } else {
+                    SpawnedProcess::elevate("windows prepare-appcontainer")?;
                 }
-                Ok(())
+                appcontainer::probe_null_device()?;
             }
+            WindowsCommand::Install {
+                restricted_accounts,
+                unrestricted_accounts,
+                proxy_port_low,
+                proxy_port_high,
+                requesting_sid,
+            } => restricted_user::install(
+                *restricted_accounts,
+                *unrestricted_accounts,
+                *proxy_port_low,
+                *proxy_port_high,
+                requesting_sid.as_deref(),
+            )?,
+            WindowsCommand::Uninstall => restricted_user::uninstall()?,
         }
+        Self::status()
     }
 
-    #[expect(clippy::needless_pass_by_value, reason = "platform execution contract")]
-    pub(crate) fn execute(self, policy: &AccessPolicy, launch: NativeLaunch<'_>) -> Result<i32> {
+    pub(crate) fn status() -> Result<Status> {
+        Ok(restricted_user::status()?.unwrap_or_else(appcontainer::status))
+    }
+}
+
+pub(crate) struct Worker;
+
+impl Worker {
+    pub(crate) fn run(request: &Path) -> Result<i32> {
+        restricted_user::run(request)
+    }
+}
+
+pub(super) struct AppContainer;
+
+impl Sandbox for AppContainer {
+    fn probe(&self, _monitor: &'static dyn Monitor) -> Result<()> {
+        appcontainer::probe_null_device()
+    }
+
+    fn validate(&self, policy: &AccessPolicy) -> landstrip_sandbox::error::Result<()> {
         validate_common_policy(policy)?;
-        match self {
-            Self::AppContainer => appcontainer::execute(policy, &launch),
-            Self::RestrictedUser => restricted_user::execute(
-                &restricted_user::Installation::load_installed()?,
-                policy,
-                &launch,
-            ),
+        appcontainer::validate_policy(policy)
+    }
+
+    fn execute(&self, policy: &AccessPolicy, launch: LaunchRequest<'_>) -> Result<i32> {
+        validate_common_policy(policy)?;
+        appcontainer::execute(policy, &launch)
+    }
+}
+
+pub(super) struct RestrictedUser;
+
+impl Sandbox for RestrictedUser {
+    fn probe(&self, _monitor: &'static dyn Monitor) -> Result<()> {
+        let report =
+            restricted_user::status()?.context(restricted_user::Installation::NOT_INSTALLED)?;
+        if let Some(error) = report.error() {
+            bail!("{error}");
         }
+        Ok(())
+    }
+
+    fn validate(&self, policy: &AccessPolicy) -> landstrip_sandbox::error::Result<()> {
+        validate_common_policy(policy)?;
+        restricted_user::validate(&restricted_user::Installation::load_installed()?, policy)
+    }
+
+    fn execute(&self, policy: &AccessPolicy, launch: LaunchRequest<'_>) -> Result<i32> {
+        validate_common_policy(policy)?;
+        restricted_user::execute(
+            &restricted_user::Installation::load_installed()?,
+            policy,
+            &launch,
+        )
     }
 }
 

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use crate::jobs::{Action, Control};
 use anyhow::{Context, Result};
+use landstrip_sandbox::control::{Action, Control};
 use landstrip_sandbox::error::Error;
 use nix::sys::signal::{self, SigSet, SigmaskHow, Signal};
 use nix::sys::signalfd::{SfdFlags, SignalFd};
@@ -17,14 +17,16 @@ const FORWARDED_SIGNALS: [Signal; 4] = [
 ];
 
 /// Blocks launcher signals until the parent can cancel setup or forward them.
-pub(super) struct PendingSignals {
+pub(super) struct PendingSignals<'a> {
+    control: &'a dyn Control,
     sfd: SignalFd,
     old_mask: Option<SigSet>,
 }
 
-impl PendingSignals {
-    pub(super) fn tick() -> std::io::Result<Option<Signal>> {
-        Ok(Control::tick()?.map(|action| match action {
+impl<'a> PendingSignals<'a> {
+    /// The signal the job's lifecycle asks for now, if any.
+    pub(super) fn tick(&self) -> std::io::Result<Option<Signal>> {
+        Ok(self.control.tick()?.map(|action| match action {
             Action::Terminate => Signal::SIGTERM,
             Action::Kill => Signal::SIGKILL,
         }))
@@ -37,7 +39,7 @@ impl PendingSignals {
         }
     }
 
-    pub(super) fn block() -> Result<Self> {
+    pub(super) fn block(control: &'a dyn Control) -> Result<Self> {
         let mut mask = SigSet::empty();
         for &sig in &FORWARDED_SIGNALS {
             mask.add(sig);
@@ -58,6 +60,7 @@ impl PendingSignals {
             .context("create signalfd")?;
 
         Ok(Self {
+            control,
             sfd,
             old_mask: Some(old_mask),
         })
@@ -72,7 +75,7 @@ impl PendingSignals {
             if let Ok(sig) = Signal::try_from(info.ssi_signo.cast_signed())
                 && FORWARDED_SIGNALS.contains(&sig)
             {
-                Control::signal();
+                self.control.signal();
                 return Ok(Some(sig));
             }
         }
@@ -101,7 +104,7 @@ impl PendingSignals {
     }
 }
 
-impl Drop for PendingSignals {
+impl Drop for PendingSignals<'_> {
     fn drop(&mut self) {
         if let Err(error) = self.restore_mask() {
             tracing::error!(%error, "restore forwarded signal mask");
@@ -111,21 +114,25 @@ impl Drop for PendingSignals {
 
 /// Forwards termination signals to the payload. The signalfd also receives
 /// `SIGCHLD`, which only wakes the caller for child and tracee stops.
-pub(super) struct ForwardSignals {
+pub(super) struct ForwardSignals<'a> {
     child: Pid,
-    pending: PendingSignals,
+    pending: PendingSignals<'a>,
 }
 
-impl ForwardSignals {
-    pub(super) fn new(child: Pid) -> Result<Self> {
+impl<'a> ForwardSignals<'a> {
+    pub(super) fn new(child: Pid, control: &'a dyn Control) -> Result<Self> {
         Ok(Self {
             child,
-            pending: PendingSignals::block()?,
+            pending: PendingSignals::block(control)?,
         })
     }
 
     pub(super) fn as_fd(&self) -> BorrowedFd<'_> {
         self.pending.as_fd()
+    }
+
+    pub(super) fn tick(&self) -> std::io::Result<Option<Signal>> {
+        self.pending.tick()
     }
 
     pub(super) fn process_pending(&mut self) -> Result<bool> {

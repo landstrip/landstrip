@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::context::{RunSpec, SandboxContext};
+use super::context::{RunSpec, SandboxContext, ShieldArgs};
 use super::machine::{Sample, sandbox};
 use super::probe::{DaemonMode, ExitProbe, Probe, ProbeOutcome, ProcProbe};
 use super::state::SandboxState;
@@ -70,21 +70,24 @@ impl Process {
             state.probe(&pol, probe)? == ProbeOutcome::Allowed,
             "PID/procfs namespace isolation check failed"
         );
-        let shield = state.ctx.shield;
+        let shields = state.ctx.shields;
         for probe in [
             ProcProbe::GroupIsolation {
-                shield,
+                shields,
                 signal: false,
             },
             ProcProbe::GroupIsolation {
-                shield,
+                shields,
                 signal: true,
             },
             ProcProbe::IoPriorityIsolation {
-                shield,
+                shields,
                 user: false,
             },
-            ProcProbe::IoPriorityIsolation { shield, user: true },
+            ProcProbe::IoPriorityIsolation {
+                shields,
+                user: true,
+            },
         ] {
             let probe = Probe::from(probe);
             let argv = probe.argv().context("encode probe")?;
@@ -231,7 +234,7 @@ impl Process {
 
         let child = Command::new(&ctx.exe)
             .arg("run")
-            .args(ctx.shield.cli_args())
+            .args(ctx.shields.cli_args())
             .arg("-p")
             .arg(pol_file)
             .arg("--")

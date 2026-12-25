@@ -5,21 +5,34 @@ mod args;
 #[cfg(linux_supported)]
 mod env_fd;
 #[cfg(target_os = "windows")]
-#[path = "host/windows/cli/monitor_pipe.rs"]
 mod monitor_pipe;
 
 use self::args::{Command, Invocation, ParseOutcome, RunCommand};
-use crate::host::{self, Shield};
-use crate::jobs::Control;
-use crate::protocol;
-use crate::protocol::monitor::Call;
+use crate::host::{Host, Native};
 #[cfg(target_os = "windows")]
-use crate::protocol::monitor::Monitor;
-use crate::protocol::outcome::CommandOutcome;
-use crate::protocol::policy::Request as PolicyRequest;
+use crate::host::{Management, Worker};
+use crate::jobs::JobControl;
+#[cfg(any(linux_supported, target_os = "macos", windows))]
+use crate::service::Service;
 use anyhow::Result;
+use landstrip_protocol::failure::ServiceFailure;
+use landstrip_protocol::monitor::Varlink;
+use landstrip_protocol::outcome::CommandOutcome;
+#[cfg(any(linux_supported, target_os = "macos", windows))]
+use landstrip_protocol::outcome::DoctorReport;
+use landstrip_protocol::policy::{Failure as PolicyFailure, Request as PolicyRequest};
+#[cfg(target_os = "windows")]
+use landstrip_protocol::windows::StatusRequest;
+use landstrip_sandbox::control::Control;
 use landstrip_sandbox::error::Error;
+use landstrip_sandbox::launch::LaunchRequest;
+use landstrip_sandbox::monitor::Event;
+#[cfg(unix)]
+use landstrip_sandbox::monitor::MonitorLink;
+use landstrip_sandbox::shield::ShieldOrder;
 use std::io::{self, Write};
+#[cfg(unix)]
+use std::os::fd::AsFd;
 use std::process;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
@@ -32,20 +45,20 @@ pub fn execute() {
         Ok(ParseOutcome::Invocation(invocation)) => invocation,
         Ok(ParseOutcome::Display(output)) => {
             if let Err(error) = writeln!(io::stdout().lock(), "{}", output.trim_end()) {
-                exit_with_error(&error.into(), None);
+                Invocation::fail(None, &error.into());
             }
             return;
         }
-        Err(error) => exit_with_error(&error.into(), None),
+        Err(error) => Invocation::fail(None, &error.into()),
     };
 
-    if let Err(error) = init_logging(invocation.debug) {
-        exit_with_error(&error, Some(&invocation));
+    if let Err(error) = invocation.init_logging() {
+        Invocation::fail(Some(&invocation), &error);
     }
 
-    let outcome = match dispatch(&mut invocation) {
+    let outcome = match invocation.dispatch() {
         Ok(outcome) => outcome,
-        Err(error) => exit_with_error(&error, Some(&invocation)),
+        Err(error) => Invocation::fail(Some(&invocation), &error),
     };
     if let Err(error) = outcome
         .write_to(io::stdout().lock())
@@ -60,205 +73,215 @@ pub fn execute() {
     }
 }
 
-fn init_logging(debug: bool) -> Result<()> {
-    let level = if debug {
-        LevelFilter::DEBUG
-    } else {
-        LevelFilter::WARN
-    };
-    let filter = EnvFilter::builder()
-        .with_default_directive(level.into())
-        .from_env_lossy();
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .without_time()
-        .with_writer(io::stderr)
-        .try_init()
-        .map_err(anyhow::Error::from_boxed)
-}
-
-fn dispatch(invocation: &mut Invocation) -> Result<CommandOutcome> {
-    match &mut invocation.command {
-        Command::Run(shield, command, options) => {
-            let program = command.tool.clone();
-            Control::supervise(options, &program, || run(command, *shield))
-                .map(CommandOutcome::Exit)
-        }
-        Command::Job(endpoint, request) => request.call(endpoint.as_deref()),
-        Command::Check(endpoint, shields, request) => PolicyRequest::Check {
-            input: request.input()?,
-            shields: *shields,
-        }
-        .call(endpoint.as_deref()),
-        Command::Resolve(endpoint, request) => PolicyRequest::Resolve {
-            input: request.input()?,
-        }
-        .call(endpoint.as_deref()),
-        Command::Doctor(endpoint, probe) => probe.call(endpoint.as_deref()),
-        #[cfg(any(linux_supported, target_os = "macos", windows))]
-        Command::ProbeWorker(probe) => {
-            let report = probe
-                .shields
-                .0
-                .map_or_else(host::NativeLaunch::doctor, Shield::doctor);
-            Ok(CommandOutcome::report(true, report)?)
-        }
-        #[cfg(not(any(linux_supported, target_os = "macos", windows)))]
-        Command::ProbeWorker(probe) => {
-            let _ = probe;
-            Err(Error::PlatformUnsupported.into())
-        }
-        #[cfg(any(linux_supported, target_os = "macos", windows))]
-        Command::Serve(endpoint) => {
-            protocol::service::serve(endpoint.as_deref()).map(|()| CommandOutcome::Exit(0))
-        }
-        #[cfg(feature = "selftest")]
-        Command::Selftest(shield, args) => args.run(*shield),
-        #[cfg(feature = "selftest")]
-        Command::SelftestWorker(args) => Ok(args.run()),
-        #[cfg(target_os = "windows")]
-        Command::WindowsStatus(endpoint) => protocol::windows::Status::call(endpoint.as_deref()),
-        #[cfg(windows)]
-        Command::Windows(command) => {
-            let report = host::manage_windows(command)?;
-            Ok(CommandOutcome::report(report.error().is_none(), report)?)
-        }
-        #[cfg(target_os = "windows")]
-        Command::Worker { request } => host::run_worker(request).map(CommandOutcome::Exit),
-    }
-}
-
-fn run(command: &mut RunCommand, shield: Option<Shield>) -> Result<i32> {
-    #[cfg(linux_supported)]
-    if !matches!(command.roots, args::RunRoots::Host) {
-        return run_private(command, shield);
-    }
-    #[cfg(linux_supported)]
-    let environment = if let Some(fd) = command.env_fd.take() {
-        let Some(environment) = env_fd::read(fd)? else {
-            return Ok(1);
+impl Invocation {
+    fn init_logging(&self) -> Result<()> {
+        let level = if self.debug {
+            LevelFilter::DEBUG
+        } else {
+            LevelFilter::WARN
         };
-        Some(environment)
-    } else {
-        None
-    };
-    let launch = host::NativeLaunch {
-        cwd: &command.cwd,
-        tool: &command.tool,
-        args: &command.tool_args,
-        limits: command.limits,
-        #[cfg(any(linux_supported, target_os = "macos"))]
-        monitor: &mut command.monitor_socket,
-        #[cfg(unix)]
-        inherited_fds: std::mem::take(&mut command.inherited_fds),
-        #[cfg(linux_supported)]
-        environment,
-    };
-    let Some(shield) = shield else {
-        command.policy.load(launch.cwd, Some(launch.tool))?;
-        return launch.execute();
-    };
-    let policy = command.policy.resolve(launch.cwd, Some(launch.tool))?;
-    shield.validate(&policy)?;
-    shield.execute(&policy, launch)
-}
+        let filter = EnvFilter::builder()
+            .with_default_directive(level.into())
+            .from_env_lossy();
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .without_time()
+            .with_writer(io::stderr)
+            .try_init()
+            .map_err(anyhow::Error::from_boxed)
+    }
 
-#[cfg(linux_supported)]
-fn run_private(command: &mut RunCommand, shield: Option<Shield>) -> Result<i32> {
-    use host::linux::container::PrivateLaunch;
-    use std::path::Path;
-
-    let args::RunRoots::Private { runtime, app } = &command.roots else {
-        return Err(Error::usage("--runtime and --app must be specified together").into());
-    };
-    if shield != Some(Shield::Container) {
-        return Err(Error::usage("--runtime and --app require the container shield").into());
-    }
-    if !command.policy.paths.is_empty()
-        || command.policy.format.is_some()
-        || command.policy.filesystem_root.is_some()
-    {
-        return Err(Error::usage(
-            "--runtime and --app do not support --policy, --policy-format, or --policy-root",
-        )
-        .into());
-    }
-    if command.limits.is_some() {
-        return Err(Error::usage("--runtime and --app do not support resource limits").into());
-    }
-    if command.inherited_fds.len() > 1 {
-        return Err(
-            Error::usage("--runtime and --app allow at most one --inherit descriptor").into(),
-        );
-    }
-    if !runtime.is_absolute() || !app.is_absolute() {
-        return Err(Error::usage("--runtime and --app require absolute source paths").into());
-    }
-    if !command.cwd.is_absolute() || !Path::new(&command.tool).is_absolute() {
-        return Err(Error::usage("execution.cwd and PROGRAM must be absolute guest paths").into());
-    }
-    PrivateLaunch {
-        runtime,
-        app,
-        cwd: &command.cwd,
-        tool: &command.tool,
-        args: &command.tool_args,
-    }
-    .execute(command.monitor_socket.as_ref(), command.inherited_fds.pop())
-}
-
-fn exit_with_error(error: &anyhow::Error, invocation: Option<&Invocation>) -> ! {
-    let exit_code = if matches!(Error::find_in(error), Some(Error::Usage { .. })) {
-        2
-    } else {
-        1
-    };
-    match invocation.map(|invocation| &invocation.command) {
-        Some(Command::Run(_, command, _)) => {
-            let monitor = Call::from(error);
-            #[cfg(unix)]
-            monitor.emit_with_fd(command.monitor_socket.as_ref());
+    fn dispatch(&mut self) -> Result<CommandOutcome> {
+        match &mut self.command {
+            Command::Run(shields, command, options) => {
+                let program = command.tool.clone();
+                JobControl::supervise(options, &program, |control| command.run(*shields, control))
+                    .map(CommandOutcome::Exit)
+            }
+            Command::Job(endpoint, request) => request.call(endpoint.as_deref()),
+            Command::Check(endpoint, shields, request) => PolicyRequest::Check {
+                input: request.input()?,
+                shields: *shields,
+            }
+            .call(endpoint.as_deref()),
+            Command::Resolve(endpoint, request) => PolicyRequest::Resolve {
+                input: request.input()?,
+            }
+            .call(endpoint.as_deref()),
+            Command::Doctor(endpoint, probe) => probe.call(endpoint.as_deref()),
+            #[cfg(any(linux_supported, target_os = "macos", windows))]
+            Command::ProbeWorker(probe) => {
+                let shields = probe.shields;
+                // Probe namespaces before the systemd client can start a runtime thread.
+                let result = if shields.is_empty() {
+                    Native::probe(&Varlink)
+                } else {
+                    Host::sandbox(shields)?.probe(&Varlink)
+                };
+                let report = DoctorReport::new(
+                    shields,
+                    #[cfg(linux_supported)]
+                    crate::host::linux::placement::Placement::probe(),
+                    result,
+                );
+                Ok(CommandOutcome::report(true, report)?)
+            }
+            #[cfg(not(any(linux_supported, target_os = "macos", windows)))]
+            Command::ProbeWorker(probe) => {
+                let _ = probe;
+                Err(Error::PlatformUnsupported.into())
+            }
+            #[cfg(any(linux_supported, target_os = "macos", windows))]
+            Command::Serve(endpoint) => {
+                Service::serve(endpoint.as_deref()).map(|()| CommandOutcome::Exit(0))
+            }
+            #[cfg(feature = "selftest")]
+            Command::Selftest(shields, args) => args.run(*shields),
+            #[cfg(feature = "selftest")]
+            Command::SelftestWorker(args) => Ok(args.run()),
             #[cfg(target_os = "windows")]
-            monitor.emit_to(
-                command
-                    .monitor_pipe
-                    .as_ref()
-                    .map(|pipe| pipe as &dyn Monitor),
-            );
-            #[cfg(not(any(unix, target_os = "windows")))]
-            {
-                let _ = command;
-                monitor.emit_to(None);
+            Command::WindowsStatus(endpoint) => StatusRequest::call(endpoint.as_deref()),
+            #[cfg(windows)]
+            Command::Windows(command) => {
+                let report = Management::apply(command)?;
+                Ok(CommandOutcome::report(report.error().is_none(), report)?)
             }
+            #[cfg(target_os = "windows")]
+            Command::Worker { request } => Worker::run(request).map(CommandOutcome::Exit),
         }
-        Some(Command::Job(..)) => {
-            if let Err(write_error) =
-                protocol::ServiceFailure::job(error).write_to(io::stdout().lock())
-            {
-                eprintln!("landstrip: write job error: {write_error}");
-            }
-        }
-        Some(Command::Doctor(..)) => {
-            if let Err(write_error) =
-                protocol::ServiceFailure::probe(error).write_to(io::stdout().lock())
-            {
-                eprintln!("landstrip: write probe error: {write_error}");
-            }
-        }
-        Some(Command::Check(..) | Command::Resolve(..)) => {
-            if let Err(write_error) = protocol::policy::write_failure(io::stdout().lock(), error) {
-                eprintln!("landstrip: write error reply: {write_error}");
-            }
-        }
-        #[cfg(target_os = "windows")]
-        Some(Command::Windows(_) | Command::WindowsStatus(_)) => {
-            if let Err(write_error) =
-                protocol::ServiceFailure::windows(error).write_to(io::stdout().lock())
-            {
-                eprintln!("landstrip: write error reply: {write_error}");
-            }
-        }
-        _ => eprintln!("landstrip: {error:#}"),
     }
-    process::exit(exit_code)
+
+    fn fail(invocation: Option<&Self>, error: &anyhow::Error) -> ! {
+        let exit_code = if matches!(Error::find_in(error), Some(Error::Usage { .. })) {
+            2
+        } else {
+            1
+        };
+        match invocation.map(|invocation| &invocation.command) {
+            Some(Command::Run(_, command, _)) => {
+                let event = Event::Failure(error);
+                #[cfg(unix)]
+                MonitorLink::new(&Varlink, command.monitor_stream.as_ref().map(AsFd::as_fd))
+                    .emit(&event);
+                #[cfg(target_os = "windows")]
+                monitor_pipe::MonitorPipe::emit(command.monitor_pipe.as_ref(), &event);
+            }
+            Some(Command::Job(..)) => {
+                if let Err(write_error) = ServiceFailure::job(error).write_to(io::stdout().lock()) {
+                    eprintln!("landstrip: write job error: {write_error}");
+                }
+            }
+            Some(Command::Doctor(..)) => {
+                if let Err(write_error) = ServiceFailure::probe(error).write_to(io::stdout().lock())
+                {
+                    eprintln!("landstrip: write probe error: {write_error}");
+                }
+            }
+            Some(Command::Check(..) | Command::Resolve(..)) => {
+                if let Err(write_error) = PolicyFailure::from(error).write_to(io::stdout().lock()) {
+                    eprintln!("landstrip: write error reply: {write_error}");
+                }
+            }
+            #[cfg(target_os = "windows")]
+            Some(Command::Windows(_) | Command::WindowsStatus(_)) => {
+                if let Err(write_error) =
+                    ServiceFailure::windows(error).write_to(io::stdout().lock())
+                {
+                    eprintln!("landstrip: write error reply: {write_error}");
+                }
+            }
+            _ => eprintln!("landstrip: {error:#}"),
+        }
+        process::exit(exit_code)
+    }
+}
+
+impl RunCommand {
+    fn run(&mut self, shields: ShieldOrder, control: &dyn Control) -> Result<i32> {
+        #[cfg(linux_supported)]
+        if !matches!(self.roots, args::RunRoots::Host) {
+            return self.run_private(shields, control);
+        }
+        #[cfg(linux_supported)]
+        let environment = if let Some(fd) = self.env_fd.take() {
+            let Some(environment) = env_fd::EnvironmentReader(control).read(fd)? else {
+                return Ok(1);
+            };
+            Some(environment)
+        } else {
+            None
+        };
+        let launch = LaunchRequest {
+            cwd: &self.cwd,
+            tool: &self.tool,
+            args: &self.tool_args,
+            limits: self.limits,
+            control,
+            #[cfg(unix)]
+            monitor: &Varlink,
+            #[cfg(unix)]
+            monitor_stream: &mut self.monitor_stream,
+            #[cfg(unix)]
+            inherited_fds: std::mem::take(&mut self.inherited_fds),
+            #[cfg(linux_supported)]
+            environment,
+        };
+        if shields.is_empty() {
+            self.policy.load(launch.cwd, Some(launch.tool))?;
+            return Native::execute(launch);
+        }
+        let policy = self.policy.resolve(launch.cwd, Some(launch.tool))?;
+        let sandbox = Host::sandbox(shields)?;
+        sandbox.validate(&policy)?;
+        sandbox.execute(&policy, launch)
+    }
+
+    #[cfg(linux_supported)]
+    fn run_private(&mut self, shields: ShieldOrder, control: &dyn Control) -> Result<i32> {
+        use crate::host::linux::container::PrivateLaunch;
+        use landstrip_sandbox::shield::Shield;
+        use std::path::Path;
+
+        let args::RunRoots::Private { runtime, app } = &self.roots else {
+            return Err(Error::usage("--runtime and --app must be specified together").into());
+        };
+        if shields.layers() != [Shield::Container] {
+            return Err(Error::usage("--runtime and --app require the container shield").into());
+        }
+        if !self.policy.paths.is_empty()
+            || self.policy.format.is_some()
+            || self.policy.filesystem_root.is_some()
+        {
+            return Err(Error::usage(
+                "--runtime and --app do not support --policy, --policy-format, or --policy-root",
+            )
+            .into());
+        }
+        if self.limits.is_some() {
+            return Err(Error::usage("--runtime and --app do not support resource limits").into());
+        }
+        if self.inherited_fds.len() > 1 {
+            return Err(
+                Error::usage("--runtime and --app allow at most one --inherit descriptor").into(),
+            );
+        }
+        if !runtime.is_absolute() || !app.is_absolute() {
+            return Err(Error::usage("--runtime and --app require absolute source paths").into());
+        }
+        if !self.cwd.is_absolute() || !Path::new(&self.tool).is_absolute() {
+            return Err(
+                Error::usage("execution.cwd and PROGRAM must be absolute guest paths").into(),
+            );
+        }
+        PrivateLaunch {
+            runtime,
+            app,
+            cwd: &self.cwd,
+            tool: &self.tool,
+            args: &self.tool_args,
+            monitor: MonitorLink::new(&Varlink, self.monitor_stream.as_ref().map(AsFd::as_fd)),
+            control,
+        }
+        .execute(self.inherited_fds.pop())
+    }
 }

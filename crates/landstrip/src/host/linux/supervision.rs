@@ -4,8 +4,8 @@
 use super::namespace::{NamespaceParent, wait_for_init};
 use super::process::open_pidfd;
 use super::signals::{ForwardSignals, PendingSignals};
-use crate::jobs::Control;
 use anyhow::Result;
+use landstrip_sandbox::control::Control;
 use landstrip_sandbox::error::Error;
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, ppoll};
@@ -26,26 +26,28 @@ pub(super) trait HostEvents {
     }
 }
 
-pub(super) struct HostSupervisor {
+pub(super) struct HostSupervisor<'a> {
+    control: &'a dyn Control,
     child: Pid,
     pidfd: OwnedFd,
-    signals: ForwardSignals,
+    signals: ForwardSignals<'a>,
 }
 
-impl HostSupervisor {
-    pub(super) fn new(init: NamespaceParent) -> Result<Self> {
-        let signals = ForwardSignals::new(init.pid())
+impl<'a> HostSupervisor<'a> {
+    pub(super) fn new(init: NamespaceParent, control: &'a dyn Control) -> Result<Self> {
+        let signals = ForwardSignals::new(init.pid(), control)
             .map_err(|error| Error::supervise(error.into_boxed_dyn_error()))?;
         let pidfd = open_pidfd(init.pid(), 0).map_err(Error::supervise)?;
         Ok(Self {
+            control,
             child: init.open(),
             pidfd,
             signals,
         })
     }
 
-    pub(super) fn poll(fds: &mut [PollFd<'_>]) -> Result<()> {
-        let timeout = TimeSpec::from_duration(Control::interval());
+    pub(super) fn poll(control: &dyn Control, fds: &mut [PollFd<'_>]) -> Result<()> {
+        let timeout = TimeSpec::from_duration(control.interval());
         match ppoll(fds, Some(timeout), None) {
             Ok(_) | Err(Errno::EINTR) => Ok(()),
             Err(error) => Err(Error::supervise_errno(error).into()),
@@ -55,7 +57,7 @@ impl HostSupervisor {
     pub(super) fn wait_readable(&mut self, socket: BorrowedFd<'_>) -> Result<bool> {
         let mut cancelled = false;
         loop {
-            if let Some(signal) = PendingSignals::tick().map_err(Error::supervise)? {
+            if let Some(signal) = self.signals.tick().map_err(Error::supervise)? {
                 PendingSignals::send(self.child, signal)?;
                 cancelled = true;
             }
@@ -63,7 +65,7 @@ impl HostSupervisor {
                 PollFd::new(socket, PollFlags::POLLIN),
                 PollFd::new(self.signals.as_fd(), PollFlags::POLLIN),
             ];
-            Self::poll(&mut fds)?;
+            Self::poll(self.control, &mut fds)?;
             let ready = fds[0].any().unwrap_or(false);
             cancelled |= self.signals.process_pending()?;
             if ready {
@@ -92,7 +94,7 @@ impl HostSupervisor {
                 }
             }
             if control.is_ok() {
-                match PendingSignals::tick() {
+                match self.signals.tick() {
                     Ok(Some(signal)) => PendingSignals::send(self.child, signal)?,
                     Ok(None) => {}
                     Err(error) => {
@@ -114,7 +116,7 @@ impl HostSupervisor {
             let slots = sources
                 .each_ref()
                 .map(|source| source.descriptors().map(|fd| fd.map(&mut register)));
-            Self::poll(&mut fds[..len])?;
+            Self::poll(self.control, &mut fds[..len])?;
             let events = fds.map(|fd| fd.revents().unwrap_or_else(PollFlags::empty));
             if events[..len]
                 .iter()

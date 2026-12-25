@@ -7,19 +7,18 @@ mod kvm;
 use self::kvm::{AddressSpaceModel, BitmapModel};
 use super::context::SandboxContext;
 use super::machine::{ScenarioMachine, draw_ascii};
-use crate::host::Shield;
 use anyhow::{Context, Result};
 use fastrand::Rng;
+use landstrip_sandbox::shield::Shield;
 
 pub(super) struct Broker;
 
 impl Broker {
     pub(super) fn run_case(ctx: SandboxContext, rng: &mut Rng) -> Result<()> {
-        match ctx.shield {
-            Shield::Container => ContainerBroker::run_case(ctx, rng),
-            Shield::Machine | Shield::ContainerMachine | Shield::MachineContainer => {
-                KvmBroker::run_case(ctx, rng)
-            }
+        if ctx.shields.layers().contains(&Shield::Machine) {
+            KvmBroker::run_case(ctx, rng)
+        } else {
+            ContainerBroker::run_case(ctx, rng)
         }
     }
 }

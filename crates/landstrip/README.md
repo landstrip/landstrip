@@ -23,13 +23,14 @@ On Windows, use `../../target/debug/landstrip.exe`.
 ## Source layout
 
 - `crates/landstrip-sandbox/`: policy documents, their lowering to access rules,
-  and the types every backend shares.
-- `crates/landstrip/`: the CLI, jobs, Varlink service and sandbox backends.
+  and the traits every sandbox backend implements.
+- `crates/landstrip-protocol/`: Varlink interfaces, their wire types, the launch
+  document, and the monitor encoding.
+- `crates/landstrip/`: the CLI, jobs, Varlink service, and sandbox backends.
 
 Keep platform-specific code of this crate under the most specific directory that
 applies:
 
-- `src/host/posix/`: code shared by Unix hosts.
 - `src/host/{apple,linux,windows}/`: code for one host.
 - `src/arch/{arm64,x64}/`: CPU-specific code shared across hosts.
 - `src/host/<host>/arch/<cpu>/`: code specific to both a host and a CPU.
@@ -55,7 +56,7 @@ Set `DESTDIR` to stage a package. Use the same settings for `make uninstall`.
 
 ## Varlink interfaces
 
-See the [interface definitions](varlink) and [service
+See the [interface definitions](../landstrip-protocol/varlink) and [service
 reference][Varlink service]. `Sandbox` defines the errors reported by
 `Monitor.Fail`. See [Jobs] for an example `Jobs.Start` request.
 
@@ -70,12 +71,12 @@ printf '%s\0' '{"method":"io.github.landstrip.Policy.Resolve",
 
 See [manual examples] for Unix socket and Windows named pipe listeners.
 
-Change `Sandbox` errors in `src/protocol/failure/schema.rs`, then regenerate the
-interface from `crates/landstrip`:
+Change `Sandbox` errors in `crates/landstrip-protocol/src/failure/schema.rs`,
+then regenerate the interface from the repository root:
 
 ```sh
-interface=varlink/io.github.landstrip.Sandbox.varlink
-cargo run --example sandbox_interface > "$interface.tmp" &&
+interface=crates/landstrip-protocol/varlink/io.github.landstrip.Sandbox.varlink
+cargo run -p landstrip-protocol --example sandbox_interface > "$interface.tmp" &&
   mv "$interface.tmp" "$interface"
 ```
 

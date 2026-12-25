@@ -11,7 +11,7 @@ use super::notify::NotificationResult;
 use super::process::{MissingTarget, ResolvedPath, TargetProcess};
 use super::procfs::OpenHow;
 use super::supervise::Denials;
-use crate::protocol::monitor::{FilesystemDenial, ProcessContext};
+use landstrip_sandbox::monitor::{FilesystemDenial, ProcessContext};
 use landstrip_sandbox::paths::PathExt;
 use landstrip_sandbox::policy::{AccessPolicy, WriteTarget};
 use std::os::fd::{AsFd, OwnedFd, RawFd};

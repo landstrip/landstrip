@@ -6,34 +6,14 @@
 //! Returns an error to communicate that the current operating system is not yet
 //! supported by landstrip.
 
-use super::{NativeLaunch, Shield};
 use anyhow::Result;
 use landstrip_sandbox::error::Error;
-use landstrip_sandbox::policy::AccessPolicy;
+use landstrip_sandbox::launch::LaunchRequest;
 
-impl Shield {
-    #[cfg(feature = "selftest")]
-    pub(crate) fn probe(self) -> Result<()> {
-        match self {
-            Self::Container => Err(Error::PlatformUnsupported.into()),
-        }
-    }
+pub(crate) struct Native;
 
-    pub(crate) fn validate(self, _policy: &AccessPolicy) -> landstrip_sandbox::error::Result<()> {
-        match self {
-            Self::Container => Err(Error::PlatformUnsupported),
-        }
-    }
-
-    pub(crate) fn execute(self, _policy: &AccessPolicy, _launch: NativeLaunch<'_>) -> Result<i32> {
-        match self {
-            Self::Container => Err(Error::PlatformUnsupported.into()),
-        }
-    }
-}
-
-impl NativeLaunch<'_> {
-    pub(crate) fn execute(self) -> Result<i32> {
+impl Native {
+    pub(crate) fn execute(_launch: LaunchRequest<'_>) -> Result<i32> {
         Err(Error::PlatformUnsupported.into())
     }
 }

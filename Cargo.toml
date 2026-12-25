@@ -1,6 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["crates/landstrip", "crates/landstrip-sandbox"]
+members = [
+    "crates/landstrip",
+    "crates/landstrip-protocol",
+    "crates/landstrip-sandbox",
+]
 
 [workspace.package]
 authors = ["Jarkko Sakkinen <jarkko.sakkinen@iki.fi>"]
@@ -12,4 +16,5 @@ rust-version = "1.95"
 version = "0.27.10"
 
 [workspace.dependencies]
+landstrip-protocol = { version = "0.27.10", path = "crates/landstrip-protocol" }
 landstrip-sandbox = { version = "0.27.10", path = "crates/landstrip-sandbox" }

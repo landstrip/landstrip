@@ -10,7 +10,8 @@ mod systemd;
 
 use super::instance::InstanceName;
 use anyhow::{Context, Result};
-use cgroup::{Cgroup, CgroupLimits, ControllerNames, Controllers};
+use cgroup::{Cgroup, CgroupLimits};
+use landstrip_sandbox::placement::{ControllerNames, Controllers, PlacementReport, Tier};
 use landstrip_sandbox::resources::ResourceLimits;
 use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
@@ -20,57 +21,9 @@ use systemd::ServiceManager;
 /// How long removing a delegated cgroup waits for stray processes to die.
 const DISPOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// The tier a launch would use, and the controllers it offers, as `doctor`
-/// reports them.
+/// The [`Tier`] one sandbox got, with its cgroup.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct PlacementReport {
-    pub(crate) tier: Tier,
-    controllers: ControllerNames,
-}
-
-impl PlacementReport {
-    pub(crate) fn pid() -> Self {
-        Self {
-            tier: Tier::Pid,
-            controllers: ControllerNames::default(),
-        }
-    }
-
-    /// Find the best tier without creating anything.
-    pub(crate) fn probe() -> Self {
-        match ServiceManager::connect().and_then(|manager| manager.controllers()) {
-            Ok(controllers) => {
-                return Self {
-                    tier: Tier::Systemd,
-                    controllers: ControllerNames(controllers),
-                };
-            }
-            Err(error) => tracing::debug!(error = %format_args!("{error:#}"), "no systemd scope"),
-        }
-        let delegated = Cgroup::current().ok().and_then(|current| {
-            current
-                .delegation_candidates()
-                .filter_map(|cgroup| cgroup.offers(None).ok())
-                .max_by_key(|controllers| controllers.len())
-        });
-        match delegated {
-            Some(controllers) => Self {
-                tier: Tier::Cgroup,
-                controllers: ControllerNames(controllers),
-            },
-            None => Self::pid(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, strum::EnumDiscriminants)]
 #[serde(tag = "tier", rename_all = "lowercase", deny_unknown_fields)]
-#[strum_discriminants(
-    name(Tier),
-    derive(Deserialize, Serialize),
-    serde(rename_all = "lowercase")
-)]
 pub(crate) enum PlacementRecord {
     /// A transient scope that the systemd service manager owns.
     Systemd { cgroup: Cgroup },
@@ -91,9 +44,35 @@ impl PlacementRecord {
 
 /// Where one sandbox runs. Dropping it removes a cgroup Landstrip created.
 #[derive(Debug)]
-pub(super) struct Placement(PlacementRecord);
+pub(crate) struct Placement(PlacementRecord);
 
 impl Placement {
+    /// Find the best tier without creating anything.
+    pub(crate) fn probe() -> PlacementReport {
+        match ServiceManager::connect().and_then(|manager| manager.controllers()) {
+            Ok(controllers) => {
+                return PlacementReport {
+                    tier: Tier::Systemd,
+                    controllers: ControllerNames(controllers),
+                };
+            }
+            Err(error) => tracing::debug!(error = %format_args!("{error:#}"), "no systemd scope"),
+        }
+        let delegated = Cgroup::current().ok().and_then(|current| {
+            current
+                .delegation_candidates()
+                .filter_map(|cgroup| cgroup.offers(None).ok())
+                .max_by_key(|controllers| controllers.len())
+        });
+        match delegated {
+            Some(controllers) => PlacementReport {
+                tier: Tier::Cgroup,
+                controllers: ControllerNames(controllers),
+            },
+            None => PlacementReport::pid(),
+        }
+    }
+
     pub(super) const fn pid() -> Self {
         Self(PlacementRecord::Pid {})
     }

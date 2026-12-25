@@ -20,9 +20,11 @@ impl Owner {
 
     #[cfg(linux_supported)]
     pub(super) fn open(pid: u32) -> io::Result<Self> {
-        let pid = nix::unistd::Pid::from_raw(i32::try_from(pid).map_err(io::Error::other)?);
+        use rustix::process::{Pid, PidfdFlags, pidfd_open};
+        let pid = Pid::from_raw(i32::try_from(pid).map_err(io::Error::other)?)
+            .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
         Ok(Self {
-            fd: crate::host::linux::open_pidfd(pid, 0)?,
+            fd: pidfd_open(pid, PidfdFlags::empty())?,
         })
     }
 

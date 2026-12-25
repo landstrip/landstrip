@@ -7,7 +7,6 @@ mod doctor;
 
 pub(super) use doctor::{probe_null_device, status};
 
-use super::NativeLaunch;
 use super::acl::{FILESYSTEM_ACL_LOCK, PathAccessEntry};
 use super::process::startup::{ProcThreadAttributeList, StandardHandles};
 use super::process::{
@@ -16,6 +15,7 @@ use super::process::{
 use super::win32::{LocalSid, NamedMutex, OsStatus, ToWideNul};
 use anyhow::{Context, Result};
 use landstrip_sandbox::error::{Cause, Error as LandstripError, PolicyViolation};
+use landstrip_sandbox::launch::LaunchRequest;
 use landstrip_sandbox::policy::AccessPolicy;
 use landstrip_sandbox::policy::settings::AppContainerMode;
 use std::collections::hash_map::DefaultHasher;
@@ -89,7 +89,7 @@ fn hresult_cause(hr: i32) -> Cause {
     }
 }
 
-pub(crate) fn execute(policy: &AccessPolicy, launch: &NativeLaunch<'_>) -> Result<i32> {
+pub(crate) fn execute(policy: &AccessPolicy, launch: &LaunchRequest<'_>) -> Result<i32> {
     validate_policy(policy)?;
     let moniker = appcontainer_moniker(launch.tool, policy, policy.windows.allow_loopback);
     let mut profile = AppContainerProfile::new(&moniker)?;
@@ -110,7 +110,7 @@ pub(crate) fn execute(policy: &AccessPolicy, launch: &NativeLaunch<'_>) -> Resul
         policy.network_access.is_unrestricted(),
         policy.windows.app_container_mode,
     )?;
-    Ok(job.wait(&process)?.cast_signed())
+    Ok(job.wait(&process, launch.control)?.cast_signed())
 }
 
 pub(super) fn validate_policy(policy: &AccessPolicy) -> landstrip_sandbox::error::Result<()> {

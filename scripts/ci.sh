@@ -66,7 +66,7 @@ binary_name=landstrip
   "$NODE" "$repo_root/scripts/check-varlink.mjs" "$test_binary"
 
   printf '==> Sandbox Varlink interface check\n'
-  "$CARGO" run --example sandbox_interface -- --check
+  "$CARGO" run -p landstrip-protocol --example sandbox_interface -- --check
 
   selftest() {
     printf '==> landstrip selftest'

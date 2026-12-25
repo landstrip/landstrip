@@ -6,7 +6,7 @@ use super::super::{network, policy::Denial};
 use super::args::KernelMsghdr;
 use super::monitor::QueryOutcome;
 use super::{Arg, GuestMemory, GuestReg, Process, Regs, SyscallArgs};
-use crate::protocol::monitor::NetworkOperation;
+use landstrip_sandbox::monitor::NetworkOperation;
 use std::ffi::OsString;
 use std::os::fd::{AsRawFd, RawFd};
 use syscalls::{Errno, Sysno};

@@ -5,9 +5,12 @@
 
 mod native;
 
-use super::{NativeLaunch, Shield};
+pub(crate) use native::Native;
+
 use anyhow::Result;
 use landstrip_sandbox::error::{Error, PolicyViolation};
+use landstrip_sandbox::launch::{LaunchRequest, Sandbox};
+use landstrip_sandbox::monitor::Monitor;
 use landstrip_sandbox::paths::{GlobPattern, OverridesDeny, PathExt};
 use landstrip_sandbox::policy::settings::SandboxDarwin;
 use landstrip_sandbox::policy::{
@@ -51,23 +54,19 @@ impl ProcessLimits for ResourceLimits {
     }
 }
 
-impl Shield {
-    pub(crate) fn validate(self, policy: &AccessPolicy) -> landstrip_sandbox::error::Result<()> {
-        match self {
-            Self::Seatbelt => SeatbeltProfile::validate_policy(policy),
-        }
+pub(super) struct Seatbelt;
+
+impl Sandbox for Seatbelt {
+    fn probe(&self, _monitor: &'static dyn Monitor) -> Result<()> {
+        SeatbeltProfile::probe()
     }
 
-    pub(crate) fn probe(self) -> Result<()> {
-        match self {
-            Self::Seatbelt => SeatbeltProfile::probe(),
-        }
+    fn validate(&self, policy: &AccessPolicy) -> landstrip_sandbox::error::Result<()> {
+        SeatbeltProfile::validate_policy(policy)
     }
 
-    pub(crate) fn execute(self, policy: &AccessPolicy, launch: NativeLaunch<'_>) -> Result<i32> {
-        match self {
-            Self::Seatbelt => launch.supervise(Some(&SeatbeltProfile::try_from(policy)?)),
-        }
+    fn execute(&self, policy: &AccessPolicy, launch: LaunchRequest<'_>) -> Result<i32> {
+        Native::supervise(launch, Some(&SeatbeltProfile::try_from(policy)?))
     }
 }
 

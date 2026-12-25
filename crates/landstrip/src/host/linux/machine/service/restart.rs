@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::super::{
-    RAM_SIZE,
+    MachineLaunch, RAM_SIZE,
     dbus::ExecProxies,
     fds::{BrokerHandle, Range, SavedFdLimits},
     handoff::{Inherited, RestartImage, SealedFile},
@@ -14,11 +14,11 @@ use super::super::{
 };
 use super::{
     Broker, BrokerFiles, Channel, Client, GuestFd, GuestMemory, GuestSignals, Machine,
-    MqueueNamespace, PendingDenials, PreparedExec, Process, QueryState, Regs, SIGNAL_QUEUE, Socket,
+    MqueueNamespace, PendingDenials, PreparedExec, Process, QueryState, Regs, SIGNAL_QUEUE,
     ThreadState,
 };
-use crate::protocol::monitor::{Call, Monitor};
 use anyhow::{Context, Result, ensure};
+use landstrip_sandbox::monitor::Monitor;
 use landstrip_sandbox::sync::MutexExt;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::convert::Infallible;
@@ -149,7 +149,7 @@ impl Process {
 }
 
 impl State {
-    pub(in super::super) fn resume(capsule: RawFd) -> Result<i32> {
+    pub(in super::super) fn resume(capsule: RawFd, monitor: &'static dyn Monitor) -> Result<i32> {
         ensure!(
             RestartImage::can_restart_self(),
             "broker restart requires an executable without runtime library search paths"
@@ -163,16 +163,20 @@ impl State {
                 Inherited::adopt(fd, floor).map(|handle| handle.map_same_fd(UnixStream::from))
             })
             .transpose()?;
-        let result = state.run(error.as_ref());
+        let result = state.run(error.as_ref(), monitor);
         if let (Some(error_pipe), Err(error)) = (error.as_ref(), result.as_ref())
-            && error_pipe.get().send(&Call::from(error)).is_ok()
+            && MachineLaunch::report(monitor, error_pipe.get(), error).is_ok()
         {
             return Ok(1);
         }
         result
     }
 
-    fn run(self, error: Option<&BrokerHandle<UnixStream>>) -> Result<i32> {
+    fn run(
+        self,
+        error: Option<&BrokerHandle<UnixStream>>,
+        monitor: &'static dyn Monitor,
+    ) -> Result<i32> {
         let floor = self.fd_limits.broker_base;
         if let Some(lease) = self.lease {
             Lease::from_handoff(lease, floor)?.release();
@@ -186,9 +190,9 @@ impl State {
         let image = RestartImage::from_handoff(self.image, floor)?;
         let channel = Channel::from_exec(self.channel, floor)?;
         let cancellation = Client::from_exec(self.cancellation, floor)?;
-        let monitor = self
+        let monitor_stream = self
             .monitor
-            .map(|fd| Inherited::adopt(fd, floor).map(Socket::from))
+            .map(|fd| Inherited::adopt(fd, floor))
             .transpose()?;
         let policy = self.policy.restore()?;
         let dbus_proxies = self
@@ -223,6 +227,7 @@ impl State {
             policy,
             BrokerFiles {
                 monitor,
+                monitor_stream,
                 channel,
                 error_pipe,
                 cancellation,

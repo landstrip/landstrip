@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::denial::{Approvals, Denial, QueryPermission, QuerySubject};
+use super::super::denial::{Approvals, Denial, QueryPermission};
 use super::super::mutations::MutationSpec;
 use super::super::process::ProcessStatus;
 use super::super::supervision::{HostEvents, HostSupervisor};
@@ -13,11 +13,10 @@ use super::network::NetBroker;
 use super::notify::{NotificationChannel, NotificationResponse, NotificationResult, QueryDecision};
 use super::process::TargetProcess;
 use super::relay::MonitorRelay;
-use crate::protocol::monitor::{Call, Monitor, QueryId, ReplyAction};
-use crate::protocol::socket::Socket;
 use anyhow::Result;
 use indexmap::IndexSet;
 use landstrip_sandbox::error::Error as LandstripError;
+use landstrip_sandbox::monitor::{Event, MonitorLink, QueryId, QuerySubject, ReplyAction};
 use landstrip_sandbox::policy::AccessPolicy;
 use nix::poll::PollFlags;
 use nix::sys::wait::WaitStatus;
@@ -35,7 +34,7 @@ pub(super) const MAX_PENDING_QUERIES: usize = 64;
 const MAX_REPORTS: usize = 1024;
 
 pub(crate) struct Denials<'a> {
-    monitor_socket: Option<&'a Socket>,
+    monitor: MonitorLink<'a>,
     query_enabled: bool,
     next_query_id: NonZeroU32,
     approvals: Approvals,
@@ -43,10 +42,10 @@ pub(crate) struct Denials<'a> {
 }
 
 impl<'a> Denials<'a> {
-    pub(crate) fn new(monitor_socket: Option<&'a Socket>) -> Self {
+    pub(crate) fn new(monitor: MonitorLink<'a>) -> Self {
         Self {
-            monitor_socket,
-            query_enabled: monitor_socket.is_some_and(Socket::is_stream_socket),
+            monitor,
+            query_enabled: monitor.can_reply(),
             next_query_id: NonZeroU32::MIN,
             approvals: Approvals::default(),
             pending: IndexSet::new(),
@@ -58,9 +57,7 @@ impl<'a> Denials<'a> {
     }
 
     pub(crate) fn control_fd(&self) -> Option<BorrowedFd<'a>> {
-        self.monitor_socket
-            .filter(|_| self.query_enabled)
-            .map(AsFd::as_fd)
+        self.monitor.stream().filter(|_| self.query_enabled)
     }
 
     pub(crate) fn disable_queries(&mut self) {
@@ -76,9 +73,8 @@ impl<'a> Denials<'a> {
         self.approvals.try_insert(subject, action).err()
     }
 
-    pub(super) fn write(&self, monitor: &Call) -> io::Result<()> {
-        self.monitor_socket
-            .map_or(Ok(()), |socket| socket.send(monitor))
+    pub(super) fn send(&self, event: &Event<'_>) -> io::Result<()> {
+        self.monitor.send(event)
     }
 
     pub(crate) fn record(&mut self, denial: Denial) {
@@ -149,15 +145,13 @@ impl<'a> Denials<'a> {
     pub(crate) fn emit(self, status: WaitStatus) -> i32 {
         let code = HostSupervisor::exit_code(status);
         let Self {
-            monitor_socket,
-            pending,
-            ..
+            monitor, pending, ..
         } = self;
         for denial in pending
             .into_iter()
             .filter(|denial| code != 0 || !denial.explains_failure())
         {
-            Call::from(denial).emit_with_fd(monitor_socket);
+            monitor.emit(&denial.event(None));
         }
         code
     }
@@ -318,7 +312,7 @@ impl HostEvents for Supervisor<'_> {
         [
             self.notify_fd,
             self.notify_fd.and(self.denials.control_fd()),
-            self.relay.as_ref().map(|relay| relay.socket.as_fd()),
+            self.relay.as_ref().map(|relay| relay.stream.as_fd()),
         ]
     }
 
@@ -357,7 +351,7 @@ impl<'a> Supervisor<'a> {
         policy: &'a AccessPolicy,
         notify_fd: BorrowedFd<'a>,
         notify_filesystem: bool,
-        monitor_socket: Option<&'a Socket>,
+        monitor: MonitorLink<'a>,
         relay: Option<UnixStream>,
         mount_namespace: NamespaceId,
     ) -> Self {
@@ -367,7 +361,7 @@ impl<'a> Supervisor<'a> {
             notify: NotificationChannel::new(notify_fd),
             notify_filesystem,
             mount_namespace,
-            denials: Denials::new(monitor_socket),
+            denials: Denials::new(monitor),
             pending_queries: HashMap::new(),
             reply_order: VecDeque::new(),
             relay: relay.map(MonitorRelay::new),
@@ -378,10 +372,12 @@ impl<'a> Supervisor<'a> {
     }
 
     fn forward_calls(&mut self) {
-        if let Some(relay) = &mut self.relay
-            && let Some(monitor) = self.denials.monitor_socket
-        {
-            match relay.forward(monitor, self.denials.query_enabled, &mut self.reply_order) {
+        if let Some(relay) = &mut self.relay {
+            match relay.forward(
+                self.denials.monitor,
+                self.denials.query_enabled,
+                &mut self.reply_order,
+            ) {
                 Ok(true) => (),
                 Ok(false) => {
                     let unanswered = !relay.pending.is_empty();
@@ -424,8 +420,8 @@ impl<'a> Supervisor<'a> {
                         .notify
                         .respond(NotificationResponse::error(request.id, Errno::EACCES));
                 }
-                let monitor = decision.denial.to_call(Some(decision.query_id));
-                if let Err(error) = self.denials.write(&monitor) {
+                let query = decision.denial.event(Some(decision.query_id));
+                if let Err(error) = self.denials.send(&query) {
                     tracing::debug!(%error, "monitor query write failed");
                     self.denials.record(decision.denial);
                     self.disconnect_control();
@@ -591,8 +587,9 @@ impl<'a> Supervisor<'a> {
         };
         // Drain this read in place. Only a partial reply survives between reads.
         let mut bytes = chunk[..n].iter().copied();
+        let monitor = self.denials.monitor.monitor();
         loop {
-            let (reply, record) = match Socket::read_reply(&mut self.frame_buffer, || {
+            let (reply, record) = match monitor.read_reply(&mut self.frame_buffer, &mut || {
                 bytes
                     .next()
                     .ok_or_else(|| io::Error::from(io::ErrorKind::WouldBlock))
@@ -609,7 +606,7 @@ impl<'a> Supervisor<'a> {
             {
                 // Forward the reply even when this supervisor cannot cache it.
                 let _ = self.denials.cache_decision(subject, reply.action);
-                if relay.socket.write_record(record).is_err() {
+                if monitor.write_record(relay.stream.as_fd(), record).is_err() {
                     return Ok(true);
                 }
                 self.frame_buffer.clear();
@@ -652,7 +649,7 @@ impl<'a> Supervisor<'a> {
         if let Some(relay) = &mut self.relay {
             relay.pending.clear();
             if let Err(error) = nix::sys::socket::shutdown(
-                relay.socket.as_raw_fd(),
+                relay.stream.as_raw_fd(),
                 nix::sys::socket::Shutdown::Write,
             ) {
                 tracing::warn!(%error, "close broker monitor reply channel");

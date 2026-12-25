@@ -11,7 +11,7 @@ use super::super::process::{ProcessStatus, open_pidfd};
 use super::super::remote_memory::RemoteMemory;
 use super::error::{BrokerError, SysResult};
 use super::procfs::{Anchor, ProcFd, ProcPath};
-use crate::protocol::monitor::ProcessContext;
+use landstrip_sandbox::monitor::ProcessContext;
 use landstrip_sandbox::paths::PathExt;
 use nix::errno::Errno as NixErrno;
 use nix::fcntl::OFlag;

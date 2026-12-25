@@ -10,9 +10,10 @@ use super::machine::sandbox;
 use super::probe::{Probe, ProbeReply, SysCheck, SysProbe};
 use super::state::SandboxState;
 #[cfg(linux_supported)]
-use crate::host::Shield;
 use anyhow::{Context, ensure};
 use fastrand::Rng;
+#[cfg(linux_supported)]
+use landstrip_sandbox::shield::Shield;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -58,7 +59,7 @@ impl Compat {
             let agrees = match name.as_str() {
                 "clone3" => sandbox == "ENOSYS",
                 #[cfg(linux_supported)]
-                "rseq" if state.ctx.shield != Shield::Container => sandbox == "ENOSYS",
+                "rseq" if state.ctx.shields.layers() != [Shield::Container] => sandbox == "ENOSYS",
                 name if Self::REFUSED.contains(&name) => sandbox == "EPERM",
                 _ => Self::kind(sandbox) == Self::kind(host),
             };

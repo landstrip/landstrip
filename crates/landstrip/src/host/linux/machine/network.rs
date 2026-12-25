@@ -13,7 +13,7 @@ use super::super::path_resolution::SymlinkMode;
 use super::super::sockaddr::{self, UnixTarget};
 use super::ErrnoExt;
 use super::policy::{Denial, Policy};
-use crate::protocol::monitor::NetworkOperation;
+use landstrip_sandbox::monitor::NetworkOperation;
 use landstrip_sandbox::policy::{SessionBusMode, UnixPathAccess, UnixSocketAccess};
 use socket2::SockRef;
 use std::ffi::{CString, OsStr, OsString};

@@ -12,19 +12,19 @@ mod state;
 mod wfp;
 mod worker;
 
-use super::NativeLaunch;
 use anyhow::Result;
 use landstrip_sandbox::error::Error;
+use landstrip_sandbox::launch::LaunchRequest;
 use landstrip_sandbox::policy::AccessPolicy;
 
 pub(super) use manage::{install, status, uninstall};
 pub(super) use state::Installation;
-pub(crate) use worker::run as run_worker;
+pub(crate) use worker::run;
 
 pub(super) fn execute(
     installation: &state::Installation,
     policy: &AccessPolicy,
-    launch: &NativeLaunch<'_>,
+    launch: &LaunchRequest<'_>,
 ) -> Result<i32> {
     installation.ensure_ready()?;
     let network_mode = installation.resolve_network_mode(policy)?;
@@ -81,6 +81,7 @@ pub(super) fn execute(
                 &installation.runner_path,
                 &request_path,
                 launch.limits,
+                launch.control,
             )
         }
         // A partial update still needs the entire pre-apply journal revoked.

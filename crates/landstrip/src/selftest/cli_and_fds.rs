@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+#[cfg(unix)]
+use super::context::ShieldArgs;
 use super::context::{PolicyDelivery, ResponderMode, RunSpec, SandboxContext};
 use super::machine::{Sample, sandbox};
 #[cfg(unix)]
@@ -9,14 +11,15 @@ use super::probe::Probe;
 #[cfg(unix)]
 use super::probe::ProbeReply;
 use super::state::SandboxState;
-use crate::protocol;
-use crate::protocol::outcome::CommandOutcome;
-#[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
-use crate::protocol::outcome::DoctorReport;
-use crate::protocol::windows::Status;
 use anyhow::{Context, ensure};
 use fastrand::Rng;
+use landstrip_protocol::outcome::CommandOutcome;
+#[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
+use landstrip_protocol::outcome::DoctorReport;
+use landstrip_protocol::policy::Failure;
+use landstrip_protocol::windows::StatusRequest;
 use landstrip_sandbox::error::{Error, PolicyViolation};
+use landstrip_sandbox::windows::Status;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -59,7 +62,7 @@ impl CliAndFds {
         ensure!(doc.get("ok").and_then(Value::as_bool) == Some(true));
         let shields: Vec<_> = state
             .ctx
-            .shield
+            .shields
             .layers()
             .iter()
             .map(AsRef::as_ref)
@@ -104,9 +107,9 @@ impl CliAndFds {
             text
         });
         let report = DoctorReport::new(
-            Some(state.ctx.shield),
+            state.ctx.shields,
             #[cfg(linux_supported)]
-            crate::host::linux::placement::PlacementReport::pid(),
+            landstrip_sandbox::placement::PlacementReport::pid(),
             error
                 .as_ref()
                 .map_or(Ok(()), |message| Err(anyhow::anyhow!("{message}"))),
@@ -136,7 +139,9 @@ impl CliAndFds {
         let mut bytes = Vec::new();
         if let Some(violation) = violation {
             let error: anyhow::Error = Error::from(violation).into();
-            protocol::policy::write_failure(&mut bytes, &error).context("encode policy error")?;
+            Failure::from(&error)
+                .write_to(&mut bytes)
+                .context("encode policy error")?;
             let message = Self::reply(&bytes)?;
             ensure!(message["error"] == "io.github.landstrip.Policy.InvalidPolicy");
             let decoded: PolicyViolation =
@@ -181,7 +186,7 @@ impl CliAndFds {
         let body = bytes
             .strip_suffix(b"\0")
             .context("incomplete Windows reply")?;
-        ensure!(Status::validate_reply(body)? == healthy);
+        ensure!(StatusRequest::validate_reply(body)? == healthy);
         ensure!(outcome.exit_code() == i32::from(!healthy));
         Ok(())
     }
@@ -339,7 +344,7 @@ impl CliAndFds {
             && limit.rlim_max > 5002;
 
         let mut cmd = std::process::Command::new(&state.ctx.exe);
-        cmd.arg("run").args(state.ctx.shield.cli_args()).args([
+        cmd.arg("run").args(state.ctx.shields.cli_args()).args([
             "--monitor",
             "fd:3",
             "--inherit",

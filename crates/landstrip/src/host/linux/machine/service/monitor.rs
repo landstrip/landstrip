@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::super::denial::{Approvals, Denial, QuerySubject};
+use super::super::super::denial::{Approvals, Denial};
 use super::super::super::path_resolution::SymlinkMode;
-use super::super::ErrnoExt;
 use super::super::cancel::Client;
 use super::super::fds::{BrokerFd, GuestFd};
 use super::super::memory::HostCString;
 use super::super::policy::{self, Access, DirBase, Missing, Policy, ResolveFlags};
 use super::super::vm::Regs;
+use super::super::{ErrnoExt, MachineLaunch};
 use super::WORD_SIZE;
-use crate::protocol::monitor::{Call, FilesystemDenial, NetworkOperation, QueryId, ReplyAction};
-use crate::protocol::socket::Socket;
 use anyhow::{Context, Result};
 use indexmap::IndexSet;
+use landstrip_sandbox::monitor::{
+    Event, FilesystemDenial, Monitor, MonitorLink, NetworkOperation, QueryId, QuerySubject,
+    ReplyAction,
+};
 use landstrip_sandbox::sync::MutexExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -21,7 +23,7 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::num::NonZeroU32;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
-use std::os::unix::net::UnixDatagram;
+use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use syscalls::{Errno, Sysno};
@@ -69,8 +71,9 @@ pub(super) type PendingDenials = IndexSet<String>;
 /// that one is reported when the payload fails, because the failed read is what
 /// explains the failure. Only the process the payload started reports those, so
 /// a process the payload forks hands its own to it over [`Channel`].
-pub(super) struct Denials {
-    monitor: Option<Socket>,
+pub(in super::super) struct Denials {
+    monitor: &'static dyn Monitor,
+    stream: Option<BrokerFd>,
     channel: Channel,
     seen: Mutex<HashSet<String>>,
     pending: Mutex<PendingDenials>,
@@ -148,7 +151,7 @@ impl Denials {
         &self,
         inherit: &mut super::super::handoff::Inherited,
     ) -> Result<Option<RawFd>> {
-        self.monitor
+        self.stream
             .as_ref()
             .map(|fd| inherit.keep(fd.as_fd()))
             .transpose()
@@ -179,10 +182,15 @@ impl Denials {
         *self.root.get_mut() = root;
     }
 
-    pub(super) fn new(monitor: Option<Socket>, channel: Channel) -> Self {
-        let queryable = monitor.as_ref().is_some_and(Socket::is_stream_socket);
+    pub(super) fn new(
+        monitor: &'static dyn Monitor,
+        stream: Option<BrokerFd>,
+        channel: Channel,
+    ) -> Self {
+        let queryable = MonitorLink::new(monitor, stream.as_ref().map(AsFd::as_fd)).can_reply();
         Self {
             monitor,
+            stream,
             channel,
             seen: Mutex::new(HashSet::new()),
             pending: Mutex::new(PendingDenials::default()),
@@ -208,16 +216,17 @@ impl Denials {
     }
 
     pub(super) fn child_clone(&self, query_state: QueryState) -> Result<Self> {
-        let monitor = self
-            .monitor
+        let stream = self
+            .stream
             .as_ref()
-            .map(|fd| fd.clone_above(GuestFd::broker_base()))
+            .map(|fd| GuestFd::duplicate_above(fd.as_raw_fd()))
             .transpose()
             .context("duplicate monitor descriptor for child")?;
         let channel = self.channel.clone_above()?;
         let seen = self.seen_snapshot();
         Ok(Self {
-            monitor,
+            monitor: self.monitor,
+            stream,
             channel,
             seen: Mutex::new(seen),
             pending: Mutex::new(PendingDenials::default()),
@@ -230,21 +239,21 @@ impl Denials {
     }
 
     pub(super) fn can_query(&self) -> bool {
-        self.monitor.is_some() && self.lock_query().queryable
+        self.stream.is_some() && self.lock_query().queryable
     }
 
     pub(super) fn release_forked_fds(&self) {
-        if let Some(monitor) = &self.monitor {
-            monitor.close_for_forked_parent();
+        if let Some(stream) = &self.stream {
+            stream.close_for_forked_parent();
         }
         self.channel.release_forked_fds();
     }
 
-    fn write_record(&self, socket: &Socket, record: &str) -> io::Result<()> {
+    fn write_record(&self, stream: BorrowedFd<'_>, record: &str) -> io::Result<()> {
         // Record locks serialize processes, not the workers within a process.
         let _writer = self.writer.lock_ignore_poison();
-        let _frame = MonitorLock::acquire(socket.as_fd(), MonitorLock::WRITE, &self.cancelled)?;
-        socket.write_record(record)
+        let _frame = MonitorLock::acquire(stream, MonitorLock::WRITE, &self.cancelled)?;
+        self.monitor.write_record(stream, record)
     }
 
     fn emit_unique(&self, record: &str) {
@@ -258,19 +267,19 @@ impl Denials {
                 seen.insert(record.to_owned());
             }
         }
-        if let Some(socket) = &self.monitor {
-            if let Err(error) = self.write_record(socket, record)
+        if let Some(stream) = &self.stream {
+            if let Err(error) = self.write_record(stream.as_fd(), record)
                 && error.raw_os_error() != Some(libc::ECANCELED)
             {
                 eprintln!("landstrip: write monitor record: {error}");
             }
         } else {
-            Call::emit_record(record, None);
+            MonitorLink::new(self.monitor, None).emit_record(record);
         }
     }
 
-    fn report(&self, monitor: &Call) {
-        match monitor.encode() {
+    fn report(&self, event: &Event<'_>) {
+        match self.monitor.encode(event) {
             Ok(record) => self.emit_unique(&record),
             Err(error) => tracing::error!(%error, "encode monitor report"),
         }
@@ -279,7 +288,7 @@ impl Denials {
     /// Hands a refused access to a responder that answers on the monitor
     /// descriptor, and reports what happened.
     fn query(&self, denial: &Denial) -> QueryOutcome {
-        let Some(monitor_socket) = self.monitor.as_ref() else {
+        let Some(stream) = &self.stream else {
             return QueryOutcome::Denied;
         };
         let subject = denial.subject();
@@ -295,8 +304,8 @@ impl Denials {
             state.queryable = false;
             return QueryOutcome::Denied;
         };
-        let monitor = denial.to_call(Some(query_id));
-        self.ask(monitor_socket, &mut state, subject, query_id, &monitor)
+        let question = denial.event(Some(query_id));
+        self.ask(stream.as_fd(), &mut state, subject, query_id, &question)
     }
 
     /// Hands a refused network operation to the responder, and reports what
@@ -307,7 +316,7 @@ impl Denials {
         operation: NetworkOperation,
         target: &OsStr,
     ) -> QueryOutcome {
-        self.query(&Denial::Network(
+        self.query(&Denial::network(
             operation,
             target.to_owned(),
             policy.process_context(),
@@ -317,30 +326,30 @@ impl Denials {
     /// Puts a query to the responder and reads the answer that belongs to it.
     fn ask(
         &self,
-        monitor_socket: &Socket,
+        stream: BorrowedFd<'_>,
         state: &mut QueryState,
         subject: QuerySubject,
         query_id: QueryId,
-        monitor: &Call,
+        question: &Event<'_>,
     ) -> QueryOutcome {
         // Only asks own the reply channel. Reports take just the frame lock,
         // so they need not wait for the responder to decide an unrelated ask.
-        let fd = monitor_socket.as_fd();
-        let _reply = match MonitorLock::acquire(fd, MonitorLock::REPLY, &self.cancelled) {
+        let _reply = match MonitorLock::acquire(stream, MonitorLock::REPLY, &self.cancelled) {
             Ok(guard) => guard,
             Err(error) => return Self::query_write_failed(state, query_id, &error),
         };
-        if let Err(error) = monitor
-            .encode()
-            .and_then(|record| self.write_record(monitor_socket, &record))
+        if let Err(error) = self
+            .monitor
+            .encode(question)
+            .and_then(|record| self.write_record(stream, &record))
         {
             return Self::query_write_failed(state, query_id, &error);
         }
         // A process the payload forked shares the monitor descriptor, so answers
         // for its queries arrive here too.
         for _ in 0..MAX_ANSWERS {
-            match Socket::read_reply(&mut state.reply_buffer, || {
-                self.read_reply_byte(monitor_socket.as_raw_fd())
+            match self.monitor.read_reply(&mut state.reply_buffer, &mut || {
+                self.read_reply_byte(stream.as_raw_fd())
             }) {
                 Ok((reply, _)) => {
                     state.reply_buffer.clear();
@@ -384,19 +393,18 @@ impl Denials {
 
     /// Reports a denial, or holds it back until the payload's failure can
     /// be told when only that failure makes it worth telling.
-    fn record(&self, denial: Denial) {
-        let deferred = denial.explains_failure();
-        let monitor = denial.into_call(None);
-        if deferred {
-            self.defer(&monitor);
+    fn record(&self, denial: &Denial) {
+        let event = denial.event(None);
+        if denial.explains_failure() {
+            self.defer(&event);
         } else {
-            self.report(&monitor);
+            self.report(&event);
         }
     }
 
     /// Holds a denial back until the payload's failure can be told.
-    fn defer(&self, monitor: &Call) {
-        let record = match monitor.encode() {
+    fn defer(&self, event: &Event<'_>) {
+        let record = match self.monitor.encode(event) {
             Ok(record) => record,
             Err(error) => {
                 tracing::error!(%error, "encode deferred monitor report");
@@ -440,24 +448,38 @@ impl Denials {
         }
         self.channel.receive()
     }
-}
 
-/// Emit the host's final broker diagnostic. In machine-only mode the socket
-/// is shared directly with the payload's forked processes.
-pub(in super::super) fn emit_host_record(record: &str, monitor: Option<&Socket>) {
-    let _frame = if let Some(socket) = monitor {
-        match MonitorLock::acquire(socket.as_fd(), MonitorLock::WRITE, &AtomicBool::new(false)) {
-            Ok(guard) => Some(guard),
-            Err(error) => {
-                tracing::warn!(%error, "cannot lock the monitor to report payload failure");
-                Call::emit_record(record, None);
-                return;
+    /// Sends a failure of this process to the launcher over `pipe`.
+    pub(super) fn report_failure(
+        &self,
+        pipe: &UnixStream,
+        error: &anyhow::Error,
+    ) -> io::Result<()> {
+        MachineLaunch::report(self.monitor, pipe, error)
+    }
+
+    /// Writes a failure that did not reach the launcher to standard error.
+    pub(super) fn emit_failure(&self, error: &anyhow::Error) {
+        MonitorLink::new(self.monitor, None).emit(&Event::Failure(error));
+    }
+
+    /// Emit the host's final broker diagnostic. In machine-only mode the
+    /// stream is shared directly with the payload's forked processes.
+    pub(in super::super) fn emit_host_record(record: &str, monitor: MonitorLink<'_>) {
+        let _frame = if let Some(stream) = monitor.stream() {
+            match MonitorLock::acquire(stream, MonitorLock::WRITE, &AtomicBool::new(false)) {
+                Ok(guard) => Some(guard),
+                Err(error) => {
+                    tracing::warn!(%error, "cannot lock the monitor to report payload failure");
+                    MonitorLink::new(monitor.monitor(), None).emit_record(record);
+                    return;
+                }
             }
-        }
-    } else {
-        None
-    };
-    Call::emit_record(record, monitor);
+        } else {
+            None
+        };
+        monitor.emit_record(record);
+    }
 }
 
 /// The two byte ranges protect the reply reader and the frame writer
@@ -768,7 +790,7 @@ impl Denials {
                 QueryOutcome::Denied => {}
             }
         }
-        self.record(denial);
+        self.record(&denial);
         Some(policy::DENIED)
     }
 
@@ -779,7 +801,11 @@ impl Denials {
         operation: NetworkOperation,
         target: OsString,
     ) {
-        self.record(Denial::Network(operation, target, policy.process_context()));
+        self.record(&Denial::network(
+            operation,
+            target,
+            policy.process_context(),
+        ));
     }
 
     pub(super) fn is_cached_allow(&self, access: Access, path: &std::path::Path) -> bool {

@@ -3,14 +3,12 @@
 
 use super::instance::{HostLaunch, HostPayload, HostRequest};
 use super::namespace::{self, NamespaceChild, mount_procfs};
-use super::placement::PlacementReport;
 use super::supervision::HostSupervisor;
-use crate::host::NativeLaunch;
-use crate::jobs::Control;
-use crate::protocol::monitor::Call;
-use crate::protocol::outcome::DoctorReport;
 use anyhow::Result;
 use landstrip_sandbox::error::Error;
+use landstrip_sandbox::launch::LaunchRequest;
+use landstrip_sandbox::monitor::{Event, Monitor};
+use landstrip_sandbox::shield::ShieldOrder;
 use nix::mount::MsFlags;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -19,24 +17,27 @@ use std::os::fd::RawFd;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
-impl NativeLaunch<'_> {
-    pub(crate) fn doctor() -> DoctorReport {
-        let probe = namespace::probe();
-        DoctorReport::new(None, PlacementReport::probe(), probe)
+/// Execution without a shield, in namespaces that only end the process tree.
+pub(crate) struct Native;
+
+impl Native {
+    pub(crate) fn probe(_monitor: &'static dyn Monitor) -> Result<()> {
+        namespace::probe()
     }
 
-    pub(crate) fn execute(mut self) -> Result<i32> {
-        let limits = self.limits;
+    pub(crate) fn execute(mut launch: LaunchRequest<'_>) -> Result<i32> {
+        let limits = launch.limits;
         HostRequest {
-            shield: None,
-            program: self.tool,
+            shields: ShieldOrder::NATIVE,
+            program: launch.tool,
             limits: limits.as_ref(),
+            control: launch.control,
         }
-        .run(std::mem::take(&mut self.inherited_fds), self)
+        .run(std::mem::take(&mut launch.inherited_fds), launch)
     }
 
     fn exec_tool(
-        &self,
+        launch: &LaunchRequest<'_>,
         child: NamespaceChild,
         writer: &PipeWriter,
         inherited_fds: &[RawFd],
@@ -44,12 +45,13 @@ impl NativeLaunch<'_> {
         child
             .spawn_tool(&[], || mount_procfs("/proc", MsFlags::empty()))
             .map_err(|error| Error::sandbox_setup(error.into_boxed_dyn_error()))?;
-        self.prepare_fds(writer, inherited_fds)
+        launch
+            .prepare_fds(writer, inherited_fds)
             .map_err(Error::supervise)?;
-        let error = Self::command(self.tool, self.args, self.environment.as_ref())
-            .current_dir(self.cwd)
+        let error = Self::command(launch.tool, launch.args, launch.environment.as_ref())
+            .current_dir(launch.cwd)
             .exec();
-        Err(Error::launch(self.tool, error).into())
+        Err(Error::launch(launch.tool, error).into())
     }
 
     pub(super) fn command(
@@ -66,11 +68,11 @@ impl NativeLaunch<'_> {
     }
 }
 
-impl HostPayload for NativeLaunch<'_> {
+impl HostPayload for LaunchRequest<'_> {
     fn exec(self, child: NamespaceChild, startup: PipeWriter, inherited_fds: &[RawFd]) -> ! {
-        if let Err(error) = self.exec_tool(child, &startup, inherited_fds) {
-            Control::report_failure(startup);
-            Call::from(&error).emit_with_fd(self.monitor.as_ref());
+        if let Err(error) = Native::exec_tool(&self, child, &startup, inherited_fds) {
+            Self::report_failure(startup);
+            self.link().emit(&Event::Failure(&error));
         }
         unsafe { libc::_exit(1) }
     }

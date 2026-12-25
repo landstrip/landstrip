@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::{CAPTURE_READY, Job, JobId, Start, Store};
-use crate::launch::Ownership;
+use super::{CAPTURE_READY, Store};
 use anyhow::{Context, Result, bail};
+use landstrip_protocol::jobs::{Job, JobId, NoSuchJob, Start};
+use landstrip_protocol::launch::Ownership;
 #[cfg(unix)]
 use landstrip_sandbox::sync::MutexExt;
 use std::ffi::OsString;
@@ -77,38 +78,6 @@ impl Capture {
             .context("missing supervisor input")?
             .write_all(&[CAPTURE_READY])
             .context("release supervisor after publishing job output")
-    }
-}
-
-impl Start {
-    fn command(mut self, executable: &Path, id: &JobId) -> Result<(Command, Option<Capture>)> {
-        let mut command = Command::new(executable);
-        command.args(["run", "--job-id", id.as_str()]);
-        for shield in &self.shields {
-            command.arg("--shield").arg(shield);
-        }
-        if let Some(policy) = &self.policy {
-            let mut argument = OsString::from("--policy=");
-            argument.push(policy);
-            command.arg(argument);
-        }
-        let output = self.launch.execution.output.take();
-        self.launch
-            .supervision
-            .owner
-            .get_or_insert(Ownership::Detached {});
-        command
-            .arg("--launch")
-            .arg(format!("json:{}", serde_json::to_string(&self.launch)?));
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let capture = output
-            .map(|path| Capture::stage(&mut command, path))
-            .transpose()?;
-        command.arg("--").arg(&self.program).args(&self.args);
-        Ok((command, capture))
     }
 }
 
@@ -192,6 +161,37 @@ impl Launcher {
         Ok(LaunchSlot(&self.reaper))
     }
 
+    fn command(&self, mut request: Start, id: &JobId) -> Result<(Command, Option<Capture>)> {
+        let mut command = Command::new(&*self.executable);
+        command.args(["run", "--job-id", id.as_str()]);
+        for shield in &request.shields {
+            command.arg("--shield").arg(shield);
+        }
+        if let Some(policy) = &request.policy {
+            let mut argument = OsString::from("--policy=");
+            argument.push(policy);
+            command.arg(argument);
+        }
+        let output = request.launch.execution.output.take();
+        request
+            .launch
+            .supervision
+            .owner
+            .get_or_insert(Ownership::Detached {});
+        command
+            .arg("--launch")
+            .arg(format!("json:{}", serde_json::to_string(&request.launch)?));
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let capture = output
+            .map(|path| Capture::stage(&mut command, path))
+            .transpose()?;
+        command.arg("--").arg(&request.program).args(&request.args);
+        Ok((command, capture))
+    }
+
     fn spawn(mut command: Command) -> io::Result<Child> {
         #[cfg(unix)]
         {
@@ -233,7 +233,7 @@ impl Launcher {
 
     pub(crate) fn start(&self, request: Start) -> Result<Job> {
         let id = JobId::generate()?;
-        let (command, capture) = request.command(&self.executable, &id)?;
+        let (command, capture) = self.command(request, &id)?;
         #[cfg(unix)]
         let slot = self.reserve_reaper()?;
         let mut child = Self::spawn(command).context("launch supervisor")?;
@@ -277,12 +277,12 @@ impl Launcher {
         loop {
             match Store::info(id) {
                 Ok(job) => return Ok(job),
-                Err(error) if error.is::<super::NoSuchJob>() => {}
+                Err(error) if error.is::<NoSuchJob>() => {}
                 Err(error) => return Err(error),
             }
             if let Some(status) = child.try_wait()? {
                 return match Store::info(id) {
-                    Err(error) if error.is::<super::NoSuchJob>() => {
+                    Err(error) if error.is::<NoSuchJob>() => {
                         bail!("supervisor exited before registration: {status}");
                     }
                     result => result,

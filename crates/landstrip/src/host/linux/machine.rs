@@ -38,22 +38,23 @@ pub(crate) mod service;
 mod syscall;
 pub(crate) mod vm;
 
-use super::container::{Activation, ContainerHost, Layer};
+use super::container::{Activation, ContainerHost, ContainerShield, Layer};
 use super::errno::ErrnoExt;
-use super::instance::{HostLaunch, HostPayload};
+use super::instance::{HostLaunch, HostPayload, HostRequest};
 use super::namespace::{self, NamespaceChild};
 use super::remote_memory::RemoteMemory;
 use super::supervision::{HostEvents, HostSupervisor};
-use crate::jobs::Control;
-use crate::protocol::monitor::{Call, Monitor};
-use crate::protocol::socket::Socket;
 use anyhow::{Context, Result, bail};
+use landstrip_sandbox::control::Control;
 use landstrip_sandbox::error::Error;
+use landstrip_sandbox::launch::{LaunchRequest, Sandbox};
+use landstrip_sandbox::monitor::{Event, Monitor, MonitorLink};
 use landstrip_sandbox::policy::AccessPolicy;
+use landstrip_sandbox::shield::{Shield, ShieldOrder};
 use memory::GuestMemory;
 use nix::mount::MsFlags;
 use nix::poll::PollFlags;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixDatagram, UnixStream};
@@ -62,49 +63,101 @@ use syscalls::Errno;
 
 const RAM_SIZE: usize = vm::ADDRESS_SPACE_SIZE;
 
-impl Monitor for UnixStream {
-    fn send(&self, call: &Call) -> io::Result<()> {
-        (&*self).write_all(call.encode()?.as_bytes())
-    }
+/// A KVM guest, alone or stacked with the container shield.
+pub(crate) struct MachineShield {
+    pub(crate) layer: Option<Activation>,
 }
 
-impl<'a> MachineLaunch<'a> {
-    pub(super) fn resume_if_requested() -> Option<Result<i32>> {
-        let mut args = std::env::args_os().skip(1);
-        let mode = args.next()?;
-        let resume: fn(RawFd) -> Result<i32> = if mode == handoff::RESUME {
-            service::RestartState::resume
-        } else if mode == reaper::REAP {
-            reaper::Reaper::serve
-        } else {
-            return None;
-        };
-        Some((|| {
-            let number = args.next().context("missing broker handoff descriptor")?;
-            anyhow::ensure!(args.next().is_none(), "unexpected broker handoff argument");
-            resume(
-                number
-                    .to_str()
-                    .context("invalid broker handoff descriptor")?
-                    .parse()?,
-            )
-        })())
+impl MachineShield {
+    fn shields(&self) -> landstrip_sandbox::error::Result<ShieldOrder> {
+        ShieldOrder::from_layers(match self.layer {
+            None => &[Shield::Machine],
+            Some(Activation::BeforeVm) => &[Shield::Container, Shield::Machine],
+            Some(Activation::AfterVm) => &[Shield::Machine, Shield::Container],
+        })
     }
 
-    pub(super) fn probe() -> Result<()> {
+    fn probe_machine() -> Result<()> {
         vm::Machine::probe()?;
         RemoteMemory::probe()?;
         namespace::probe()
     }
 
-    pub(super) fn prepare(
+    /// Continue a broker or reaper that re-executed this program, before the
+    /// command line is parsed. Returns `None` in any other process.
+    pub(crate) fn resume_if_requested(monitor: &'static dyn Monitor) -> Option<Result<i32>> {
+        let mut args = std::env::args_os().skip(1);
+        let mode = args.next()?;
+        let resumes_broker = mode == handoff::RESUME;
+        if !resumes_broker && mode != reaper::REAP {
+            return None;
+        }
+        Some((|| {
+            let number = args.next().context("missing broker handoff descriptor")?;
+            anyhow::ensure!(args.next().is_none(), "unexpected broker handoff argument");
+            let descriptor = number
+                .to_str()
+                .context("invalid broker handoff descriptor")?
+                .parse()?;
+            if resumes_broker {
+                service::RestartState::resume(descriptor, monitor)
+            } else {
+                reaper::Reaper::serve(descriptor)
+            }
+        })())
+    }
+}
+
+impl Sandbox for MachineShield {
+    fn probe(&self, monitor: &'static dyn Monitor) -> Result<()> {
+        match self.layer {
+            None => Self::probe_machine(),
+            Some(Activation::BeforeVm) => {
+                ContainerShield.probe(monitor)?;
+                Self::probe_machine()
+            }
+            Some(Activation::AfterVm) => {
+                Self::probe_machine()?;
+                ContainerShield.probe(monitor)
+            }
+        }
+    }
+
+    fn validate(&self, _policy: &AccessPolicy) -> landstrip_sandbox::error::Result<()> {
+        Ok(())
+    }
+
+    fn execute(&self, policy: &AccessPolicy, mut launch: LaunchRequest<'_>) -> Result<i32> {
+        let limits = launch.limits;
+        let request = HostRequest {
+            shields: self.shields()?,
+            program: launch.tool,
+            limits: limits.as_ref(),
+            control: launch.control,
+        };
+        let inherited_fds = std::mem::take(&mut launch.inherited_fds);
+        request.run(
+            inherited_fds,
+            MachineLaunch::prepare(policy, launch, self.layer)?,
+        )
+    }
+}
+
+impl<'a> MachineLaunch<'a> {
+    fn prepare(
         policy: &'a AccessPolicy,
-        cwd: &'a Path,
-        tool: &OsStr,
-        args: &[OsString],
-        monitor_socket: Option<&'a mut Socket>,
+        request: LaunchRequest<'a>,
         activation: Option<Activation>,
     ) -> Result<Self> {
+        let LaunchRequest {
+            cwd,
+            tool,
+            args,
+            control,
+            monitor,
+            monitor_stream,
+            ..
+        } = request;
         let path = Self::resolve(cwd, tool)?;
         let target_cwd = if cwd.is_absolute() {
             cwd.to_path_buf()
@@ -143,15 +196,13 @@ impl<'a> MachineLaunch<'a> {
         let (supervisor, cancellation) = cancel::Client::pair()?;
         let (host, layer) = activation
             .map(|order| {
-                Layer::prepare(policy, monitor_socket.is_some(), true)
+                Layer::prepare(policy, monitor_stream.is_some(), true)
                     .map(|(host, layer)| (host, (order, layer)))
             })
             .transpose()?
             .unzip();
         let relay = if host.is_some()
-            && monitor_socket
-                .as_deref()
-                .is_some_and(Socket::is_stream_socket)
+            && MonitorLink::new(monitor, monitor_stream.as_ref().map(AsFd::as_fd)).can_reply()
         {
             Some(UnixStream::pair().context("create monitor relay")?)
         } else {
@@ -163,6 +214,9 @@ impl<'a> MachineLaunch<'a> {
             supervisor,
             host,
             relay,
+            control,
+            monitor,
+            monitor_stream,
             payload: PayloadChild {
                 cwd_fd,
                 cancellation,
@@ -173,7 +227,6 @@ impl<'a> MachineLaunch<'a> {
                     path,
                     loaded,
                     policy,
-                    monitor_socket,
                     layer,
                 },
             },
@@ -181,18 +234,18 @@ impl<'a> MachineLaunch<'a> {
     }
 
     pub(super) fn with_payload(
-        mut self,
+        self,
         inherited: &[RawFd],
         start: impl FnOnce(PreparedPayload<'_>) -> Result<i32>,
     ) -> i32 {
         drop(self.reader);
         drop(self.supervisor);
         drop(self.host);
+        let monitor = self.monitor;
+        let mut monitor_stream = self.monitor_stream.take();
         if let Some((parent, child)) = self.relay {
             drop(parent);
-            if let Some(socket) = self.payload.program.monitor_socket.as_deref_mut() {
-                *socket = Socket::from(OwnedFd::from(child));
-            }
+            monitor_stream = Some(child.into());
         }
         let writer = self.writer;
         // Keep the original channel until we can report failures on the relocated one.
@@ -201,22 +254,31 @@ impl<'a> MachineLaunch<'a> {
         });
         let channel = match channel {
             Ok(channel) => channel,
-            Err(error) => return Self::fail(&writer, &Self::setup_error(error)),
+            Err(error) => return Self::fail(monitor, &writer, &Self::setup_error(error)),
         };
         drop(writer);
         self.payload
-            .prepare(&channel)
+            .prepare(&channel, monitor, monitor_stream)
             .and_then(start)
-            .unwrap_or_else(|error| Self::fail(channel.get(), &error))
+            .unwrap_or_else(|error| Self::fail(monitor, channel.get(), &error))
     }
 
-    fn fail(writer: &UnixStream, error: &anyhow::Error) -> i32 {
-        let call = Call::from(error);
-        if let Err(cause) = writer.send(&call) {
+    fn fail(monitor: &'static dyn Monitor, writer: &UnixStream, error: &anyhow::Error) -> i32 {
+        if let Err(cause) = Self::report(monitor, writer, error) {
             tracing::warn!(error = %cause, "report payload failure");
-            call.emit_with_fd(None);
+            MonitorLink::new(monitor, None).emit(&Event::Failure(error));
         }
         1
+    }
+
+    /// Sends a failure to the launcher, which relays it to the monitor.
+    fn report(
+        monitor: &dyn Monitor,
+        mut writer: &UnixStream,
+        error: &anyhow::Error,
+    ) -> io::Result<()> {
+        let record = monitor.encode(&Event::Failure(error))?;
+        writer.write_all(record.as_bytes())
     }
 }
 
@@ -227,6 +289,9 @@ pub(super) struct MachineLaunch<'a> {
     payload: PayloadChild<'a>,
     host: Option<ContainerHost<'a>>,
     relay: Option<(UnixStream, UnixStream)>,
+    control: &'a dyn Control,
+    monitor: &'static dyn Monitor,
+    monitor_stream: &'a mut Option<OwnedFd>,
 }
 
 struct MachineEvents {
@@ -288,8 +353,8 @@ impl HostPayload for MachineLaunch<'_> {
         unsafe { libc::_exit(code) }
     }
 
-    fn supervise(mut self, launch: HostLaunch<'_>) -> Result<i32> {
-        let monitor_socket = self.payload.program.monitor_socket.take();
+    fn supervise(self, launch: HostLaunch<'_>) -> Result<i32> {
+        let monitor = MonitorLink::new(self.monitor, self.monitor_stream.as_ref().map(AsFd::as_fd));
         drop(self.payload);
         drop(self.writer);
         let mut events = MachineEvents {
@@ -302,7 +367,7 @@ impl HostPayload for MachineLaunch<'_> {
         let code = match self.host {
             Some(host) => host.supervise(
                 launch,
-                monitor_socket.as_deref(),
+                monitor,
                 Some(&mut events),
                 self.relay.map(|(parent, _)| parent),
             )?,
@@ -317,8 +382,8 @@ impl HostPayload for MachineLaunch<'_> {
             return Ok(code);
         }
         let message = String::from_utf8(events.message).context("decode the payload result")?;
-        Control::launch_failed();
-        service::emit_host_record(&message, monitor_socket.as_deref());
+        self.control.launch_failed();
+        service::Denials::emit_host_record(&message, monitor);
         Ok(1)
     }
 }
@@ -329,7 +394,6 @@ struct MachineProgram<'a> {
     path: PathBuf,
     loaded: payload::LoadedProgram,
     policy: &'a AccessPolicy,
-    monitor_socket: Option<&'a mut Socket>,
     layer: Option<(Activation, Layer<'a>)>,
 }
 
@@ -341,7 +405,12 @@ struct PayloadChild<'a> {
 }
 
 impl<'a> PayloadChild<'a> {
-    fn prepare(self, writer: &'a fds::BrokerHandle<UnixStream>) -> Result<PreparedPayload<'a>> {
+    fn prepare(
+        self,
+        writer: &'a fds::BrokerHandle<UnixStream>,
+        monitor: &'static dyn Monitor,
+        monitor_stream: Option<OwnedFd>,
+    ) -> Result<PreparedPayload<'a>> {
         let cancellation = self
             .cancellation
             .relocate_above()
@@ -356,6 +425,8 @@ impl<'a> PayloadChild<'a> {
         Ok(PreparedPayload {
             program: self.program,
             writer,
+            monitor,
+            monitor_stream,
             cwd_fd,
             cancellation,
             reaper,
@@ -366,6 +437,8 @@ impl<'a> PayloadChild<'a> {
 pub(super) struct PreparedPayload<'a> {
     program: MachineProgram<'a>,
     writer: &'a fds::BrokerHandle<UnixStream>,
+    monitor: &'static dyn Monitor,
+    monitor_stream: Option<OwnedFd>,
     cwd_fd: fds::BrokerFd,
     cancellation: cancel::Client,
     reaper: Option<reaper::Reaper>,
@@ -379,7 +452,6 @@ impl PreparedPayload<'_> {
             path,
             loaded,
             policy,
-            monitor_socket,
             layer,
         } = self.program;
         let exe_path = if loaded.executable.as_os_str().is_empty() {
@@ -397,7 +469,8 @@ impl PreparedPayload<'_> {
             loaded,
             execfn: path.as_os_str(),
             layer,
-            monitor_socket,
+            monitor: self.monitor,
+            monitor_stream: self.monitor_stream,
             inherited,
             error_pipe: Some(
                 self.writer
@@ -417,7 +490,8 @@ struct BrokerLaunch<'a> {
     execfn: &'a OsStr,
     policy: policy::Policy,
     layer: Option<(Activation, Layer<'a>)>,
-    monitor_socket: Option<&'a mut Socket>,
+    monitor: &'static dyn Monitor,
+    monitor_stream: Option<OwnedFd>,
     inherited: &'a [RawFd],
     error_pipe: Option<fds::BrokerHandle<UnixStream>>,
     cancellation: cancel::Client,
@@ -431,19 +505,16 @@ impl BrokerLaunch<'_> {
             execfn,
             policy,
             layer,
-            mut monitor_socket,
+            monitor,
+            monitor_stream,
             inherited,
             error_pipe,
             cancellation,
             reaper,
         } = self;
         let restart_image = handoff::RestartImage::pin()?;
-        if let Some(fd) = monitor_socket.as_mut() {
-            fd.hide(fds::GuestFd::broker_base())?;
-        }
-        let broker_monitor = monitor_socket
-            .as_deref()
-            .map(|fd| fd.clone_above(fds::GuestFd::broker_base()))
+        let monitor_stream = monitor_stream
+            .map(|stream| fds::GuestFd::duplicate_above(stream.as_raw_fd()))
             .transpose()?;
         let ptrace = ptrace::PtraceTable::new()?;
         let channel = service::Channel::new()?;
@@ -492,7 +563,8 @@ impl BrokerLaunch<'_> {
             stack.auxv,
             policy,
             service::BrokerFiles {
-                monitor: broker_monitor,
+                monitor,
+                monitor_stream,
                 channel,
                 error_pipe,
                 cancellation,

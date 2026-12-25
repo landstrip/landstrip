@@ -4,12 +4,12 @@
 pub(super) mod startup;
 
 use self::startup::{ProcThreadAttributeList, StandardHandles};
-use super::NativeLaunch;
 use super::win32::{OsStatus, ToWideNul};
-use crate::jobs::Control;
-use crate::protocol::outcome::DoctorReport;
 use anyhow::{Context, Result, bail};
+use landstrip_sandbox::control::Control;
 use landstrip_sandbox::error::Error;
+use landstrip_sandbox::launch::LaunchRequest;
+use landstrip_sandbox::monitor::Monitor;
 use landstrip_sandbox::resources::ResourceLimits;
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -46,12 +46,11 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-impl NativeLaunch<'_> {
-    pub(crate) fn doctor() -> DoctorReport {
-        DoctorReport::new(None, Self::probe())
-    }
+/// Execution without a shield, in a job object with resource limits.
+pub(crate) struct Native;
 
-    fn probe() -> Result<()> {
+impl Native {
+    pub(crate) fn probe(_monitor: &'static dyn Monitor) -> Result<()> {
         let executable = env::current_exe().context("locate executable for suspended job probe")?;
         let job = SandboxJob::new(None)?;
         let mut job_handle = job.as_raw();
@@ -74,8 +73,9 @@ impl NativeLaunch<'_> {
         SpawnedProcess::wait_exit(&process.process).map(|_| ())
     }
 
-    pub(crate) fn execute(self) -> Result<i32> {
-        let job = SandboxJob::new(self.limits)?;
+    #[expect(clippy::needless_pass_by_value, reason = "platform execution contract")]
+    pub(crate) fn execute(launch: LaunchRequest<'_>) -> Result<i32> {
+        let job = SandboxJob::new(launch.limits)?;
         let mut job_handle = job.as_raw();
         let handles = StandardHandles::duplicate()?;
         let mut inherited_handles = handles.raw();
@@ -84,20 +84,21 @@ impl NativeLaunch<'_> {
         attributes.update(PROC_THREAD_ATTRIBUTE_JOB_LIST, &mut job_handle)?;
         attributes.update(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &mut inherited_handles)?;
         startup.lpAttributeList = attributes.as_mut_ptr();
-        let mut command_line = CommandLine::for_program(self.tool, self.args)
-            .map_err(|error| Error::launch(self.tool, error))?;
+        let mut command_line = CommandLine::for_program(launch.tool, launch.args)
+            .map_err(|error| Error::launch(launch.tool, error))?;
         let process = SpawnedProcess::create_extended(
             ExtendedCommand::Run {
                 command_line: &mut command_line,
-                cwd: self.cwd,
+                cwd: launch.cwd,
             },
             &mut startup,
             HostJob::Keep,
         )
-        .map_err(|error| Error::launch(self.tool, error.into_io()))?;
+        .map_err(|error| Error::launch(launch.tool, error.into_io()))?;
         drop(attributes);
         drop(handles);
-        job.wait(&process.process).map(u32::cast_signed)
+        job.wait(&process.process, launch.control)
+            .map(u32::cast_signed)
     }
 }
 
@@ -124,10 +125,10 @@ impl SandboxJob {
         Ok(job)
     }
 
-    pub(super) fn wait(&self, process: &impl AsRawHandle) -> Result<u32> {
+    pub(super) fn wait(&self, process: &impl AsRawHandle, control: &dyn Control) -> Result<u32> {
         let handle = process.as_raw_handle();
         loop {
-            let action = Control::tick();
+            let action = control.tick();
             if !matches!(action, Ok(None)) {
                 if unsafe { TerminateJobObject(self.as_raw(), 1) } == 0 {
                     return Err(Error::supervise(io::Error::last_os_error()).into());
@@ -136,7 +137,7 @@ impl SandboxJob {
                 action.map_err(Error::supervise)?;
                 return Ok(status);
             }
-            let timeout = u32::try_from(Control::interval().as_nanos().div_ceil(1_000_000))?;
+            let timeout = u32::try_from(control.interval().as_nanos().div_ceil(1_000_000))?;
             match unsafe { WaitForSingleObject(handle, timeout) } {
                 WAIT_OBJECT_0 => return SpawnedProcess::exit_code(handle),
                 WAIT_TIMEOUT => {}

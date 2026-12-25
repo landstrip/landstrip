@@ -3,17 +3,15 @@
 
 //! Access denials and monitor decisions shared by both Linux shields.
 
-use crate::protocol::monitor::{
-    Call, FilesystemDenial, FilesystemOperation, NetworkOperation, ProcessContext, QueryId,
-    ReplyAction,
+use landstrip_sandbox::monitor::{
+    Event, FilesystemDenial, FilesystemOperation, NetworkDenial, NetworkOperation, ProcessContext,
+    QueryId, QuerySubject, ReplyAction,
 };
 use landstrip_sandbox::policy::DenialReason;
 use serde::de::{Error, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{HashMap, hash_map::Entry};
 use std::ffi::OsString;
-use std::os::unix::ffi::OsStringExt;
-use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum QueryPermission {
@@ -35,15 +33,27 @@ impl QueryPermission {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum Denial {
     Filesystem(FilesystemDenial),
-    Network(NetworkOperation, OsString, ProcessContext),
+    Network(NetworkDenial),
 }
 
 impl Denial {
+    pub(crate) fn network(
+        operation: NetworkOperation,
+        target: OsString,
+        process: ProcessContext,
+    ) -> Self {
+        Self::Network(NetworkDenial {
+            operation,
+            target,
+            process,
+        })
+    }
+
     /// What a responder's answer for this denial covers.
     pub(crate) fn subject(&self) -> QuerySubject {
         match self {
             Self::Filesystem(denial) => QuerySubject::filesystem(denial.operation, &denial.path),
-            Self::Network(operation, target, _) => QuerySubject::network(*operation, target),
+            Self::Network(denial) => QuerySubject::network(denial.operation, &denial.target),
         }
     }
 
@@ -60,72 +70,11 @@ impl Denial {
         )
     }
 
-    pub(crate) fn to_call(&self, query_id: Option<QueryId>) -> Call {
+    /// Asks about the denial if it has a `query_id`, and reports it otherwise.
+    pub(crate) const fn event(&self, query_id: Option<QueryId>) -> Event<'_> {
         match self {
-            Self::Filesystem(denial) => denial.to_call(query_id),
-            Self::Network(operation, target, process) => {
-                Call::network(*operation, target.clone(), process.clone(), query_id)
-            }
-        }
-    }
-
-    pub(crate) fn into_call(self, query_id: Option<QueryId>) -> Call {
-        match self {
-            Self::Filesystem(denial) => denial.into_call(query_id),
-            Self::Network(operation, target, process) => {
-                Call::network(operation, target, process, query_id)
-            }
-        }
-    }
-}
-
-impl From<Denial> for Call {
-    fn from(denial: Denial) -> Self {
-        denial.into_call(None)
-    }
-}
-
-/// What one responder answer covers. A path is kept as raw bytes, so that
-/// a name that is not UTF-8 survives the exec handoff.
-#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
-pub(crate) enum QuerySubject {
-    FilesystemRead(Box<[u8]>),
-    FilesystemWrite(Box<[u8]>),
-    NetworkConnect(Box<[u8]>),
-    NetworkBind(Box<[u8]>),
-}
-
-impl QuerySubject {
-    pub(crate) fn filesystem(operation: FilesystemOperation, path: impl Into<PathBuf>) -> Self {
-        Self::filesystem_bytes(operation, path.into().into_os_string().into_vec())
-    }
-
-    pub(crate) fn filesystem_bytes(operation: FilesystemOperation, raw: Vec<u8>) -> Self {
-        let raw = raw.into_boxed_slice();
-        match operation {
-            FilesystemOperation::Read => Self::FilesystemRead(raw),
-            FilesystemOperation::Write => Self::FilesystemWrite(raw),
-        }
-    }
-
-    pub(crate) fn network(operation: NetworkOperation, target: impl Into<OsString>) -> Self {
-        Self::network_bytes(operation, target.into().into_vec())
-    }
-
-    pub(crate) fn network_bytes(operation: NetworkOperation, raw: Vec<u8>) -> Self {
-        let raw = raw.into_boxed_slice();
-        match operation {
-            NetworkOperation::Connect => Self::NetworkConnect(raw),
-            NetworkOperation::Bind => Self::NetworkBind(raw),
-        }
-    }
-
-    fn byte_len(&self) -> usize {
-        match self {
-            Self::FilesystemRead(raw)
-            | Self::FilesystemWrite(raw)
-            | Self::NetworkConnect(raw)
-            | Self::NetworkBind(raw) => raw.len(),
+            Self::Filesystem(denial) => Event::Filesystem(denial, query_id),
+            Self::Network(denial) => Event::Network(denial, query_id),
         }
     }
 }

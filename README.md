@@ -205,7 +205,7 @@ privileges. See [service options] for path and environment handling and the
 | [opencode-landstrip]       | OpenCode plugin            | Apache-2.0        |
 | [pi-landstrip]             | Pi extension               | Apache-2.0        |
 
-The `landstrip` crate also ships the [Varlink interfaces] (Apache-2.0).
+The `landstrip-protocol` crate ships the [Varlink interfaces] (Apache-2.0).
 
 See [Artwork](ARTWORK.md) for image and diagram licenses and font credits.
 
@@ -215,7 +215,7 @@ See [Artwork](ARTWORK.md) for image and diagram licenses and font credits.
 [@landstrip/landstrip-api]: packages/landstrip-api
 [opencode-landstrip]: packages/opencode-landstrip
 [pi-landstrip]: packages/pi-landstrip
-[Varlink interfaces]: crates/landstrip/varlink
+[Varlink interfaces]: crates/landstrip-protocol/varlink
 [Jobs reference]: https://landstrip.github.io/landstrip.1.html#Jobs
 [job ownership]:
   https://landstrip.github.io/landstrip.1.html#Job_ownership_and_timeouts

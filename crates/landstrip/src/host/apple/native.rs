@@ -2,12 +2,11 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::{ProcessLimits, SeatbeltProfile};
-use crate::host::NativeLaunch;
-use crate::jobs::{Action, Control};
-use crate::protocol::monitor::Call;
-use crate::protocol::outcome::DoctorReport;
 use anyhow::{Result, ensure};
+use landstrip_sandbox::control::{Action, Control, Unsupervised};
 use landstrip_sandbox::error::Error;
+use landstrip_sandbox::launch::LaunchRequest;
+use landstrip_sandbox::monitor::{Event, Monitor};
 use nix::errno::Errno;
 use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent, Kqueue};
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, kill, killpg, sigaction};
@@ -28,7 +27,10 @@ const SIGNALS: [Signal; 5] = [
     Signal::SIGQUIT,
 ];
 
-impl NativeLaunch<'_> {
+/// Execution without a shield, in a process group of its own.
+pub(crate) struct Native;
+
+impl Native {
     extern "C" fn handle_signal(_: libc::c_int) {}
 
     fn restore_signals(previous: &[(Signal, SigAction)], mask: SigSet) -> nix::Result<()> {
@@ -39,20 +41,17 @@ impl NativeLaunch<'_> {
         result.and(mask.thread_set_mask())
     }
 
-    pub(crate) fn doctor() -> DoctorReport {
-        DoctorReport::new(None, Self::probe())
-    }
-
-    fn probe() -> Result<()> {
-        let status = NativeLaunch {
+    pub(crate) fn probe(monitor: &'static dyn Monitor) -> Result<()> {
+        let status = Self::execute(LaunchRequest {
             cwd: Path::new("/"),
             tool: OsStr::new("/usr/bin/true"),
             args: &[],
             limits: None,
-            monitor: &mut None,
+            control: &Unsupervised,
+            monitor,
+            monitor_stream: &mut None,
             inherited_fds: Vec::new(),
-        }
-        .execute()?;
+        })?;
         ensure!(
             status == 0,
             "native process-group probe exited with status {status}"
@@ -60,11 +59,14 @@ impl NativeLaunch<'_> {
         Ok(())
     }
 
-    pub(crate) fn execute(self) -> Result<i32> {
-        self.supervise(None)
+    pub(crate) fn execute(launch: LaunchRequest<'_>) -> Result<i32> {
+        Self::supervise(launch, None)
     }
 
-    pub(super) fn supervise(self, profile: Option<&SeatbeltProfile>) -> Result<i32> {
+    pub(super) fn supervise(
+        launch: LaunchRequest<'_>,
+        profile: Option<&SeatbeltProfile>,
+    ) -> Result<i32> {
         let mut signals = SigSet::empty();
         for signal in SIGNALS {
             signals.add(signal);
@@ -97,22 +99,36 @@ impl NativeLaunch<'_> {
                 previous.push((signal, unsafe { sigaction(signal, &action) }?));
             }
             let (reader, writer) = io::pipe()?;
-            let inherited_fds: Vec<_> = self.inherited_fds.iter().map(AsRawFd::as_raw_fd).collect();
+            let inherited_fds: Vec<_> = launch
+                .inherited_fds
+                .iter()
+                .map(AsRawFd::as_raw_fd)
+                .collect();
             match unsafe { fork() }? {
                 ForkResult::Parent { child } => {
                     drop(writer);
-                    drop(self.monitor.take());
-                    drop(self.inherited_fds);
-                    let code = ProcessGroup(child).supervise(signals, &queue, &mut events)?;
-                    Control::check_startup(reader)?;
+                    drop(launch.monitor_stream.take());
+                    drop(launch.inherited_fds);
+                    let code = ProcessGroup {
+                        leader: child,
+                        control: launch.control,
+                    }
+                    .supervise(signals, &queue, &mut events)?;
+                    LaunchRequest::check_startup(launch.control, reader)?;
                     Ok(code)
                 }
                 ForkResult::Child => {
                     drop(reader);
-                    let error =
-                        self.exec_tool(old_mask, &previous, profile, &writer, &inherited_fds);
-                    Control::report_failure(writer);
-                    Call::from(&error).emit_with_fd(self.monitor.as_ref());
+                    let error = Self::exec_tool(
+                        &launch,
+                        old_mask,
+                        &previous,
+                        profile,
+                        &writer,
+                        &inherited_fds,
+                    );
+                    LaunchRequest::report_failure(writer);
+                    launch.link().emit(&Event::Failure(&error));
                     unsafe { libc::_exit(1) }
                 }
             }
@@ -124,7 +140,7 @@ impl NativeLaunch<'_> {
     }
 
     fn exec_tool(
-        &self,
+        launch: &LaunchRequest<'_>,
         old_mask: SigSet,
         previous: &[(Signal, SigAction)],
         profile: Option<&SeatbeltProfile>,
@@ -133,10 +149,10 @@ impl NativeLaunch<'_> {
     ) -> anyhow::Error {
         let result = (|| {
             setsid()?;
-            if let Some(limits) = self.limits {
+            if let Some(limits) = launch.limits {
                 limits.apply_to_child();
             }
-            self.prepare_fds(writer, inherited_fds)?;
+            launch.prepare_fds(writer, inherited_fds)?;
             Ok::<_, anyhow::Error>(())
         })();
         let reset = Self::restore_signals(previous, old_mask);
@@ -148,17 +164,20 @@ impl NativeLaunch<'_> {
         {
             return error;
         }
-        let error = Command::new(self.tool)
-            .args(self.args)
-            .current_dir(self.cwd)
+        let error = Command::new(launch.tool)
+            .args(launch.args)
+            .current_dir(launch.cwd)
             .exec();
-        Error::launch(self.tool, error).into()
+        Error::launch(launch.tool, error).into()
     }
 }
 
-struct ProcessGroup(Pid);
+struct ProcessGroup<'a> {
+    leader: Pid,
+    control: &'a dyn Control,
+}
 
-impl ProcessGroup {
+impl ProcessGroup<'_> {
     fn supervise(self, signals: SigSet, queue: &Kqueue, events: &mut [KEvent]) -> io::Result<i32> {
         let observed = self.await_exit(signals, queue, events);
         if matches!(observed, Ok(false)) {
@@ -170,7 +189,7 @@ impl ProcessGroup {
             result => result,
         };
         let status = loop {
-            match waitpid(self.0, None) {
+            match waitpid(self.leader, None) {
                 Err(Errno::EINTR) => {}
                 status => break status,
             }
@@ -190,9 +209,10 @@ impl ProcessGroup {
         let Ok(bytes) = libc::c_int::try_from(size_of_val(&members)) else {
             return false;
         };
-        let count =
-            unsafe { libc::proc_listpgrppids(self.0.as_raw(), members.as_mut_ptr().cast(), bytes) };
-        count == 1 && members[0] == self.0.as_raw()
+        let count = unsafe {
+            libc::proc_listpgrppids(self.leader.as_raw(), members.as_mut_ptr().cast(), bytes)
+        };
+        count == 1 && members[0] == self.leader.as_raw()
     }
 
     fn await_exit(
@@ -208,7 +228,7 @@ impl ProcessGroup {
             let result = unsafe {
                 libc::waitid(
                     libc::P_PID,
-                    self.0.as_raw().cast_unsigned(),
+                    self.leader.as_raw().cast_unsigned(),
                     info.as_mut_ptr(),
                     flags,
                 )
@@ -220,13 +240,13 @@ impl ProcessGroup {
                 Err(Errno::ECHILD) => return Ok(false),
                 Err(error) => return Err(error.into()),
             }
-            if let Some(action) = Control::tick()? {
+            if let Some(action) = self.control.tick()? {
                 self.send(match action {
                     Action::Terminate => Signal::SIGTERM,
                     Action::Kill => Signal::SIGKILL,
                 })?;
             }
-            let interval = Control::interval();
+            let interval = self.control.interval();
             let timeout = libc::timespec {
                 tv_sec: interval.as_secs().cast_signed(),
                 tv_nsec: interval.subsec_nanos().into(),
@@ -245,7 +265,7 @@ impl ProcessGroup {
                 let signal =
                     Signal::try_from(i32::try_from(event.ident()).map_err(io::Error::other)?)?;
                 if signal != Signal::SIGCHLD {
-                    Control::signal();
+                    self.control.signal();
                     self.send(signal)?;
                 }
             }
@@ -253,8 +273,8 @@ impl ProcessGroup {
     }
 
     fn send(&self, signal: Signal) -> nix::Result<()> {
-        match killpg(self.0, signal) {
-            Err(Errno::ESRCH) => match kill(self.0, signal) {
+        match killpg(self.leader, signal) {
+            Err(Errno::ESRCH) => match kill(self.leader, signal) {
                 Err(Errno::ESRCH) => Ok(()),
                 result => result,
             },

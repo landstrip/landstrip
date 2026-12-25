@@ -4,6 +4,7 @@
 //! cgroup v2 directories under the unified hierarchy.
 
 use anyhow::{Context, Result, bail, ensure};
+use landstrip_sandbox::placement::{Controller, Controllers};
 use landstrip_sandbox::resources::{CpuLimit, ResourceLimits};
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -27,84 +28,62 @@ pub(crate) trait CgroupLimits: Sized {
     fn controllers(&self) -> Controllers;
 }
 
-macro_rules! controller {
-    ($($name:ident => $field:ident),+ $(,)?) => {
-        #[enumflags2::bitflags]
-        #[repr(u8)]
-        #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
-        #[serde(rename_all = "lowercase")]
-        pub(crate) enum Controller {
-            $($name,)+
-        }
-
-        impl Controller {
-            fn parse(list: &str) -> Controllers {
-                list.split_whitespace().filter_map(|field| match field {
-                    $(stringify!($field) => Some(Self::$name),)+
-                    _ => None,
-                }).collect()
-            }
-
-            const fn name(self) -> &'static str {
-                match self {
-                    $(Self::$name => stringify!($field),)+
-                }
-            }
-
-            const fn file(self) -> &'static str {
-                match self {
-                    $(Self::$name => concat!(stringify!($field), ".max"),)+
-                }
+impl CgroupLimits for ResourceLimits {
+    fn supported_by(mut self, available: Controllers) -> Self {
+        for controller in self.controllers() & !available {
+            tracing::warn!(
+                controller = controller.name(),
+                "unavailable cgroup controller"
+            );
+            match controller {
+                Controller::Cpu => self.cpu = None,
+                Controller::Memory => self.memory = None,
+                Controller::Pids => self.pids = None,
             }
         }
+        self
+    }
 
-        impl CgroupLimits for ResourceLimits {
-            fn supported_by(mut self, available: Controllers) -> Self {
-                for controller in self.controllers() & !available {
-                    tracing::warn!(controller = controller.name(), "unavailable cgroup controller");
-                    match controller {
-                        $(Controller::$name => self.$field = None,)+
-                    }
-                }
-                self
-            }
-
-            fn controllers(&self) -> Controllers {
-                [$(self.$field.map(|_| Controller::$name),)+].into_iter().flatten().collect()
-            }
-        }
-    };
-}
-
-controller! {
-    Cpu => cpu,
-    Memory => memory,
-    Pids => pids,
-}
-
-pub(crate) type Controllers = enumflags2::BitFlags<Controller>;
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) struct ControllerNames(pub(super) Controllers);
-
-impl Serialize for ControllerNames {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.0.iter().map(Controller::name))
+    fn controllers(&self) -> Controllers {
+        [
+            self.cpu.map(|_| Controller::Cpu),
+            self.memory.map(|_| Controller::Memory),
+            self.pids.map(|_| Controller::Pids),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 }
 
-impl<'de> Deserialize<'de> for ControllerNames {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let names = Vec::<Controller>::deserialize(deserializer)?;
-        let controllers: Controllers = names.iter().copied().collect();
-        if names.len() != controllers.len() {
-            return Err(serde::de::Error::custom("duplicate controller"));
-        }
-        Ok(Self(controllers))
-    }
+/// The names and files of a controller in the cgroup file system.
+trait ControllerFiles: Sized {
+    fn parse(list: &str) -> Controllers;
+    fn name(self) -> &'static str;
+    fn file(self) -> &'static str;
+    fn settings(limits: &ResourceLimits) -> impl Iterator<Item = (Self, String)>;
+    fn cpu_max(limit: CpuLimit) -> String;
 }
 
-impl Controller {
+impl ControllerFiles for Controller {
+    fn parse(list: &str) -> Controllers {
+        list.split_whitespace()
+            .filter_map(|name| name.parse::<Self>().ok())
+            .collect()
+    }
+
+    fn name(self) -> &'static str {
+        self.into()
+    }
+
+    fn file(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu.max",
+            Self::Memory => "memory.max",
+            Self::Pids => "pids.max",
+        }
+    }
+
     fn settings(limits: &ResourceLimits) -> impl Iterator<Item = (Self, String)> {
         [
             limits.memory.map(|m| (Self::Memory, m.bytes().to_string())),
@@ -343,7 +322,7 @@ impl Cgroup {
             self.name.display(),
             (missing & !available)
                 .iter()
-                .map(Controller::name)
+                .map(ControllerFiles::name)
                 .collect::<Vec<_>>()
                 .join(", ")
         );

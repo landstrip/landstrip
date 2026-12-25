@@ -22,14 +22,16 @@ mod probe;
 mod process;
 mod state;
 
-use self::context::SandboxContext;
+use self::context::{SandboxContext, ShieldArgs};
 use self::machine::ScenarioMachine;
 use self::probe::Probe;
-use crate::host::Shield;
-use crate::protocol::outcome::CommandOutcome;
+use crate::host::Host;
 use argh::FromArgs;
 use fastrand::Rng;
+use landstrip_protocol::monitor::Varlink;
+use landstrip_protocol::outcome::CommandOutcome;
 use landstrip_sandbox::error::Error;
+use landstrip_sandbox::shield::{Shield, ShieldOrder};
 use std::io::{self, IsTerminal, Write};
 use std::time::Instant;
 use strum::{Display, EnumString, VariantArray};
@@ -108,7 +110,7 @@ pub(crate) struct SelftestArgs {
 }
 
 impl SelftestArgs {
-    pub(crate) fn validate(&self) -> Result<Shield, Error> {
+    pub(crate) fn validate(&self) -> Result<ShieldOrder, Error> {
         if self.reproduce.is_some() && (self.cases.is_some() || self.seed.is_some()) {
             return Err(Error::Usage {
                 message: "--reproduce conflicts with --cases and --seed".to_owned(),
@@ -119,16 +121,19 @@ impl SelftestArgs {
                 message: "--reproduce requires exactly one scenario".to_owned(),
             });
         }
-        Shield::from_layers(&self.shield)
+        if self.shield.is_empty() {
+            return Err(Error::usage("at least one --shield is required"));
+        }
+        ShieldOrder::from_layers(&self.shield)
     }
 
-    pub(crate) fn run(&self, shield: Shield) -> anyhow::Result<CommandOutcome> {
-        shield.probe()?;
+    pub(crate) fn run(&self, shields: ShieldOrder) -> anyhow::Result<CommandOutcome> {
+        Host::sandbox(shields)?.probe(&Varlink)?;
         #[cfg(target_os = "linux")]
         let exe = "/proc/self/exe".into();
         #[cfg(not(target_os = "linux"))]
         let exe = std::env::current_exe()?;
-        let ctx = SandboxContext { exe, shield };
+        let ctx = SandboxContext { exe, shields };
         let seed = self
             .reproduce
             .or(self.seed)
@@ -182,7 +187,7 @@ impl SelftestArgs {
             )?;
             if let Some((case, case_seed, error)) = failure {
                 passed = false;
-                let shield_args = shield.cli_args().collect::<Vec<_>>().join(" ");
+                let shield_args = shields.cli_args().collect::<Vec<_>>().join(" ");
                 writeln!(out, "  case {case}: {error:#}")?;
                 writeln!(
                     out,

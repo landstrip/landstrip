@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::{CPath, OsResult, ProbeError, ProbeResult};
-use crate::host::Shield;
+use landstrip_sandbox::shield::ShieldOrder;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 use std::net::UdpSocket;
@@ -21,14 +21,14 @@ pub enum ProcProbe {
         host_pid: u32,
     },
     GroupIsolation {
-        shield: Shield,
+        shields: ShieldOrder,
         signal: bool,
     },
     GroupTarget {
         signal: bool,
     },
     IoPriorityIsolation {
-        shield: Shield,
+        shields: ShieldOrder,
         user: bool,
     },
     IoPriorityTarget {
@@ -58,12 +58,12 @@ impl ProcProbe {
                 Self::check_tgkill_and_uring()?;
                 Self::check_pid_namespace(*host_pid)
             }
-            Self::GroupIsolation { shield, signal } => {
-                groups::guard(*shield, Self::GroupTarget { signal: *signal })
+            Self::GroupIsolation { shields, signal } => {
+                groups::guard(*shields, Self::GroupTarget { signal: *signal })
             }
             Self::GroupTarget { signal } => groups::target(*signal),
-            Self::IoPriorityIsolation { shield, user } => {
-                groups::guard(*shield, Self::IoPriorityTarget { user: *user })
+            Self::IoPriorityIsolation { shields, user } => {
+                groups::guard(*shields, Self::IoPriorityTarget { user: *user })
             }
             Self::IoPriorityTarget { user } => groups::io_target(*user),
             Self::ExecSuite { dir, denied_script } => Self::exec_suite(dir, denied_script),

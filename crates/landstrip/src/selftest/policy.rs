@@ -4,15 +4,16 @@
 use super::context::SandboxContext;
 use super::machine::ScenarioMachine;
 use super::machine::draw_ascii;
-use crate::protocol::monitor::Call;
-#[cfg(linux_supported)]
-use crate::protocol::monitor::{
-    FilesystemDenial, FilesystemOperation, NetworkOperation, ProcessContext, QueryId, Reply,
-    ReplyAction,
-};
 use anyhow::{Context, Result, bail, ensure};
 use fastrand::Rng;
+use landstrip_protocol::monitor::Varlink;
 use landstrip_sandbox::error::{Error, PolicyViolation};
+use landstrip_sandbox::monitor::{Event, Monitor};
+#[cfg(linux_supported)]
+use landstrip_sandbox::monitor::{
+    FilesystemDenial, FilesystemOperation, NetworkDenial, NetworkOperation, ProcessContext, Query,
+    QueryId, QuerySubject, Reply, ReplyAction,
+};
 use landstrip_sandbox::paths::{
     GlobPattern, NormalizePatterns, NormalizeRoots, OverridesDeny, PathExt,
 };
@@ -43,8 +44,6 @@ use std::ops::RangeInclusive;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-#[cfg(linux_supported)]
-use std::str::FromStr;
 
 const MAX_GLOB_PATTERN_BYTES: usize = 4096;
 const ALNUM: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
@@ -394,16 +393,18 @@ fn check_linux_monitor(rng: &mut Rng, program: &str, message: &str) -> Result<()
             cwd: Some(message.to_owned()),
         },
     };
-    let borrowed = denial
-        .to_call(query_id)
-        .encode()
-        .context("encode borrowed denial")?;
-    let owned = denial
-        .into_call(query_id)
-        .encode()
-        .context("encode owned denial")?;
-    ensure!(borrowed == owned, "owned and borrowed denials differ");
-    let call = verify_monitor_framing(&borrowed)?;
+    let record = Varlink
+        .encode(&Event::Filesystem(&denial, query_id))
+        .context("encode denial")?;
+    let query = query_id.map(|id| Query {
+        id,
+        subject: QuerySubject::filesystem(denial.operation, &denial.path),
+    });
+    ensure!(
+        Varlink.decode_query(&record).context("decode denial")? == query,
+        "denial changed in transit"
+    );
+    let call = verify_monitor_framing(&record)?;
     let parameters = &call["parameters"];
     ensure!(
         parameters["id"] == json!(query_id.map(|id| id.to_string())),
@@ -435,17 +436,19 @@ fn check_linux_monitor(rng: &mut Rng, program: &str, message: &str) -> Result<()
         "wrong process working directory"
     );
 
-    let net = Call::network(
-        NetworkOperation::Connect,
-        req_text.into(),
-        ProcessContext {
+    let net = NetworkDenial {
+        operation: NetworkOperation::Connect,
+        target: req_text.into(),
+        process: ProcessContext {
             pid,
             exe: None,
             cwd: None,
         },
-        query_id,
-    );
-    let parsed_net = verify_monitor_framing(&net.encode().context("encode network call")?)?;
+    };
+    let net = Varlink
+        .encode(&Event::Network(&net, query_id))
+        .context("encode network call")?;
+    let parsed_net = verify_monitor_framing(&net)?;
     ensure!(
         parsed_net["parameters"]["target"] == requested,
         "wrong network target"
@@ -474,7 +477,7 @@ fn check_monitor_reply(rng: &mut Rng) -> Result<()> {
         },
     };
     ensure!(
-        Reply::from_str(&reply.to_string()).context("parse decision")? == expected,
+        Varlink::decode_reply(&reply.to_string()).context("parse decision")? == expected,
         "wrong decision for {reply}"
     );
     for invalid in [
@@ -491,7 +494,7 @@ fn check_monitor_reply(rng: &mut Rng) -> Result<()> {
         r#"{"continues":true,"parameters":{"id":"1","verdict":"allow"}}"#,
     ] {
         ensure!(
-            Reply::from_str(invalid).is_err(),
+            Varlink::decode_reply(invalid).is_err(),
             "accepted invalid monitor reply {invalid}"
         );
     }
@@ -1270,11 +1273,14 @@ impl Policy {
         } else {
             std::io::Error::other(message.clone())
         };
-        let launch = Call::from(Error::LaunchFailed {
+        let launch = Error::LaunchFailed {
             tool: PathBuf::from(&program),
             source: Box::new(source),
-        });
-        let parsed = verify_monitor_framing(&launch.encode().context("encode launch failure")?)?;
+        };
+        let launch = Varlink
+            .encode(&Event::Failure(&launch.into()))
+            .context("encode launch failure")?;
+        let parsed = verify_monitor_framing(&launch)?;
         ensure!(
             parsed["method"] == "io.github.landstrip.Monitor.Fail",
             "wrong launch method"
@@ -1291,10 +1297,13 @@ impl Policy {
             "wrong launch errno presence"
         );
 
-        let usage = Call::from(Error::Usage {
+        let usage = Error::Usage {
             message: message.clone(),
-        });
-        let parsed = verify_monitor_framing(&usage.encode().context("encode usage failure")?)?;
+        };
+        let usage = Varlink
+            .encode(&Event::Failure(&usage.into()))
+            .context("encode usage failure")?;
+        let parsed = verify_monitor_framing(&usage)?;
         ensure!(
             parsed["parameters"]["error"] == "io.github.landstrip.Sandbox.InvalidArgument",
             "wrong usage error"
@@ -1305,9 +1314,10 @@ impl Policy {
         );
 
         let error = anyhow::anyhow!(message.clone());
-        let internal = Call::from(&error);
-        let parsed =
-            verify_monitor_framing(&internal.encode().context("encode internal failure")?)?;
+        let internal = Varlink
+            .encode(&Event::Failure(&error))
+            .context("encode internal failure")?;
+        let parsed = verify_monitor_framing(&internal)?;
         ensure!(
             parsed["parameters"]["error"] == "io.github.landstrip.Sandbox.InternalError",
             "wrong internal error"

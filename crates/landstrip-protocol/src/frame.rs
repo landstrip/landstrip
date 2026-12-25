@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+// Copyright (c) 2026 Jarkko Sakkinen
+
+//! NUL-terminated Varlink frames.
+
+use serde::{Deserialize, Serialize};
+use std::io::{self, Write};
+
+/// Longest request a service accepts, including its terminator.
+pub const MAX_REQUEST_BYTES: u64 = 64 * 1024;
+/// Longest reply a client accepts, including its terminator.
+pub const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
+/// [`MAX_REPLY_CAPACITY`] as a stream limit.
+pub const MAX_REPLY_BYTES: u64 = MAX_REPLY_CAPACITY as u64;
+
+/// The parameters of a call or reply that has none.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Empty {}
+
+#[derive(Serialize)]
+struct Success<T> {
+    parameters: T,
+}
+
+/// Encodes complete messages, each with its terminator.
+pub struct Frame;
+
+impl Frame {
+    /// Encodes a whole message.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `message` has no JSON representation.
+    pub fn encode(message: impl Serialize) -> serde_json::Result<Vec<u8>> {
+        let mut frame = serde_json::to_vec(&message)?;
+        frame.push(0);
+        Ok(frame)
+    }
+
+    /// Encodes typed reply parameters directly, without building a JSON value
+    /// tree.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `parameters` has no JSON representation.
+    pub fn success(parameters: impl Serialize) -> serde_json::Result<Vec<u8>> {
+        Self::encode(Success { parameters })
+    }
+
+    /// Encodes reply parameters without ever allocating more than `limit`
+    /// bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error of kind [`io::ErrorKind::FileTooLarge`] if the frame
+    /// would exceed `limit`, or an error if `parameters` has no JSON
+    /// representation.
+    pub fn bounded_success(
+        parameters: impl Serialize,
+        limit: usize,
+    ) -> serde_json::Result<Vec<u8>> {
+        struct Bounded {
+            bytes: Vec<u8>,
+            limit: usize,
+        }
+
+        impl Write for Bounded {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                let len = self.bytes.len();
+                // Count the trailing NUL against both the length and capacity limits.
+                if buf.len() >= self.limit - len {
+                    return Err(io::ErrorKind::FileTooLarge.into());
+                }
+                let required = len + buf.len() + 1;
+                let capacity = self.bytes.capacity();
+                if required > capacity {
+                    let next = capacity.saturating_mul(2).max(required).min(self.limit);
+                    self.bytes.reserve_exact(next - len);
+                }
+                self.bytes.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut frame = Bounded {
+            bytes: Vec::with_capacity(128.min(limit)),
+            limit,
+        };
+        serde_json::to_writer(&mut frame, &Success { parameters })?;
+        frame.bytes.push(0);
+        Ok(frame.bytes)
+    }
+}

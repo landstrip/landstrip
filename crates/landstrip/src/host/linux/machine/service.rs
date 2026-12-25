@@ -33,13 +33,13 @@ mod transfer;
 
 pub(super) use ipc::MqueueNamespace;
 pub(crate) use monitor::Channel;
-pub(super) use monitor::emit_host_record;
+pub(super) use monitor::Denials;
 pub(super) use restart::State as RestartState;
 
 use self::args::{Arg, SyscallArgs};
 use self::fs::SysnoExt;
 use self::mm::{AddressSpace, MAPPING_CEILING};
-use self::monitor::{Denials, PendingDenials, QueryState, Request, Target};
+use self::monitor::{PendingDenials, QueryState, Request, Target};
 use self::signal::{AltStack, GuestSignals, PendingSignal, SIGNAL_QUEUE, SavedFrame};
 use self::timer::Timers;
 use super::super::path_resolution::SymlinkMode;
@@ -47,7 +47,7 @@ use super::super::process::ProcessStatus;
 use super::ErrnoExt;
 use super::cancel::{Client, Request as CancelRequest};
 use super::dbus::DbusProxies;
-use super::fds::{BrokerHandle, GuestFd};
+use super::fds::{BrokerFd, BrokerHandle, GuestFd};
 use super::handoff::RestartImage;
 use super::memory::{GuestMemory, HostCString};
 use super::payload;
@@ -57,10 +57,9 @@ use super::reaper::{Lease, Reaper};
 use super::robust::RobustMirror;
 use super::syscall::{CLONE_CHILD_TID_ARGUMENT, CLONE_TLS_ARGUMENT};
 use super::vm::{ExitReason, Machine, PAGE_BYTES, RESERVED_END, Regs, VcpuState};
-use crate::protocol::monitor::{Call as MonitorCall, Monitor};
-use crate::protocol::socket::Socket;
 use anyhow::{Context, Result, bail};
 use kvm_ioctls::VcpuFd;
+use landstrip_sandbox::monitor::Monitor;
 use landstrip_sandbox::sync::{CondvarExt, MutexExt};
 use linux_raw_sys::general::{
     CLONE_CHILD_CLEARTID, CLONE_CHILD_SETTID, CLONE_FILES, CLONE_FS, CLONE_NEWCGROUP, CLONE_NEWIPC,
@@ -464,7 +463,8 @@ enum ExitKind {
 }
 
 pub(super) struct BrokerFiles {
-    pub(super) monitor: Option<Socket>,
+    pub(super) monitor: &'static dyn Monitor,
+    pub(super) monitor_stream: Option<BrokerFd>,
     pub(super) channel: Channel,
     pub(super) error_pipe: Option<BrokerHandle<UnixStream>>,
     pub(super) cancellation: Client,
@@ -486,6 +486,7 @@ impl Broker {
         let (machine, vcpu) = machine;
         let BrokerFiles {
             monitor,
+            monitor_stream,
             channel,
             error_pipe,
             cancellation,
@@ -507,7 +508,7 @@ impl Broker {
             .and_then(|reaper| reaper.register(machine.vm()));
         let process = Arc::new(Process {
             machine,
-            denials: Denials::new(monitor, channel),
+            denials: Denials::new(monitor, monitor_stream, channel),
             policy,
             dbus_proxies,
             signals: GuestSignals::new(),
@@ -1229,10 +1230,10 @@ impl Process {
         self.complete_vfork();
         let reported = self.error_pipe.as_ref().is_some_and(|pipe| {
             let stream = pipe.lock_ignore_poison();
-            stream.get().send(&MonitorCall::from(error)).is_ok()
+            self.denials.report_failure(stream.get(), error).is_ok()
         });
         if !reported {
-            MonitorCall::from(error).emit_with_fd(None);
+            self.denials.emit_failure(error);
         }
         unsafe { libc::_exit(127) }
     }

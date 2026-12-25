@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::{Job, JobId, State};
 use anyhow::{Context, Result, ensure};
+use landstrip_protocol::jobs::{Job, JobId, NoSuchJob, State, WaitTimeout};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -116,7 +116,8 @@ impl Store {
     }
 
     fn is_job_directory(entry: &fs::DirEntry) -> io::Result<bool> {
-        Ok(JobId::valid(&entry.file_name().to_string_lossy()) && entry.file_type()?.is_dir())
+        Ok(entry.file_name().to_string_lossy().parse::<JobId>().is_ok()
+            && entry.file_type()?.is_dir())
     }
 
     fn collect(root: &Path) -> Result<()> {
@@ -254,7 +255,7 @@ impl Store {
             .downcast_ref::<io::Error>()
             .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
         {
-            error.context(super::NoSuchJob(id.clone()))
+            error.context(NoSuchJob(id.clone()))
         } else {
             error
         }
@@ -293,7 +294,7 @@ impl Store {
                 limit.saturating_sub(started.elapsed()).min(interval)
             });
             if delay.is_zero() {
-                return Err(super::WaitTimeout(id.clone()).into());
+                return Err(WaitTimeout(id.clone()).into());
             }
             if disconnected()? {
                 return Err(io::Error::from(io::ErrorKind::ConnectionAborted).into());

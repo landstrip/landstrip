@@ -7,6 +7,7 @@ use super::super::process::{CommandLine, SandboxJob, SpawnedProcess};
 use super::super::win32::ToWideNul;
 use super::state::{Account, SecretWide};
 use anyhow::Result;
+use landstrip_sandbox::control::Control;
 use landstrip_sandbox::error::Error as LandstripError;
 use landstrip_sandbox::resources::ResourceLimits;
 use std::io;
@@ -22,6 +23,7 @@ pub(super) fn launch(
     runner_path: &Path,
     request_path: &Path,
     limits: Option<ResourceLimits>,
+    control: &dyn Control,
 ) -> Result<u32> {
     if !runner_path.is_file() {
         return Err(LandstripError::sandbox_setup("restricted-user runner is missing").into());
@@ -61,5 +63,5 @@ pub(super) fn launch(
     }
     let spawned = unsafe { SpawnedProcess::from_raw(process_info) };
     spawned.assign_to_job(&job)?;
-    job.wait(&spawned.resume()?)
+    job.wait(&spawned.resume()?, control)
 }

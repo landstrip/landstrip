@@ -31,6 +31,7 @@ fi
 # Dependencies come before the crates that use them.
 cargo_packages=(
   landstrip-sandbox
+  landstrip-protocol
   landstrip
 )
 platforms=(

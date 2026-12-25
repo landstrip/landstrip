@@ -4,7 +4,6 @@
 //! Per-user Varlink listener with cancellable, overlapped pipe I/O.
 
 use super::win32::{OsStatus, OwnedSecurityDescriptor, ProcessToken, ToWideNul};
-use crate::protocol::service::MAX_CLIENTS;
 use anyhow::{Context, Result};
 use landstrip_sandbox::sync::MutexExt;
 use std::io::{self, Read, Write};
@@ -125,15 +124,17 @@ struct Listener {
     name: Vec<u16>,
     descriptor: OwnedSecurityDescriptor,
     shutdown: Arc<Shutdown>,
+    max_clients: u16,
 }
 
 impl Listener {
-    fn new(name: &str) -> io::Result<Self> {
+    fn new(name: &str, max_clients: u16) -> io::Result<Self> {
         let sid = ProcessToken::current(TOKEN_QUERY)?.user_sid_string()?;
         Ok(Self {
             name: format!(r"\\.\pipe\{name}").to_wide_nul(),
             descriptor: OwnedSecurityDescriptor::from_sddl(format!("D:P(A;;GA;;;{sid})"))?,
             shutdown: Arc::new(Shutdown::register()?),
+            max_clients,
         })
     }
 
@@ -155,7 +156,7 @@ impl Listener {
                 self.name.as_ptr(),
                 mode,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                u32::from(MAX_CLIENTS) + 1,
+                u32::from(self.max_clients) + 1,
                 64 * 1024,
                 64 * 1024,
                 0,
@@ -338,56 +339,63 @@ impl Write for Pipe {
     }
 }
 
-/// Serve a validated bare pipe name until Ctrl+C.
-pub(crate) fn serve_pipe(
-    name: &str,
-    handle: impl Fn(&mut Pipe) -> io::Result<()> + Send + Sync + 'static,
-) -> Result<()> {
-    thread::scope(|scope| {
-        let listener = Listener::new(name)?;
-        let mut pipe = listener
-            .open(true)
-            .with_context(|| format!("listen on pipe {name}"))?;
-        let mut clients: Vec<thread::ScopedJoinHandle<'_, ()>> = Vec::new();
-        loop {
-            // SAFETY: transfer owns the operation until the connection completes.
-            let connected = pipe.transfer(INFINITE, |handle, operation| unsafe {
-                ConnectNamedPipe(handle, operation)
-            });
-            if pipe.shutdown.requested()? {
-                return Ok(());
-            }
-            if let Err(error) = connected {
-                if peer_closed(&error) {
+impl Pipe {
+    /// Serve a validated bare pipe name until Ctrl+C.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the pipe cannot be created or accepted.
+    pub(crate) fn serve(
+        name: &str,
+        max_clients: u16,
+        handle: impl Fn(&mut Pipe) -> io::Result<()> + Send + Sync + 'static,
+    ) -> Result<()> {
+        thread::scope(|scope| {
+            let listener = Listener::new(name, max_clients)?;
+            let mut pipe = listener
+                .open(true)
+                .with_context(|| format!("listen on pipe {name}"))?;
+            let mut clients: Vec<thread::ScopedJoinHandle<'_, ()>> = Vec::new();
+            loop {
+                // SAFETY: transfer owns the operation until the connection completes.
+                let connected = pipe.transfer(INFINITE, |handle, operation| unsafe {
+                    ConnectNamedPipe(handle, operation)
+                });
+                if pipe.shutdown.requested()? {
+                    return Ok(());
+                }
+                if let Err(error) = connected {
+                    if peer_closed(&error) {
+                        pipe.disconnect().context("disconnect a pipe client")?;
+                        continue;
+                    }
+                    if OsStatus::code(&error) != Some(ERROR_PIPE_CONNECTED) {
+                        return Err(error).context("accept a pipe client");
+                    }
+                }
+                clients.retain(|client| !client.is_finished());
+                if clients.len() == usize::from(max_clients) {
                     pipe.disconnect().context("disconnect a pipe client")?;
                     continue;
                 }
-                if OsStatus::code(&error) != Some(ERROR_PIPE_CONNECTED) {
-                    return Err(error).context("accept a pipe client");
+                let next = listener.open(false).context("create a pipe instance")?;
+                let mut client = std::mem::replace(&mut pipe, next);
+                let handle = &handle;
+                let worker = thread::Builder::new().spawn_scoped(scope, move || {
+                    match catch_unwind(AssertUnwindSafe(|| handle(&mut client))) {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => tracing::debug!(%error, "service client failed"),
+                        Err(_) => tracing::error!("service client panicked"),
+                    }
+                    if let Err(error) = client.disconnect() {
+                        tracing::debug!(%error, "disconnect a pipe client");
+                    }
+                });
+                match worker {
+                    Ok(client) => clients.push(client),
+                    Err(error) => tracing::warn!(%error, "start service client"),
                 }
             }
-            clients.retain(|client| !client.is_finished());
-            if clients.len() == usize::from(MAX_CLIENTS) {
-                pipe.disconnect().context("disconnect a pipe client")?;
-                continue;
-            }
-            let next = listener.open(false).context("create a pipe instance")?;
-            let mut client = std::mem::replace(&mut pipe, next);
-            let handle = &handle;
-            let worker = thread::Builder::new().spawn_scoped(scope, move || {
-                match catch_unwind(AssertUnwindSafe(|| handle(&mut client))) {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => tracing::debug!(%error, "service client failed"),
-                    Err(_) => tracing::error!("service client panicked"),
-                }
-                if let Err(error) = client.disconnect() {
-                    tracing::debug!(%error, "disconnect a pipe client");
-                }
-            });
-            match worker {
-                Ok(client) => clients.push(client),
-                Err(error) => tracing::warn!(%error, "start service client"),
-            }
-        }
-    })
+        })
+    }
 }
