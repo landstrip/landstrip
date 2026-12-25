@@ -5,7 +5,7 @@ use super::dbus::{DbusProxies, InodeKey};
 use super::error::{BrokerError, SysResult};
 use super::notify::{NotificationChannel, NotificationResponse};
 use super::process::{ResolvedPath, TargetProcess};
-use super::procfs::{Anchor, OpenHow, ProcFd};
+use super::procfs::{Anchor, OpenHow, ProcFd, ProcPath};
 use landstrip_linux::dbus::NonblockScope;
 use landstrip_linux::errno::ErrnoExt;
 use landstrip_linux::mediation::{Request, Target};
@@ -537,7 +537,7 @@ impl MutationGrant {
                         )
                     },
                     MetadataTarget::Pinned(fd) | MetadataTarget::Descriptor(fd) => {
-                        let path = ProcFd::new(fd.as_fd()).proc_path();
+                        let path = MetadataTarget::pinned_path(fd);
                         unsafe {
                             libc::linkat(
                                 libc::AT_FDCWD,
@@ -573,6 +573,10 @@ pub(super) enum MetadataTarget {
 }
 
 impl MetadataTarget {
+    fn pinned_path(fd: &OwnedFd) -> ProcPath {
+        ProcFd::new(fd.as_fd()).proc_path()
+    }
+
     pub(super) fn from_anchor(anchor: Anchor, follow: SymlinkMode) -> SysResult<Self> {
         match follow {
             SymlinkMode::Follow => anchor.into_target().map(Self::Pinned),
@@ -603,7 +607,7 @@ impl MetadataTarget {
                 }
             }
             Self::Pinned(fd) => {
-                let path = ProcFd::new(fd.as_fd()).proc_path();
+                let path = Self::pinned_path(fd);
                 unsafe {
                     libc::setxattr(
                         path.as_ptr(),
@@ -635,7 +639,7 @@ impl MetadataTarget {
                 unsafe { libc::lremovexattr(path.as_ptr(), name.as_ptr()) }
             }
             Self::Pinned(fd) => {
-                let path = ProcFd::new(fd.as_fd()).proc_path();
+                let path = Self::pinned_path(fd);
                 unsafe { libc::removexattr(path.as_ptr(), name.as_ptr()) }
             }
             Self::Descriptor(fd) => unsafe { libc::fremovexattr(fd.as_raw_fd(), name.as_ptr()) },
@@ -691,7 +695,7 @@ impl MetadataOp {
                     })?;
                 }
                 MetadataTarget::Pinned(fd) => {
-                    let path = ProcFd::new(fd.as_fd()).proc_path();
+                    let path = MetadataTarget::pinned_path(fd);
                     NixErrno::result(unsafe { libc::chmod(path.as_ptr(), *mode) })?;
                 }
                 MetadataTarget::Descriptor(fd) => {
@@ -722,7 +726,7 @@ impl MetadataOp {
                         )
                     },
                     MetadataTarget::Pinned(fd) => {
-                        let path = ProcFd::new(fd.as_fd()).proc_path();
+                        let path = MetadataTarget::pinned_path(fd);
                         unsafe { libc::chown(path.as_ptr(), *uid, *gid) }
                     }
                     MetadataTarget::Descriptor(fd) => unsafe {
@@ -749,7 +753,7 @@ impl MetadataOp {
                         )
                     },
                     MetadataTarget::Pinned(fd) => {
-                        let path = ProcFd::new(fd.as_fd()).proc_path();
+                        let path = MetadataTarget::pinned_path(fd);
                         unsafe { libc::utimensat(libc::AT_FDCWD, path.as_ptr(), times, 0) }
                     }
                     MetadataTarget::Descriptor(fd) => unsafe {
