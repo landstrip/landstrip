@@ -13,35 +13,43 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{HashMap, hash_map::Entry};
 use std::ffi::OsString;
 
+/// Whether a denial may be sent to the monitor for a user decision.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum QueryPermission {
+pub enum QueryPermission {
+    /// The monitor may ask the responder.
     Ask,
+    /// The denial is final and must not be queried.
     Final,
 }
 
 impl QueryPermission {
-    pub(crate) const fn unless_final(final_denial: bool) -> Self {
+    /// Returns [`QueryPermission::Final`] when `final_denial` is set, otherwise
+    /// [`QueryPermission::Ask`].
+    #[must_use]
+    pub const fn unless_final(final_denial: bool) -> Self {
         if final_denial { Self::Final } else { Self::Ask }
     }
 
-    pub(crate) const fn can_query(self) -> bool {
+    /// Returns whether the monitor may query this denial.
+    #[must_use]
+    pub const fn can_query(self) -> bool {
         matches!(self, Self::Ask)
     }
 }
 
 /// An access the rules refused.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(crate) enum Denial {
+pub enum Denial {
+    /// A filesystem access refusal.
     Filesystem(FilesystemDenial),
+    /// A network access refusal.
     Network(NetworkDenial),
 }
 
 impl Denial {
-    pub(crate) fn network(
-        operation: NetworkOperation,
-        target: OsString,
-        process: ProcessContext,
-    ) -> Self {
+    /// Creates a network denial for the given operation and target.
+    #[must_use]
+    pub fn network(operation: NetworkOperation, target: OsString, process: ProcessContext) -> Self {
         Self::Network(NetworkDenial {
             operation,
             target,
@@ -50,7 +58,9 @@ impl Denial {
     }
 
     /// What a responder's answer for this denial covers.
-    pub(crate) fn subject(&self) -> QuerySubject {
+    /// Returns the query subject covered by a responder's answer.
+    #[must_use]
+    pub fn subject(&self) -> QuerySubject {
         match self {
             Self::Filesystem(denial) => QuerySubject::filesystem(denial.operation, &denial.path),
             Self::Network(denial) => QuerySubject::network(denial.operation, &denial.target),
@@ -59,7 +69,10 @@ impl Denial {
 
     /// Whether the denial is reported only when the payload fails: a read no
     /// root grants is what explains the failure, and is noise otherwise.
-    pub(crate) fn explains_failure(&self) -> bool {
+    /// Returns whether the denial explains a payload failure rather than
+    /// being noise.
+    #[must_use]
+    pub fn explains_failure(&self) -> bool {
         matches!(
             self,
             Self::Filesystem(FilesystemDenial {
@@ -71,7 +84,9 @@ impl Denial {
     }
 
     /// Asks about the denial if it has a `query_id`, and reports it otherwise.
-    pub(crate) const fn event(&self, query_id: Option<QueryId>) -> Event<'_> {
+    /// Builds the monitor event for this denial.
+    #[must_use]
+    pub const fn event(&self, query_id: Option<QueryId>) -> Event<'_> {
         match self {
             Self::Filesystem(denial) => Event::Filesystem(denial, query_id),
             Self::Network(denial) => Event::Network(denial, query_id),
@@ -84,25 +99,34 @@ const MAX_SUBJECT_BYTES: usize = 1024 * 1024;
 
 /// Retains responder decisions without eviction for the lifetime of the cache.
 #[derive(Clone, Default)]
-pub(crate) struct Approvals {
+pub struct Approvals {
     decisions: HashMap<QuerySubject, ReplyAction>,
     subject_bytes: usize,
 }
 
 impl Approvals {
-    pub(crate) fn get(&self, subject: &QuerySubject) -> Option<ReplyAction> {
+    /// Returns the retained decision for `subject`, if any.
+    #[must_use]
+    pub fn get(&self, subject: &QuerySubject) -> Option<ReplyAction> {
         self.decisions.get(subject).copied()
     }
 
     /// Whether a cache miss can become a new entry. Capacity only decreases, so
     /// a subject that cannot fit will also be denied on future cache misses.
-    pub(crate) fn has_room_for(&self, subject: &QuerySubject) -> bool {
+    /// Returns whether a cache miss for `subject` can be retained.
+    #[must_use]
+    pub fn has_room_for(&self, subject: &QuerySubject) -> bool {
         self.decisions.len() < MAX_DECISIONS
             && subject.byte_len() <= MAX_SUBJECT_BYTES - self.subject_bytes
     }
 
-    /// Returns the subject if its decision could not be retained.
-    pub(crate) fn try_insert(
+    /// Stores a decision, returning the subject unchanged if the cache is full.
+    ///
+    /// # Errors
+    ///
+    /// Returns the given subject when retaining its decision would exceed the
+    /// cache's entry or size limit.
+    pub fn try_insert(
         &mut self,
         subject: QuerySubject,
         action: ReplyAction,

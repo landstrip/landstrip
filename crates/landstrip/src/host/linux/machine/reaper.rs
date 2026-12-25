@@ -10,11 +10,11 @@
 //! after the broker restarted by a native exec releases the machine it ran
 //! before. The reaper exits once every sandboxed process has exited.
 
-use super::super::process::open_pidfd;
 use super::fds::{BrokerFd, GuestFd};
 use super::handoff::{Inherited, RestartImage};
 use anyhow::{Context, Result, ensure};
 use kvm_ioctls::VmFd;
+use landstrip_linux::process::open_pidfd;
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::socket::{

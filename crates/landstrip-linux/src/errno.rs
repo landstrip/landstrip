@@ -1,14 +1,27 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+//! Conversions between kernel errno types used by the Linux interfaces.
+
 use std::io;
 use syscalls::Errno;
 
-pub(super) trait ErrnoExt: Sized {
+/// Conversions between `syscalls::Errno`, `nix` errno values, and `io::Error`.
+pub trait ErrnoExt: Sized {
+    /// Returns the errno value as a negative syscall return value.
     fn negated(self) -> u64;
+
+    /// Converts a `nix` errno into this errno type.
     fn from_nix(errno: nix::errno::Errno) -> Self;
+
+    /// Extracts the raw OS error from `error`, or returns `fallback` when it
+    /// does not carry a positive errno.
     fn from_io(error: &io::Error, fallback: Self) -> Self;
+
+    /// Returns the pending OS error, or `fallback` when none is available.
     fn last_os(fallback: Self) -> Self;
+
+    /// Converts this errno into an `io::Error`.
     fn into_io(self) -> io::Error;
 }
 

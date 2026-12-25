@@ -8,7 +8,6 @@
 //! and the initial stack describes both images, so the interpreter can relocate
 //! the payload and map its libraries through the syscall broker.
 
-use super::super::path_resolution::SymlinkMode;
 use super::ErrnoExt;
 use super::fds::GuestFd;
 use super::handoff::{Inherited, SealedFile};
@@ -22,6 +21,7 @@ use goblin::elf::Elf;
 use goblin::elf::header::{ET_DYN, ET_EXEC, Header};
 use goblin::elf::program_header::program_header64::SIZEOF_PHDR;
 use goblin::elf::program_header::{PT_INTERP, PT_LOAD, ProgramHeader};
+use landstrip_linux::path_resolution::SymlinkMode;
 use memmap2::Mmap;
 use serde::{Deserialize, Serialize};
 use std::ffi::{CString, OsStr, OsString};

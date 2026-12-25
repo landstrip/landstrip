@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+//! Launcher signal blocking and forwarding.
+
 use anyhow::{Context, Result};
 use landstrip_sandbox::control::{Action, Control};
 use landstrip_sandbox::error::Error;
@@ -17,7 +19,7 @@ const FORWARDED_SIGNALS: [Signal; 4] = [
 ];
 
 /// Blocks launcher signals until the parent can cancel setup or forward them.
-pub(super) struct PendingSignals<'a> {
+pub struct PendingSignals<'a> {
     control: &'a dyn Control,
     sfd: SignalFd,
     old_mask: Option<SigSet>,
@@ -25,21 +27,38 @@ pub(super) struct PendingSignals<'a> {
 
 impl<'a> PendingSignals<'a> {
     /// The signal the job's lifecycle asks for now, if any.
-    pub(super) fn tick(&self) -> std::io::Result<Option<Signal>> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the job control reports a failure.
+    pub fn tick(&self) -> std::io::Result<Option<Signal>> {
         Ok(self.control.tick()?.map(|action| match action {
             Action::Terminate => Signal::SIGTERM,
             Action::Kill => Signal::SIGKILL,
         }))
     }
 
-    pub(super) fn send(child: Pid, signal: Signal) -> Result<()> {
+    /// Sends `signal` to `child`, treating an already exited process as
+    /// success.
+    ///
+    /// # Errors
+    ///
+    /// Returns a supervision error for any failure other than `ESRCH`.
+    pub fn send(child: Pid, signal: Signal) -> Result<()> {
         match signal::kill(child, signal) {
             Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
             Err(error) => Err(Error::supervise_errno(error).into()),
         }
     }
 
-    pub(super) fn block(control: &'a dyn Control) -> Result<Self> {
+    /// Blocks forwarded termination signals and creates the signalfd that
+    /// reads them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the signal mask cannot be changed or the
+    /// signalfd cannot be created.
+    pub fn block(control: &'a dyn Control) -> Result<Self> {
         let mut mask = SigSet::empty();
         for &sig in &FORWARDED_SIGNALS {
             mask.add(sig);
@@ -66,11 +85,18 @@ impl<'a> PendingSignals<'a> {
         })
     }
 
-    pub(super) fn as_fd(&self) -> BorrowedFd<'_> {
+    /// Returns the descriptor that becomes readable for pending signals.
+    #[must_use]
+    pub fn as_fd(&self) -> BorrowedFd<'_> {
         self.sfd.as_fd()
     }
 
-    pub(super) fn next_termination(&mut self) -> Result<Option<Signal>> {
+    /// Reads the next pending termination signal, notifying job control.
+    ///
+    /// # Errors
+    ///
+    /// Returns a supervision error when the signalfd cannot be read.
+    pub fn next_termination(&mut self) -> Result<Option<Signal>> {
         while let Some(info) = self.sfd.read_signal().map_err(Error::supervise)? {
             if let Ok(sig) = Signal::try_from(info.ssi_signo.cast_signed())
                 && FORWARDED_SIGNALS.contains(&sig)
@@ -82,7 +108,14 @@ impl<'a> PendingSignals<'a> {
         Ok(None)
     }
 
-    pub(super) fn forward_to(&mut self, child: Pid) -> Result<bool> {
+    /// Forwards every pending termination signal to `child`.
+    ///
+    /// Returns whether at least one signal was forwarded.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when reading or forwarding a signal fails.
+    pub fn forward_to(&mut self, child: Pid) -> Result<bool> {
         let mut forwarded = false;
         while let Some(sig) = self.next_termination()? {
             Self::send(child, sig)?;
@@ -91,7 +124,12 @@ impl<'a> PendingSignals<'a> {
         Ok(forwarded)
     }
 
-    pub(super) fn restore(mut self) -> Result<()> {
+    /// Restores the original signal mask.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the previous mask cannot be restored.
+    pub fn restore(mut self) -> Result<()> {
         self.restore_mask().context("restore forwarded signal mask")
     }
 
@@ -114,28 +152,47 @@ impl Drop for PendingSignals<'_> {
 
 /// Forwards termination signals to the payload. The signalfd also receives
 /// `SIGCHLD`, which only wakes the caller for child and tracee stops.
-pub(super) struct ForwardSignals<'a> {
+pub struct ForwardSignals<'a> {
     child: Pid,
     pending: PendingSignals<'a>,
 }
 
 impl<'a> ForwardSignals<'a> {
-    pub(super) fn new(child: Pid, control: &'a dyn Control) -> Result<Self> {
+    /// Creates signal forwarding for `child` and blocks forwarded signals.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when blocking the signal mask or creating the signalfd
+    /// fails.
+    pub fn new(child: Pid, control: &'a dyn Control) -> Result<Self> {
         Ok(Self {
             child,
             pending: PendingSignals::block(control)?,
         })
     }
 
-    pub(super) fn as_fd(&self) -> BorrowedFd<'_> {
+    /// Returns the descriptor that becomes readable for pending signals.
+    #[must_use]
+    pub fn as_fd(&self) -> BorrowedFd<'_> {
         self.pending.as_fd()
     }
 
-    pub(super) fn tick(&self) -> std::io::Result<Option<Signal>> {
+    /// Returns the signal requested by job control, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the job control reports a failure.
+    pub fn tick(&self) -> std::io::Result<Option<Signal>> {
         self.pending.tick()
     }
 
-    pub(super) fn process_pending(&mut self) -> Result<bool> {
+    /// Forwards pending termination signals to the child and reports whether
+    /// any were forwarded.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when reading or sending a signal fails.
+    pub fn process_pending(&mut self) -> Result<bool> {
         self.pending.forward_to(self.child)
     }
 }

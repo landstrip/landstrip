@@ -32,6 +32,7 @@ fi
 cargo_packages=(
   landstrip-sandbox
   landstrip-protocol
+  landstrip-linux
   landstrip
 )
 platforms=(

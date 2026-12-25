@@ -13,13 +13,17 @@ use std::path::Path;
 
 /// Kind of access a syscall asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Access {
+pub enum Access {
+    /// Reading a path.
     Read,
+    /// Writing a path.
     Write,
 }
 
 impl Access {
-    pub(crate) const fn from_open_flags(flags: i32) -> Self {
+    /// Classifies `open` flags as read-only or writable access.
+    #[must_use]
+    pub const fn from_open_flags(flags: i32) -> Self {
         const WRITES: i32 = libc::O_CREAT | libc::O_TRUNC | libc::O_APPEND;
         if flags & libc::O_ACCMODE == libc::O_RDONLY && flags & WRITES == 0 {
             Self::Read
@@ -40,7 +44,7 @@ impl From<Access> for FilesystemOperation {
 
 /// What a mutation does, in the terms the rules distinguish.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Mutation {
+pub enum Mutation {
     /// Creates a directory, which an existing name answers with `EEXIST`.
     Mkdir,
     /// Removes a name, which a missing one answers with `ENOENT`.
@@ -59,11 +63,11 @@ impl Mutation {
 
 /// A path a syscall names, in the forms the rules are written against.
 #[derive(Clone, Copy)]
-pub(crate) struct Target<'a> {
+pub struct Target<'a> {
     /// The canonical path the rules match.
-    pub(crate) label: &'a Path,
+    pub label: &'a Path,
     /// The path as the payload spelled it, cleaned lexically.
-    pub(crate) lexical: &'a Path,
+    pub lexical: &'a Path,
 }
 
 impl Target<'_> {
@@ -74,14 +78,16 @@ impl Target<'_> {
 
 /// An access the rules refuse to one target of a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Refusal {
+pub struct Refusal {
     /// Which of the request's targets is refused.
-    pub(crate) index: usize,
-    pub(crate) access: Access,
-    pub(crate) reason: DenialReason,
+    pub index: usize,
+    /// Access direction that was refused.
+    pub access: Access,
+    /// Policy reason for the refusal.
+    pub reason: DenialReason,
     /// Whether a responder may grant the access. A refusal that rests on a
     /// rule the payload cannot argue with is not.
-    pub(crate) query: QueryPermission,
+    pub query: QueryPermission,
 }
 
 impl Refusal {
@@ -114,15 +120,19 @@ impl Refusal {
 }
 
 /// A request a syscall makes of the filesystem.
-pub(crate) enum Request<'a> {
+pub enum Request<'a> {
     /// One access to a target.
     Access(Access, Target<'a>),
     /// An `open`-style request for reading, writing, or both. An unnamed
     /// temporary file uses `WriteTarget::Unnamed`.
     Open {
+        /// Target path of the open.
         target: Target<'a>,
+        /// Whether read access is requested.
         read: bool,
+        /// Whether write access is requested.
         write: bool,
+        /// Write target classification for policy matching.
         write_target: WriteTarget,
     },
     /// A Unix socket `bind`, which creates the socket's filesystem entry.
@@ -134,26 +144,30 @@ pub(crate) enum Request<'a> {
 /// The refusals of a request, in the order a responder is asked about them.
 /// An empty verdict allows the request.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct Verdict(Vec<Refusal>);
+pub struct Verdict(Vec<Refusal>);
 
 impl Verdict {
     fn one(refusal: Option<Refusal>) -> Self {
         Self(refusal.into_iter().collect())
     }
 
-    pub(crate) fn into_refusals(self) -> Vec<Refusal> {
+    /// Returns all refusals in responder order.
+    #[must_use]
+    pub fn into_refusals(self) -> Vec<Refusal> {
         self.0
     }
 
     /// The refusal a responder is asked about first.
-    pub(crate) fn first(self) -> Option<Refusal> {
+    #[must_use]
+    pub fn first(self) -> Option<Refusal> {
         self.0.into_iter().next()
     }
 }
 
 impl Request<'_> {
     /// Applies `rules` to the request.
-    pub(crate) fn decide(&self, rules: &AccessPolicy) -> Verdict {
+    #[must_use]
+    pub fn decide(&self, rules: &AccessPolicy) -> Verdict {
         match *self {
             Self::Access(access, target) => Verdict::one(Self::access(rules, access, target)),
             Self::Open {

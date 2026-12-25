@@ -121,7 +121,7 @@ impl Invocation {
                 let report = DoctorReport::new(
                     shields,
                     #[cfg(linux_supported)]
-                    crate::host::linux::placement::Placement::probe(),
+                    landstrip_linux::placement::Placement::probe(),
                     result,
                 );
                 Ok(CommandOutcome::report(true, report)?)

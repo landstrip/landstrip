@@ -7,12 +7,12 @@
 //! policy before the broker forwards `bind` or `connect`. Unix socket paths are
 //! resolved through the filesystem policy, so a bind also needs a write grant.
 
-use super::super::denial::QueryPermission;
-use super::super::mediation::{Request, Target};
-use super::super::path_resolution::SymlinkMode;
-use super::super::sockaddr::{self, UnixTarget};
 use super::ErrnoExt;
 use super::policy::{Denial, Policy};
+use landstrip_linux::denial::QueryPermission;
+use landstrip_linux::mediation::{Request, Target};
+use landstrip_linux::path_resolution::SymlinkMode;
+use landstrip_linux::sockaddr::{self, UnixTarget};
 use landstrip_sandbox::monitor::NetworkOperation;
 use landstrip_sandbox::policy::{SessionBusMode, UnixPathAccess, UnixSocketAccess};
 use socket2::SockRef;

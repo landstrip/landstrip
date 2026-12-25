@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::errno::ErrnoExt;
-use super::super::mediation::Target;
-pub(crate) use super::super::path_resolution::MissingTarget;
-use super::super::path_resolution::{
-    LinkTarget, LinkWalk, Lookup, ResolveFlags, SymlinkMode, WalkBase, WalkResult, probe,
-};
-use super::super::process::{ProcessStatus, open_pidfd};
-use super::super::remote_memory::RemoteMemory;
 use super::error::{BrokerError, SysResult};
 use super::procfs::{Anchor, ProcFd, ProcPath};
+use landstrip_linux::errno::ErrnoExt;
+use landstrip_linux::mediation::Target;
+pub(crate) use landstrip_linux::path_resolution::MissingTarget;
+use landstrip_linux::path_resolution::{
+    LinkTarget, LinkWalk, Lookup, ResolveFlags, SymlinkMode, WalkBase, WalkResult, probe,
+};
+use landstrip_linux::process::{ProcessStatus, open_pidfd};
+use landstrip_linux::remote_memory::RemoteMemory;
 use landstrip_sandbox::monitor::ProcessContext;
 use landstrip_sandbox::paths::PathExt;
 use nix::errno::Errno as NixErrno;

@@ -361,6 +361,7 @@ dependencies = [
  "kvm-bindings",
  "kvm-ioctls",
  "landlock",
+ "landstrip-linux",
  "landstrip-protocol",
  "landstrip-sandbox",
  "libc",
@@ -386,6 +387,29 @@ dependencies = [
  "xattr",
  "zerocopy",
  "zeroize",
+]
+
+[[package]]
+name = "landstrip-linux"
+version = "0.27.10"
+dependencies = [
+ "anyhow",
+ "bitflags 2.13.2",
+ "debus",
+ "getrandom",
+ "hex",
+ "landstrip-sandbox",
+ "libc",
+ "linux-raw-sys",
+ "nix",
+ "rustix",
+ "serde",
+ "serde_json",
+ "socket2",
+ "syscalls",
+ "thiserror",
+ "tracing",
+ "xattr",
 ]
 
 [[package]]

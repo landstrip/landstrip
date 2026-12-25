@@ -21,9 +21,11 @@ use apple::Seatbelt;
 #[cfg(not(any(linux_supported, target_os = "macos", target_os = "windows")))]
 pub(crate) use fallback::Native;
 #[cfg(linux_supported)]
+pub(crate) use landstrip_linux::native::Native;
+#[cfg(linux_supported)]
 use linux::container::{Activation, ContainerShield};
 #[cfg(linux_supported)]
-pub(crate) use linux::{machine::MachineShield, native::Native};
+pub(crate) use linux::machine::MachineShield;
 #[cfg(target_os = "windows")]
 use windows::{AppContainer, RestrictedUser};
 #[cfg(target_os = "windows")]

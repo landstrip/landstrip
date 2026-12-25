@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::path_resolution::openat2;
 use super::error::{BrokerError, SysResult};
+use landstrip_linux::path_resolution::openat2;
 use linux_raw_sys::general::open_how;
 use nix::errno::Errno as NixErrno;
 use nix::fcntl::AtFlags;

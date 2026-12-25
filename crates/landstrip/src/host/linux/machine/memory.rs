@@ -6,9 +6,9 @@
 //! Guest physical addresses are offsets into this mapping, so the host address
 //! of a guest buffer is the mapping base plus the guest address.
 
-use super::super::remote_memory::RemoteMemory;
 use super::ErrnoExt;
 use anyhow::{Context, Result, bail};
+use landstrip_linux::remote_memory::RemoteMemory;
 use memmap2::{MmapMut, MmapRaw};
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::io;

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::process::ProcessStatus;
 use anyhow::Result;
+use landstrip_linux::process::ProcessStatus;
 use landstrip_sandbox::error::Error as LandstripError;
 use nix::errno::Errno;
 use nix::sys::prctl;

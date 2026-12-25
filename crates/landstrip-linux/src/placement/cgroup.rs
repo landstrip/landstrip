@@ -22,9 +22,13 @@ use std::time::{Duration, Instant};
 const MOUNT: &str = "/sys/fs/cgroup";
 
 /// The cgroup controllers behind a set of resource limits.
-pub(crate) trait CgroupLimits: Sized {
+/// Resource limits mapped onto cgroup controllers.
+pub trait CgroupLimits: Sized {
     /// Drops every limit whose controller is not in `available`.
+    #[must_use]
     fn supported_by(self, available: Controllers) -> Self;
+
+    /// Returns the controllers required by the configured limits.
     fn controllers(&self) -> Controllers;
 }
 
@@ -123,7 +127,7 @@ enum Occupancy {
 /// controller is not enabled there.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Usage {
+pub struct Usage {
     #[serde(skip_serializing_if = "Option::is_none")]
     memory_current: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -139,7 +143,7 @@ pub(crate) struct Usage {
 /// One cgroup directory in the unified hierarchy.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
-pub(crate) struct Cgroup {
+pub struct Cgroup {
     /// The path relative to the cgroup root, as `/proc/PID/cgroup` names it.
     name: PathBuf,
 }
@@ -163,12 +167,22 @@ impl<'de> Deserialize<'de> for Cgroup {
 
 impl Cgroup {
     /// The cgroup the calling process belongs to.
-    pub(crate) fn current() -> Result<Self> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the unified hierarchy is absent or the process
+    /// membership cannot be read.
+    pub fn current() -> Result<Self> {
         Self::of_file(Path::new("/proc/self/cgroup"))
     }
 
     /// The cgroup a process belongs to.
-    pub(crate) fn of_process(pid: Pid) -> Result<Self> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the unified hierarchy is absent or the process
+    /// membership cannot be read.
+    pub fn of_process(pid: Pid) -> Result<Self> {
         Self::of_file(&Path::new("/proc").join(pid.to_string()).join("cgroup"))
     }
 
@@ -193,17 +207,23 @@ impl Cgroup {
         Ok(Self { name: name.into() })
     }
 
-    pub(crate) fn name(&self) -> &Path {
+    /// Returns the path relative to the cgroup root.
+    #[must_use]
+    pub fn name(&self) -> &Path {
         &self.name
     }
 
     /// Whether `other` is this cgroup or one below it.
-    pub(crate) fn encloses(&self, other: &Self) -> bool {
+    /// Returns whether `other` is this cgroup or one below it.
+    #[must_use]
+    pub fn encloses(&self, other: &Self) -> bool {
         other.name.starts_with(&self.name)
     }
 
     /// What the subtree has used, as far as its controllers account for it.
-    pub(crate) fn usage(&self) -> Usage {
+    /// Returns the resource usage accounted by this subtree.
+    #[must_use]
+    pub fn usage(&self) -> Usage {
         Usage {
             memory_current: self.counter("memory.current"),
             memory_peak: self.counter("memory.peak"),
@@ -238,12 +258,18 @@ impl Cgroup {
         fs::write(self.file(name), value)
     }
 
-    pub(crate) fn parent(&self) -> Option<Self> {
+    /// Returns the parent cgroup, if this is not the hierarchy root.
+    #[must_use]
+    pub fn parent(&self) -> Option<Self> {
         self.name.parent().map(|name| Self { name: name.into() })
     }
 
     /// The controllers this cgroup may hand to its children.
-    pub(crate) fn controllers(&self) -> Result<Controllers> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `cgroup.controllers` cannot be read.
+    pub fn controllers(&self) -> Result<Controllers> {
         self.read("cgroup.controllers")
             .map(|list| Controller::parse(&list))
     }
@@ -251,7 +277,12 @@ impl Cgroup {
     /// The controllers this cgroup can give a new child without changes
     /// elsewhere: those it already enables, and the rest it may delegate if
     /// it can be emptied of processes once `sandbox` has moved out.
-    pub(crate) fn offers(&self, sandbox: Option<Pid>) -> Result<Controllers> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the cgroup's subtree control or occupancy cannot
+    /// be read.
+    pub fn offers(&self, sandbox: Option<Pid>) -> Result<Controllers> {
         let enabled = self.subtree_control()?;
         Ok(if matches!(self.occupancy(sandbox)?, Occupancy::Shared) {
             enabled
@@ -269,7 +300,9 @@ impl Cgroup {
     /// that takes explicit delegation; ownership alone also covers cgroups
     /// the service manager keeps for itself. Elsewhere, ownership of the
     /// files that create children and move processes is the delegation.
-    pub(crate) fn is_delegated(&self) -> bool {
+    /// Returns whether this process may manage the cgroup's subtree.
+    #[must_use]
+    pub fn is_delegated(&self) -> bool {
         let dir = self.dir();
         if Path::new("/run/systemd/system").is_dir() {
             return ["trusted.delegate", "user.delegate"]
@@ -290,13 +323,17 @@ impl Cgroup {
     }
 
     /// This cgroup and its parent, where this process may manage the subtree.
-    pub(crate) fn delegation_candidates(self) -> impl Iterator<Item = Self> {
+    pub fn delegation_candidates(self) -> impl Iterator<Item = Self> {
         let parent = self.parent();
         iter::once(self).chain(parent).filter(Self::is_delegated)
     }
 
-    /// Prefer the delegated cgroup offering the most requested controllers.
-    pub(crate) fn delegation_point(self, wanted: Controllers, sandbox: Pid) -> Result<Self> {
+    /// Prefers the delegated cgroup offering the most requested controllers.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when neither this cgroup nor its parent is delegated.
+    pub fn delegation_point(self, wanted: Controllers, sandbox: Pid) -> Result<Self> {
         let name = self.name.clone();
         self.delegation_candidates()
             .filter_map(|candidate| {
@@ -308,9 +345,14 @@ impl Cgroup {
             .with_context(|| format!("no delegation at {} or its parent", name.display()))
     }
 
-    /// Enable controllers for this cgroup's children, which must not
-    /// include a process other than the launcher.
-    pub(crate) fn enable(&self, wanted: Controllers) -> Result<()> {
+    /// Enables controllers for this cgroup's children, which must not include
+    /// a process other than the launcher.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the controllers are unavailable, other processes
+    /// prevent enabling them, or writing `cgroup.subtree_control` fails.
+    pub fn enable(&self, wanted: Controllers) -> Result<()> {
         let missing = wanted & !self.subtree_control()?;
         if missing.is_empty() {
             return Ok(());
@@ -387,8 +429,12 @@ impl Cgroup {
             .collect()
     }
 
-    /// Create a child cgroup, or open it if it already exists.
-    pub(crate) fn child(&self, name: &str) -> Result<Self> {
+    /// Creates a child cgroup, or returns it if it already exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the child directory cannot be created.
+    pub fn child(&self, name: &str) -> Result<Self> {
         let child = Self {
             name: self.name.join(name),
         };
@@ -400,13 +446,19 @@ impl Cgroup {
         }
     }
 
-    /// Move a process, but not threads it has already started elsewhere.
-    pub(crate) fn admit(&self, pid: Pid) -> Result<()> {
+    /// Moves a process, but not threads it has already started elsewhere.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when writing `cgroup.procs` fails.
+    pub fn admit(&self, pid: Pid) -> Result<()> {
         self.write("cgroup.procs", &pid.to_string())
             .with_context(|| format!("move {pid} into cgroup {}", self.name.display()))
     }
 
-    pub(super) fn apply(&self, parent: &Self, limits: &ResourceLimits) {
+    /// Applies each configured limit after enabling its controller on
+    /// `parent`.
+    pub fn apply(&self, parent: &Self, limits: &ResourceLimits) {
         for (controller, value) in Controller::settings(limits) {
             let file = controller.file();
             if let Err(error) = parent
@@ -418,9 +470,14 @@ impl Cgroup {
         }
     }
 
-    /// Confirm the kernel enforces each limit here, as a cgroup a service
+    /// Confirms the kernel enforces each limit here, as a cgroup a service
     /// manager created may lack a controller it was asked to configure.
-    pub(crate) fn verify(&self, limits: &ResourceLimits) -> Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a limit file cannot be read or a configured limit
+    /// is not enforced.
+    pub fn verify(&self, limits: &ResourceLimits) -> Result<()> {
         // A service manager picks its own CPU period, so only check that a
         // quota exists there.
         for (controller, value) in Controller::settings(limits) {
@@ -440,9 +497,14 @@ impl Cgroup {
         Ok(())
     }
 
-    /// Kill every process left in the cgroup and remove it, waiting at most
+    /// Kills every process left in the cgroup and removes it, waiting at most
     /// `timeout` for the processes to exit.
-    pub(crate) fn dispose(&self, timeout: Duration) -> Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when killing processes, waiting for emptiness, or
+    /// removing the directory fails.
+    pub fn dispose(&self, timeout: Duration) -> Result<()> {
         match self.write("cgroup.kill", "1") {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 return Err(error).context("kill cgroup processes");

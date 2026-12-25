@@ -42,8 +42,6 @@ use self::mm::{AddressSpace, MAPPING_CEILING};
 use self::monitor::{PendingDenials, QueryState, Request, Target};
 use self::signal::{AltStack, GuestSignals, PendingSignal, SIGNAL_QUEUE, SavedFrame};
 use self::timer::Timers;
-use super::super::path_resolution::SymlinkMode;
-use super::super::process::ProcessStatus;
 use super::ErrnoExt;
 use super::cancel::{Client, Request as CancelRequest};
 use super::dbus::DbusProxies;
@@ -59,6 +57,8 @@ use super::syscall::{CLONE_CHILD_TID_ARGUMENT, CLONE_TLS_ARGUMENT};
 use super::vm::{ExitReason, Machine, PAGE_BYTES, RESERVED_END, Regs, VcpuState};
 use anyhow::{Context, Result, bail};
 use kvm_ioctls::VcpuFd;
+use landstrip_linux::path_resolution::SymlinkMode;
+use landstrip_linux::process::ProcessStatus;
 use landstrip_sandbox::monitor::Monitor;
 use landstrip_sandbox::sync::{CondvarExt, MutexExt};
 use linux_raw_sys::general::{

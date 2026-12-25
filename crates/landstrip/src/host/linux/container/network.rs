@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::denial::{Denial, QueryPermission};
-use super::super::mediation::{Request, Target};
-use super::super::path_resolution::SymlinkMode;
-use super::super::sockaddr::{self, UnixTarget};
 use super::error::{BrokerError, SysResult};
 use super::grant::{Grant, SessionBusGrant, SocketAddrCall, SocketGrant};
 use super::notify::NotificationResult;
 use super::process::{MissingTarget, TargetProcess};
 use super::procfs::ProcFd;
 use super::supervise::Denials;
+use landstrip_linux::denial::{Denial, QueryPermission};
+use landstrip_linux::mediation::{Request, Target};
+use landstrip_linux::path_resolution::SymlinkMode;
+use landstrip_linux::sockaddr::{self, UnixTarget};
 use landstrip_sandbox::monitor::{FilesystemDenial, NetworkOperation};
 use landstrip_sandbox::policy::SessionBusMode;
 use landstrip_sandbox::policy::{AccessPolicy, UnixPathAccess, UnixSocketAccess};

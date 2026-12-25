@@ -7,8 +7,8 @@
 //! one.
 
 use super::InstanceRecord;
-use crate::host::linux::placement::cgroup::{Cgroup, Usage};
-use crate::host::linux::process::{ProcessStatus, open_pidfd};
+use crate::placement::cgroup::{Cgroup, Usage};
+use crate::process::{ProcessStatus, open_pidfd};
 use anyhow::{Context, anyhow};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::unistd::{Pid, Uid, geteuid};
@@ -22,15 +22,20 @@ use std::path::{Path, PathBuf};
 
 /// Why a lookup found no instance.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum LookupError {
+pub enum LookupError {
+    /// No visible launcher has the requested instance name.
     #[error("no running instance is named {0}")]
     NoSuchInstance(String),
+    /// The process is outside any Landstrip sandbox.
     #[error("the process is not in a Landstrip sandbox")]
     NotSandboxed,
+    /// The descriptor does not refer to a process.
     #[error("the file descriptor does not refer to a process")]
     NotProcess,
+    /// The process or its launcher has exited.
     #[error("the process has exited")]
     Exited,
+    /// The lookup failed for another reason.
     #[error(transparent)]
     Failed(#[from] anyhow::Error),
 }
@@ -132,23 +137,31 @@ impl Process {
 }
 
 /// A sandbox whose launcher still runs, with the record it published.
-pub(crate) struct Running {
+pub struct Running {
     record: InstanceRecord,
     launcher: Process,
 }
 
 impl Running {
-    pub(crate) const fn record(&self) -> &InstanceRecord {
+    /// Returns the record published by the launcher.
+    #[must_use]
+    pub const fn record(&self) -> &InstanceRecord {
         &self.record
     }
 
     /// Resource use, for a sandbox placed in a cgroup.
-    pub(crate) fn usage(&self) -> Option<Usage> {
+    #[must_use]
+    pub fn usage(&self) -> Option<Usage> {
         self.record.placement.cgroup().map(Cgroup::usage)
     }
 
     /// Kill namespace init, which takes the whole sandbox with it.
-    pub(crate) fn kill(&self) -> Result<(), LookupError> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when init has exited, the launcher no longer matches,
+    /// or the kill signal cannot be sent.
+    pub fn kill(&self) -> Result<(), LookupError> {
         let init =
             Process::open(Pid::from_raw(self.record.init_pid)).map_err(|_| LookupError::Exited)?;
         // The pidfd pins init before the check that it is still the
@@ -164,13 +177,18 @@ impl Running {
 }
 
 /// The launchers visible to the service.
-pub(crate) struct Registry {
+pub struct Registry {
     uid: Uid,
     namespace: NamespaceId,
 }
 
 impl Registry {
-    pub(crate) fn open() -> anyhow::Result<Self> {
+    /// Opens a registry scoped to the current user and PID namespace.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the service's PID namespace cannot be inspected.
+    pub fn open() -> anyhow::Result<Self> {
         Ok(Self {
             uid: geteuid(),
             namespace: NamespaceId::of(Path::new("/proc/self/ns/pid"))
@@ -207,7 +225,12 @@ impl Registry {
     }
 
     /// Running instances, oldest first.
-    pub(crate) fn list(&self) -> anyhow::Result<Vec<InstanceRecord>> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `/proc` cannot be listed or an instance record
+    /// cannot be inspected.
+    pub fn list(&self) -> anyhow::Result<Vec<InstanceRecord>> {
         let mut records = Vec::new();
         for running in self.scan()? {
             records.push(running?.record);
@@ -216,7 +239,13 @@ impl Registry {
         Ok(records)
     }
 
-    pub(crate) fn find(&self, id: &str) -> Result<Running, LookupError> {
+    /// Finds the running instance named `id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::NoSuchInstance`] when no matching launcher is
+    /// visible, or an error when the instance scan fails.
+    pub fn find(&self, id: &str) -> Result<Running, LookupError> {
         for running in self.scan()? {
             let running = running?;
             if running.record.id.as_str() == id {
@@ -229,7 +258,14 @@ impl Registry {
     /// The instance a process runs in. Its ancestors lead up to namespace
     /// init, whose parent is the launcher; a sandboxed process can neither
     /// change its parent nor leave the PID namespace.
-    pub(crate) fn identify(&self, pidfd: OwnedFd) -> Result<Running, LookupError> {
+    /// Finds the running instance containing the process pinned by `pidfd`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `pidfd` does not refer to a process, the process
+    /// is not sandboxed, its launcher exited, or its ancestry cannot be
+    /// verified.
+    pub fn identify(&self, pidfd: OwnedFd) -> Result<Running, LookupError> {
         let target = Process::adopt(pidfd)?;
         if target
             .namespace()

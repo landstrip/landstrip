@@ -5,9 +5,11 @@
 //! `org.freedesktop.secrets` without exposing `org.freedesktop.systemd1` or
 //! other unsandboxed session services.
 
-use super::super::dbus::{self, InodeKey, Invocation, LaunchFds, Proxy as SharedProxy, StartError};
 use super::ErrnoExt;
 use super::fds::{BrokerFd, GuestFd};
+use landstrip_linux::dbus::{
+    self, InodeKey, Invocation, LaunchFds, Proxy as SharedProxy, StartError,
+};
 use landstrip_sandbox::sync::MutexExt;
 use nix::fcntl::OFlag;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -208,7 +210,17 @@ impl Drop for NonblockScope {
     }
 }
 
-impl Proxy {
+trait ProxyExt: Sized {
+    fn verify_peer_pid(fd: RawFd, expected_pid: i32) -> bool;
+
+    fn launch(binary: &Path, upstream: BorrowedFd<'_>) -> Result<Self, Errno>;
+
+    fn is_alive(&self) -> bool;
+
+    fn spawn_detached(invocation: &Invocation<'_>) -> Result<libc::pid_t, Errno>;
+}
+
+impl ProxyExt for Proxy {
     fn verify_peer_pid(fd: RawFd, expected_pid: i32) -> bool {
         if expected_pid <= 1 {
             return false;

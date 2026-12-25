@@ -8,12 +8,12 @@ use crate::host::linux::container::network::{
 use crate::host::linux::container::process::{MissingTarget, TargetFilesystem, TargetProcess};
 use crate::host::linux::container::procfs::{OpenHow, ProcFd, ProcPath};
 use crate::host::linux::container::supervise::{Denials, SyscallClass};
-use crate::host::linux::denial::{Denial, QueryPermission};
 use crate::host::linux::machine::memory::GuardedBuffer;
-use crate::host::linux::path_resolution::SymlinkMode;
 use crate::selftest::context::{MonitorRecord, SandboxContext};
 use anyhow::{Context, Result, ensure};
 use fastrand::Rng;
+use landstrip_linux::denial::{Denial, QueryPermission};
+use landstrip_linux::path_resolution::SymlinkMode;
 use landstrip_protocol::monitor::Varlink;
 use landstrip_sandbox::monitor::{
     FilesystemDenial, FilesystemOperation, MonitorLink, NetworkOperation, ProcessContext,

@@ -279,7 +279,7 @@ impl FsProbe {
 
     #[cfg(target_os = "linux")]
     fn openat2(root: &Path) -> ProbeResult {
-        use crate::host::linux::path_resolution::openat2;
+        use landstrip_linux::path_resolution::openat2;
         use linux_raw_sys::general::{
             RESOLVE_BENEATH, RESOLVE_IN_ROOT, RESOLVE_NO_SYMLINKS, open_how,
         };

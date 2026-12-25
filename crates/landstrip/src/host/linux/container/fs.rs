@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::denial::Denial;
-use super::super::mediation::{Access, Mutation, Refusal, Request, Target};
-use super::super::mutations::MutationSpec;
-use super::super::path_resolution::SymlinkMode;
 use super::error::{BrokerError, SysResult};
 use super::grant::{Grant, MetadataOp, MetadataTarget, MutationGrant, OpenGrant};
 use super::notify::NotificationResult;
 use super::process::{MissingTarget, ResolvedPath, TargetProcess};
 use super::procfs::OpenHow;
 use super::supervise::Denials;
+use landstrip_linux::denial::Denial;
+use landstrip_linux::mediation::{Access, Mutation, Refusal, Request, Target};
+use landstrip_linux::mutations::MutationSpec;
+use landstrip_linux::path_resolution::SymlinkMode;
 use landstrip_sandbox::monitor::{FilesystemDenial, ProcessContext};
 use landstrip_sandbox::paths::PathExt;
 use landstrip_sandbox::policy::{AccessPolicy, WriteTarget};
@@ -55,7 +55,24 @@ impl SyscallArg for u64 {
     }
 }
 
-impl MutationSpec {
+trait MutationSpecExt: Sized {
+    fn missing_target(&self, index: usize, source_is_directory: bool) -> MissingTarget;
+
+    fn grant(
+        &self,
+        request: &libc::seccomp_notif,
+        process: &TargetProcess,
+        paths: Vec<(ResolvedPath, PathBuf)>,
+    ) -> SysResult<Grant>;
+
+    fn metadata_op(&self, process: &TargetProcess, args: &[u64; 6]) -> SysResult<MetadataOp>;
+
+    fn validate_flags(&self, args: &[u64; 6]) -> SysResult<()>;
+
+    fn empty_path_uses_fd(&self, args: &[u64; 6], path: &Path) -> SysResult<bool>;
+}
+
+impl MutationSpecExt for MutationSpec {
     /// What the path at `index` may name when it does not exist yet, where
     /// `source_is_directory` tells whether the first path names a directory.
     fn missing_target(&self, index: usize, source_is_directory: bool) -> MissingTarget {

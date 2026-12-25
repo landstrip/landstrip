@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::denial::{Denial, QueryPermission};
-use super::super::remote_memory::RemoteMemory;
 use super::grant::Grant;
 use anyhow::Result;
+use landstrip_linux::denial::{Denial, QueryPermission};
+use landstrip_linux::remote_memory::RemoteMemory;
 use landstrip_sandbox::error::Error as LandstripError;
 use landstrip_sandbox::monitor::{QueryId, QuerySubject};
 use nix::errno::Errno;

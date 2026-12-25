@@ -12,14 +12,18 @@ use nix::sys::stat::{Mode, fstat};
 use nix::unistd::{UnlinkatFlags, mkdtemp, read, unlinkat};
 use std::collections::{HashMap, hash_map::Entry};
 use std::fs;
+use std::hash::BuildHasher;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use syscalls::Errno;
 
+/// Device and inode pair identifying a session-bus socket.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(super) struct InodeKey {
-    pub(super) dev: u64,
-    pub(super) ino: u64,
+pub struct InodeKey {
+    /// Device number of the socket.
+    pub dev: u64,
+    /// Inode number of the socket.
+    pub ino: u64,
 }
 
 impl TryFrom<BorrowedFd<'_>> for InodeKey {
@@ -34,8 +38,14 @@ impl TryFrom<BorrowedFd<'_>> for InodeKey {
     }
 }
 
-pub(super) fn get_or_start<P, E>(
-    instances: &mut HashMap<InodeKey, P>,
+/// Returns the live proxy for `key`, replacing a dead entry by calling `start`.
+///
+/// # Errors
+///
+/// Returns the error from `start` when no live proxy exists and starting one
+/// fails.
+pub fn get_or_start<P, E, S: BuildHasher>(
+    instances: &mut HashMap<InodeKey, P, S>,
     key: InodeKey,
     is_alive: impl FnOnce(&mut P) -> bool,
     start: impl FnOnce() -> Result<P, E>,
@@ -51,20 +61,30 @@ pub(super) fn get_or_start<P, E>(
     })
 }
 
-pub(super) struct LaunchFds<F> {
-    pub(super) upstream: F,
-    pub(super) directory: F,
-    pub(super) sync: F,
-    pub(super) keepalive: F,
+/// File descriptors passed to a newly spawned session-bus proxy.
+pub struct LaunchFds<F> {
+    /// Descriptor for the upstream session bus.
+    pub upstream: F,
+    /// Descriptor for the private proxy directory.
+    pub directory: F,
+    /// Readiness pipe descriptor.
+    pub sync: F,
+    /// Keepalive descriptor held by the broker.
+    pub keepalive: F,
 }
 
-pub(super) struct Invocation<'a> {
-    pub(super) binary: &'a Path,
-    pub(super) retained: [RawFd; 3],
+/// Process invocation details for a session-bus proxy.
+pub struct Invocation<'a> {
+    /// Path to the proxy executable.
+    pub binary: &'a Path,
+    /// Descriptors retained across the proxy's `exec`.
+    pub retained: [RawFd; 3],
 }
 
 impl Invocation<'_> {
-    pub(super) fn args(&self) -> [String; 5] {
+    /// Returns the proxy arguments selecting the filtered session-bus policy.
+    #[must_use]
+    pub fn args(&self) -> [String; 5] {
         let [upstream, directory, sync] = self.retained;
         [
             format!("unix:path=/proc/self/fd/{upstream}"),
@@ -76,20 +96,33 @@ impl Invocation<'_> {
     }
 }
 
-pub(super) struct Proxy<F, P> {
-    pub(super) socket: F,
-    // Close the pipe before the container child handle waits for its process.
-    pub(super) keepalive: F,
-    pub(super) process: P,
+/// A running session-bus proxy and the descriptors describing it.
+pub struct Proxy<F, P> {
+    /// Socket connected to the filtered bus.
+    pub socket: F,
+    /// Keeps the proxy alive while the broker holds it.
+    pub keepalive: F,
+    /// Handle for waiting on or terminating the proxy process.
+    pub process: P,
 }
 
-pub(super) enum StartError {
+/// Why starting a session-bus proxy failed.
+pub enum StartError {
+    /// Preparing or spawning the proxy failed.
     Setup(Errno),
+    /// The proxy did not signal readiness.
     Readiness(Errno),
 }
 
 impl<F: AsFd, P> Proxy<F, P> {
-    pub(super) fn start(
+    /// Starts a filtered proxy in a private temporary directory and pins its
+    /// socket.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`StartError`] when preparing the directory, spawning the
+    /// proxy, waiting for readiness, or pinning the bus socket fails.
+    pub fn start(
         binary: &Path,
         prepare: impl FnOnce(&Path) -> Result<LaunchFds<F>, Errno>,
         spawn: impl FnOnce(&Invocation<'_>) -> Result<P, Errno>,
@@ -130,7 +163,13 @@ impl<F: AsFd, P> Proxy<F, P> {
     }
 }
 
-pub(super) fn open_dir(path: &Path) -> Result<OwnedFd, Errno> {
+/// Opens a private proxy directory, verifying ownership and mode `0700`.
+///
+/// # Errors
+///
+/// Returns the kernel error from opening or inspecting `path`, or `EACCES`
+/// when the directory is not a private directory owned by the current user.
+pub fn open_dir(path: &Path) -> Result<OwnedFd, Errno> {
     let fd = open(
         path,
         OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
@@ -148,7 +187,14 @@ pub(super) fn open_dir(path: &Path) -> Result<OwnedFd, Errno> {
     Ok(fd)
 }
 
-pub(super) fn open_bus(dir: BorrowedFd<'_>) -> Result<OwnedFd, Errno> {
+/// Opens the `bus` socket inside a private proxy directory without following
+/// links.
+///
+/// # Errors
+///
+/// Returns the kernel error from opening or inspecting the socket, or `EACCES`
+/// when the entry is not a single-link socket owned by the current user.
+pub fn open_bus(dir: BorrowedFd<'_>) -> Result<OwnedFd, Errno> {
     let socket = probe(
         dir.as_raw_fd(),
         c"bus",
@@ -163,7 +209,12 @@ pub(super) fn open_bus(dir: BorrowedFd<'_>) -> Result<OwnedFd, Errno> {
     Ok(socket)
 }
 
-pub(super) fn retain_only(retained: &[RawFd; 3]) -> nix::Result<()> {
+/// Marks every descriptor except `retained` close-on-exec.
+///
+/// # Errors
+///
+/// Returns the kernel error when `close_range` or `fcntl` fails.
+pub fn retain_only(retained: &[RawFd; 3]) -> nix::Result<()> {
     NixErrno::result(unsafe {
         libc::syscall(
             libc::SYS_close_range,

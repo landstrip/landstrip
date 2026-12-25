@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+//! Syscall mutation metadata shared by the filesystem brokers.
+
 use self::Follow::{Always, Flag, Never, Unless};
 use super::mediation::Mutation;
 use super::path_resolution::SymlinkMode;
@@ -8,7 +10,7 @@ use syscalls::{Sysno, SysnoMap, SysnoSet};
 
 /// How a mutation resolves the entry a path argument names.
 #[derive(Clone, Copy)]
-pub(super) enum Follow {
+pub enum Follow {
     /// The entry itself, never a link it may be.
     Never,
     /// Through a link, as `utimes` and its relatives do.
@@ -20,7 +22,9 @@ pub(super) enum Follow {
 }
 
 impl Follow {
-    pub(super) fn mode(self, arguments: &[u64; 6]) -> SymlinkMode {
+    /// Returns the symlink resolution mode selected by `arguments`.
+    #[must_use]
+    pub fn mode(self, arguments: &[u64; 6]) -> SymlinkMode {
         let set = |index: usize, flag: i32| arguments[index] & u64::from(flag.cast_unsigned()) != 0;
         match self {
             Self::Never => SymlinkMode::NoFollow,
@@ -32,14 +36,15 @@ impl Follow {
 }
 
 /// One path argument of a mutation.
-pub(super) struct PathSpec {
+pub struct PathSpec {
     /// The argument that holds the directory descriptor the path is relative
     /// to, absent when the syscall takes an absolute or working directory
     /// relative path.
-    pub(super) dirfd: Option<usize>,
+    pub dirfd: Option<usize>,
     /// The argument that holds the path.
-    pub(super) path: usize,
-    pub(super) follow: Follow,
+    pub path: usize,
+    /// How the mutation resolves the path's final component.
+    pub follow: Follow,
 }
 
 impl PathSpec {
@@ -49,6 +54,15 @@ impl PathSpec {
             path,
             follow,
         }
+    }
+
+    /// Returns whether a single following path specification pins a directory.
+    #[must_use]
+    pub fn pins(specs: &[Self], arguments: &[u64; 6]) -> bool {
+        let follows = specs
+            .first()
+            .is_some_and(|spec| spec.follow.mode(arguments).follows());
+        follows && matches!(specs.len(), 1)
     }
 }
 
@@ -63,15 +77,21 @@ enum Route {
     Machine,
 }
 
-pub(crate) struct MutationSpec {
-    pub(super) syscall: Sysno,
-    pub(super) mutation: Mutation,
-    pub(super) paths: &'static [PathSpec],
+/// Metadata for one mutating syscall understood by the Linux brokers.
+pub struct MutationSpec {
+    /// Syscall represented by this specification.
+    pub syscall: Sysno,
+    /// Mutation kind presented to the policy.
+    pub mutation: Mutation,
+    /// Path arguments named by the syscall.
+    pub paths: &'static [PathSpec],
     route: Route,
 }
 
 impl MutationSpec {
-    pub(super) fn for_container(syscall: i64) -> Option<&'static Self> {
+    /// Returns the container specification for syscall number `syscall`.
+    #[must_use]
+    pub fn for_container(syscall: i64) -> Option<&'static Self> {
         let syscall = Sysno::new(usize::try_from(syscall).ok()?)?;
         MUTATION_INDEX
             .get(syscall)
@@ -79,7 +99,9 @@ impl MutationSpec {
             .filter(|spec| spec.notifies_container(true))
     }
 
-    pub(super) fn for_machine(syscall: Sysno) -> Option<&'static Self> {
+    /// Returns the machine specification for `syscall`.
+    #[must_use]
+    pub fn for_machine(syscall: Sysno) -> Option<&'static Self> {
         MUTATION_INDEX
             .get(syscall)
             .copied()
@@ -91,7 +113,10 @@ impl MutationSpec {
             })
     }
 
-    pub(super) fn notifies_container(&self, needs_filesystem: bool) -> bool {
+    /// Returns whether a container broker must notify a monitor for this
+    /// specification.
+    #[must_use]
+    pub fn notifies_container(&self, needs_filesystem: bool) -> bool {
         match self.route {
             Route::SharedBroker | Route::ContainerBroker => true,
             Route::SharedLandlock => needs_filesystem,
@@ -102,7 +127,8 @@ impl MutationSpec {
         }
     }
 
-    pub(super) fn notified(needs_filesystem: bool) -> impl Iterator<Item = i64> {
+    /// Iterates over syscall numbers a container broker must notify for.
+    pub fn notified(needs_filesystem: bool) -> impl Iterator<Item = i64> {
         MUTATIONS
             .iter()
             .filter(move |(_, spec)| spec.notifies_container(needs_filesystem))

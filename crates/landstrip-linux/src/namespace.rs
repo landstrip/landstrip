@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+//! Namespace creation, identity maps, and launch gates.
+
 use super::process::open_pidfd;
 use anyhow::{Context, Result, bail, ensure};
 use landstrip_sandbox::descriptors::Retained;
@@ -17,12 +19,16 @@ use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 
-pub(super) enum ForkResult {
+/// The launcher or child side of a namespace fork.
+pub enum ForkResult {
+    /// The launcher side holding the namespace init.
     Parent(NamespaceParent),
+    /// The child side running as PID 1 inside the new namespaces.
     Child(NamespaceChild),
 }
 
-pub(super) struct Launch {
+/// A configured fork point for creating sandbox namespaces.
+pub struct Launch {
     uid: libc::uid_t,
     gid: libc::gid_t,
     broker: OwnedFd,
@@ -31,7 +37,13 @@ pub(super) struct Launch {
 }
 
 impl Launch {
-    pub(super) fn new() -> Result<Self> {
+    /// Creates a launch gate and opens a pidfd for the launcher.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the launcher pidfd or launch pipe cannot be
+    /// created.
+    pub fn new() -> Result<Self> {
         let broker = open_pidfd(getpid(), 0).context("open broker pidfd")?;
         let (latch, gate) = io::pipe().context("create launch gate")?;
         Ok(Self {
@@ -43,13 +55,31 @@ impl Launch {
         })
     }
 
+    /// Forks the sandbox namespaces with an isolated IPC namespace.
+    ///
     /// # Safety
-    /// The launcher must be single-threaded, and the child must exec or _exit.
-    pub(super) unsafe fn fork(self) -> Result<ForkResult> {
+    ///
+    /// The launcher must be single-threaded, and the child must exec or `_exit`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `clone` fails or the child PID cannot be
+    /// represented.
+    pub unsafe fn fork(self) -> Result<ForkResult> {
         unsafe { self.fork_with_ipc(true) }
     }
 
-    pub(super) unsafe fn fork_with_ipc(self, isolate_ipc: bool) -> Result<ForkResult> {
+    /// Forks the sandbox namespaces, optionally isolating IPC.
+    ///
+    /// # Safety
+    ///
+    /// The launcher must be single-threaded, and the child must exec or `_exit`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `clone` fails or the child PID cannot be
+    /// represented.
+    pub unsafe fn fork_with_ipc(self, isolate_ipc: bool) -> Result<ForkResult> {
         let ipc = if isolate_ipc { libc::CLONE_NEWIPC } else { 0 };
         let pid = unsafe {
             libc::syscall(
@@ -85,7 +115,7 @@ impl Launch {
 /// The launcher's hold on namespace init, which does not fork the tool until
 /// the gate opens. Init thus stays the only process in the sandbox while the
 /// launcher places it in a cgroup. Dropping the gate unopened makes init fail.
-pub(super) struct NamespaceParent {
+pub struct NamespaceParent {
     pid: Pid,
     gate: PipeWriter,
 }
@@ -93,13 +123,15 @@ pub(super) struct NamespaceParent {
 impl NamespaceParent {
     const OPEN: [u8; 1] = [0];
 
-    pub(super) fn pid(&self) -> Pid {
+    /// Returns the PID of namespace init.
+    #[must_use]
+    pub fn pid(&self) -> Pid {
         self.pid
     }
 
     /// Let init fork the tool. Init that has already exited reports its
     /// failure through the shield's own channel.
-    pub(super) fn open(mut self) -> Pid {
+    pub fn open(mut self) -> Pid {
         if let Err(error) = self.gate.write_all(&Self::OPEN) {
             tracing::debug!(init_pid = self.pid.as_raw(), %error, "open launch gate");
         }
@@ -121,7 +153,8 @@ impl LaunchLatch {
     }
 }
 
-pub(super) struct NamespaceChild {
+/// Namespace init's side of a forked sandbox.
+pub struct NamespaceChild {
     uid: libc::uid_t,
     gid: libc::gid_t,
     broker: OwnedFd,
@@ -129,7 +162,14 @@ pub(super) struct NamespaceChild {
 }
 
 impl NamespaceChild {
-    pub(super) fn spawn_tool(
+    /// Sets up the namespace and forks the tool without a custom launcher
+    /// synchronization step.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when namespace setup, mount setup, or reaping the tool
+    /// fails.
+    pub fn spawn_tool(
         self,
         retained: &[RawFd],
         setup_mounts: impl FnOnce() -> Result<()>,
@@ -137,7 +177,14 @@ impl NamespaceChild {
         self.spawn_tool_with_gate(retained, &mut None, setup_mounts, || Ok(()))
     }
 
-    pub(super) fn spawn_tool_with_gate(
+    /// Sets up the namespace, waits for the launcher gate, and forks the tool
+    /// after `await_launcher` completes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when namespace setup, mount setup, `await_launcher`,
+    /// forking, or reaping the tool fails.
+    pub fn spawn_tool_with_gate(
         self,
         retained: &[RawFd],
         inherited: &mut Option<OwnedFd>,
@@ -210,7 +257,12 @@ impl NamespaceChild {
     }
 }
 
-pub(super) fn wait_for_init(child: Pid) -> nix::Result<WaitStatus> {
+/// Waits until `child` exits or is terminated by a signal.
+///
+/// # Errors
+///
+/// Returns the kernel error from `waitpid`.
+pub fn wait_for_init(child: Pid) -> nix::Result<WaitStatus> {
     loop {
         match waitpid(child, None) {
             Ok(status @ (WaitStatus::Exited(..) | WaitStatus::Signaled(..))) => return Ok(status),
@@ -220,7 +272,12 @@ pub(super) fn wait_for_init(child: Pid) -> nix::Result<WaitStatus> {
     }
 }
 
-pub(super) fn kill_and_reap(child: Pid) -> nix::Result<()> {
+/// Kills `child` if it is still alive and reaps its exit status.
+///
+/// # Errors
+///
+/// Returns the kernel error from `waitpid` or `kill`.
+pub fn kill_and_reap(child: Pid) -> nix::Result<()> {
     // Do not signal a PID that is no longer our child.
     loop {
         match waitpid(child, Some(WaitPidFlag::WNOHANG)) {
@@ -249,7 +306,12 @@ fn make_mounts_private() -> Result<()> {
     .context("make mount propagation private")
 }
 
-pub(super) fn mount_procfs(target: &str, flags: MsFlags) -> Result<()> {
+/// Mounts a fresh procfs at `target` with the given mount flags.
+///
+/// # Errors
+///
+/// Returns an error when the mount fails.
+pub fn mount_procfs(target: &str, flags: MsFlags) -> Result<()> {
     mount(
         Some("proc"),
         target,
@@ -382,14 +444,25 @@ impl InitSignals {
     }
 }
 
-pub(super) fn probe() -> Result<()> {
+/// Probes namespace creation with a standard procfs mount.
+///
+/// # Errors
+///
+/// Returns an error when creating namespaces, mounting procfs, or waiting for
+/// the probe fails.
+pub fn probe() -> Result<()> {
     probe_with(|| mount_procfs("/proc", MsFlags::empty()), || {}, || ())
 }
 
-/// Run a shield-specific probe between the namespace tool and the launcher.
+/// Runs a shield-specific probe between the namespace tool and the launcher.
 /// Each callback owns its end of any channel used to communicate with the
 /// other; close the unused end before waiting on that channel.
-pub(super) fn probe_with<T>(
+///
+/// # Errors
+///
+/// Returns an error when namespace creation, the callbacks, reading the probe
+/// result, or waiting for the probe process fails.
+pub fn probe_with<T>(
     setup_mounts: impl FnOnce() -> Result<()>,
     tool: impl FnOnce(),
     broker: impl FnOnce() -> T,

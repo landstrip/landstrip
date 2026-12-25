@@ -26,6 +26,8 @@ On Windows, use `../../target/debug/landstrip.exe`.
   and the traits every sandbox backend implements.
 - `crates/landstrip-protocol/`: Varlink interfaces, their wire types, the launch
   document, and the monitor encoding.
+- `crates/landstrip-linux/`: shared Linux kernel interfaces for path
+  resolution, mediation, namespaces, supervision, and placement.
 - `crates/landstrip/`: the CLI, jobs, Varlink service, and sandbox backends.
 
 Keep platform-specific code of this crate under the most specific directory that

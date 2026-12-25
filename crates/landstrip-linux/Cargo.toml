@@ -1,0 +1,47 @@
+[package]
+authors.workspace = true
+description = "Shared Linux kernel interfaces for Landstrip sandboxes"
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+name = "landstrip-linux"
+rust-version.workspace = true
+version.workspace = true
+
+[target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+anyhow = "1.0"
+bitflags = "2.13"
+debus = { version = "0.1", default-features = false }
+getrandom = { version = "0.4", features = ["std"] }
+hex = "0.4"
+landstrip-sandbox.workspace = true
+libc = "0.2"
+linux-raw-sys = { version = "0.12", default-features = false, features = [
+    "elf_uapi",
+    "general",
+    "ioctl",
+    "mempolicy",
+    "prctl",
+    "ptrace",
+] }
+nix = { version = "0.32", features = [
+    "fs",
+    "ioctl",
+    "mount",
+    "poll",
+    "process",
+    "sched",
+    "signal",
+    "socket",
+    "uio",
+    "user",
+] }
+rustix = { version = "1.1.6", features = ["process"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+socket2 = { version = "0.6", features = ["all"] }
+syscalls = { version = "0.8", default-features = false }
+thiserror = "2.0"
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+xattr = "1.6"

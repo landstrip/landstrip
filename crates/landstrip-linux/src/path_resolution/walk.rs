@@ -13,38 +13,57 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use syscalls::Errno;
 
+/// How a component-wise walk treats a missing final entry.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MissingTarget {
+pub enum MissingTarget {
+    /// Treat a missing entry as an error.
     Disallow,
+    /// Allow a missing file entry.
     File,
+    /// Allow a missing directory entry.
     Directory,
 }
 
-pub(in super::super) enum LinkTarget {
+/// The target resolved for a symlink encountered during a walk.
+pub enum LinkTarget {
+    /// A relative or absolute symlink target path.
     Path(OsString),
+    /// A magic-link target descriptor.
     Descriptor(OwnedFd),
 }
 
-pub(in super::super) struct Entry {
-    pub(in super::super) dir: OwnedFd,
-    pub(in super::super) name: CString,
-    pub(in super::super) target: Option<OwnedFd>,
-    pub(in super::super) from_magic_link: bool,
+/// A walked entry's parent directory and final component.
+pub struct Entry {
+    /// Directory containing the entry.
+    pub dir: OwnedFd,
+    /// Final path component.
+    pub name: CString,
+    /// Target descriptor for a magic link.
+    pub target: Option<OwnedFd>,
+    /// Whether the entry resolved through a magic link.
+    pub from_magic_link: bool,
 }
 
-pub(in super::super) struct MissingSuffix {
-    pub(in super::super) dir: OwnedFd,
+/// The walked directory and the suffix that does not exist yet.
+pub struct MissingSuffix {
+    /// Deepest existing directory.
+    pub dir: OwnedFd,
     suffix: Vec<CString>,
 }
 
 impl MissingSuffix {
-    pub(in super::super) fn label(self, parent: PathBuf) -> PathBuf {
+    /// Returns the diagnostic path for the missing suffix below `parent`.
+    #[must_use]
+    pub fn label(self, parent: PathBuf) -> PathBuf {
         append_suffix(parent, self.suffix.iter().rev().map(CString::as_bytes))
     }
 }
 
-pub(in super::super) enum WalkResult {
+/// Outcome of walking a path.
+pub enum WalkResult {
+    /// The path resolved to an entry.
     Entry(Entry),
+    /// The path ended in a missing component.
     Missing(MissingSuffix),
 }
 
@@ -106,15 +125,23 @@ fn push_components(pending: &mut Vec<CString>, path: &[u8]) -> Result<(), NulErr
     Ok(())
 }
 
-pub(in super::super) struct WalkBase<'a> {
-    pub(in super::super) root: &'a OwnedFd,
-    /// A pinned dirfd, or None for a lookup starting at the filesystem root.
-    pub(in super::super) dir: Option<OwnedFd>,
+/// The root and optional starting directory for a component-wise walk.
+pub struct WalkBase<'a> {
+    /// Pinned traversal root.
+    pub root: &'a OwnedFd,
+    /// A pinned dirfd, or `None` for a lookup starting at the filesystem root.
+    pub dir: Option<OwnedFd>,
 }
 
 impl Lookup<'_> {
-    /// Walk from a pinned root when the host cannot look up procfs as the target.
-    pub(in super::super) fn walk<E: From<Errno> + From<io::Error> + From<NulError>>(
+    /// Walks from a pinned root when the host cannot look up procfs as the
+    /// target.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error produced by `ancestry`, `read_link`, or the path
+    /// resolution, including conversion of kernel errnos into `E`.
+    pub fn walk<E: From<Errno> + From<io::Error> + From<NulError>>(
         self,
         base: WalkBase<'_>,
         follow: SymlinkMode,

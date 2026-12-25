@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::dbus::{self, Invocation, LaunchFds, Proxy, StartError};
-use super::super::errno::ErrnoExt;
 use super::error::{BrokerError, SysResult};
 use super::procfs::ProcFd;
+use landstrip_linux::dbus::{self, Invocation, LaunchFds, Proxy, StartError};
+use landstrip_linux::errno::ErrnoExt;
 use nix::fcntl::OFlag;
 use nix::sys::prctl;
 use nix::sys::signal::{self, SigSet, SigmaskHow, Signal};
@@ -19,7 +19,7 @@ use std::thread;
 use std::time::Duration;
 use syscalls::Errno;
 
-pub(super) use super::super::dbus::InodeKey;
+pub(super) use landstrip_linux::dbus::InodeKey;
 
 type DbusProxy = Proxy<OwnedFd, ProxyChild>;
 
@@ -60,7 +60,11 @@ impl DbusProxies {
     }
 }
 
-impl DbusProxy {
+trait DbusProxyExt: Sized {
+    fn launch(binary: &Path, upstream: BorrowedFd<'_>) -> SysResult<Self>;
+}
+
+impl DbusProxyExt for DbusProxy {
     fn launch(binary: &Path, upstream: BorrowedFd<'_>) -> SysResult<Self> {
         Self::start(
             binary,

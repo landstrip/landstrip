@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::denial::{Approvals, Denial, QueryPermission};
-use super::super::mutations::MutationSpec;
-use super::super::process::ProcessStatus;
-use super::super::supervision::{HostEvents, HostSupervisor};
 use super::dbus::DbusProxies;
 use super::error::{BrokerError, SysResult};
 use super::fs::FsBroker;
@@ -15,6 +11,10 @@ use super::process::TargetProcess;
 use super::relay::MonitorRelay;
 use anyhow::Result;
 use indexmap::IndexSet;
+use landstrip_linux::denial::{Approvals, Denial, QueryPermission};
+use landstrip_linux::mutations::MutationSpec;
+use landstrip_linux::process::ProcessStatus;
+use landstrip_linux::supervision::{HostEvents, HostSupervisor};
 use landstrip_sandbox::error::Error as LandstripError;
 use landstrip_sandbox::monitor::{Event, MonitorLink, QueryId, QuerySubject, ReplyAction};
 use landstrip_sandbox::policy::AccessPolicy;

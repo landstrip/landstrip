@@ -9,14 +9,14 @@
 //! to the kernel, which answers with the error the payload would have seen
 //! without a broker.
 
-use super::super::denial::QueryPermission;
-pub(crate) use super::super::mediation::{Access, Mutation};
-use super::super::mediation::{Refusal, Request, Target};
-pub(crate) use super::super::path_resolution::ResolveFlags;
-use super::super::path_resolution::{LinkWalk, Lookup, SymlinkMode};
 use super::ErrnoExt;
 use super::fds::GuestFd;
 use anyhow::Result;
+use landstrip_linux::denial::QueryPermission;
+pub(crate) use landstrip_linux::mediation::{Access, Mutation};
+use landstrip_linux::mediation::{Refusal, Request, Target};
+pub(crate) use landstrip_linux::path_resolution::ResolveFlags;
+use landstrip_linux::path_resolution::{LinkWalk, Lookup, SymlinkMode};
 use landstrip_sandbox::monitor::ProcessContext;
 use landstrip_sandbox::paths::PathExt;
 use landstrip_sandbox::policy::exec_state::Rules;

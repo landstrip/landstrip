@@ -10,14 +10,14 @@
 //! The supervisor also watches the exit of each thread with a robust list,
 //! without tracing its syscalls, to release the guest locks of a thread
 //! killed by a fatal signal. A retiring worker then keeps its watch.
-use super::super::process::ProcessStatus;
-use super::super::remote_memory::RemoteMemory;
 use super::ErrnoExt;
 use super::fds::{BrokerHandle, GuestFd};
 use super::payload::RANDOM_SIZE;
 use super::robust::{NativeHead, RobustMirror};
 use super::syscall;
 use anyhow::{Context, Result, bail};
+use landstrip_linux::process::ProcessStatus;
+use landstrip_linux::remote_memory::RemoteMemory;
 use landstrip_sandbox::sync::MutexExt;
 use linux_raw_sys::general::{FUTEX_PRIVATE_FLAG, FUTEX_WAKE};
 use linux_raw_sys::ptrace::{

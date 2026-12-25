@@ -16,10 +16,10 @@
 //! translates mirror nodes to the host addresses of the guest futex words.
 //! The kernel then releases the locks with its own atomic exit handling.
 
-use super::super::remote_memory::RemoteMemory;
 use super::memory::GuestMemory;
 use super::vm::RESERVED_END;
 use anyhow::{Context, Result};
+use landstrip_linux::remote_memory::RemoteMemory;
 use linux_raw_sys::general::{FUTEX_OWNER_DIED, FUTEX_TID_MASK, FUTEX_WAITERS, ROBUST_LIST_LIMIT};
 use std::cell::UnsafeCell;
 use std::collections::BTreeSet;

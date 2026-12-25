@@ -8,9 +8,9 @@
 
 mod registry;
 
-pub(crate) use self::registry::{LookupError, Registry};
+pub use self::registry::{LookupError, Registry};
 use super::namespace::{ForkResult, Launch, NamespaceChild, NamespaceParent, kill_and_reap};
-pub(crate) use super::placement::cgroup::Usage;
+pub use super::placement::cgroup::Usage;
 use super::placement::{Placement, PlacementRecord};
 use super::supervision::HostSupervisor;
 use anyhow::{Context, Result, ensure};
@@ -32,7 +32,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// A name unique to one sandbox, for its record, scope, or cgroup.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
-pub(crate) struct InstanceName(String);
+pub struct InstanceName(String);
 
 impl InstanceName {
     fn generate() -> Result<Self> {
@@ -44,11 +44,15 @@ impl InstanceName {
         )))
     }
 
-    pub(crate) fn as_str(&self) -> &str {
+    /// Returns the instance name as a string.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
         &self.0
     }
 
-    pub(super) fn scope(&self) -> String {
+    /// Returns the systemd scope name for this instance.
+    #[must_use]
+    pub fn scope(&self) -> String {
         format!("{}.scope", self.0)
     }
 }
@@ -56,7 +60,7 @@ impl InstanceName {
 /// The root a sandbox sees.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum Layout {
+pub enum Layout {
     /// The host root under the policy.
     Host,
     /// A private root built from a runtime and an app.
@@ -64,25 +68,46 @@ pub(crate) enum Layout {
 }
 
 /// How a sandbox was launched, as its launcher knows before forking.
-pub(super) enum LaunchMode<'a> {
+pub enum LaunchMode<'a> {
+    /// A host-root sandbox launched from a request.
     Host(HostRequest<'a>),
+    /// A private-root container sandbox.
     PrivateContainer(&'a OsStr),
 }
 
-pub(super) trait HostPayload {
+/// Payload executed inside a freshly forked namespace init.
+pub trait HostPayload {
+    /// Runs the payload in the namespace child and never returns.
     fn exec(self, child: NamespaceChild, startup: io::PipeWriter, inherited_fds: &[RawFd]) -> !;
+
+    /// Supervises the namespace init and returns its exit code.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when supervision or startup validation fails.
     fn supervise(self, launch: HostLaunch<'_>) -> Result<i32>;
 }
 
-pub(super) struct HostRequest<'a> {
-    pub(super) shields: ShieldOrder,
-    pub(super) program: &'a OsStr,
-    pub(super) limits: Option<&'a ResourceLimits>,
-    pub(super) control: &'a dyn Control,
+/// Parameters for launching a sandbox in host-root namespaces.
+pub struct HostRequest<'a> {
+    /// Ordered shields enforced for the sandbox.
+    pub shields: ShieldOrder,
+    /// Program to execute inside the sandbox.
+    pub program: &'a OsStr,
+    /// Optional resource limits applied to the sandbox.
+    pub limits: Option<&'a ResourceLimits>,
+    /// Job control used for cancellation and stop requests.
+    pub control: &'a dyn Control,
 }
 
 impl HostRequest<'_> {
-    pub(super) fn run(self, inherited_fds: Vec<OwnedFd>, payload: impl HostPayload) -> Result<i32> {
+    /// Forks the namespace init, executes `payload`, and supervises it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when namespace setup, payload execution, startup
+    /// validation, or supervision fails.
+    pub fn run(self, inherited_fds: Vec<OwnedFd>, payload: impl HostPayload) -> Result<i32> {
         let setup_error = |error: anyhow::Error| Error::sandbox_setup(error.into_boxed_dyn_error());
         let launch = Launch::new().map_err(setup_error)?;
         let isolate_ipc = !self.shields.is_empty();
@@ -108,20 +133,25 @@ impl HostRequest<'_> {
     }
 }
 
-pub(super) struct HostLaunch<'a> {
+/// The handle a payload uses to admit and supervise its sandbox.
+pub struct HostLaunch<'a> {
     request: HostRequest<'a>,
     init: NamespaceParent,
 }
 
 impl<'a> HostLaunch<'a> {
-    pub(super) fn pid(&self) -> Pid {
+    /// Returns the PID of the namespace init process.
+    #[must_use]
+    pub fn pid(&self) -> Pid {
         self.init.pid()
     }
 
-    pub(super) fn admit<T>(
-        self,
-        supervise: impl FnOnce(HostSupervisor<'a>) -> Result<T>,
-    ) -> Result<T> {
+    /// Publishes the running sandbox and runs `supervise` with its supervisor.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when publication fails or `supervise` fails.
+    pub fn admit<T>(self, supervise: impl FnOnce(HostSupervisor<'a>) -> Result<T>) -> Result<T> {
         let control = self.request.control;
         Instance::admit(LaunchMode::Host(self.request), self.init, |init| {
             supervise(HostSupervisor::new(init, control)?)
@@ -132,14 +162,20 @@ impl<'a> HostLaunch<'a> {
 /// What a launcher publishes about its sandbox.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct InstanceRecord {
-    pub(crate) id: InstanceName,
+pub struct InstanceRecord {
+    /// Unique instance name.
+    pub id: InstanceName,
     shields: ShieldOrder,
-    pub(crate) layout: Layout,
-    pub(crate) program: String,
-    pub(crate) launcher_pid: i32,
-    pub(crate) init_pid: i32,
-    pub(crate) started_usec: u64,
+    /// Root layout seen by the sandbox.
+    pub layout: Layout,
+    /// Program executed by the sandbox.
+    pub program: String,
+    /// PID of the launcher holding the record.
+    pub launcher_pid: i32,
+    /// PID of namespace init inside the launcher's namespace.
+    pub init_pid: i32,
+    /// Start time in microseconds since the Unix epoch.
+    pub started_usec: u64,
     #[serde(flatten)]
     placement: PlacementRecord,
 }
@@ -199,13 +235,18 @@ struct Publication(#[expect(dead_code, reason = "held to keep the record publish
 
 /// A sandbox its launcher has placed and published. Dropping it withdraws
 /// the record, then removes a cgroup Landstrip created.
-pub(super) struct Instance {
+pub struct Instance {
     _publication: Publication,
     _placement: Placement,
 }
 
 impl Instance {
-    pub(super) fn admit<T>(
+    /// Publishes the sandbox, runs `supervise`, and cleans up on failure.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when publication, supervision, or cleanup fails.
+    pub fn admit<T>(
         mode: LaunchMode<'_>,
         init: NamespaceParent,
         supervise: impl FnOnce(NamespaceParent) -> Result<T>,

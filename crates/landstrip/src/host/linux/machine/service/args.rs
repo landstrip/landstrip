@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::super::path_resolution::SymlinkMode;
 use super::super::ErrnoExt;
 use super::super::abi::{
     Cmsghdr, FutexWaitv, Iovec, Mmsghdr, Msghdr, PollFd, Rlimit, SigInfo, SigsetArg, Timespec,
@@ -16,6 +15,7 @@ use super::{
     ARG_BYTES_LIMIT, GuestReg, Process, SIGINFO_BYTES, TIMESPEC_BYTES, TIMEVAL_BYTES, ThreadState,
     WORD_SIZE,
 };
+use landstrip_linux::path_resolution::SymlinkMode;
 use linux_raw_sys::general::{
     FUTEX_CMD_MASK, FUTEX_CMP_REQUEUE, FUTEX_CMP_REQUEUE_PI, FUTEX_LOCK_PI, FUTEX_LOCK_PI2,
     FUTEX_REQUEUE, FUTEX_WAIT, FUTEX_WAIT_BITSET, FUTEX_WAIT_REQUEUE_PI, FUTEX_WAITV_MAX,

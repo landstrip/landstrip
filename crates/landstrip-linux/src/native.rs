@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+//! Unshielded execution inside namespaces.
+
 use super::instance::{HostLaunch, HostPayload, HostRequest};
 use super::namespace::{self, NamespaceChild, mount_procfs};
 use super::supervision::HostSupervisor;
@@ -18,14 +20,25 @@ use std::os::unix::process::CommandExt;
 use std::process::Command;
 
 /// Execution without a shield, in namespaces that only end the process tree.
-pub(crate) struct Native;
+pub struct Native;
 
 impl Native {
-    pub(crate) fn probe(_monitor: &'static dyn Monitor) -> Result<()> {
+    /// Checks that the kernel supports the namespaces used by unshielded
+    /// execution.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when required namespace support is unavailable.
+    pub fn probe(_monitor: &'static dyn Monitor) -> Result<()> {
         namespace::probe()
     }
 
-    pub(crate) fn execute(mut launch: LaunchRequest<'_>) -> Result<i32> {
+    /// Executes the payload in namespaces without a shield.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when namespace setup, supervision, or launch fails.
+    pub fn execute(mut launch: LaunchRequest<'_>) -> Result<i32> {
         let limits = launch.limits;
         HostRequest {
             shields: ShieldOrder::NATIVE,
@@ -54,7 +67,9 @@ impl Native {
         Err(Error::launch(launch.tool, error).into())
     }
 
-    pub(super) fn command(
+    /// Creates the command used to execute the unshielded payload.
+    #[must_use]
+    pub fn command(
         tool: &OsStr,
         args: &[OsString],
         environment: Option<&BTreeMap<String, String>>,

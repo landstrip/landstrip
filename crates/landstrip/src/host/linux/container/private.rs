@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::instance::{Instance, LaunchMode};
-use super::super::namespace::{ForkResult, Launch, NamespaceChild, kill_and_reap, wait_for_init};
-use super::super::signals::PendingSignals;
-use super::super::supervision::HostSupervisor;
 use super::filter::FilterSet;
 use super::landlock::{Grant, LandlockRuleset};
 use super::mounts;
@@ -14,6 +10,12 @@ use goblin::elf::header::EM_AARCH64 as NATIVE_MACHINE;
 #[cfg(target_arch = "x86_64")]
 use goblin::elf::header::EM_X86_64 as NATIVE_MACHINE;
 use goblin::elf::header::{EI_CLASS, EI_DATA, ELFCLASS64, ELFDATA2LSB, ET_DYN, ET_EXEC, header64};
+use landstrip_linux::instance::{Instance, LaunchMode};
+use landstrip_linux::namespace::{
+    ForkResult, Launch, NamespaceChild, kill_and_reap, wait_for_init,
+};
+use landstrip_linux::signals::PendingSignals;
+use landstrip_linux::supervision::HostSupervisor;
 use landstrip_sandbox::control::Control;
 use landstrip_sandbox::descriptors::Retained;
 use landstrip_sandbox::error::Error;

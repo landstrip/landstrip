@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+//! Remote process memory access with page-protection checks.
+
 use super::errno::ErrnoExt;
 use linux_raw_sys::general::{PROCFS_IOCTL_MAGIC, procmap_query, procmap_query_flags};
 use std::fs::{File, OpenOptions};
@@ -12,7 +14,17 @@ use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use syscalls::Errno;
 
-nix::ioctl_readwrite!(query_vma, PROCFS_IOCTL_MAGIC, 17, procmap_query);
+nix::ioctl_readwrite!(
+    /// Queries the virtual memory area covering a remote address.
+    ///
+    /// # Safety
+    ///
+    /// `data` must point to a valid, sized `procmap_query` request.
+    query_vma,
+    PROCFS_IOCTL_MAGIC,
+    17,
+    procmap_query
+);
 
 /// Whether `process_vm_readv` and `process_vm_writev` exist on this kernel.
 static CROSS_MEMORY_ATTACH: AtomicBool = AtomicBool::new(true);
@@ -23,18 +35,25 @@ static CROSS_MEMORY_ATTACH: AtomicBool = AtomicBool::new(true);
 /// Kernels built without `CONFIG_CROSS_MEMORY_ATTACH` fail the
 /// `process_vm_*` calls with `ENOSYS`; accesses then go through
 /// `/proc/<pid>/mem` instead.
-pub(crate) struct RemoteMemory {
+pub struct RemoteMemory {
     pid: libc::pid_t,
 }
 
 impl RemoteMemory {
-    pub(crate) const fn new(pid: libc::pid_t) -> Self {
+    /// Creates a remote-memory view for process `pid`.
+    #[must_use]
+    pub const fn new(pid: libc::pid_t) -> Self {
         Self { pid }
     }
 
     /// Checks that this kernel offers a way to access the memory of another
     /// process.
-    pub(crate) fn probe() -> anyhow::Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when neither `process_vm_readv` nor the
+    /// `PROCMAP_QUERY` fallback is available.
+    pub fn probe() -> anyhow::Result<()> {
         let source = [1_u8];
         let mut copy = [0_u8];
         Self::new(std::process::id().cast_signed())
@@ -50,7 +69,12 @@ impl RemoteMemory {
 
     /// Copies from `addr` until the first unreadable page and returns the
     /// count, or fails with `EFAULT` when `addr` itself is unreadable.
-    pub(crate) fn read(&self, addr: usize, buf: &mut [u8]) -> Result<usize, Errno> {
+    ///
+    /// # Errors
+    ///
+    /// Returns `EFAULT` when `addr` is unreadable, or the kernel error from
+    /// opening or querying the remote memory.
+    pub fn read(&self, addr: usize, buf: &mut [u8]) -> Result<usize, Errno> {
         if buf.is_empty() {
             return Ok(0);
         }
@@ -75,7 +99,12 @@ impl RemoteMemory {
 
     /// Copies to `addr` until the first unwritable page and returns the
     /// count, or fails with `EFAULT` when `addr` itself is unwritable.
-    pub(crate) fn write(&self, addr: usize, bytes: &[u8]) -> Result<usize, Errno> {
+    ///
+    /// # Errors
+    ///
+    /// Returns `EFAULT` when `addr` is unwritable, or the kernel error from
+    /// opening or querying the remote memory.
+    pub fn write(&self, addr: usize, bytes: &[u8]) -> Result<usize, Errno> {
         if bytes.is_empty() {
             return Ok(0);
         }

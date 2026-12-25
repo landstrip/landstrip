@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::super::mutations::{MutationSpec, PathSpec};
-use super::super::super::path_resolution::SymlinkMode;
 use super::super::ErrnoExt;
 use super::super::fds::{BrokerFd, GuestFd};
 use super::super::memory::{GuestMemory, HostCString};
@@ -13,6 +11,8 @@ use super::super::vm::{PAGE_BYTES, Regs};
 #[cfg(target_arch = "x86_64")]
 use super::TIMEVAL_BYTES;
 use super::{Arg, Denials, GuestReg, Process, Request, SyscallArgs, TIMESPEC_BYTES, Target};
+use landstrip_linux::mutations::{MutationSpec, PathSpec};
+use landstrip_linux::path_resolution::SymlinkMode;
 use linux_raw_sys::general::{
     FUTEX_CMD_MASK, FUTEX_LOCK_PI, FUTEX_LOCK_PI2, FUTEX_WAIT, FUTEX_WAIT_BITSET,
     FUTEX_WAIT_REQUEUE_PI, open_how,
@@ -652,15 +652,6 @@ impl Call<'_> {
             &[path_arg, output]
         };
         SyscallArgs::forward_translated(self.registers, self.memory, self.syscall, specs)
-    }
-}
-
-impl PathSpec {
-    fn pins(specs: &[Self], arguments: &[u64; 6]) -> bool {
-        let follows = specs
-            .first()
-            .is_some_and(|spec| spec.follow.mode(arguments).follows());
-        follows && matches!(specs.len(), 1)
     }
 }
 

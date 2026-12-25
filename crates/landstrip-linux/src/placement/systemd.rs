@@ -3,8 +3,8 @@
 
 //! Transient scopes through the systemd service manager on the message bus.
 
-use super::super::instance::InstanceName;
 use super::cgroup::Cgroup;
+use crate::instance::InstanceName;
 use anyhow::{Context, Result, bail, ensure};
 use debus::address::{Address, parse_address_list};
 use debus::{Connection, Message, MessageType, Value};
@@ -31,14 +31,14 @@ const JOB_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_MESSAGE_SIZE: usize = 16 * 1024;
 
 /// The system instance for root, or the calling user's service manager.
-pub(super) struct ServiceManager {
+pub struct ServiceManager {
     bus: Bus,
     owner: String,
     root: Cgroup,
 }
 
 impl ServiceManager {
-    pub(super) fn connect() -> Result<Self> {
+    pub fn connect() -> Result<Self> {
         ensure!(
             Path::new("/run/systemd/system").is_dir(),
             "systemd is not the init system"
@@ -79,12 +79,12 @@ impl ServiceManager {
     }
 
     /// The controllers the manager can enable for its units.
-    pub(super) fn controllers(&self) -> Result<Controllers> {
+    pub fn controllers(&self) -> Result<Controllers> {
         self.root.controllers()
     }
 
     /// Start a transient scope holding `init` and check its cgroup limits.
-    pub(super) fn start_scope(
+    pub fn start_scope(
         mut self,
         name: &InstanceName,
         init: Pid,

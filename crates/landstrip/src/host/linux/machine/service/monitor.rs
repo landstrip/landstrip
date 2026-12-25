@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::super::denial::{Approvals, Denial};
-use super::super::super::path_resolution::SymlinkMode;
 use super::super::cancel::Client;
 use super::super::fds::{BrokerFd, GuestFd};
 use super::super::memory::HostCString;
@@ -12,6 +10,8 @@ use super::super::{ErrnoExt, MachineLaunch};
 use super::WORD_SIZE;
 use anyhow::{Context, Result};
 use indexmap::IndexSet;
+use landstrip_linux::denial::{Approvals, Denial};
+use landstrip_linux::path_resolution::SymlinkMode;
 use landstrip_sandbox::monitor::{
     Event, FilesystemDenial, Monitor, MonitorLink, NetworkOperation, QueryId, QuerySubject,
     ReplyAction,

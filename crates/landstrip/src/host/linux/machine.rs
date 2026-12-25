@@ -39,12 +39,12 @@ mod syscall;
 pub(crate) mod vm;
 
 use super::container::{Activation, ContainerHost, ContainerShield, Layer};
-use super::errno::ErrnoExt;
-use super::instance::{HostLaunch, HostPayload, HostRequest};
-use super::namespace::{self, NamespaceChild};
-use super::remote_memory::RemoteMemory;
-use super::supervision::{HostEvents, HostSupervisor};
 use anyhow::{Context, Result, bail};
+use landstrip_linux::errno::ErrnoExt;
+use landstrip_linux::instance::{HostLaunch, HostPayload, HostRequest};
+use landstrip_linux::namespace::{self, NamespaceChild};
+use landstrip_linux::remote_memory::RemoteMemory;
+use landstrip_linux::supervision::{HostEvents, HostSupervisor};
 use landstrip_sandbox::control::Control;
 use landstrip_sandbox::error::Error;
 use landstrip_sandbox::launch::{LaunchRequest, Sandbox};

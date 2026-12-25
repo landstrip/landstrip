@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::super::errno::ErrnoExt;
-use super::super::mediation::{Request, Target};
-use super::super::path_resolution::SymlinkMode;
 use super::dbus::{DbusProxies, InodeKey};
 use super::error::{BrokerError, SysResult};
 use super::notify::{NotificationChannel, NotificationResponse};
 use super::process::{ResolvedPath, TargetProcess};
 use super::procfs::{Anchor, OpenHow, ProcFd};
+use landstrip_linux::errno::ErrnoExt;
+use landstrip_linux::mediation::{Request, Target};
+use landstrip_linux::path_resolution::SymlinkMode;
 use landstrip_sandbox::policy::{AccessPolicy, WriteTarget};
 use nix::errno::Errno as NixErrno;
 use nix::sys::stat::fstat;

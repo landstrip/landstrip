@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+//! Host-side supervision of namespaced init processes.
+
 use super::namespace::{NamespaceParent, wait_for_init};
 use super::process::open_pidfd;
 use super::signals::{ForwardSignals, PendingSignals};
@@ -17,16 +19,31 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 const MAX_SOURCES: usize = 2;
 
-pub(super) trait HostEvents {
+/// Event sources serviced by [`HostSupervisor`] while the payload runs.
+pub trait HostEvents {
+    /// Returns the three optional descriptors polled for this event source.
     fn descriptors(&self) -> [Option<BorrowedFd<'_>>; 3];
+
+    /// Handles readiness flags reported for the descriptors.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when servicing the ready descriptors fails.
     fn dispatch(&mut self, ready: [PollFlags; 3]) -> Result<()>;
 
+    /// Returns the child exit status once the event source has completed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the event source cannot report progress.
     fn progress(&mut self) -> Result<Option<i32>> {
         Ok(None)
     }
 }
 
-pub(super) struct HostSupervisor<'a> {
+/// Polls and supervises a namespaced init process while forwarding signals
+/// and host event sources.
+pub struct HostSupervisor<'a> {
     control: &'a dyn Control,
     child: Pid,
     pidfd: OwnedFd,
@@ -34,7 +51,13 @@ pub(super) struct HostSupervisor<'a> {
 }
 
 impl<'a> HostSupervisor<'a> {
-    pub(super) fn new(init: NamespaceParent, control: &'a dyn Control) -> Result<Self> {
+    /// Creates a supervisor for `init`, blocking forwarded signals and opening
+    /// a pidfd for the child.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when signal forwarding or pidfd setup fails.
+    pub fn new(init: NamespaceParent, control: &'a dyn Control) -> Result<Self> {
         let signals = ForwardSignals::new(init.pid(), control)
             .map_err(|error| Error::supervise(error.into_boxed_dyn_error()))?;
         let pidfd = open_pidfd(init.pid(), 0).map_err(Error::supervise)?;
@@ -46,7 +69,12 @@ impl<'a> HostSupervisor<'a> {
         })
     }
 
-    pub(super) fn poll(control: &dyn Control, fds: &mut [PollFd<'_>]) -> Result<()> {
+    /// Polls `fds` until ready or until the control interval elapses.
+    ///
+    /// # Errors
+    ///
+    /// Returns a supervision error for poll failures other than `EINTR`.
+    pub fn poll(control: &dyn Control, fds: &mut [PollFd<'_>]) -> Result<()> {
         let timeout = TimeSpec::from_duration(control.interval());
         match ppoll(fds, Some(timeout), None) {
             Ok(_) | Err(Errno::EINTR) => Ok(()),
@@ -54,7 +82,16 @@ impl<'a> HostSupervisor<'a> {
         }
     }
 
-    pub(super) fn wait_readable(&mut self, socket: BorrowedFd<'_>) -> Result<bool> {
+    /// Waits until `socket` is readable, handling cancellation and signals
+    /// while waiting.
+    ///
+    /// Returns whether cancellation was requested.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when polling, reading signals, or forwarding a signal
+    /// fails.
+    pub fn wait_readable(&mut self, socket: BorrowedFd<'_>) -> Result<bool> {
         let mut cancelled = false;
         loop {
             if let Some(signal) = self.signals.tick().map_err(Error::supervise)? {
@@ -74,7 +111,15 @@ impl<'a> HostSupervisor<'a> {
         }
     }
 
-    pub(super) fn wait<const N: usize>(
+    /// Runs until the supervised child exits, dispatching `sources` events and
+    /// forwarding termination signals.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when polling, signal handling, source dispatch, or
+    /// waiting for the child fails, or when the child ends with an unexpected
+    /// traced status.
+    pub fn wait<const N: usize>(
         mut self,
         mut sources: [&mut dyn HostEvents; N],
     ) -> Result<WaitStatus> {
@@ -141,7 +186,9 @@ impl<'a> HostSupervisor<'a> {
         control.and(status).map_err(Into::into)
     }
 
-    pub(super) fn exit_code(status: WaitStatus) -> i32 {
+    /// Converts a terminal wait status into the shell exit code convention.
+    #[must_use]
+    pub fn exit_code(status: WaitStatus) -> i32 {
         match status {
             WaitStatus::Exited(_, code) => code,
             WaitStatus::Signaled(_, signal, _) => 128 + signal as i32,

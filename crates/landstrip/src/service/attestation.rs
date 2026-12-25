@@ -5,7 +5,7 @@
 //! user.
 
 use super::{Attachments, CallExt};
-use crate::host::linux::instance::{InstanceRecord, LookupError, Registry, Usage};
+use landstrip_linux::instance::{InstanceRecord, LookupError, Registry, Usage};
 use landstrip_protocol::frame::Frame;
 use landstrip_protocol::parameters::Parameters;
 use serde::Serialize;

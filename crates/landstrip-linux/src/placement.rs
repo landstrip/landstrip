@@ -5,7 +5,7 @@
 //! namespace confines and tears down the sandbox in every tier; a cgroup only
 //! adds what the namespace cannot provide.
 
-pub(super) mod cgroup;
+pub mod cgroup;
 mod systemd;
 
 use super::instance::InstanceName;
@@ -24,17 +24,25 @@ const DISPOSE_TIMEOUT: Duration = Duration::from_secs(1);
 /// The [`Tier`] one sandbox got, with its cgroup.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "tier", rename_all = "lowercase", deny_unknown_fields)]
-pub(crate) enum PlacementRecord {
+pub enum PlacementRecord {
     /// A transient scope that the systemd service manager owns.
-    Systemd { cgroup: Cgroup },
+    Systemd {
+        /// Cgroup of the transient scope.
+        cgroup: Cgroup,
+    },
     /// A cgroup that Landstrip creates under one delegated to it.
-    Cgroup { cgroup: Cgroup },
+    Cgroup {
+        /// Cgroup created for the sandbox.
+        cgroup: Cgroup,
+    },
     /// The PID namespace alone, without accounting or limits.
     Pid {},
 }
 
 impl PlacementRecord {
-    pub(super) const fn cgroup(&self) -> Option<&Cgroup> {
+    /// Returns the cgroup used by this placement, if any.
+    #[must_use]
+    pub const fn cgroup(&self) -> Option<&Cgroup> {
         match self {
             Self::Systemd { cgroup } | Self::Cgroup { cgroup } => Some(cgroup),
             Self::Pid {} => None,
@@ -44,11 +52,11 @@ impl PlacementRecord {
 
 /// Where one sandbox runs. Dropping it removes a cgroup Landstrip created.
 #[derive(Debug)]
-pub(crate) struct Placement(PlacementRecord);
+pub struct Placement(PlacementRecord);
 
 impl Placement {
     /// Find the best tier without creating anything.
-    pub(crate) fn probe() -> PlacementReport {
+    pub fn probe() -> PlacementReport {
         match ServiceManager::connect().and_then(|manager| manager.controllers()) {
             Ok(controllers) => {
                 return PlacementReport {
@@ -73,16 +81,20 @@ impl Placement {
         }
     }
 
-    pub(super) const fn pid() -> Self {
+    /// Creates a placement using the PID namespace tier.
+    #[must_use]
+    pub const fn pid() -> Self {
         Self(PlacementRecord::Pid {})
     }
 
-    pub(super) fn record(&self) -> PlacementRecord {
+    /// Returns the serializable placement record.
+    #[must_use]
+    pub fn record(&self) -> PlacementRecord {
         self.0.clone()
     }
 
     /// Place init before it forks. Apply each limit the host supports.
-    pub(super) fn new(name: &InstanceName, init: Pid, limits: Option<&ResourceLimits>) -> Self {
+    pub fn new(name: &InstanceName, init: Pid, limits: Option<&ResourceLimits>) -> Self {
         let wanted = limits.map_or_else(Controllers::default, ResourceLimits::controllers);
         let scope = ServiceManager::connect().and_then(|manager| {
             let available = manager.controllers()?;

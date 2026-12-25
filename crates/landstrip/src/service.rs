@@ -25,10 +25,10 @@ use self::policy::Policy;
 use self::rights::Attachments;
 #[cfg(windows)]
 use self::windows::Windows;
-#[cfg(linux_supported)]
-use crate::host::linux::instance::Registry;
 use crate::jobs::{Launcher, WaitSlots};
 use anyhow::Result;
+#[cfg(linux_supported)]
+use landstrip_linux::instance::Registry;
 use landstrip_protocol::failure::ServiceFailure;
 use landstrip_protocol::frame::{Frame, MAX_REQUEST_BYTES};
 use landstrip_protocol::{Endpoint, interfaces};

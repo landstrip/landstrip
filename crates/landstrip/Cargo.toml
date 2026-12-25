@@ -76,6 +76,7 @@ nix = { version = "0.32", features = [
 ] }
 
 [target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+landstrip-linux.workspace = true
 bitflags = "2.13"
 clear-cache = "0.1"
 debus = { version = "0.1", default-features = false }

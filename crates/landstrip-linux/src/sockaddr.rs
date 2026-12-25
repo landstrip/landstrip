@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+//! Raw Linux socket-address decoding.
+
 use socket2::{SockAddr, SockAddrStorage};
 use std::ffi::OsStr;
 use std::mem;
@@ -9,14 +11,26 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use syscalls::Errno;
 
-pub(super) const SOCK_TYPE_MASK: i32 = 0xf;
+/// Mask selecting the socket type bits in `socket` and `socketpair` arguments.
+pub const SOCK_TYPE_MASK: i32 = 0xf;
 
-pub(super) fn family(addr: &[u8]) -> Result<i32, Errno> {
+/// Returns the address family of a raw Linux socket address.
+///
+/// # Errors
+///
+/// Returns `EINVAL` when `addr` is shorter than the family field.
+pub fn family(addr: &[u8]) -> Result<i32, Errno> {
     let (family, _) = addr.split_first_chunk().ok_or(Errno::EINVAL)?;
     Ok(i32::from(libc::sa_family_t::from_ne_bytes(*family)))
 }
 
-pub(super) fn ip_endpoint(addr: &[u8]) -> Result<SocketAddr, Errno> {
+/// Decodes an IPv4 or IPv6 socket address into a [`SocketAddr`].
+///
+/// # Errors
+///
+/// Returns `EINVAL` for a malformed address or `EAFNOSUPPORT` for any other
+/// address family.
+pub fn ip_endpoint(addr: &[u8]) -> Result<SocketAddr, Errno> {
     let len = match family(addr)? {
         libc::AF_INET => mem::size_of::<libc::sockaddr_in>(),
         libc::AF_INET6 => mem::size_of::<libc::sockaddr_in6>(),
@@ -36,9 +50,12 @@ pub(super) fn ip_endpoint(addr: &[u8]) -> Result<SocketAddr, Errno> {
 }
 
 /// The payload of a Linux Unix socket address, after the family field.
-pub(crate) enum UnixTarget<'a> {
+pub enum UnixTarget<'a> {
+    /// A filesystem path.
     Path(&'a Path),
+    /// A Linux abstract socket name.
     Abstract(&'a [u8]),
+    /// An address with no payload.
     Unnamed,
 }
 
