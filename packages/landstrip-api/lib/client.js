@@ -72,10 +72,18 @@ async function exchange(
   { endpoint, cwd, env, uid, gid } = {},
   { binary, signal, maxReply = MAX_REPLY } = {},
 ) {
-  const request = JSON.stringify({ method, parameters }) + '\0';
-  if (Buffer.byteLength(request) > MAX_REQUEST) {
-    throw new RangeError('Varlink request exceeds 64 KiB');
-  }
+  const tooLarge = () => new RangeError('Varlink request exceeds 64 KiB');
+  // Count a lower bound before JSON expands strings with escapes.
+  let minimum = 1; // NUL terminator
+  const request =
+    JSON.stringify({ method, parameters }, (_key, value) => {
+      if (typeof value === 'string') {
+        minimum += value.length + 2;
+        if (minimum > MAX_REQUEST) throw tooLarge();
+      }
+      return value;
+    }) + '\0';
+  if (Buffer.byteLength(request) > MAX_REQUEST) throw tooLarge();
   signal?.throwIfAborted();
   if (endpoint !== undefined) {
     if (cwd !== undefined || env !== undefined || uid !== undefined || gid !== undefined) {
