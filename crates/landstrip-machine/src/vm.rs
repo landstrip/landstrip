@@ -6,8 +6,8 @@
 //! The VMM writes the page tables and syscall stub before starting the vCPU.
 //! Each payload byte has the same virtual and guest physical address.
 //!
-//! Each architecture provides the same [`Machine`], [`VcpuState`], and
-//! [`Regs`] interface, so the syscall broker never names a guest register.
+//! Each architecture provides the same `Machine`, `VcpuState`, and `Regs`
+//! interface, so the syscall broker never names a guest register.
 
 #[cfg_attr(target_arch = "aarch64", path = "arch/arm64/vm.rs")]
 #[cfg_attr(target_arch = "x86_64", path = "arch/x64/vm.rs")]
