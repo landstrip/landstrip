@@ -1957,13 +1957,11 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       this.recentCompletions.clear();
       this.updateTaskWidget(ctx);
     });
-    const teardownSession = async (_event: unknown, ctx: ExtensionContext) => {
+    this.pi.on('session_shutdown', async (_event, ctx) => {
       this.activeSessionId = undefined;
       if (ctx.hasUI) ctx.ui.setWidget(TASK_WIDGET, undefined);
       await this.dispose();
-    };
-    this.pi.on('session_before_switch', teardownSession);
-    this.pi.on('session_shutdown', teardownSession);
+    });
     this.pi.on('before_agent_start', (event) => {
       if (!this.primaryAgent?.prompt) return;
       return { systemPrompt: `${event.systemPrompt}\n\n${this.primaryAgent.prompt}` };
