@@ -112,7 +112,8 @@ impl Drop for Shutdown {
     }
 }
 
-pub(crate) struct Pipe {
+/// A per-user Windows named pipe listener and client stream.
+pub struct Pipe {
     handle: OwnedHandle,
     ready: OwnedHandle,
     shutdown: Arc<Shutdown>,
@@ -186,7 +187,12 @@ impl Drop for Listener {
 }
 
 impl Pipe {
-    pub(crate) fn disconnect_probe(
+    /// Returns a probe that reports whether the pipe peer has disconnected.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error when the pipe handle cannot be cloned.
+    pub fn disconnect_probe(
         &self,
     ) -> io::Result<impl Fn() -> io::Result<bool> + Send + Sync + 'static> {
         let handle = self.handle.try_clone()?;
@@ -218,7 +224,8 @@ impl Pipe {
         })
     }
 
-    pub(crate) fn set_read_deadline(&mut self, deadline: Instant) {
+    /// Sets the deadline for the next read.
+    pub fn set_read_deadline(&mut self, deadline: Instant) {
         self.read_deadline = deadline;
     }
 
@@ -345,7 +352,7 @@ impl Pipe {
     /// # Errors
     ///
     /// Returns an error if the pipe cannot be created or accepted.
-    pub(crate) fn serve(
+    pub fn serve(
         name: &str,
         max_clients: u16,
         handle: impl Fn(&mut Pipe) -> io::Result<()> + Send + Sync + 'static,

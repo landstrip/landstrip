@@ -22,14 +22,14 @@ use windows_sys::Win32::System::Threading::{
     LPPROC_THREAD_ATTRIBUTE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute,
 };
 
-pub(in crate::host::windows) struct StandardHandles {
+pub(crate) struct StandardHandles {
     stdin: OwnedHandle,
     stdout: OwnedHandle,
     stderr: OwnedHandle,
 }
 
 impl StandardHandles {
-    pub(in crate::host::windows) fn duplicate() -> Result<Self> {
+    pub(crate) fn duplicate() -> Result<Self> {
         Ok(Self {
             stdin: Self::inheritable(io::stdin().as_raw_handle(), Direction::Input)?,
             stdout: Self::inheritable(io::stdout().as_raw_handle(), Direction::Output)?,
@@ -37,7 +37,7 @@ impl StandardHandles {
         })
     }
 
-    pub(in crate::host::windows) fn raw(&self) -> [HANDLE; 3] {
+    pub(crate) fn raw(&self) -> [HANDLE; 3] {
         [
             self.stdin.as_raw_handle(),
             self.stdout.as_raw_handle(),
@@ -45,7 +45,7 @@ impl StandardHandles {
         ]
     }
 
-    pub(in crate::host::windows) fn startup_info(&self) -> Result<STARTUPINFOEXW> {
+    pub(crate) fn startup_info(&self) -> Result<STARTUPINFOEXW> {
         let [stdin, stdout, stderr] = self.raw();
         let mut startup = STARTUPINFOEXW::default();
         startup.StartupInfo.cb = u32::try_from(mem::size_of::<STARTUPINFOEXW>())?;
@@ -131,7 +131,7 @@ enum Direction {
     Output,
 }
 
-pub(in crate::host::windows) struct ProcThreadAttributeList<'a> {
+pub(crate) struct ProcThreadAttributeList<'a> {
     // The opaque list stores native pointers, so give it word alignment.
     storage: Box<[usize]>,
     // Win32 retains pointers to attribute values until the list is deleted.
@@ -139,7 +139,7 @@ pub(in crate::host::windows) struct ProcThreadAttributeList<'a> {
 }
 
 impl<'a> ProcThreadAttributeList<'a> {
-    pub(in crate::host::windows) fn new(count: u32) -> Result<Self> {
+    pub(crate) fn new(count: u32) -> Result<Self> {
         let mut size = 0;
         let ok =
             unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), count, 0, &raw mut size) };
@@ -161,15 +161,11 @@ impl<'a> ProcThreadAttributeList<'a> {
         })
     }
 
-    pub(in crate::host::windows) fn as_mut_ptr(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+    pub(crate) fn as_mut_ptr(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
         self.storage.as_mut_ptr().cast()
     }
 
-    pub(in crate::host::windows) fn update<T>(
-        &mut self,
-        attribute: u32,
-        value: &'a mut T,
-    ) -> Result<()> {
+    pub(crate) fn update<T>(&mut self, attribute: u32, value: &'a mut T) -> Result<()> {
         let ok = unsafe {
             UpdateProcThreadAttribute(
                 self.as_mut_ptr(),

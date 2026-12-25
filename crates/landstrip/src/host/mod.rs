@@ -7,8 +7,6 @@
 
 #[cfg(not(any(linux_supported, target_os = "macos", target_os = "windows")))]
 mod fallback;
-#[cfg(target_os = "windows")]
-mod windows;
 
 #[cfg(not(any(linux_supported, target_os = "macos", target_os = "windows")))]
 pub(crate) use fallback::Native;
@@ -23,9 +21,10 @@ pub(crate) use landstrip_macos::Native;
 #[cfg(target_os = "macos")]
 use landstrip_macos::Seatbelt;
 #[cfg(target_os = "windows")]
-use windows::{AppContainer, RestrictedUser};
-#[cfg(target_os = "windows")]
-pub(crate) use windows::{Management, Native, Pipe, RESTRICTED_USER_RUNNER, Worker};
+pub(crate) use landstrip_windows::{
+    AppContainer, Management, Native, Pipe, RESTRICTED_USER_RUNNER, RestrictedUser, WindowsCommand,
+    Worker,
+};
 
 use landstrip_sandbox::error::{Error, Result};
 use landstrip_sandbox::launch::Sandbox;
@@ -61,18 +60,4 @@ impl Host {
             _ => Err(Error::PlatformUnsupported),
         }
     }
-}
-
-#[cfg(target_os = "windows")]
-#[derive(Debug)]
-pub(crate) enum WindowsCommand {
-    Install {
-        restricted_accounts: u16,
-        unrestricted_accounts: u16,
-        proxy_port_low: u16,
-        proxy_port_high: u16,
-        requesting_sid: Option<String>,
-    },
-    PrepareAppContainer,
-    Uninstall,
 }

@@ -346,7 +346,6 @@ version = "0.27.10"
 dependencies = [
  "anyhow",
  "argh",
- "chacha20",
  "dirs",
  "fastrand",
  "getrandom",
@@ -359,10 +358,10 @@ dependencies = [
  "landstrip-macos",
  "landstrip-protocol",
  "landstrip-sandbox",
+ "landstrip-windows",
  "libc",
  "linux-raw-sys",
  "nix",
- "rand",
  "rustix",
  "serde",
  "serde_json",
@@ -378,7 +377,6 @@ dependencies = [
  "which",
  "windows-sys 0.101.0",
  "xattr",
- "zeroize",
 ]
 
 [[package]]
@@ -506,6 +504,24 @@ dependencies = [
  "which",
  "windows-sys 0.101.0",
  "xattr",
+]
+
+[[package]]
+name = "landstrip-windows"
+version = "0.27.10"
+dependencies = [
+ "anyhow",
+ "chacha20",
+ "dirs",
+ "getrandom",
+ "hex",
+ "landstrip-sandbox",
+ "rand",
+ "serde",
+ "serde_json",
+ "tracing",
+ "windows-sys 0.101.0",
+ "zeroize",
 ]
 
 [[package]]

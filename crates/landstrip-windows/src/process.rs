@@ -47,10 +47,15 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 /// Execution without a shield, in a job object with resource limits.
-pub(crate) struct Native;
+pub struct Native;
 
 impl Native {
-    pub(crate) fn probe(_monitor: &'static dyn Monitor) -> Result<()> {
+    /// Probes native process execution in a job object.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the probe process cannot be created or waited for.
+    pub fn probe(_monitor: &'static dyn Monitor) -> Result<()> {
         let executable = env::current_exe().context("locate executable for suspended job probe")?;
         let job = SandboxJob::new(None)?;
         let mut job_handle = job.as_raw();
@@ -74,7 +79,13 @@ impl Native {
     }
 
     #[expect(clippy::needless_pass_by_value, reason = "platform execution contract")]
-    pub(crate) fn execute(launch: LaunchRequest<'_>) -> Result<i32> {
+    /// Executes a launch in a job object with resource limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the child process cannot be created, assigned, or
+    /// supervised.
+    pub fn execute(launch: LaunchRequest<'_>) -> Result<i32> {
         let job = SandboxJob::new(launch.limits)?;
         let mut job_handle = job.as_raw();
         let handles = StandardHandles::duplicate()?;

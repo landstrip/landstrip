@@ -8,6 +8,7 @@ members = [
     "crates/landstrip-macos",
     "crates/landstrip-protocol",
     "crates/landstrip-sandbox",
+    "crates/landstrip-windows",
 ]
 
 [workspace.package]
@@ -26,3 +27,4 @@ landstrip-machine = { version = "0.27.10", path = "crates/landstrip-machine" }
 landstrip-macos = { version = "0.27.10", path = "crates/landstrip-macos" }
 landstrip-protocol = { version = "0.27.10", path = "crates/landstrip-protocol" }
 landstrip-sandbox = { version = "0.27.10", path = "crates/landstrip-sandbox" }
+landstrip-windows = { version = "0.27.10", path = "crates/landstrip-windows" }

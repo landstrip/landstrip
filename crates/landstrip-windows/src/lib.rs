@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-//! Windows sandbox implementations.
+//! Windows `AppContainer` and restricted-user sandbox backend for Landstrip.
+
+#![cfg(target_os = "windows")]
+#![deny(clippy::all)]
+#![deny(clippy::pedantic)]
+#![deny(clippy::unwrap_used)]
+#![deny(clippy::expect_used)]
+#![deny(clippy::panic)]
+#![deny(clippy::todo, clippy::unimplemented, clippy::unreachable)]
 
 mod acl;
 mod appcontainer;
@@ -11,10 +19,9 @@ mod process;
 mod restricted_user;
 mod win32;
 
-pub(crate) use pipe::Pipe;
-pub(crate) use process::Native;
+pub use pipe::Pipe;
+pub use process::Native;
 
-use super::WindowsCommand;
 use anyhow::{Context, Result, bail};
 use landstrip_sandbox::error::PolicyViolation;
 use landstrip_sandbox::launch::{LaunchRequest, Sandbox};
@@ -25,12 +32,42 @@ use process::SpawnedProcess;
 use std::path::Path;
 use win32::ProcessToken;
 
-pub(crate) const RESTRICTED_USER_RUNNER: &str = "landstrip-restricted-user-runner.exe";
+/// Management commands for the Windows sandboxes.
+#[derive(Debug)]
+pub enum WindowsCommand {
+    /// Installs the restricted-user sandbox accounts and helper.
+    Install {
+        /// Number of restricted accounts to prepare.
+        restricted_accounts: u16,
+        /// Number of unrestricted accounts to prepare.
+        unrestricted_accounts: u16,
+        /// First proxy port in the allowed range.
+        proxy_port_low: u16,
+        /// Last proxy port in the allowed range.
+        proxy_port_high: u16,
+        /// Optional requesting user security identifier.
+        requesting_sid: Option<String>,
+    },
+    /// Prepares `AppContainer` lookup roots and the null device.
+    PrepareAppContainer,
+    /// Removes the restricted-user installation.
+    Uninstall,
+}
 
-pub(crate) struct Management;
+/// Name of the restricted-user worker executable.
+pub const RESTRICTED_USER_RUNNER: &str = "landstrip-restricted-user-runner.exe";
+
+/// Windows sandbox installation and status management.
+pub struct Management;
 
 impl Management {
-    pub(crate) fn apply(command: &WindowsCommand) -> Result<Status> {
+    /// Applies a management command and returns the resulting status.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when elevation, profile management, installation, or
+    /// status inspection fails.
+    pub fn apply(command: &WindowsCommand) -> Result<Status> {
         match command {
             WindowsCommand::PrepareAppContainer => {
                 if ProcessToken::is_current_elevated()? {
@@ -59,20 +96,33 @@ impl Management {
         Self::status()
     }
 
-    pub(crate) fn status() -> Result<Status> {
+    /// Returns the current Windows sandbox status.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the restricted-user or `AppContainer` status cannot
+    /// be read.
+    pub fn status() -> Result<Status> {
         Ok(restricted_user::status()?.unwrap_or_else(appcontainer::status))
     }
 }
 
-pub(crate) struct Worker;
+/// The restricted-user worker entry point.
+pub struct Worker;
 
 impl Worker {
-    pub(crate) fn run(request: &Path) -> Result<i32> {
+    /// Runs the restricted-user worker for the request file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the request cannot be read or the worker fails.
+    pub fn run(request: &Path) -> Result<i32> {
         restricted_user::run(request)
     }
 }
 
-pub(super) struct AppContainer;
+/// The Windows `AppContainer` sandbox.
+pub struct AppContainer;
 
 impl Sandbox for AppContainer {
     fn probe(&self, _monitor: &'static dyn Monitor) -> Result<()> {
@@ -90,7 +140,8 @@ impl Sandbox for AppContainer {
     }
 }
 
-pub(super) struct RestrictedUser;
+/// The Windows restricted-user sandbox.
+pub struct RestrictedUser;
 
 impl Sandbox for RestrictedUser {
     fn probe(&self, _monitor: &'static dyn Monitor) -> Result<()> {
