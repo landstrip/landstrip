@@ -366,7 +366,8 @@ function attachMonitor(socket, { onQuestion, onReport, onError, onClose }) {
           pending.set(event.question, { event, bytes });
           pendingBytes += bytes;
         } else {
-          onReport?.(event);
+          const report = onReport?.(event);
+          if (report !== undefined) void Promise.resolve(report).catch(fail);
         }
         if (socket.destroyed) return;
       }

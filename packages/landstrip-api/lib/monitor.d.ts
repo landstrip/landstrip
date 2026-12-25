@@ -55,6 +55,10 @@ export interface MonitorHandlers {
     question: Question,
     signal: AbortSignal,
   ): Verdict | Promise<Verdict>;
+  /**
+   * Returned promises are not awaited. A throw or rejection fails an open
+   * session through `onError`.
+   */
   onReport?(report: MonitorReport): void;
   onError(error: unknown): void;
   onClose?(): void;
