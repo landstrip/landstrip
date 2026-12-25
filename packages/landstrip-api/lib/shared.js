@@ -39,7 +39,11 @@ const {
   validateShields,
 } = require('./protocol.js');
 
+const { execFile: execSeatbeltLogFile } = require('node:child_process');
+const { randomBytes: randomSeatbeltBytes } = require('node:crypto');
+
 const GLOB_MAGIC_PATTERN = /[*?[\]]/;
+const NATIVE_DENIAL = String.raw`(?:Access is denied\.?|Operation not permitted|Permission denied)`;
 
 function globMagicIndex(value) {
   return value.search(GLOB_MAGIC_PATTERN);
@@ -1527,7 +1531,7 @@ function extractNativeDeniedPath(output, cwd = process.cwd()) {
   if (typeof output !== 'string') return null;
   if (output.includes('Domain=NSCocoaErrorDomain Code=513'))
     return cocoaWriteDeniedPath(output, cwd);
-  const denial = String.raw`(?:Access is denied\.?|Operation not permitted|Permission denied)`;
+  const denial = NATIVE_DENIAL;
   let match = output.match(new RegExp(String.raw`['"]([^'"\n]+)['"][^\r\n]{0,120}${denial}`, 'i'));
   if (match) return normalizePathMatch(match[1], cwd);
 
@@ -1585,7 +1589,7 @@ function commandRedirectsToPath(command, path, cwd) {
 
 function extractNativeWriteDeniedPath(output, cwd = process.cwd(), command) {
   if (typeof output !== 'string') return null;
-  const denial = String.raw`(?:Access is denied\.?|Operation not permitted|Permission denied)`;
+  const denial = NATIVE_DENIAL;
   let match = output.match(
     new RegExp(
       String.raw`(?:[Uu]nable to create|failed to create(?: directory)?|cannot (?:create|touch|mkdir|remove|unlink|rename)|for writing)[^'"\x60\r\n]*['"\x60]([^'"\x60\r\n]+)['"\x60](?:[^\r\n]*\r?\n){0,3}[^\r\n]{0,120}${denial}`,
@@ -1680,9 +1684,6 @@ function extractDeniedPath(output, options) {
 
   return null;
 }
-
-const { randomBytes: randomSeatbeltBytes } = require('node:crypto');
-const { execFile: execSeatbeltLogFile } = require('node:child_process');
 
 function sanitizeDarwinLogTagSegment(value) {
   if (typeof value !== 'string') return '';
