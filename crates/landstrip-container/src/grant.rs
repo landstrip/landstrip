@@ -16,7 +16,7 @@ use nix::sys::stat::fstat;
 use socket2::{SockAddr, SockRef};
 use std::collections::HashSet;
 use std::ffi::{CStr, CString, OsStr};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -26,8 +26,25 @@ use syscalls::Errno;
 
 pub(super) const SYS_FCHMODAT2: i64 = 452;
 
-pub(super) type SocketAddrCall =
-    unsafe extern "C" fn(libc::c_int, *const libc::sockaddr, libc::socklen_t) -> libc::c_int;
+/// The socket call that applies a saved address.
+#[derive(Clone, Copy)]
+pub(super) enum SocketAddrCall {
+    Bind,
+    Connect,
+}
+
+impl SocketAddrCall {
+    fn invoke(self, fd: RawFd, addr: *const libc::sockaddr, len: libc::socklen_t) -> libc::c_int {
+        // SAFETY: the caller passes an address buffer and length that stay
+        // valid for the call.
+        unsafe {
+            match self {
+                Self::Bind => libc::bind(fd, addr, len),
+                Self::Connect => libc::connect(fd, addr, len),
+            }
+        }
+    }
+}
 
 struct CreationUmask(libc::mode_t);
 
@@ -207,7 +224,9 @@ impl SocketGrant {
     fn call_addr(&self) -> SysResult<i64> {
         let len =
             libc::socklen_t::try_from(self.addr.len()).map_err(|_| BrokerError::InvalidAddress)?;
-        let rc = unsafe { (self.call)(self.sock.as_raw_fd(), self.addr.as_ptr().cast(), len) };
+        let rc = self
+            .call
+            .invoke(self.sock.as_raw_fd(), self.addr.as_ptr().cast(), len);
         if rc < 0 {
             return Err(Errno::last_os(Errno::EIO).into());
         }

@@ -229,8 +229,8 @@ impl UnixSocketOp<'_> {
 
     fn call(self) -> SocketAddrCall {
         match self {
-            Self::Connect { .. } => libc::connect,
-            Self::Bind => libc::bind,
+            Self::Connect { .. } => SocketAddrCall::Connect,
+            Self::Bind => SocketAddrCall::Bind,
         }
     }
 
@@ -244,7 +244,9 @@ impl UnixSocketOp<'_> {
         if socket.addr.len() == mem::size_of::<libc::sa_family_t>() {
             return match self {
                 Self::Connect { .. } => Err(BrokerError::InvalidAddress),
-                Self::Bind => Ok(NotificationResult::grant(socket.into_grant(libc::bind))),
+                Self::Bind => Ok(NotificationResult::grant(
+                    socket.into_grant(SocketAddrCall::Bind),
+                )),
             };
         }
         if matches!(
@@ -268,7 +270,7 @@ impl UnixSocketOp<'_> {
                     Ok(NotificationResult::grant(SocketGrant::new(
                         socket.sock,
                         socket.addr,
-                        libc::bind,
+                        SocketAddrCall::Bind,
                         None,
                         abstract_name,
                     )))
@@ -453,7 +455,9 @@ impl NetBroker {
         match socket.info.kind() {
             SocketKind::Tcp | SocketKind::Udp => {
                 if policy.network_access.is_unrestricted() {
-                    return Ok(NotificationResult::grant(socket.into_grant(libc::bind)));
+                    return Ok(NotificationResult::grant(
+                        socket.into_grant(SocketAddrCall::Bind),
+                    ));
                 }
                 if !policy.network_access.allows_local_binding() {
                     if let Ok(endpoint) = socket.ip_endpoint() {
@@ -461,7 +465,7 @@ impl NetBroker {
                             NetworkOperation::Bind,
                             endpoint,
                             request.pid,
-                            libc::bind,
+                            SocketAddrCall::Bind,
                             denials,
                         );
                     }
@@ -473,19 +477,23 @@ impl NetBroker {
                         NetworkOperation::Bind,
                         endpoint,
                         request.pid,
-                        libc::bind,
+                        SocketAddrCall::Bind,
                         denials,
                     );
                 }
 
-                Ok(NotificationResult::grant(socket.into_grant(libc::bind)))
+                Ok(NotificationResult::grant(
+                    socket.into_grant(SocketAddrCall::Bind),
+                ))
             }
             SocketKind::Unix => UnixSocketOp::Bind.handle(policy, request.pid, socket, denials),
-            SocketKind::NotSupported if policy.network_access.is_unrestricted() => {
-                Ok(NotificationResult::grant(socket.into_grant(libc::bind)))
-            }
+            SocketKind::NotSupported if policy.network_access.is_unrestricted() => Ok(
+                NotificationResult::grant(socket.into_grant(SocketAddrCall::Bind)),
+            ),
             SocketKind::NotSupported => Err(BrokerError::AddressFamilyNotSupported),
-            SocketKind::Other => Ok(NotificationResult::grant(socket.into_grant(libc::bind))),
+            SocketKind::Other => Ok(NotificationResult::grant(
+                socket.into_grant(SocketAddrCall::Bind),
+            )),
         }
     }
 
@@ -515,19 +523,23 @@ impl NetBroker {
                         NetworkOperation::Connect,
                         endpoint,
                         request.pid,
-                        libc::connect,
+                        SocketAddrCall::Connect,
                         denials,
                     );
                 }
 
-                Ok(NotificationResult::grant(socket.into_grant(libc::connect)))
+                Ok(NotificationResult::grant(
+                    socket.into_grant(SocketAddrCall::Connect),
+                ))
             }
             SocketKind::Udp => {
                 if policy.network_access.is_unrestricted() {
                     return Ok(NotificationResult::Continue);
                 }
                 if socket.family()? == libc::AF_UNSPEC {
-                    return Ok(NotificationResult::grant(socket.into_grant(libc::connect)));
+                    return Ok(NotificationResult::grant(
+                        socket.into_grant(SocketAddrCall::Connect),
+                    ));
                 }
                 let endpoint = socket.ip_endpoint()?;
                 if !endpoint.ip().to_canonical().is_loopback()
@@ -537,12 +549,14 @@ impl NetBroker {
                         NetworkOperation::Connect,
                         endpoint,
                         request.pid,
-                        libc::connect,
+                        SocketAddrCall::Connect,
                         denials,
                     );
                 }
 
-                Ok(NotificationResult::grant(socket.into_grant(libc::connect)))
+                Ok(NotificationResult::grant(
+                    socket.into_grant(SocketAddrCall::Connect),
+                ))
             }
             SocketKind::Unix => UnixSocketOp::Connect {
                 proxy_available,
