@@ -1537,6 +1537,11 @@ export function renderTaskResult(id: string, state: TaskState, value: string): s
   return `<task id="${id}" state="${state}">\n<${tag}>\n${value}\n</${tag}>\n</task>`;
 }
 
+function renderBackgroundCommandResult(task: CommandTaskRecord): string {
+  const output = task.output || task.error || '';
+  return `Background command ${task.state === 'completed' ? 'completed' : 'failed'}: ${task.description}\n\n${renderTaskResult(task.id, task.state, output)}`;
+}
+
 function utf8Slice(value: string, maxBytes: number, fromEnd: boolean): string {
   if (maxBytes <= 0) return '';
   if (!fromEnd) {
@@ -3936,9 +3941,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       });
 
       if (!this.shuttingDown && !task.delivered && task.state !== 'cancelled') {
-        const commandOutput = task.output || task.error || '';
-        const deliveryText = `Background command ${task.state === 'completed' ? 'completed' : 'failed'}: ${task.description}\n\n${renderTaskResult(task.id, task.state, commandOutput)}`;
-        const delivered = await this.deliverBackground(task, deliveryText);
+        const delivered = await this.deliverBackground(task, renderBackgroundCommandResult(task));
         if (delivered) {
           task.delivered = true;
           this.persist(task);
@@ -5325,9 +5328,14 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     for (const task of this.tasks.values()) {
       if (!task.background || task.delivered) continue;
       if (task.state !== 'completed' && task.state !== 'error') continue;
-      const failed = task.state === 'error';
-      const value = failed ? (task.error ?? 'Task failed') : (task.output ?? '');
-      const content = `Background task ${failed ? 'failed' : 'completed'}: ${task.description}\n\n${renderTaskResult(task.id, failed ? 'error' : 'completed', value)}`;
+      let content: string;
+      if (task.kind === 'command') {
+        content = renderBackgroundCommandResult(task);
+      } else {
+        const failed = task.state === 'error';
+        const value = failed ? (task.error ?? 'Task failed') : (task.output ?? '');
+        content = `Background task ${failed ? 'failed' : 'completed'}: ${task.description}\n\n${renderTaskResult(task.id, task.state, value)}`;
+      }
       this.pi.sendMessage(
         {
           customType: 'landstrip.task.result',
