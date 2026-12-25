@@ -84,14 +84,13 @@ const job = await startJob({
 console.log(await waitJob(job.id));
 ```
 
-`runJob()` takes the full CLI argument list starting with `run`. It returns a
-handle with `id` and the Node `child` process. Use `child` for streams and
-events. `run.get()` reads the current record and `run.wait()` waits for the
-final record. `await run.stop()` stops the job and is safe to call again or
-after exit. These calls use the launcher environment. By default,
-`launch.supervision.owner` is `{ mode: 'parent' }`, so the job stops when Node
-exits. Set `{ mode: 'detached' }` to let it continue or `{ mode: 'pid', pid }`
-to track another process.
+`runJob()` takes the CLI argument list starting with `run` and returns a handle
+with `id` and `child` for streams and events. `run.get()` reads the current
+record; `await run.stop()` stops the job and is safe to repeat or call after
+exit. These calls use the launcher environment. The default owner is
+`{ mode: 'parent' }`, so the job stops when Node exits. Set
+`{ mode: 'detached' }` to let it continue or `{ mode: 'pid', pid }` to track
+another process.
 
 On Linux, set `payloadEnv` to replace the environment of the command in a native
 or `container` job. Use an absolute command path. `env` still sets the launcher
@@ -125,14 +124,9 @@ To use a running service, set `endpoint` to `'unix:/absolute/path'` on Unix or
 `gid`. The client does not fall back to a subprocess. See [service options] for
 how the service resolves launch paths.
 
-```js
-const context = { endpoint: 'unix:/run/user/1000/landstrip.sock' };
-const job = await startJob(
-  { program: 'pwd', launch: { execution: { cwd: '/tmp' } } },
-  context,
-);
-console.log(await waitJob(job.id, undefined, context));
-```
+Pass the same `context` to `startJob(request, context)` and
+`waitJob(job.id, undefined, context)`. For example, use
+`{ endpoint: 'unix:/run/user/1000/landstrip.sock' }` for both calls.
 
 Named errors reject with `VarlinkError` from [`/shared`]. Check `error.error`
 for the [Varlink error name][Jobs] and `error.parameters.message` for details.
@@ -152,12 +146,10 @@ const result = await probeHostReadiness(sandboxShields({}));
 if (result.status !== 'ready') console.error(result.status, result.reason);
 ```
 
-By default, the probe starts `landstrip serve --stdio` and includes `binary` in
-its result once it resolves the executable path. Pass `{ endpoint }` to use a
-running service as for [Jobs](#jobs-transport). The client skips binary lookup
-and never falls back to a subprocess. Pass `signal` in the options to cancel.
-Both transports limit the probe to 10 seconds and the reply to 64 KiB including
-the final NUL.
+The default stdio probe includes `binary` once it resolves the executable. Pass
+`{ endpoint }` to use a running service as for [Jobs](#jobs-transport), without
+binary lookup. Pass `signal` to cancel. Both transports allow 10 seconds and a
+64 KiB reply, including the final NUL.
 
 - `ready`: the host can run the selection.
 - `unavailable`: the probe completed with `ok: false`. `reason` gives the

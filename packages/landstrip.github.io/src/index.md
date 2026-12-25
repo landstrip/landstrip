@@ -17,8 +17,6 @@ npm install --save-dev @landstrip/landstrip
 Use `run` for foreground commands or `start` for background jobs. Set timeouts
 and [resource limits][resources] in the [launch settings][launch].
 
-## Sandboxing
-
 Select a [shield][shields] to enforce an access policy. Without a shield,
 Landstrip does not enforce file or network rules.
 

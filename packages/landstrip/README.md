@@ -11,18 +11,14 @@ Use the Rust toolchain in [rust-toolchain.toml]. From `packages/landstrip`, run:
 make all
 ```
 
-Check the debug build on your host:
+Use `container` on Linux, `seatbelt` on macOS, or `appcontainer` on Windows. For
+example, check the Linux debug build:
 
 ```sh
-# Linux
 target/debug/landstrip doctor -s container
-
-# macOS
-target/debug/landstrip doctor -s seatbelt
-
-# Windows
-target/debug/landstrip.exe doctor -s appcontainer
 ```
+
+On Windows, use `target/debug/landstrip.exe`.
 
 ## Source layout
 
@@ -102,17 +98,11 @@ Both `landstrip` and the KVM broker link with mold. The AppImage in
 
 ## Tests
 
-Enable the `selftest` feature to build the randomized test runner:
+Enable the `selftest` feature to build the randomized test runner. Use the same
+shield as for `doctor` under [Build](#build). On Linux, for example:
 
 ```sh
-# Linux
 cargo run --features selftest -- selftest -s container
-
-# macOS
-cargo run --features selftest -- selftest -s seatbelt
-
-# Windows
-cargo run --features selftest -- selftest -s appcontainer
 ```
 
 Use `--cases N` to set the number of cases per scenario and `--seed N` to repeat

@@ -134,21 +134,14 @@ Save this policy as `policy.json` in a project directory:
 ```
 
 The policy permits project writes except to `.env` and `*.pem` files, limits
-reads under `~/.ssh` to `config`, and blocks direct TCP and UDP traffic. Check
-the host and policy, then write a checksum inside the sandbox:
+reads under `~/.ssh` to `config`, and blocks direct TCP and UDP traffic. In a
+POSIX shell, run `shield=container` on Linux or `shield=seatbelt` on macOS. Then
+check the host and policy and write a checksum inside the sandbox:
 
 ```sh
-# Linux
-npx landstrip doctor -s container
-npx landstrip check -s container -p policy.json
-npx landstrip run -s container -p policy.json -- sh -c 'cksum policy.json > sum'
-```
-
-```sh
-# macOS
-npx landstrip doctor -s seatbelt
-npx landstrip check -s seatbelt -p policy.json
-npx landstrip run -s seatbelt -p policy.json -- sh -c 'cksum policy.json > sum'
+npx landstrip doctor -s "$shield"
+npx landstrip check -s "$shield" -p policy.json
+npx landstrip run -s "$shield" -p policy.json -- sh -c 'cksum policy.json > sum'
 ```
 
 See the manual for [path matching], [policy merging], and [exit codes].
