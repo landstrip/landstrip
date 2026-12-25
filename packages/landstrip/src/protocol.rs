@@ -51,39 +51,43 @@ pub(crate) fn success_frame(parameters: impl Serialize) -> serde_json::Result<Ve
 }
 
 #[derive(Serialize)]
-pub(crate) struct ServiceFailure {
-    pub(crate) error: &'static str,
-    pub(crate) parameters: serde_json::Value,
+#[serde(tag = "error", content = "parameters")]
+pub(crate) enum ServiceFailure {
+    #[serde(rename = "io.github.landstrip.Jobs.NotFound")]
+    JobNotFound { message: String },
+    #[serde(rename = "io.github.landstrip.Jobs.WaitTimeout")]
+    JobWaitTimeout { message: String },
+    #[serde(rename = "io.github.landstrip.Jobs.Failed")]
+    JobFailed { message: String },
+    #[serde(rename = "io.github.landstrip.Diagnostics.ProbeFailed")]
+    ProbeFailed { message: String },
+    #[cfg(windows)]
+    #[serde(rename = "io.github.landstrip.Windows.Failed")]
+    WindowsFailed { diagnostic: failure::Diagnostic },
 }
 
 impl ServiceFailure {
     pub(crate) fn job(error: &anyhow::Error) -> Self {
-        let name = if error.is::<crate::jobs::NoSuchJob>() {
-            "io.github.landstrip.Jobs.NotFound"
+        let message = format!("{error:#}");
+        if error.is::<crate::jobs::NoSuchJob>() {
+            Self::JobNotFound { message }
         } else if error.is::<crate::jobs::WaitTimeout>() {
-            "io.github.landstrip.Jobs.WaitTimeout"
+            Self::JobWaitTimeout { message }
         } else {
-            "io.github.landstrip.Jobs.Failed"
-        };
-        Self::new(name, error)
+            Self::JobFailed { message }
+        }
     }
 
     pub(crate) fn probe(error: &anyhow::Error) -> Self {
-        Self::new("io.github.landstrip.Diagnostics.ProbeFailed", error)
+        Self::ProbeFailed {
+            message: format!("{error:#}"),
+        }
     }
 
     #[cfg(windows)]
     pub(crate) fn windows(error: &anyhow::Error) -> Self {
-        Self {
-            error: "io.github.landstrip.Windows.Failed",
-            parameters: serde_json::json!({"diagnostic": failure::Diagnostic::from(error)}),
-        }
-    }
-
-    fn new(name: &'static str, error: &anyhow::Error) -> Self {
-        Self {
-            error: name,
-            parameters: serde_json::json!({"message": format!("{error:#}")}),
+        Self::WindowsFailed {
+            diagnostic: error.into(),
         }
     }
 

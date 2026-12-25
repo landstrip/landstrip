@@ -28,7 +28,7 @@ use self::policy::Policy;
 use self::rights::Attachments;
 #[cfg(windows)]
 use self::windows::Windows;
-use super::{Endpoint, MAX_REQUEST_BYTES, ServiceFailure};
+use super::{Endpoint, MAX_REQUEST_BYTES, ServiceFailure, reply_frame};
 #[cfg(linux_supported)]
 use crate::host::linux::instance::Registry;
 use crate::jobs::{Launcher, WaitSlots};
@@ -38,7 +38,7 @@ use serde_json::Value;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use varlink::{Call, CallTrait, ConnectionHandler, Reply, VarlinkService};
+use varlink::{Call, ConnectionHandler, VarlinkService};
 
 #[cfg(windows)]
 use crate::host::Pipe as Client;
@@ -108,8 +108,8 @@ fn write_reply(
     match reply {
         Ok(frame) => write_frame(call, &frame),
         Err(cause) => {
-            let ServiceFailure { error, parameters } = failure(&cause);
-            call.reply_struct(Reply::error(error.to_owned(), Some(parameters)))
+            let frame = reply_frame(failure(&cause)).map_err(varlink::map_context!())?;
+            write_frame(call, &frame)
         }
     }
 }
