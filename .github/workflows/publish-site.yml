@@ -40,6 +40,7 @@ jobs:
       - name: Build the release site
         run: |
           test "$(node -p 'require("./package.json").version')" = "$VERSION"
+          make check-artwork
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mandoc
           npm ci --ignore-scripts --workspace "$SITE"
@@ -72,8 +73,9 @@ jobs:
           : "${GH_TOKEN:?Set SITE_TOKEN for the site repository}"
           gh auth setup-git --hostname github.com
           git clone --depth 1 https://github.com/landstrip/landstrip.github.io.git site
-          files=(index.html landstrip.1.html landstrip.png logo.png)
-          cp "${files[@]/#/dist/}" site/
+          files=(index.html landstrip.1.html landstrip.png logo.png
+                 landstrip.ico landstrip-shield.png landstrip-mokkivieras.svg fonts)
+          cp -R "${files[@]/#/dist/}" site/
           cd site
           touch .nojekyll
           git add .nojekyll "${files[@]}"

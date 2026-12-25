@@ -4,30 +4,66 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ title }}</title>
-    <link rel="icon" href="landstrip.png">
+    <link rel="icon" href="landstrip.ico" type="image/x-icon">
     <style>
+      @font-face {
+        font-family: "IBM Plex Sans";
+        src: url("fonts/IBMPlexSans-Regular-Latin1.woff2") format("woff2");
+        font-weight: 400;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: "IBM Plex Sans";
+        src: url("fonts/IBMPlexSans-SemiBold-Latin1.woff2") format("woff2");
+        font-weight: 600;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: "IBM Plex Mono";
+        src: url("fonts/IBMPlexMono-Regular-Latin1.woff2") format("woff2");
+        font-display: swap;
+      }
       body {
-        max-width: 56rem;
-        margin: clamp(2rem, 8vw, 6rem) auto;
+        max-width: 62rem;
+        margin: clamp(2rem, 6vw, 5rem) auto;
         padding: 0 1.25rem;
         color: #202832;
-        background: #fff;
-        font: 1.0625rem/1.55 system-ui, sans-serif;
+        background: #f9f8f5;
+        font: 1.0625rem/1.55 "IBM Plex Sans", system-ui, sans-serif;
       }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 1rem;
+        color: #111b43;
+      }
+      .brand img { display: block; flex: none; width: clamp(3.75rem, 12vw, 6rem); height: auto; }
+      .brand p { margin: 0.4rem 0 0; }
+      .brand h1 { font-family: "IBM Plex Mono", monospace; font-size: clamp(2rem, 7vw, 3.25rem); }
       .home {
         display: grid;
-        grid-template-columns: 2fr 3fr;
-        gap: 6%;
+        grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+        grid-template-areas: "copy art";
+        gap: 2rem;
+        align-items: start;
+        margin-top: 1.5rem;
+        padding-top: 1.5rem;
+        border-top: 1px solid #d5dbe2;
       }
-      img { display: block; width: 100%; height: auto; }
-      h1 img { max-width: 24rem; }
+      .home article { grid-area: copy; }
+      .home article > :first-child { margin-top: 0; }
+      .home figure { grid-area: art; margin: 0; }
+      .home figure img { display: block; width: 100%; height: auto; border-radius: 0.75rem; }
+      .home figcaption { margin-top: 0.5rem; color: #505b67; font-size: 0.875rem; }
+      .home pre { background: #edebf3; border-radius: 0.5rem; padding: 0.75rem; }
+      .manual-home { display: inline-flex; align-items: center; gap: 0.5rem; margin-bottom: 1rem; }
       h1, h2 { line-height: 1.15; }
       h1 { margin: 0; font-size: 2.25rem; }
       h2 { margin: 1.5em 0 0.5em; font-size: 1.2rem; }
       ul { padding-left: 1.25em; margin: 0; }
       a { color: #254a89; text-underline-offset: 0.16em; }
       pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
-      code { font-size: 0.9rem; }
+      pre, code { font-family: "IBM Plex Mono", monospace; font-size: 0.9rem; }
       .head { display: none; }
       .manual-text { overflow-wrap: anywhere; }
       .manual-text td { vertical-align: top; }
@@ -48,8 +84,8 @@
         font-size: 0.875rem;
       }
       @media (max-width: 46rem) {
-        .home { display: block; }
-        .home > img { max-width: 16rem; margin-bottom: 1.5rem; }
+        .home { grid-template-columns: minmax(0, 1fr); grid-template-areas: "art" "copy"; }
+        .home figure { max-width: 26rem; }
       }
     </style>
   </head>
@@ -64,12 +100,15 @@
       </div>
       {% endif %}
       <div>
-        <a href="logo.png">Landstrip wordmark</a> and
-        <a href="landstrip.png">Vieras</a> © 2026 Jarkko Sakkinen
+        <a href="landstrip-shield.png">Shield</a>, <a href="landstrip.ico">favicon</a>,
+        <a href="landstrip-mokkivieras.svg">Mökkivieras</a>, <a href="landstrip.png">Vieras PNG</a>
+        and <a href="logo.png">wordmark</a> © 2026 Jarkko Sakkinen
         (<a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>).
-        The wordmark uses <a href="https://www.nerdfonts.com/">BlexMono Nerd Font</a>,
-        based on <a href="https://github.com/IBM/plex">IBM Plex Mono</a> © 2017 IBM Corp.
-        (<a href="https://openfontlicense.org/open-font-license-official-text/">SIL OFL 1.1</a>).
+      </div>
+      <div>
+        IBM Plex © 2017 IBM Corp. (<a href="fonts/OFL.txt">SIL OFL 1.1</a>).
+        The PNG wordmark uses <a href="https://www.nerdfonts.com/">BlexMono Nerd Font</a>.
+        <a href="{{ repo }}/blob/{{ version }}/ARTWORK.md">Artwork credits</a>.
       </div>
     </footer>
   </body>

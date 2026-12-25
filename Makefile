@@ -12,7 +12,7 @@ NODE ?= node
 NPM ?= npm
 VERSION ?=
 
-.PHONY: default help all ci clippy check-man package publish install uninstall clean
+.PHONY: default help all ci clippy check-artwork check-man package publish install uninstall clean
 
 help: ## Show this help
 	@awk -F ':[^#]*## ?' '/^[a-z_-]+:[^#]*##/{printf "  make %-20s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -22,6 +22,9 @@ default: help
 all: ## Build landstrip
 
 clippy: ## Lint with clippy
+
+check-artwork: ## Lint artwork copyright and license notices
+	$(NODE) scripts/check-artwork.mjs
 
 check-man: packages/landstrip/man/man1/landstrip.1 ## Lint landstrip(1)
 	$(LEXGROG) $<

@@ -1,4 +1,9 @@
-# <img src="packages/landstrip.github.io/logo.png" alt="Landstrip" width="384">
+<h1 align="center">
+  <img src="packages/landstrip.github.io/src/landstrip-shield.png"
+       alt="" width="144" height="144">
+  <br>
+  Landstrip
+</h1>
 
 Run a command with restricted file and network access.
 

@@ -1,12 +1,8 @@
 ---
 layout: home.njk
 title: Landstrip
+description: Restrict a command's file and network access on Linux, macOS or Windows.
 ---
-
-# <img src="logo.png" width="800" height="144" alt="{{ title }}">
-
-Restrict a command's file and network access on Linux, macOS or Windows.
-
 Landstrip is experimental. Use an additional isolation boundary for untrusted
 code.
 

@@ -1,7 +1,20 @@
 ---
 layout: page.njk
 ---
-<main class="home">
-  <img src="landstrip.png" width="1024" height="1024" alt="">
-  <article>{{ content | safe }}</article>
+<main>
+  <header class="brand">
+    <img src="landstrip-shield.png" width="1024" height="1024" alt="">
+    <div>
+      <h1>{{ title }}</h1>
+      <p>{{ description }}</p>
+    </div>
+  </header>
+  <div class="home">
+    <figure>
+      <img src="landstrip-mokkivieras.svg" width="2048" height="2048"
+           alt="Väinämöinen and an alien wave to each other above a leaping fish, near a red cottage.">
+      <figcaption>Mökkivieras</figcaption>
+    </figure>
+    <article>{{ content | safe }}</article>
+  </div>
 </main>

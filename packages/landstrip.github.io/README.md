@@ -16,6 +16,18 @@ The build checks local links, fragment identifiers and asset references in the
 generated HTML. A broken reference fails the build before publication. External
 links are not fetched.
 
+## Fonts and artwork
+
+The site serves IBM Plex Sans and IBM Plex Mono from `src/fonts/`. The Latin-1
+WOFF2 files come from [IBM Plex at `2e90fe366fdc`][plex]; the upstream `OFL.txt`
+accompanies them in the published site. No font CDN is needed.
+
+Artwork credits are in [ARTWORK.md](../../ARTWORK.md). From the repository root,
+run `make check-artwork` after adding or moving an image.
+
+[plex]:
+  https://github.com/IBM/plex/tree/2e90fe366fdc27c12682db13e5aa20ded3d90908
+
 ## Publishing
 
 When `make publish` makes a release public, `publish-site.yml` builds the site
@@ -28,5 +40,5 @@ an unsuccessful deployment, rerun the workflow rather than publishing again.
 2. Once the first deployment creates `main` in the site repository, select
    **Settings → Pages → Deploy from a branch**, `main`, `/(root)`.
 
-The site repository holds both HTML pages, both PNGs and `.nojekyll`. Make
-changes in this workspace, not in the published files.
+The site repository holds the generated pages, artwork, fonts and `.nojekyll`.
+Make changes in this workspace, not in the published files.

@@ -30,6 +30,9 @@ cd "$repo_root"
 # shellcheck source=pack-local.sh
 source "$repo_root/scripts/pack-local.sh"
 
+printf '==> check artwork licensing\n'
+"$NODE" scripts/check-artwork.mjs
+
 host_platform="$(
   "$NODE" -e 'process.stdout.write(process.platform + "-" + process.arch)'
 )"
@@ -119,8 +122,11 @@ printf '==> build project site\n'
 site=packages/landstrip.github.io
 "$NPM" run build --workspace "$site" -- --output="$pack_dir/site"
 grep -Fq 'href="landstrip.1.html#POLICY"' "$pack_dir/site/index.html"
-cmp "$site/src/landstrip.png" "$pack_dir/site/landstrip.png"
+for asset in landstrip.png landstrip-shield.png landstrip.ico landstrip-mokkivieras.svg; do
+  cmp "$site/src/$asset" "$pack_dir/site/$asset"
+done
 cmp "$site/logo.png" "$pack_dir/site/logo.png"
+diff -r "$site/src/fonts" "$pack_dir/site/fonts"
 
 export PATH="$repo_root/packages/landstrip/target/debug:$PATH"
 
