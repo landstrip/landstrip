@@ -124,12 +124,12 @@ impl Sandbox for AppContainer {
     }
 
     fn validate(&self, policy: &AccessPolicy) -> landstrip_sandbox::error::Result<()> {
-        validate_common_policy(policy)?;
+        policy.validate_common()?;
         appcontainer::validate_policy(policy)
     }
 
     fn execute(&self, policy: &AccessPolicy, launch: LaunchRequest<'_>) -> Result<i32> {
-        validate_common_policy(policy)?;
+        policy.validate_common()?;
         appcontainer::execute(policy, &launch)
     }
 }
@@ -148,12 +148,12 @@ impl Sandbox for RestrictedUser {
     }
 
     fn validate(&self, policy: &AccessPolicy) -> landstrip_sandbox::error::Result<()> {
-        validate_common_policy(policy)?;
+        policy.validate_common()?;
         restricted_user::validate(&restricted_user::Installation::load_installed()?, policy)
     }
 
     fn execute(&self, policy: &AccessPolicy, launch: LaunchRequest<'_>) -> Result<i32> {
-        validate_common_policy(policy)?;
+        policy.validate_common()?;
         restricted_user::execute(
             &restricted_user::Installation::load_installed()?,
             policy,
@@ -162,16 +162,22 @@ impl Sandbox for RestrictedUser {
     }
 }
 
-fn validate_common_policy(policy: &AccessPolicy) -> landstrip_sandbox::error::Result<()> {
-    if matches!(policy.read_access, ReadAccess::Unrestricted) {
-        return Err(PolicyViolation::UnrestrictedRead.into());
+trait PolicyExt {
+    fn validate_common(&self) -> landstrip_sandbox::error::Result<()>;
+}
+
+impl PolicyExt for AccessPolicy {
+    fn validate_common(&self) -> landstrip_sandbox::error::Result<()> {
+        if matches!(self.read_access, ReadAccess::Unrestricted) {
+            return Err(PolicyViolation::UnrestrictedRead.into());
+        }
+        let network = &self.network_access;
+        if !network.unix_socket_access().is_denied() {
+            return Err(PolicyViolation::UnixSocketUnsupported.into());
+        }
+        if !network.is_unrestricted() && network.allows_local_binding() {
+            return Err(PolicyViolation::LocalBindingUnsupported.into());
+        }
+        Ok(())
     }
-    let network = &policy.network_access;
-    if !network.unix_socket_access().is_denied() {
-        return Err(PolicyViolation::UnixSocketUnsupported.into());
-    }
-    if !network.is_unrestricted() && network.allows_local_binding() {
-        return Err(PolicyViolation::LocalBindingUnsupported.into());
-    }
-    Ok(())
 }
