@@ -44,6 +44,8 @@ pub enum PolicyViolation {
     HomeUnavailable,
     #[error("policy path traversal exceeded its maximum depth")]
     TraversalDepth,
+    #[error("policy paths must be valid UTF-8 to build a glob")]
+    NonUtf8Path,
     #[error("glob patterns must not exceed 4096 bytes")]
     GlobTooLong,
     #[error("write-deny anchoring must not exceed 65536 selectors")]

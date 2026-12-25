@@ -96,7 +96,8 @@ impl GlobPattern {
                 if let Some(root) = root {
                     base = root.join_clean(base);
                 }
-                return Self::from_parts(base, &suffix.to_string_lossy()).map(Some);
+                let suffix = suffix.to_str().ok_or(PolicyViolation::NonUtf8Path)?;
+                return Self::from_parts(base, suffix).map(Some);
             }
             base.push(component);
         }
@@ -104,7 +105,7 @@ impl GlobPattern {
 
     // All callers supply a lexically clean base. Keep its allocation.
     fn from_parts(base: PathBuf, suffix: &str) -> Result<Self> {
-        let base_str = base.to_string_lossy();
+        let base_str = base.to_str().ok_or(PolicyViolation::NonUtf8Path)?;
         let needs_sep = !base_str.is_empty()
             && !base_str
                 .chars()
@@ -116,7 +117,7 @@ impl GlobPattern {
             return Err(PolicyViolation::GlobTooLong.into());
         }
         let pattern = format!("{base_str}{sep}{suffix}");
-        let mut compiled = globset::escape(&base_str);
+        let mut compiled = globset::escape(base_str);
         compiled.push_str(sep);
         compiled.push_str(suffix);
         let glob = GlobBuilder::new(&compiled)
