@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use fastrand::Rng;
 use landstrip_container::error::BrokerError;
 use landstrip_container::network::{
-    NetBroker, SocketInfo, SocketKind, TargetSocket, USER_MMSGHDR_BYTES, ip_endpoint,
+    NetBroker, SocketInfo, SocketKind, TargetSocket, USER_MMSGHDR_BYTES,
 };
 use landstrip_container::process::{TargetFilesystem, TargetProcess};
 use landstrip_container::procfs::{OpenHow, ProcFd, ProcPath};
@@ -510,10 +510,20 @@ pub fn check_network_mediation(rng: &mut Rng) -> Result<()> {
     let port = rng.u16(..);
     let extra = rng.usize(0..=16);
     let raw_v4 = raw_sockaddr_v4(ip4, port, extra)?;
-    ensure!(ip_endpoint(&raw_v4, libc::AF_INET)? == SocketAddr::from((Ipv4Addr::from(ip4), port)));
-    ensure!(ip_endpoint(&raw_v4, libc::AF_INET6) == Err(BrokerError::AddressFamilyNotSupported));
+    let v4 = SocketInfo {
+        domain: libc::AF_INET,
+        ty: 0,
+        proto: 0,
+    };
+    ensure!(v4.ip_endpoint(&raw_v4)? == SocketAddr::from((Ipv4Addr::from(ip4), port)));
+    let v6 = SocketInfo {
+        domain: libc::AF_INET6,
+        ty: 0,
+        proto: 0,
+    };
+    ensure!(v6.ip_endpoint(&raw_v4) == Err(BrokerError::AddressFamilyNotSupported));
     let raw_v6 = raw_sockaddr_v6(ip6, port, extra)?;
-    ensure!(ip_endpoint(&raw_v6, libc::AF_INET6)? == SocketAddr::from((Ipv6Addr::from(ip6), port)));
+    ensure!(v6.ip_endpoint(&raw_v6)? == SocketAddr::from((Ipv6Addr::from(ip6), port)));
     Ok(())
 }
 

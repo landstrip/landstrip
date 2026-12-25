@@ -12,7 +12,7 @@ use super::supervise::Denials;
 use landstrip_linux::denial::{Denial, QueryPermission};
 use landstrip_linux::mediation::{Request, Target};
 use landstrip_linux::path_resolution::SymlinkMode;
-use landstrip_linux::sockaddr::{self, UnixTarget};
+use landstrip_linux::sockaddr::{SockAddrExt, SocketClass, UnixTarget};
 use landstrip_sandbox::monitor::{FilesystemDenial, NetworkOperation};
 use landstrip_sandbox::policy::SessionBusMode;
 use landstrip_sandbox::policy::{AccessPolicy, UnixPathAccess, UnixSocketAccess};
@@ -66,27 +66,33 @@ impl TryFrom<BorrowedFd<'_>> for SocketInfo {
 }
 
 impl SocketInfo {
+    /// Decodes an IPv4 or IPv6 endpoint from `addr` for this socket's domain.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the address family does not match or the address
+    /// is malformed.
+    pub fn ip_endpoint(&self, addr: &[u8]) -> SysResult<SocketAddr> {
+        if addr.family().map_err(|_| BrokerError::InvalidAddress)? != self.domain {
+            return Err(BrokerError::AddressFamilyNotSupported);
+        }
+        let endpoint = addr.ip_endpoint().map_err(|errno| match errno {
+            Errno::EAFNOSUPPORT => BrokerError::AddressFamilyNotSupported,
+            _ => BrokerError::InvalidAddress,
+        })?;
+        // Container policy reports only the IP address and port, not IPv6 metadata.
+        Ok(SocketAddr::new(endpoint.ip(), endpoint.port()))
+    }
+
     /// Classifies the socket for policy mediation.
     #[must_use]
     pub fn kind(&self) -> SocketKind {
-        if matches!(self.domain, libc::AF_INET | libc::AF_INET6)
-            && self.ty == libc::SOCK_STREAM
-            && (self.proto == libc::IPPROTO_TCP || self.proto == 0)
-        {
-            SocketKind::Tcp
-        } else if matches!(self.domain, libc::AF_INET | libc::AF_INET6)
-            && self.ty == libc::SOCK_DGRAM
-            && (self.proto == libc::IPPROTO_UDP || self.proto == 0)
-        {
-            SocketKind::Udp
-        } else if self.domain == libc::AF_UNIX {
-            SocketKind::Unix
-        } else if matches!(self.domain, libc::AF_INET | libc::AF_INET6)
-            || matches!(self.domain, libc::AF_PACKET | libc::AF_NETLINK)
-        {
-            SocketKind::NotSupported
-        } else {
-            SocketKind::Other
+        match SocketClass::from_parts(self.domain, self.ty, self.proto) {
+            SocketClass::Tcp => SocketKind::Tcp,
+            SocketClass::Udp => SocketKind::Udp,
+            SocketClass::Unix => SocketKind::Unix,
+            SocketClass::Internet | SocketClass::Packet => SocketKind::NotSupported,
+            SocketClass::Other => SocketKind::Other,
         }
     }
 }
@@ -113,35 +119,13 @@ fn abstract_name(addr: &[u8]) -> Option<&[u8]> {
     }
 }
 
-/// Decodes an IPv4 or IPv6 endpoint from a raw socket address.
-///
-/// # Errors
-///
-/// Returns an error when the address family does not match or the address is
-/// malformed.
-pub fn ip_endpoint(addr: &[u8], domain: i32) -> SysResult<SocketAddr> {
-    if socket_family(addr)? != domain {
-        return Err(BrokerError::AddressFamilyNotSupported);
-    }
-    let endpoint = sockaddr::ip_endpoint(addr).map_err(|errno| match errno {
-        Errno::EAFNOSUPPORT => BrokerError::AddressFamilyNotSupported,
-        _ => BrokerError::InvalidAddress,
-    })?;
-    // Container policy reports only the IP address and port, not IPv6 metadata.
-    Ok(SocketAddr::new(endpoint.ip(), endpoint.port()))
-}
-
-fn socket_family(addr: &[u8]) -> SysResult<i32> {
-    sockaddr::family(addr).map_err(|_| BrokerError::InvalidAddress)
-}
-
 impl TargetSocket {
     fn ip_endpoint(&self) -> SysResult<SocketAddr> {
-        ip_endpoint(&self.addr, self.info.domain)
+        self.info.ip_endpoint(&self.addr)
     }
 
     fn family(&self) -> SysResult<i32> {
-        socket_family(&self.addr)
+        self.addr.family().map_err(|_| BrokerError::InvalidAddress)
     }
 
     /// Returns the target Unix socket path, if the address is pathname based.
@@ -625,7 +609,7 @@ impl NetBroker {
                 if policy.network_access.is_unrestricted() {
                     return Ok(NotificationResult::Continue);
                 }
-                let endpoint = ip_endpoint(&addr, info.domain)?;
+                let endpoint = info.ip_endpoint(&addr)?;
                 if endpoint.ip().to_canonical().is_loopback()
                     && (policy.network_access.allows_local_binding()
                         || policy
@@ -650,7 +634,7 @@ impl NetBroker {
                 if policy.network_access.is_unrestricted() {
                     return Ok(NotificationResult::Continue);
                 }
-                let endpoint = ip_endpoint(&addr, info.domain)?;
+                let endpoint = info.ip_endpoint(&addr)?;
                 if policy.network_access.allows_local_binding()
                     && endpoint.ip().to_canonical().is_loopback()
                 {
@@ -685,7 +669,7 @@ impl NetBroker {
         addr: &[u8],
         denials: &mut Denials<'_>,
     ) -> SysResult<NotificationResult> {
-        if socket_family(addr)? != libc::AF_UNIX {
+        if addr.family().map_err(|_| BrokerError::InvalidAddress)? != libc::AF_UNIX {
             return Err(BrokerError::InvalidAddress);
         }
         if addr.len() == mem::size_of::<libc::sa_family_t>() {

@@ -12,7 +12,7 @@ use super::policy::{Denial, Policy};
 use landstrip_linux::denial::QueryPermission;
 use landstrip_linux::mediation::{Request, Target};
 use landstrip_linux::path_resolution::SymlinkMode;
-use landstrip_linux::sockaddr::{self, UnixTarget};
+use landstrip_linux::sockaddr::{SOCK_TYPE_MASK, SockAddrExt, SocketClass, UnixTarget};
 use landstrip_sandbox::monitor::NetworkOperation;
 use landstrip_sandbox::policy::{SessionBusMode, UnixPathAccess, UnixSocketAccess};
 use socket2::SockRef;
@@ -81,7 +81,7 @@ impl Info {
     pub fn new(domain: i32, ty: i32, proto: i32) -> Self {
         Self {
             domain,
-            ty: ty & sockaddr::SOCK_TYPE_MASK,
+            ty: ty & SOCK_TYPE_MASK,
             proto,
         }
     }
@@ -116,17 +116,11 @@ impl Info {
     /// Classifies the socket for policy mediation.
     #[must_use]
     pub fn kind(self) -> Kind {
-        let ip = matches!(self.domain, libc::AF_INET | libc::AF_INET6);
-        let tcp = self.proto == libc::IPPROTO_TCP || self.proto == 0;
-        let udp = self.proto == libc::IPPROTO_UDP || self.proto == 0;
-        if ip && self.ty == libc::SOCK_STREAM && tcp {
-            Kind::Tcp
-        } else if ip && self.ty == libc::SOCK_DGRAM && udp {
-            Kind::Udp
-        } else if self.domain == libc::AF_UNIX {
-            Kind::Unix
-        } else {
-            Kind::Unsupported
+        match SocketClass::from_parts(self.domain, self.ty, self.proto) {
+            SocketClass::Tcp => Kind::Tcp,
+            SocketClass::Udp => Kind::Udp,
+            SocketClass::Unix => Kind::Unix,
+            SocketClass::Internet | SocketClass::Packet | SocketClass::Other => Kind::Unsupported,
         }
     }
 }
@@ -139,14 +133,14 @@ impl Kind {
     /// Returns an error when the address is invalid for the socket kind or
     /// the socket kind has no IP endpoint.
     pub fn endpoint(self, address: &[u8]) -> std::result::Result<Option<SocketAddr>, Errno> {
-        if matches!(self, Self::Udp) && sockaddr::family(address)? == libc::AF_UNSPEC {
+        if matches!(self, Self::Udp) && address.family()? == libc::AF_UNSPEC {
             return Ok(None);
         }
         if !matches!(self, Self::Tcp | Self::Udp) {
-            sockaddr::family(address)?;
+            address.family()?;
             return Err(Errno::EAFNOSUPPORT);
         }
-        sockaddr::ip_endpoint(address).map(Some)
+        address.ip_endpoint().map(Some)
     }
 }
 
@@ -324,7 +318,7 @@ impl Verdict {
     }
 
     fn unix(policy: &Policy, operation: NetworkOperation, address: &[u8]) -> Self {
-        let family = match sockaddr::family(address) {
+        let family = match address.family() {
             Ok(family) => family,
             Err(errno) => {
                 return Self::Refuse {
