@@ -756,12 +756,12 @@ impl SysnoExt for Sysno {
                     true
                 }
             }
-            Self::recvmmsg => args[4] == 0 && !socket_has_timeout(args[0], libc::SO_RCVTIMEO),
+            Self::recvmmsg => args[4] == 0 && !Call::socket_has_timeout(args[0], libc::SO_RCVTIMEO),
             Self::read | Self::readv | Self::recvfrom | Self::recvmsg => {
-                !socket_has_timeout(args[0], libc::SO_RCVTIMEO)
+                !Call::socket_has_timeout(args[0], libc::SO_RCVTIMEO)
             }
             Self::write | Self::writev | Self::sendto | Self::sendmsg | Self::sendmmsg => {
-                !socket_has_timeout(args[0], libc::SO_SNDTIMEO)
+                !Call::socket_has_timeout(args[0], libc::SO_SNDTIMEO)
             }
             _ => true,
         }
@@ -1050,6 +1050,26 @@ impl PinnedDir {
     }
 }
 
+impl Call<'_> {
+    fn socket_has_timeout(fd_reg: u64, optname: i32) -> bool {
+        let Some(fd) = GuestFd::from_reg(fd_reg).valid() else {
+            return false;
+        };
+        let mut tv: libc::timeval = unsafe { std::mem::zeroed() };
+        let mut len = libc::socklen_t::try_from(std::mem::size_of::<libc::timeval>()).unwrap_or(0);
+        let rc = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                optname,
+                (&raw mut tv).cast(),
+                &raw mut len,
+            )
+        };
+        rc == 0 && (tv.tv_sec != 0 || tv.tv_usec != 0)
+    }
+}
+
 impl Pinned {
     fn open(path: &std::path::Path) -> Option<Self> {
         Self::open_mode(path, SymlinkMode::NoFollow)
@@ -1143,22 +1163,4 @@ impl Pinned {
         }
         Ok(0)
     }
-}
-
-fn socket_has_timeout(fd_reg: u64, optname: i32) -> bool {
-    let Some(fd) = GuestFd::from_reg(fd_reg).valid() else {
-        return false;
-    };
-    let mut tv: libc::timeval = unsafe { std::mem::zeroed() };
-    let mut len = libc::socklen_t::try_from(std::mem::size_of::<libc::timeval>()).unwrap_or(0);
-    let rc = unsafe {
-        libc::getsockopt(
-            fd,
-            libc::SOL_SOCKET,
-            optname,
-            (&raw mut tv).cast(),
-            &raw mut len,
-        )
-    };
-    rc == 0 && (tv.tv_sec != 0 || tv.tv_usec != 0)
 }
