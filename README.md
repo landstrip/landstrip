@@ -1,14 +1,11 @@
-<h1 align="center">
-  <img src="packages/landstrip.github.io/src/landstrip-shield.png"
-       alt="" width="144" height="144">
-  <br>
-  Landstrip
-</h1>
+<img align="left" src="packages/landstrip.github.io/src/landstrip-shield.png"
+     alt="" width="96" height="96">
 
-Run a command with restricted file and network access.
+<h1>Landstrip</h1>
 
-Landstrip supports Linux, macOS and Windows. See [Usage](#usage) and
-[Resource limits](#resource-limits).
+Restrict a command's file and network access on Linux, macOS or Windows.
+
+See [Usage](#usage) and [Resource limits](#resource-limits).
 
 ```mermaid
 ---
