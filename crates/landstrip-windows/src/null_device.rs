@@ -95,7 +95,7 @@ pub(super) fn prepare() -> Result<()> {
         return Err(OsStatus::from_code(status)).context("SetEntriesInAclW for Device Null");
     }
     let new_dacl = unsafe { OwnedLocal::from_raw(new_dacl) };
-    if new_dacl.as_ptr::<std::ffi::c_void>().is_null() {
+    if new_dacl.as_ptr().is_null() {
         bail!("null-device ACL merge returned no DACL");
     }
     let status = unsafe {

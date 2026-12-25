@@ -126,11 +126,11 @@ impl SecretWide {
 
         let size = output.cbData as usize;
         let output = unsafe { OwnedLocal::from_raw(output.pbData) };
-        if size == 0 || output.as_ptr::<u8>().is_null() {
+        if size == 0 || output.as_ptr().is_null() {
             bail!("empty sandbox password");
         }
         // DPAPI transfers this allocation to us. Wipe it before LocalFree.
-        let clear = unsafe { std::slice::from_raw_parts_mut(output.as_ptr::<u8>(), size) };
+        let clear = unsafe { std::slice::from_raw_parts_mut(output.as_ptr(), size) };
         let wide = std::str::from_utf8(clear)
             .context("sandbox password is not UTF-8")
             .map(|password| {

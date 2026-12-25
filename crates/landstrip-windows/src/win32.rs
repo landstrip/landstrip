@@ -69,41 +69,42 @@ impl OsStatus {
     }
 }
 
-pub(super) struct OwnedLocal(*mut c_void);
+pub(super) struct OwnedLocal<T>(*mut T);
 
-impl OwnedLocal {
-    pub(super) unsafe fn from_raw<T>(ptr: *mut T) -> Self {
-        Self(ptr.cast())
+impl<T> OwnedLocal<T> {
+    pub(super) unsafe fn from_raw(ptr: *mut T) -> Self {
+        Self(ptr)
     }
 
-    pub(super) fn as_ptr<T>(&self) -> *mut T {
-        self.0.cast()
-    }
-
-    unsafe fn wide_slice(&self) -> Option<&[u16]> {
-        let value = self.as_ptr::<u16>().cast_const();
-        if value.is_null() {
-            return None;
-        }
-        let mut length = 0;
-        while unsafe { *value.add(length) } != 0 {
-            length += 1;
-        }
-        Some(unsafe { std::slice::from_raw_parts(value, length) })
+    pub(super) fn as_ptr(&self) -> *mut T {
+        self.0
     }
 }
 
-impl Drop for OwnedLocal {
+impl OwnedLocal<u16> {
+    unsafe fn wide_slice(&self) -> Option<&[u16]> {
+        if self.0.is_null() {
+            return None;
+        }
+        let mut length = 0;
+        while unsafe { *self.0.add(length) } != 0 {
+            length += 1;
+        }
+        Some(unsafe { std::slice::from_raw_parts(self.0, length) })
+    }
+}
+
+impl<T> Drop for OwnedLocal<T> {
     fn drop(&mut self) {
         if !self.0.is_null() {
             unsafe {
-                LocalFree(self.0);
+                LocalFree(self.0.cast());
             }
         }
     }
 }
 
-pub(super) struct LocalSid(OwnedLocal);
+pub(super) struct LocalSid(OwnedLocal<c_void>);
 
 impl TryFrom<&str> for LocalSid {
     type Error = io::Error;
@@ -145,7 +146,7 @@ impl LocalSid {
 }
 
 pub(super) struct OwnedSecurityDescriptor {
-    descriptor: OwnedLocal,
+    descriptor: OwnedLocal<c_void>,
     size: u32,
 }
 
