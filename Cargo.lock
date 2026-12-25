@@ -342,7 +342,7 @@ dependencies = [
 
 [[package]]
 name = "landstrip"
-version = "0.27.9"
+version = "0.27.10"
 dependencies = [
  "anyhow",
  "argh",
@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "landstrip-sandbox"
-version = "0.27.9"
+version = "0.27.10"
 dependencies = [
  "anyhow",
  "dirs",

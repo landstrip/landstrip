@@ -9,7 +9,7 @@ license = "LGPL-2.1-or-later"
 homepage = "https://github.com/landstrip/landstrip"
 repository = "https://github.com/landstrip/landstrip"
 rust-version = "1.95"
-version = "0.27.9"
+version = "0.27.10"
 
 [workspace.dependencies]
-landstrip-sandbox = { version = "0.27.9", path = "crates/landstrip-sandbox" }
+landstrip-sandbox = { version = "0.27.10", path = "crates/landstrip-sandbox" }
