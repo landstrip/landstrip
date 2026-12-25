@@ -34,21 +34,42 @@ use windows_sys::Win32::System::Threading::{
 
 const IDLE_MS: u32 = 5_000;
 
-fn peer_closed(error: &io::Error) -> bool {
-    matches!(
-        OsStatus::code(error),
-        Some(ERROR_BROKEN_PIPE | ERROR_NO_DATA | ERROR_PIPE_NOT_CONNECTED)
-    )
+trait PipeErrorExt {
+    fn peer_closed(&self) -> bool;
 }
 
-fn event() -> io::Result<OwnedHandle> {
-    // SAFETY: create an unnamed manual-reset event without inheritance.
-    let handle = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
-    if handle.is_null() {
-        return Err(io::Error::last_os_error());
+impl PipeErrorExt for io::Error {
+    fn peer_closed(&self) -> bool {
+        matches!(
+            OsStatus::code(self),
+            Some(ERROR_BROKEN_PIPE | ERROR_NO_DATA | ERROR_PIPE_NOT_CONNECTED)
+        )
     }
-    // SAFETY: the successful call returned a new, owned handle.
-    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+struct Event(OwnedHandle);
+
+impl Event {
+    fn new() -> io::Result<Self> {
+        // SAFETY: create an unnamed manual-reset event without inheritance.
+        let handle = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the successful call returned a new, owned handle.
+        Ok(Self(unsafe { OwnedHandle::from_raw_handle(handle) }))
+    }
+
+    fn raw(&self) -> HANDLE {
+        self.0.as_raw_handle()
+    }
+
+    fn set(&self) -> io::Result<()> {
+        if unsafe { SetEvent(self.0.as_raw_handle()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
 }
 
 // The console callback runs on another thread, possibly during unregistration.
@@ -66,7 +87,7 @@ unsafe extern "system" fn on_ctrl(event: u32) -> i32 {
     }
 }
 
-struct Shutdown(OwnedHandle);
+struct Shutdown(Event);
 
 impl Shutdown {
     fn register() -> io::Result<Self> {
@@ -74,25 +95,25 @@ impl Shutdown {
         if stop.is_some() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        let handle = event()?;
-        let signal = handle.try_clone()?;
+        let event = Event::new()?;
+        let signal = event.0.try_clone()?;
         if unsafe { SetConsoleCtrlHandler(Some(on_ctrl), 1) } == 0 {
             return Err(io::Error::last_os_error());
         }
         *stop = Some(signal);
-        Ok(Self(handle))
+        Ok(Self(event))
     }
 
     fn requested(&self) -> io::Result<bool> {
-        match unsafe { WaitForSingleObject(self.0.as_raw_handle(), 0) } {
+        match unsafe { WaitForSingleObject(self.0.raw(), 0) } {
             WAIT_OBJECT_0 => Ok(true),
             WAIT_TIMEOUT => Ok(false),
             _ => Err(io::Error::last_os_error()),
         }
     }
 
-    fn wait(&self, ready: &OwnedHandle, timeout: u32) -> io::Result<()> {
-        let events = [self.0.as_raw_handle(), ready.as_raw_handle()];
+    fn wait(&self, ready: &Event, timeout: u32) -> io::Result<()> {
+        let events = [self.0.raw(), ready.raw()];
         match unsafe { WaitForMultipleObjects(2, events.as_ptr(), 0, timeout) } {
             WAIT_OBJECT_0 => Err(io::ErrorKind::ConnectionAborted.into()),
             status if status == WAIT_OBJECT_0 + 1 => Ok(()),
@@ -115,7 +136,7 @@ impl Drop for Shutdown {
 /// A per-user Windows named pipe listener and client stream.
 pub struct Pipe {
     handle: OwnedHandle,
-    ready: OwnedHandle,
+    ready: Event,
     shutdown: Arc<Shutdown>,
     read_deadline: Instant,
     last_write: Option<Instant>,
@@ -149,7 +170,7 @@ impl Listener {
         if first {
             mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
         }
-        let ready = event()?;
+        let ready = Event::new()?;
         // SAFETY: the NUL-terminated name and the security descriptor behind
         // attributes remain live for the duration of CreateNamedPipeW.
         let handle = unsafe {
@@ -180,8 +201,8 @@ impl Listener {
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        if unsafe { SetEvent(self.shutdown.0.as_raw_handle()) } == 0 {
-            tracing::warn!(error = %io::Error::last_os_error(), "stop pipe clients");
+        if let Err(error) = self.shutdown.0.set() {
+            tracing::warn!(%error, "stop pipe clients");
         }
     }
 }
@@ -216,7 +237,7 @@ impl Pipe {
                 return Ok(false);
             }
             let error = io::Error::last_os_error();
-            if peer_closed(&error) {
+            if error.peer_closed() {
                 Ok(true)
             } else {
                 Err(error)
@@ -240,7 +261,7 @@ impl Pipe {
         }
         let handle = self.handle.as_raw_handle();
         let mut operation = OVERLAPPED {
-            hEvent: self.ready.as_raw_handle(),
+            hEvent: self.ready.raw(),
             ..Default::default()
         };
         let mut interrupted = None;
@@ -272,7 +293,7 @@ impl Pipe {
         match self.transfer(timeout, |handle, operation| unsafe {
             ReadFile(handle, data.as_mut_ptr(), size, ptr::null_mut(), operation)
         }) {
-            Err(error) if peer_closed(&error) => {
+            Err(error) if error.peer_closed() => {
                 self.last_write = None;
                 Ok(0)
             }
@@ -372,7 +393,7 @@ impl Pipe {
                     return Ok(());
                 }
                 if let Err(error) = connected {
-                    if peer_closed(&error) {
+                    if error.peer_closed() {
                         pipe.disconnect().context("disconnect a pipe client")?;
                         continue;
                     }
