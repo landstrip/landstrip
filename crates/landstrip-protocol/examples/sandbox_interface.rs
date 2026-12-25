@@ -6,7 +6,9 @@ mod schema;
 
 use anyhow::{Context, bail, ensure};
 use std::{
-    env, fs,
+    env,
+    fmt::Write as _,
+    fs,
     io::{self, Write},
     path::Path,
 };
@@ -48,10 +50,10 @@ fn main() -> anyhow::Result<()> {
         .context("Sandbox interface has no error declarations")?
         + 1;
     let (prefix, suffix) = interface.split_at(start);
-    let errors: String = ERRORS
-        .iter()
-        .map(|(name, fields)| format!("error {name}({})\n", fields.join(", ")))
-        .collect();
+    let mut errors = String::new();
+    for (name, fields) in ERRORS {
+        writeln!(errors, "error {name}({})", fields.join(", "))?;
+    }
 
     if check {
         ensure!(
