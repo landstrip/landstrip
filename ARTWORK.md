@@ -36,8 +36,8 @@ require embedded metadata.
 | ------------------------------------------------------------------------------------- | ---------------------- | ------------ | -------------------------------------- |
 | [Landstrip wordmark](packages/landstrip.github.io/logo.png)                           | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Wordmark                               |
 | [Landstrip — Vieras](packages/landstrip.github.io/src/landstrip.png)                  | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Vieras illustration                    |
-| [Landstrip shield](packages/landstrip.github.io/src/landstrip-shield.png)             | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Shield artwork                         |
-| [Landstrip favicon](packages/landstrip.github.io/src/landstrip.ico)                   | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Icon derived from the Landstrip shield |
+| [Site header logo](packages/landstrip.github.io/src/landstrip-shield.png)              | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Header logo artwork                    |
+| [Browser tab icon](packages/landstrip.github.io/src/landstrip.ico)                     | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Icon derived from the header logo      |
 | [Landstrip — Mökkivieras](packages/landstrip.github.io/src/landstrip-mokkivieras.svg) | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Mökkivieras illustration               |
 | [Job lifecycle diagram](packages/landstrip/docs/job-lifecycle.svg)                    | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Job lifecycle diagram                  |
 | [Architecture diagram](README.md)                                                     | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Mermaid diagram only                   |
