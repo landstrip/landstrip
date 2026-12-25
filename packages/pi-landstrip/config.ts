@@ -200,9 +200,7 @@ function mergeValue(base: unknown, override: unknown): unknown {
   if (isRecord(base) && isRecord(override)) {
     const result: ConfigObject = { ...base };
     for (const [key, value] of Object.entries(override)) {
-      const merged = mergeValue(result[key], value);
-      delete result[key];
-      result[key] = merged;
+      result[key] = mergeValue(result[key], value);
     }
     return result;
   }
