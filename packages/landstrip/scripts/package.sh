@@ -202,30 +202,36 @@ stage_prebuilt() {
   local platform="$1" binary="$2" stage_package_dir="$3"
   local source_binary="$prebuilt_root/npm/$platform/bin/$binary"
   local source_artifact="$prebuilt_root/artifacts/$artifact"
+  local staged_binary="$stage_package_dir/bin/$binary"
+  local staged_artifact="$stage_root/artifacts/$artifact"
   local digest name
 
   [[ -n "$prebuilt_root" && "$platform" != linux-* ]] || return 1
   [[ -f "$source_binary" && -f "$source_artifact" ]] || return 1
   [[ -f "$source_artifact.sha256" && -f "$source_artifact.commit" ]] \
     || die "prebuilt $platform artifact is missing its receipts"
-  read -r digest name <"$source_artifact.sha256" \
-    || die "prebuilt $platform receipt is unreadable"
-  [[ "$name" == "$artifact" ]] \
-    || die "prebuilt $platform receipt names $name instead of $artifact"
-  [[ "$(sha256_digest "$source_artifact")" == "$digest" ]] \
-    || die "prebuilt $platform artifact does not match its receipt"
-  [[ "$(<"$source_artifact.commit")" == "$head_commit" ]] \
-    || die "prebuilt $platform artifact was built from another commit"
+  require_command cmp
 
   mkdir -p "$stage_package_dir/bin" \
     || die "cannot create prebuilt $platform staging directory"
-  cp "$source_binary" "$stage_package_dir/bin/$binary" \
+  cp "$source_binary" "$staged_binary" \
     || die "cannot stage prebuilt $platform binary"
-  chmod 755 "$stage_package_dir/bin/$binary" \
+  chmod 755 "$staged_binary" \
     || die "cannot make prebuilt $platform binary executable"
   cp "$source_artifact" "$source_artifact.sha256" "$source_artifact.commit" \
     "$stage_root/artifacts/" \
     || die "cannot stage prebuilt $platform artifact and receipts"
+
+  read -r digest name <"$staged_artifact.sha256" \
+    || die "prebuilt $platform receipt is unreadable"
+  [[ "$name" == "$artifact" ]] \
+    || die "prebuilt $platform receipt names $name instead of $artifact"
+  [[ "$(sha256_digest "$staged_artifact")" == "$digest" ]] \
+    || die "prebuilt $platform artifact does not match its receipt"
+  [[ "$(<"$staged_artifact.commit")" == "$head_commit" ]] \
+    || die "prebuilt $platform artifact was built from another commit"
+  "$TAR" -xOzf "$staged_artifact" "$binary" | cmp -s - "$staged_binary" \
+    || die "prebuilt $platform binary differs from $artifact contents"
   printf '==> %s (prebuilt)\n' "$platform"
 }
 
