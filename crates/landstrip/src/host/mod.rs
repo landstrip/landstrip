@@ -9,8 +9,6 @@
 mod apple;
 #[cfg(not(any(linux_supported, target_os = "macos", target_os = "windows")))]
 mod fallback;
-#[cfg(linux_supported)]
-pub(crate) mod linux;
 #[cfg(target_os = "windows")]
 mod windows;
 
@@ -21,11 +19,11 @@ use apple::Seatbelt;
 #[cfg(not(any(linux_supported, target_os = "macos", target_os = "windows")))]
 pub(crate) use fallback::Native;
 #[cfg(linux_supported)]
+use landstrip_container::{Activation, ContainerShield};
+#[cfg(linux_supported)]
 pub(crate) use landstrip_linux::native::Native;
 #[cfg(linux_supported)]
-use linux::container::{Activation, ContainerShield};
-#[cfg(linux_supported)]
-pub(crate) use linux::machine::MachineShield;
+pub(crate) use landstrip_machine::MachineShield;
 #[cfg(target_os = "windows")]
 use windows::{AppContainer, RestrictedUser};
 #[cfg(target_os = "windows")]

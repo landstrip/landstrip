@@ -18,15 +18,18 @@ use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use syscalls::Errno;
 
-pub(crate) const DEFAULT_RESERVE_FLOOR: RawFd = 4096;
+/// Default lowest descriptor reserved for the broker.
+pub const DEFAULT_RESERVE_FLOOR: RawFd = 4096;
 const HOST_NOFILE_CAP: u64 = 1_048_576;
 const GUEST_AS_CEILING: u64 = USER_ADDRESS_BYTES - RESERVED_END;
 const BROKER_HEADROOM: RawFd = 512;
 const MARGIN: RawFd = 64;
 const LOW_WORDS: usize = 128;
-pub(crate) const LOW_LIMIT: RawFd = 8192;
+/// Upper bound of the low descriptor bitmap.
+pub const LOW_LIMIT: RawFd = 8192;
 const HIGH_WORDS: usize = 16;
-pub(crate) const HIGH_SPAN: RawFd = 1024;
+/// Width of each high descriptor bitmap window.
+pub const HIGH_SPAN: RawFd = 1024;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub(crate) struct SavedFdLimits {
@@ -55,7 +58,8 @@ static FD_TABLE_LOCK: RwLock<()> = RwLock::new(());
 static SELECT_CAP: AtomicI32 = AtomicI32::new(1024);
 static OCCUPY_ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
-pub(crate) struct BrokerBitmap {
+/// Tracks the host descriptors occupied by the syscall broker.
+pub struct BrokerBitmap {
     low: [AtomicU64; LOW_WORDS],
     high_base: AtomicI32,
     high: [AtomicU64; HIGH_WORDS],
@@ -63,8 +67,16 @@ pub(crate) struct BrokerBitmap {
     overflow: Mutex<BTreeSet<RawFd>>,
 }
 
+impl Default for BrokerBitmap {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl BrokerBitmap {
-    pub(crate) const fn new() -> Self {
+    /// Creates an empty broker descriptor bitmap.
+    #[must_use]
+    pub const fn new() -> Self {
         Self {
             low: [const { AtomicU64::new(0) }; LOW_WORDS],
             high_base: AtomicI32::new(DEFAULT_RESERVE_FLOOR),
@@ -74,7 +86,8 @@ impl BrokerBitmap {
         }
     }
 
-    pub(crate) fn set_high_base(&self, base: RawFd) {
+    /// Moves the high bitmap window to `base`.
+    pub fn set_high_base(&self, base: RawFd) {
         let mut guard = self.overflow.lock_ignore_poison();
         let old_base = self.high_base.load(Ordering::Acquire);
         if old_base == base {
@@ -105,7 +118,8 @@ impl BrokerBitmap {
         }
     }
 
-    pub(crate) fn insert(&self, fd: RawFd) {
+    /// Records `fd` as occupied when it is non-negative.
+    pub fn insert(&self, fd: RawFd) {
         let Ok(fd_usize) = usize::try_from(fd) else {
             return;
         };
@@ -129,7 +143,8 @@ impl BrokerBitmap {
         }
     }
 
-    pub(crate) fn remove(&self, fd: RawFd) {
+    /// Clears `fd` from the bitmap when it is non-negative.
+    pub fn remove(&self, fd: RawFd) {
         let Ok(fd_usize) = usize::try_from(fd) else {
             return;
         };
@@ -153,7 +168,9 @@ impl BrokerBitmap {
         }
     }
 
-    pub(crate) fn contains(&self, fd: RawFd) -> bool {
+    /// Reports whether `fd` is recorded as occupied.
+    #[must_use]
+    pub fn contains(&self, fd: RawFd) -> bool {
         let Ok(fd_usize) = usize::try_from(fd) else {
             return false;
         };
@@ -175,7 +192,9 @@ impl BrokerBitmap {
         self.overflow.lock_ignore_poison().contains(&fd)
     }
 
-    pub(crate) fn in_range(&self, first: u32, last: u32) -> Vec<u32> {
+    /// Returns the recorded descriptors in the inclusive range `first` to `last`.
+    #[must_use]
+    pub fn in_range(&self, first: u32, last: u32) -> Vec<u32> {
         let mut out = Vec::new();
         for (idx, slot) in self.low.iter().enumerate() {
             let mut bits = slot.load(Ordering::Acquire);
@@ -295,8 +314,9 @@ impl<T: AsRawFd> AsRawFd for BrokerHandle<T> {
     }
 }
 
+/// A descriptor number in the guest's descriptor namespace.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct GuestFd(RawFd);
+pub struct GuestFd(RawFd);
 
 impl GuestFd {
     pub(crate) const fn from_raw(raw: RawFd) -> Self {

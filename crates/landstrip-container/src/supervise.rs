@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+//! Seccomp notification supervision, denials, and syscall classification.
+
 use super::dbus::DbusProxies;
 use super::error::{BrokerError, SysResult};
 use super::fs::FsBroker;
@@ -33,7 +35,8 @@ use syscalls::Errno;
 pub(super) const MAX_PENDING_QUERIES: usize = 64;
 const MAX_REPORTS: usize = 1024;
 
-pub(crate) struct Denials<'a> {
+/// Tracks denied operations and policy queries for a supervised process.
+pub struct Denials<'a> {
     monitor: MonitorLink<'a>,
     query_enabled: bool,
     next_query_id: NonZeroU32,
@@ -42,7 +45,9 @@ pub(crate) struct Denials<'a> {
 }
 
 impl<'a> Denials<'a> {
-    pub(crate) fn new(monitor: MonitorLink<'a>) -> Self {
+    /// Creates denial state for the given monitor connection.
+    #[must_use]
+    pub fn new(monitor: MonitorLink<'a>) -> Self {
         Self {
             monitor,
             query_enabled: monitor.can_reply(),
@@ -52,20 +57,30 @@ impl<'a> Denials<'a> {
         }
     }
 
-    pub(crate) fn can_query(&self, query: QueryPermission) -> bool {
+    /// Returns whether queries are allowed for the given permission.
+    #[must_use]
+    pub fn can_query(&self, query: QueryPermission) -> bool {
         self.query_enabled && query.can_query()
     }
 
-    pub(crate) fn control_fd(&self) -> Option<BorrowedFd<'a>> {
+    /// Returns the monitor stream descriptor when interactive queries are
+    /// enabled.
+    #[must_use]
+    pub fn control_fd(&self) -> Option<BorrowedFd<'a>> {
         self.monitor.stream().filter(|_| self.query_enabled)
     }
 
-    pub(crate) fn disable_queries(&mut self) {
+    /// Disables interactive queries for this supervisor.
+    pub fn disable_queries(&mut self) {
         self.query_enabled = false;
     }
 
     /// Returns the subject if the reply could not be cached.
-    pub(crate) fn cache_decision(
+    /// Caches a monitor decision for a query subject.
+    ///
+    /// Returns the subject when the cache is full and the decision cannot be
+    /// stored.
+    pub fn cache_decision(
         &mut self,
         subject: QuerySubject,
         action: ReplyAction,
@@ -77,7 +92,8 @@ impl<'a> Denials<'a> {
         self.monitor.send(event)
     }
 
-    pub(crate) fn record(&mut self, denial: Denial) {
+    /// Records a policy denial for reporting at process exit.
+    pub fn record(&mut self, denial: Denial) {
         if self.pending.len() < MAX_REPORTS {
             self.pending.insert(denial);
         }
@@ -131,8 +147,13 @@ impl<'a> Denials<'a> {
         })
     }
 
-    #[cfg(feature = "selftest")]
-    pub(crate) fn evaluate_chain(
+    /// Evaluates a chain of denied operations and returns the next query, if
+    /// one is required.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the policy denial cannot be recorded or reported.
+    pub fn evaluate_chain(
         &mut self,
         items: Vec<(Denial, QueryPermission)>,
     ) -> SysResult<Option<Box<QueryDecision>>> {
@@ -142,7 +163,9 @@ impl<'a> Denials<'a> {
         }
     }
 
-    pub(crate) fn emit(self, status: WaitStatus) -> i32 {
+    /// Reports pending denials and converts the wait status to an exit code.
+    #[must_use]
+    pub fn emit(self, status: WaitStatus) -> i32 {
         let code = HostSupervisor::exit_code(status);
         let Self {
             monitor, pending, ..
@@ -191,17 +214,29 @@ impl NamespaceId {
     }
 }
 
-pub(crate) enum SyscallClass {
+/// The mediation class of a notified syscall.
+pub enum SyscallClass {
+    /// A bind syscall.
     Bind,
+    /// A connect syscall.
     Connect,
+    /// A listen syscall.
     Listen,
+    /// A sendto syscall.
     Sendto,
+    /// A remote memory read or write syscall.
     BrokerMemory,
+    /// A sendmsg syscall.
     Sendmsg,
+    /// A sendmmsg syscall.
     Sendmmsg,
+    /// An open syscall.
     Open,
+    /// An inotify watch syscall.
     InotifyAddWatch,
+    /// An access check syscall.
     Access,
+    /// A filesystem mutation syscall.
     Mutation(&'static MutationSpec),
 }
 
@@ -213,7 +248,8 @@ macro_rules! notification_groups {
             ];)+
 
             #[deny(unreachable_patterns)]
-            pub(crate) fn classify(syscall: i64) -> Option<Self> {
+            /// Classifies a syscall number for mediation.
+            pub fn classify(syscall: i64) -> Option<Self> {
                 match syscall {
                     $($($(#[cfg($guard)])? libc::$nr => Some(Self::$class),)+)+
                     _ => MutationSpec::for_container(syscall).map(Self::Mutation),
@@ -256,7 +292,8 @@ notification_groups! {
 }
 
 impl SyscallClass {
-    pub(crate) fn notified(
+    /// Returns notified syscall numbers for the given policy and mediation mode.
+    pub fn notified(
         policy: &AccessPolicy,
         needs_filesystem: bool,
         machine: bool,

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+//! Socket address parsing and network syscall mediation.
+
 use super::error::{BrokerError, SysResult};
 use super::grant::{Grant, SessionBusGrant, SocketAddrCall, SocketGrant};
 use super::notify::NotificationResult;
@@ -25,20 +27,29 @@ use std::path::{Path, PathBuf};
 use syscalls::Errno;
 
 const USER_MSGHDR_BYTES: usize = 56;
-pub(crate) const USER_MMSGHDR_BYTES: usize = 64;
+/// Size in bytes of the seccomp user notification message header.
+pub const USER_MMSGHDR_BYTES: usize = 64;
 
+/// A socket descriptor being mediated for a guest process.
 #[derive(Debug)]
-pub(crate) struct TargetSocket {
-    pub(crate) sock: OwnedFd,
-    pub(crate) addr: Vec<u8>,
-    pub(crate) info: SocketInfo,
+pub struct TargetSocket {
+    /// The target socket descriptor.
+    pub sock: OwnedFd,
+    /// The raw socket address associated with the socket.
+    pub addr: Vec<u8>,
+    /// The parsed socket domain, type, and protocol.
+    pub info: SocketInfo,
 }
 
+/// The domain, type, and protocol reported for a socket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SocketInfo {
-    pub(crate) domain: i32,
-    pub(crate) ty: i32,
-    pub(crate) proto: i32,
+pub struct SocketInfo {
+    /// The socket address family.
+    pub domain: i32,
+    /// The socket type.
+    pub ty: i32,
+    /// The socket protocol number.
+    pub proto: i32,
 }
 
 impl TryFrom<BorrowedFd<'_>> for SocketInfo {
@@ -55,7 +66,9 @@ impl TryFrom<BorrowedFd<'_>> for SocketInfo {
 }
 
 impl SocketInfo {
-    pub(crate) fn kind(&self) -> SocketKind {
+    /// Classifies the socket for policy mediation.
+    #[must_use]
+    pub fn kind(&self) -> SocketKind {
         if matches!(self.domain, libc::AF_INET | libc::AF_INET6)
             && self.ty == libc::SOCK_STREAM
             && (self.proto == libc::IPPROTO_TCP || self.proto == 0)
@@ -78,12 +91,18 @@ impl SocketInfo {
     }
 }
 
+/// The mediation class of a socket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SocketKind {
+pub enum SocketKind {
+    /// An IPv4 or IPv6 TCP stream socket.
     Tcp,
+    /// An IPv4 or IPv6 UDP datagram socket.
     Udp,
+    /// A Unix domain socket.
     Unix,
+    /// An address family reserved for network access checks.
     NotSupported,
+    /// Any other socket type that does not require network mediation.
     Other,
 }
 
@@ -94,7 +113,13 @@ fn abstract_name(addr: &[u8]) -> Option<&[u8]> {
     }
 }
 
-pub(crate) fn ip_endpoint(addr: &[u8], domain: i32) -> SysResult<SocketAddr> {
+/// Decodes an IPv4 or IPv6 endpoint from a raw socket address.
+///
+/// # Errors
+///
+/// Returns an error when the address family does not match or the address is
+/// malformed.
+pub fn ip_endpoint(addr: &[u8], domain: i32) -> SysResult<SocketAddr> {
     if socket_family(addr)? != domain {
         return Err(BrokerError::AddressFamilyNotSupported);
     }
@@ -119,18 +144,27 @@ impl TargetSocket {
         socket_family(&self.addr)
     }
 
-    pub(crate) fn unix_path(&self) -> Option<PathBuf> {
+    /// Returns the target Unix socket path, if the address is pathname based.
+    #[must_use]
+    pub fn unix_path(&self) -> Option<PathBuf> {
         match UnixTarget::from(self.addr.as_slice()) {
             UnixTarget::Path(path) => Some(path.to_owned()),
             _ => None,
         }
     }
 
-    pub(crate) fn abstract_name(&self) -> Option<&[u8]> {
+    /// Returns the abstract Unix socket name, if present.
+    #[must_use]
+    pub fn abstract_name(&self) -> Option<&[u8]> {
         abstract_name(&self.addr)
     }
 
-    pub(crate) fn rewrite_unix_path(&mut self, target: &Path) -> SysResult<()> {
+    /// Rewrites a Unix socket address to a new pathname.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the path exceeds the `sockaddr_un` size limit.
+    pub fn rewrite_unix_path(&mut self, target: &Path) -> SysResult<()> {
         let sun_path = mem::size_of::<libc::sa_family_t>();
         let path = target.as_os_str().as_bytes();
         let max_path = mem::size_of::<libc::sockaddr_un>() - sun_path;
@@ -421,7 +455,8 @@ impl UnixSocketOp<'_> {
     }
 }
 
-pub(crate) struct NetBroker;
+/// Network syscall mediation and socket policy operations.
+pub struct NetBroker;
 
 impl NetBroker {
     pub(super) fn handle_bind(
@@ -799,7 +834,9 @@ impl NetBroker {
         Ok(NotificationResult::Continue)
     }
 
-    pub(crate) fn msghdr_name(raw: &[u8]) -> (usize, usize) {
+    /// Extracts the message name pointer and length from a raw msghdr.
+    #[must_use]
+    pub fn msghdr_name(raw: &[u8]) -> (usize, usize) {
         let msg_name = raw
             .first_chunk::<8>()
             .and_then(|bytes| usize::try_from(u64::from_ne_bytes(*bytes)).ok())

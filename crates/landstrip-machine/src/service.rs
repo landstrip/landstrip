@@ -22,7 +22,7 @@ mod descriptor;
 mod dispatch;
 mod fs;
 mod ipc;
-pub(crate) mod mm;
+pub mod mm;
 mod monitor;
 mod restart;
 mod signal;

@@ -346,31 +346,23 @@ version = "0.27.10"
 dependencies = [
  "anyhow",
  "argh",
- "bitflags 2.13.2",
  "chacha20",
- "clear-cache",
- "debus",
  "dirs",
- "enumflags2",
  "fastrand",
  "getrandom",
  "globset",
  "goblin",
  "hex",
- "indexmap",
- "kvm-bindings",
- "kvm-ioctls",
- "landlock",
+ "landstrip-container",
  "landstrip-linux",
+ "landstrip-machine",
  "landstrip-protocol",
  "landstrip-sandbox",
  "libc",
  "linux-raw-sys",
- "memmap2",
  "nix",
  "rand",
  "rustix",
- "seccompiler",
  "serde",
  "serde_json",
  "serde_norway",
@@ -385,8 +377,30 @@ dependencies = [
  "which",
  "windows-sys 0.101.0",
  "xattr",
- "zerocopy",
  "zeroize",
+]
+
+[[package]]
+name = "landstrip-container"
+version = "0.27.10"
+dependencies = [
+ "anyhow",
+ "goblin",
+ "indexmap",
+ "landlock",
+ "landstrip-linux",
+ "landstrip-sandbox",
+ "libc",
+ "linux-raw-sys",
+ "nix",
+ "rustix",
+ "seccompiler",
+ "socket2",
+ "syscalls",
+ "thiserror",
+ "tracing",
+ "which",
+ "xattr",
 ]
 
 [[package]]
@@ -410,6 +424,35 @@ dependencies = [
  "thiserror",
  "tracing",
  "xattr",
+]
+
+[[package]]
+name = "landstrip-machine"
+version = "0.27.10"
+dependencies = [
+ "anyhow",
+ "clear-cache",
+ "getrandom",
+ "goblin",
+ "indexmap",
+ "kvm-bindings",
+ "kvm-ioctls",
+ "landstrip-container",
+ "landstrip-linux",
+ "landstrip-sandbox",
+ "libc",
+ "linux-raw-sys",
+ "memmap2",
+ "nix",
+ "rustix",
+ "serde",
+ "serde_json",
+ "socket2",
+ "syscalls",
+ "thiserror",
+ "tracing",
+ "which",
+ "zerocopy",
 ]
 
 [[package]]

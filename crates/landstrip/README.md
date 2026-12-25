@@ -28,6 +28,10 @@ On Windows, use `../../target/debug/landstrip.exe`.
   document, and the monitor encoding.
 - `crates/landstrip-linux/`: shared Linux kernel interfaces for path
   resolution, mediation, namespaces, supervision, and placement.
+- `crates/landstrip-container/`: Landlock and seccomp mediation for the
+  container shield.
+- `crates/landstrip-machine/`: the KVM machine shield, guest memory, and
+  syscall broker.
 - `crates/landstrip/`: the CLI, jobs, Varlink service, and sandbox backends.
 
 Keep platform-specific code of this crate under the most specific directory that

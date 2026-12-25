@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-//! KVM machine shield.
+//! KVM machine sandbox backend for Landstrip.
+//!
+//! # KVM machine shield
 //!
 //! The payload runs unprivileged in a kernel-less x86-64 or AArch64 guest of
 //! the host architecture. The privileged level is a stub entered by the system
@@ -20,26 +22,39 @@
 //! The payload runs in its own user, PID and mount namespaces, so it sees a
 //! private `/proc` and cannot reach a host process, and it cannot reach the
 //! privileged layout either, which is mapped supervisor-only.
+
+#![cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#![deny(clippy::all)]
+#![deny(clippy::pedantic)]
+#![deny(clippy::unwrap_used)]
+#![deny(clippy::expect_used)]
+#![deny(clippy::panic)]
+#![deny(clippy::todo, clippy::unimplemented, clippy::unreachable)]
+
 mod abi;
+mod arch;
 mod cancel;
 mod dbus;
-pub(crate) mod fds;
+pub mod fds;
 mod handoff;
-pub(crate) mod memory;
-pub(crate) mod network;
-pub(crate) mod payload;
-pub(crate) mod policy;
+pub mod memory;
+pub mod network;
+pub mod payload;
+pub mod policy;
 mod ptrace;
 mod reaper;
 mod robust;
-pub(crate) mod service;
-#[cfg_attr(target_arch = "aarch64", path = "arch/arm64/machine/syscall.rs")]
-#[cfg_attr(target_arch = "x86_64", path = "arch/x64/machine/syscall.rs")]
+pub mod service;
+#[cfg_attr(target_arch = "aarch64", path = "arch/arm64/syscall.rs")]
+#[cfg_attr(target_arch = "x86_64", path = "arch/x64/syscall.rs")]
 mod syscall;
-pub(crate) mod vm;
+pub mod vm;
 
-use super::container::{Activation, ContainerHost, ContainerShield, Layer};
 use anyhow::{Context, Result, bail};
+use landstrip_container::{Activation, ContainerHost, ContainerShield, Layer};
 use landstrip_linux::errno::ErrnoExt;
 use landstrip_linux::instance::{HostLaunch, HostPayload, HostRequest};
 use landstrip_linux::namespace::{self, NamespaceChild};
@@ -64,8 +79,10 @@ use syscalls::Errno;
 const RAM_SIZE: usize = vm::ADDRESS_SPACE_SIZE;
 
 /// A KVM guest, alone or stacked with the container shield.
-pub(crate) struct MachineShield {
-    pub(crate) layer: Option<Activation>,
+/// A KVM guest, alone or stacked with the container shield.
+pub struct MachineShield {
+    /// When the container layer is activated relative to the VM.
+    pub layer: Option<Activation>,
 }
 
 impl MachineShield {
@@ -85,7 +102,13 @@ impl MachineShield {
 
     /// Continue a broker or reaper that re-executed this program, before the
     /// command line is parsed. Returns `None` in any other process.
-    pub(crate) fn resume_if_requested(monitor: &'static dyn Monitor) -> Option<Result<i32>> {
+    /// Continues a broker or reaper re-executed by the machine launch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the handoff descriptor is missing or invalid,
+    /// or when the resumed broker or reaper fails.
+    pub fn resume_if_requested(monitor: &'static dyn Monitor) -> Option<Result<i32>> {
         let mut args = std::env::args_os().skip(1);
         let mode = args.next()?;
         let resumes_broker = mode == handoff::RESUME;
@@ -233,7 +256,7 @@ impl<'a> MachineLaunch<'a> {
         })
     }
 
-    pub(super) fn with_payload(
+    pub(crate) fn with_payload(
         self,
         inherited: &[RawFd],
         start: impl FnOnce(PreparedPayload<'_>) -> Result<i32>,
@@ -282,7 +305,7 @@ impl<'a> MachineLaunch<'a> {
     }
 }
 
-pub(super) struct MachineLaunch<'a> {
+pub(crate) struct MachineLaunch<'a> {
     reader: UnixStream,
     writer: UnixStream,
     supervisor: UnixDatagram,
@@ -434,7 +457,7 @@ impl<'a> PayloadChild<'a> {
     }
 }
 
-pub(super) struct PreparedPayload<'a> {
+pub(crate) struct PreparedPayload<'a> {
     program: MachineProgram<'a>,
     writer: &'a fds::BrokerHandle<UnixStream>,
     monitor: &'static dyn Monitor,
@@ -445,7 +468,7 @@ pub(super) struct PreparedPayload<'a> {
 }
 
 impl PreparedPayload<'_> {
-    pub(super) fn run(self, inherited: &[RawFd]) -> Result<i32> {
+    pub(crate) fn run(self, inherited: &[RawFd]) -> Result<i32> {
         let MachineProgram {
             target_cwd,
             cwd,

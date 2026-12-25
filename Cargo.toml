@@ -2,7 +2,9 @@
 resolver = "3"
 members = [
     "crates/landstrip",
+    "crates/landstrip-container",
     "crates/landstrip-linux",
+    "crates/landstrip-machine",
     "crates/landstrip-protocol",
     "crates/landstrip-sandbox",
 ]
@@ -17,6 +19,8 @@ rust-version = "1.95"
 version = "0.27.10"
 
 [workspace.dependencies]
+landstrip-container = { version = "0.27.10", path = "crates/landstrip-container" }
 landstrip-linux = { version = "0.27.10", path = "crates/landstrip-linux" }
+landstrip-machine = { version = "0.27.10", path = "crates/landstrip-machine" }
 landstrip-protocol = { version = "0.27.10", path = "crates/landstrip-protocol" }
 landstrip-sandbox = { version = "0.27.10", path = "crates/landstrip-sandbox" }

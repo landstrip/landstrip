@@ -33,6 +33,8 @@ cargo_packages=(
   landstrip-sandbox
   landstrip-protocol
   landstrip-linux
+  landstrip-container
+  landstrip-machine
   landstrip
 )
 platforms=(

@@ -11,8 +11,6 @@
 //! Sandbox launcher: the command line, jobs, the Varlink service, and platform
 //! enforcement.
 
-#[cfg(linux_supported)]
-mod arch;
 mod cli;
 pub use cli::execute;
 pub(crate) mod host;

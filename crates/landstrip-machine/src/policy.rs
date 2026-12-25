@@ -13,9 +13,11 @@ use super::ErrnoExt;
 use super::fds::GuestFd;
 use anyhow::Result;
 use landstrip_linux::denial::QueryPermission;
-pub(crate) use landstrip_linux::mediation::{Access, Mutation};
+pub use landstrip_linux::mediation::Access;
+pub(crate) use landstrip_linux::mediation::Mutation;
 use landstrip_linux::mediation::{Refusal, Request, Target};
-pub(crate) use landstrip_linux::path_resolution::ResolveFlags;
+/// Resolve flags accepted by the kernel path-resolution syscalls.
+pub use landstrip_linux::path_resolution::ResolveFlags;
 use landstrip_linux::path_resolution::{LinkWalk, Lookup, SymlinkMode};
 use landstrip_sandbox::monitor::ProcessContext;
 use landstrip_sandbox::paths::PathExt;
@@ -42,7 +44,7 @@ pub(crate) const DENIED: Errno = Errno::EACCES;
 
 /// Whether a syscall reaches the rules when the entry it names is missing.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Missing {
+pub enum Missing {
     /// The kernel answers `ENOENT`, and nothing is reported: the payload
     /// learns nothing the filesystem does not already tell it.
     Kernel,
@@ -78,7 +80,8 @@ pub(crate) enum Resolution {
     Resolved(Resolved),
 }
 
-pub(crate) struct ProbeOpen;
+/// Probes the path resolution of a creation target.
+pub struct ProbeOpen;
 
 impl ProbeOpen {
     fn open(
@@ -105,7 +108,12 @@ impl ProbeOpen {
         }
     }
 
-    pub(crate) fn creation_target(
+    /// Resolves the target a creation syscall would reach.
+    ///
+    /// # Errors
+    ///
+    /// Returns the kernel errno when the path cannot be resolved.
+    pub fn creation_target(
         dirfd: RawFd,
         path: &Path,
         resolve: ResolveFlags,
@@ -175,15 +183,22 @@ impl ProbeOpen {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum DirBase<'a> {
+/// Base directory for a path-resolution request.
+pub enum DirBase<'a> {
+    /// The process working directory.
     Cwd,
+    /// A guest descriptor tracked by the broker.
     Guest(GuestFd),
+    /// A pinned host descriptor borrowed by the broker.
     Pinned(BorrowedFd<'a>),
+    /// A descriptor that is not a usable directory.
     Invalid,
 }
 
 impl DirBase<'_> {
-    pub(crate) fn from_opt(dirfd: Option<i64>) -> Self {
+    /// Converts an optional raw syscall `dirfd` into a base directory.
+    #[must_use]
+    pub fn from_opt(dirfd: Option<i64>) -> Self {
         match dirfd {
             None => Self::Cwd,
             Some(fd) if fd == i64::from(libc::AT_FDCWD) => Self::Cwd,
@@ -203,7 +218,8 @@ impl DirBase<'_> {
     }
 }
 
-pub(crate) struct Policy {
+/// Filesystem and network policy enforced by the syscall broker.
+pub struct Policy {
     /// Immutable after launch, so forked children share it instead of copying.
     rules: Arc<AccessPolicy>,
     cwd: PathBuf,
@@ -238,14 +254,20 @@ impl ExecPolicy {
 }
 
 /// A refused access, described the way a monitor call reports it.
-pub(crate) struct Denial {
-    pub(crate) access: Access,
-    pub(crate) path: PathBuf,
-    pub(crate) requested_path: PathBuf,
-    pub(crate) reason: DenialReason,
+/// A refused access, described the way a monitor call reports it.
+pub struct Denial {
+    /// The access that was refused.
+    pub access: Access,
+    /// Canonical path the rules matched.
+    pub path: PathBuf,
+    /// Path as requested by the guest.
+    pub requested_path: PathBuf,
+    /// Why the access was refused.
+    pub reason: DenialReason,
     /// Whether the refusal rests on a rule the payload cannot argue with. A
     /// denial that is not is offered to a responder before it stands.
-    pub(crate) query: QueryPermission,
+    /// Whether the refusal can be queried by a responder.
+    pub query: QueryPermission,
 }
 
 impl Denial {
@@ -271,7 +293,9 @@ impl Denial {
 }
 
 impl Policy {
-    pub(crate) fn new(policy: &AccessPolicy, cwd: &Path, exe: &Path) -> Self {
+    /// Creates broker policy state for the given directory and executable.
+    #[must_use]
+    pub fn new(policy: &AccessPolicy, cwd: &Path, exe: &Path) -> Self {
         let pid = std::process::id();
         Self {
             rules: Arc::new(policy.clone()),
@@ -320,7 +344,8 @@ impl Policy {
         }
     }
 
-    pub(crate) fn denial_at(
+    /// Reports a denial for a path access, or `None` when the rules allow it.
+    pub fn denial_at(
         &self,
         dir: DirBase<'_>,
         path: &Path,
@@ -359,7 +384,8 @@ impl Policy {
         })
     }
 
-    pub(crate) fn open_denials_at(
+    /// Reports denials for an `openat`-style access, including scoped creation.
+    pub fn open_denials_at(
         &self,
         dir: DirBase<'_>,
         path: &Path,

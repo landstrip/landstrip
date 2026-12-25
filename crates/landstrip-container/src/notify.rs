@@ -74,11 +74,16 @@ pub(super) enum NotificationResult {
     Query(Box<QueryDecision>),
 }
 
-pub(crate) struct QueryDecision {
-    pub(crate) query_id: QueryId,
-    pub(crate) subject: QuerySubject,
-    pub(crate) denial: Denial,
-    pub(crate) remaining: Vec<(Denial, QueryPermission)>,
+/// A pending policy query produced for a denied syscall.
+pub struct QueryDecision {
+    /// The monitor query identifier.
+    pub query_id: QueryId,
+    /// The subject used to cache the monitor decision.
+    pub subject: QuerySubject,
+    /// The denial that triggered the query.
+    pub denial: Denial,
+    /// Remaining denials to evaluate after this query.
+    pub remaining: Vec<(Denial, QueryPermission)>,
     pub(super) grant: Option<Grant>,
 }
 

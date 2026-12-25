@@ -22,13 +22,20 @@ use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 const PATH_MAX_BYTES: usize = 4096;
 
-pub(crate) struct GuardedBuffer {
+/// A host buffer with a trailing guard page that faults on overrun.
+pub struct GuardedBuffer {
     mapping: MmapRaw,
     range: Range<usize>,
 }
 
 impl GuardedBuffer {
-    pub(crate) fn new(len: usize) -> io::Result<Self> {
+    /// Allocates a guarded host buffer of at least `len` bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error when the mapping cannot be created or its guard
+    /// page cannot be protected.
+    pub fn new(len: usize) -> io::Result<Self> {
         let page = rustix::param::page_size();
         let end = len
             .checked_next_multiple_of(page)
@@ -45,7 +52,9 @@ impl GuardedBuffer {
         })
     }
 
-    pub(crate) fn bytes(&mut self) -> &mut [u8] {
+    /// Returns the writable payload region of the buffer.
+    #[must_use]
+    pub fn bytes(&mut self) -> &mut [u8] {
         let start = self.mapping.as_mut_ptr().wrapping_add(self.range.start);
         unsafe { std::slice::from_raw_parts_mut(start, self.range.len()) }
     }
@@ -62,17 +71,24 @@ pub(crate) enum GuestRangeError {
 }
 
 /// The outcome of [`GuestMemory::compare_exchange_u32`].
-pub(crate) struct Exchange {
+pub struct Exchange {
     /// The word before the exchange, which happened if it was the expected one.
-    pub(crate) found: u32,
+    pub found: u32,
     /// Whether a concurrent update between reading and writing was excluded.
-    pub(crate) atomic: bool,
+    pub atomic: bool,
 }
 
-pub(crate) struct HostCString(Option<CString>);
+/// A NUL-terminated byte string read from guest memory.
+pub struct HostCString(Option<CString>);
 
 impl HostCString {
-    pub(crate) fn read(memory: &GuestMemory, offset: u64) -> std::result::Result<Self, Errno> {
+    /// Reads a NUL-terminated string from guest memory at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `EFAULT` for an inaccessible guest range, `ENAMETOOLONG` when
+    /// the string exceeds the path limit, or `EINVAL` for malformed bytes.
+    pub fn read(memory: &GuestMemory, offset: u64) -> std::result::Result<Self, Errno> {
         if offset == 0 {
             return Ok(Self(None));
         }
@@ -81,17 +97,23 @@ impl HostCString {
         Ok(Self(Some(value)))
     }
 
-    pub(crate) fn is_null(&self) -> bool {
+    /// Reports whether the guest pointer was null.
+    #[must_use]
+    pub fn is_null(&self) -> bool {
         self.0.is_none()
     }
 
-    pub(crate) fn is_empty_non_null(&self) -> bool {
+    /// Reports whether a non-null pointer names the empty string.
+    #[must_use]
+    pub fn is_empty_non_null(&self) -> bool {
         self.0
             .as_deref()
             .is_some_and(|value| value.to_bytes().is_empty())
     }
 
-    pub(crate) fn as_bytes(&self) -> Option<&[u8]> {
+    /// Returns the string bytes without the terminator, if non-null.
+    #[must_use]
+    pub fn as_bytes(&self) -> Option<&[u8]> {
         self.0.as_deref().map(CStr::to_bytes)
     }
 
@@ -114,8 +136,9 @@ impl HostCString {
     }
 }
 
+/// Guest physical memory backed by an anonymous host mapping.
 #[derive(Debug)]
-pub(crate) struct GuestMemory {
+pub struct GuestMemory {
     pointer: *mut u8,
     size: usize,
     pid: libc::pid_t,
@@ -134,7 +157,12 @@ impl GuestMemory {
     const ANONYMOUS_FLAGS: libc::c_int =
         libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
 
-    pub(crate) fn new(size: usize) -> Result<Self> {
+    /// Maps `size` bytes of zero-filled guest memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the host mapping fails or is mapped at address zero.
+    pub fn new(size: usize) -> Result<Self> {
         let mapped = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -182,7 +210,11 @@ impl GuestMemory {
     }
 
     /// Clears the payload address space, which an `execve` replaces.
-    pub(crate) fn reset(&self, start: u64) -> Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the range cannot be restored or discarded.
+    pub fn reset(&self, start: u64) -> Result<()> {
         if self.custom_mappings.swap(false, Ordering::AcqRel) {
             return self.restore_anonymous(start, self.size() - start);
         }
@@ -217,11 +249,18 @@ impl GuestMemory {
         u64::try_from(self.size).unwrap_or(u64::MAX)
     }
 
-    pub(crate) fn size(&self) -> u64 {
+    /// Returns the payload-visible size of guest memory in bytes.
+    #[must_use]
+    pub fn size(&self) -> u64 {
         self.allocation_size().min(super::vm::USER_ADDRESS_BYTES)
     }
 
-    pub(crate) fn protect_host(
+    /// Changes host protections on a guest range.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ENOMEM` when the range is invalid or the host call fails.
+    pub fn protect_host(
         &self,
         offset: u64,
         length: u64,
@@ -242,12 +281,11 @@ impl GuestMemory {
     }
 
     /// Applies guest advice only to a checked payload range, never supervisor memory.
-    pub(crate) fn advise(
-        &self,
-        offset: u64,
-        length: u64,
-        advice: i32,
-    ) -> std::result::Result<(), Errno> {
+    ///
+    /// # Errors
+    ///
+    /// Returns `ENOMEM` when the range is invalid or the host call fails.
+    pub fn advise(&self, offset: u64, length: u64, advice: i32) -> std::result::Result<(), Errno> {
         let range = self.range(offset, length).map_err(|_| Errno::ENOMEM)?;
         // SAFETY: the broker has checked that this range is guest-mapped.
         if unsafe { libc::madvise(self.pointer.add(range.start).cast(), range.len(), advice) } != 0
@@ -437,7 +475,9 @@ impl GuestMemory {
     }
 
     /// Host address of the start of guest physical memory.
-    pub(crate) fn base(&self) -> u64 {
+    /// Returns the host address of guest physical address zero.
+    #[must_use]
+    pub fn base(&self) -> u64 {
         u64::try_from(self.pointer.addr()).unwrap_or(u64::MAX)
     }
 
@@ -527,7 +567,12 @@ impl GuestMemory {
         Ok(self.base() + offset)
     }
 
-    pub(crate) fn translated_address(&self, offset: u64, length: u64) -> u64 {
+    /// Translates a guest range to its host address.
+    ///
+    /// Returns zero for a null offset and one for an invalid range, values no
+    /// valid guest mapping can occupy.
+    #[must_use]
+    pub fn translated_address(&self, offset: u64, length: u64) -> u64 {
         if offset == 0 {
             return 0;
         }
@@ -540,7 +585,12 @@ impl GuestMemory {
         self.try_copy_into(range, dest)
     }
 
-    pub(crate) fn read_obj<T: FromBytes + IntoBytes>(&self, offset: u64) -> Result<T> {
+    /// Reads a guest object at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the range is outside payload memory.
+    pub fn read_obj<T: FromBytes + IntoBytes>(&self, offset: u64) -> Result<T> {
         let mut value = T::new_zeroed();
         self.read_into(offset, value.as_mut_bytes())?;
         Ok(value)
@@ -567,7 +617,12 @@ impl GuestMemory {
         Ok(values)
     }
 
-    pub(crate) fn read(&self, offset: u64, length: u64) -> Result<Vec<u8>> {
+    /// Reads `length` bytes from guest memory at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the range is outside payload memory or allocation fails.
+    pub fn read(&self, offset: u64, length: u64) -> Result<Vec<u8>> {
         self.read_slice(offset, length)
     }
 
@@ -580,14 +635,24 @@ impl GuestMemory {
         Ok(())
     }
 
-    pub(crate) fn read_supervisor_u64(&self, offset: u64) -> Result<u64> {
+    /// Reads a 64-bit supervisor word at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the range is outside supervisor memory.
+    pub fn read_supervisor_u64(&self, offset: u64) -> Result<u64> {
         let range = self.supervisor_range(offset, 8)?;
         let mut bytes = [0u8; 8];
         self.copy_into(range.start, &mut bytes);
         Ok(u64::from_le_bytes(bytes))
     }
 
-    pub(crate) fn write(&self, offset: u64, bytes: &[u8]) -> Result<()> {
+    /// Writes `bytes` to guest memory at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the range is outside payload memory.
+    pub fn write(&self, offset: u64, bytes: &[u8]) -> Result<()> {
         let length = u64::try_from(bytes.len()).context("guest buffer length")?;
         self.try_copy_in(self.range(offset, length)?, bytes)
     }
@@ -625,7 +690,12 @@ impl GuestMemory {
         Ok(())
     }
 
-    pub(crate) fn write_obj<T: IntoBytes + Immutable>(&self, offset: u64, value: &T) -> Result<()> {
+    /// Writes a guest object at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the range is outside payload memory.
+    pub fn write_obj<T: IntoBytes + Immutable>(&self, offset: u64, value: &T) -> Result<()> {
         self.write(offset, value.as_bytes())
     }
 
@@ -634,7 +704,12 @@ impl GuestMemory {
         self.write_supervisor(offset, &value.to_le_bytes())
     }
 
-    pub(crate) fn write_supervisor_u64_atomic(&self, offset: u64, value: u64) -> Result<()> {
+    /// Atomically stores a 64-bit supervisor word at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the range is invalid or not 8-byte aligned.
+    pub fn write_supervisor_u64_atomic(&self, offset: u64, value: u64) -> Result<()> {
         let range = self.supervisor_range(offset, 8)?;
         if !offset.is_multiple_of(8) {
             bail!("supervisor word {offset:#x} is not 8-byte aligned");
@@ -652,7 +727,11 @@ impl GuestMemory {
 
     /// Writes a 32-bit word visible to concurrent guest threads and futexes,
     /// returning its host address.
-    pub(crate) fn write_u32_atomic(&self, offset: u64, value: u32) -> Result<u64> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the range is invalid or not 4-byte aligned.
+    pub fn write_u32_atomic(&self, offset: u64, value: u32) -> Result<u64> {
         let range = self.range(offset, 4)?;
         if !offset.is_multiple_of(4) {
             bail!("guest word {offset:#x} is not 4-byte aligned");
@@ -676,12 +755,11 @@ impl GuestMemory {
     /// Replaces the guest word with `new` if it holds `current`, returning the
     /// word found. A direct access could fault with custom mappings, so then
     /// the word is copied in and out, and the exchange is not atomic.
-    pub(crate) fn compare_exchange_u32(
-        &self,
-        offset: u64,
-        current: u32,
-        new: u32,
-    ) -> Result<Exchange> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the range is invalid or not 4-byte aligned.
+    pub fn compare_exchange_u32(&self, offset: u64, current: u32, new: u32) -> Result<Exchange> {
         let range = self.range(offset, 4)?;
         if !offset.is_multiple_of(4) {
             bail!("guest word {offset:#x} is not 4-byte aligned");
@@ -759,7 +837,12 @@ impl GuestMemory {
         }
     }
 
-    pub(crate) fn read_comm(&self, offset: u64) -> std::result::Result<[u8; 16], Errno> {
+    /// Reads a 16-byte `comm` buffer from payload memory at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `EFAULT` for an invalid range or when the buffer is not terminated.
+    pub fn read_comm(&self, offset: u64) -> std::result::Result<[u8; 16], Errno> {
         if offset < super::vm::RESERVED_END || offset >= self.size() {
             return Err(Errno::EFAULT);
         }
@@ -794,7 +877,13 @@ impl GuestMemory {
         }
     }
 
-    pub(crate) fn read_cstring_vec(
+    /// Reads a NUL-terminated string vector from guest memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns `EFAULT` for an invalid pointer, `E2BIG` when the vector exceeds
+    /// the supplied limits, or `ENOMEM` when allocation fails.
+    pub fn read_cstring_vec(
         &self,
         offset: u64,
         max_count: usize,

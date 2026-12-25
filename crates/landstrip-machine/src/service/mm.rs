@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+//! Guest virtual memory map bookkeeping.
+
 use super::super::ErrnoExt;
 use super::super::fds::GuestFd;
 use super::super::memory::GuestMemory;
@@ -63,35 +65,53 @@ impl MemoryCall<'_> {
     }
 }
 
+/// Which ELF image a mapped segment belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ImageSource {
+pub enum ImageSource {
+    /// The payload executable.
     Executable,
+    /// The ELF interpreter.
     Interpreter,
 }
 
+/// The backing and identity of a guest virtual memory range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MappingKind {
+pub enum MappingKind {
+    /// Private or shared anonymous memory.
     Anonymous,
+    /// A segment backed by a payload or interpreter image.
     Image {
+        /// Which image owns the segment.
         source: ImageSource,
+        /// Guest address where the image base was mapped.
         base_addr: u64,
+        /// Offset of the segment within the image file.
         file_offset: u64,
     },
+    /// Memory backed by a host mapping the broker creates on demand.
     HostBacked,
+    /// A System V shared memory segment.
     SysvShm {
+        /// Guest address where the segment was originally mapped.
         base: u64,
+        /// System V shared memory identifier.
         id: u64,
     },
 }
 
+/// Protection, sharing, and bookkeeping attributes of a guest mapping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct MappingMeta {
-    pub(crate) kind: MappingKind,
-    pub(crate) prot: u32,
-    pub(crate) shared: bool,
+pub struct MappingMeta {
+    /// The backing and identity of the range.
+    pub kind: MappingKind,
+    /// Guest protection bits.
+    pub prot: u32,
+    /// Whether the mapping is shared between processes.
+    pub shared: bool,
     /// Host VMA attributes must be reset when this range is reused.
-    pub(crate) advised: bool,
-    pub(crate) dont_fork: bool,
+    pub advised: bool,
+    /// Whether the mapping is inherited by guest forks.
+    pub dont_fork: bool,
 }
 
 impl MappingMeta {
@@ -105,14 +125,18 @@ impl MappingMeta {
         }
     }
 
-    pub(crate) const fn needs_host_restore(self) -> bool {
+    /// Reports whether host VMAs must consult this mapping before reuse.
+    #[must_use]
+    pub const fn needs_host_restore(self) -> bool {
         matches!(
             self.kind,
             MappingKind::HostBacked | MappingKind::SysvShm { .. }
         ) || self.advised
     }
 
-    pub(crate) const fn relocated(mut self, old_addr: u64, new_addr: u64) -> Self {
+    /// Relocates the metadata after a `mremap` from `old_addr` to `new_addr`.
+    #[must_use]
+    pub const fn relocated(mut self, old_addr: u64, new_addr: u64) -> Self {
         match self.kind {
             MappingKind::SysvShm { base, id } => {
                 self.kind = if let Some(offset) = old_addr.checked_sub(base)
@@ -165,27 +189,29 @@ impl MappingMeta {
     }
 }
 
+/// The guest virtual memory map maintained by the broker.
 #[derive(Clone)]
-pub(crate) struct AddressSpace {
+pub struct AddressSpace {
     heap_floor: u64,
     break_point: u64,
     interpreter: Option<PathBuf>,
-    pub(crate) regions: BTreeMap<u64, (u64, MappingMeta)>,
+    /// Disjoint mapped ranges keyed by start address, with their end and metadata.
+    pub regions: BTreeMap<u64, (u64, MappingMeta)>,
 }
 
 impl AddressSpace {
-    pub(crate) const fn page_align_len(size: u64) -> Option<u64> {
+    /// Rounds `size` up to a page boundary, returning `None` on overflow.
+    #[must_use]
+    pub const fn page_align_len(size: u64) -> Option<u64> {
         match size.checked_add(PAGE_BYTES - 1) {
             Some(aligned) => Some(aligned & !(PAGE_BYTES - 1)),
             None => None,
         }
     }
 
-    pub(crate) fn new(
-        payload_end: u64,
-        segments: &[MappedSegment],
-        interpreter: Option<PathBuf>,
-    ) -> Self {
+    /// Creates an address space for a payload ending at `payload_end`.
+    #[must_use]
+    pub fn new(payload_end: u64, segments: &[MappedSegment], interpreter: Option<PathBuf>) -> Self {
         let heap_floor = Self::page_align_len(payload_end).unwrap_or(u64::MAX);
         let mut space = Self {
             heap_floor,
@@ -242,14 +268,18 @@ impl AddressSpace {
         self.break_point
     }
 
-    pub(crate) fn dont_fork_ranges(&self) -> Vec<(u64, u64)> {
+    /// Returns the mapped ranges excluded from guest forks.
+    #[must_use]
+    pub fn dont_fork_ranges(&self) -> Vec<(u64, u64)> {
         self.regions
             .iter()
             .filter_map(|(&start, &(end, meta))| meta.dont_fork.then_some((start, end)))
             .collect()
     }
 
-    pub(crate) fn writable_private_ranges(&self) -> Vec<(u64, u64)> {
+    /// Returns the mapped ranges that are writable and private.
+    #[must_use]
+    pub fn writable_private_ranges(&self) -> Vec<(u64, u64)> {
         self.regions
             .iter()
             .filter_map(|(&start, &(end, meta))| {
@@ -259,7 +289,9 @@ impl AddressSpace {
             .collect()
     }
 
-    pub(crate) fn mapped_bytes(&self) -> u64 {
+    /// Returns the total number of mapped guest bytes.
+    #[must_use]
+    pub fn mapped_bytes(&self) -> u64 {
         self.regions.iter().fold(0_u64, |acc, (&start, &(end, _))| {
             acc.saturating_add(end.saturating_sub(start))
         })
@@ -278,7 +310,9 @@ impl AddressSpace {
         start..end
     }
 
-    pub(crate) fn overlapping_bytes(&self, start: u64, end: u64) -> u64 {
+    /// Returns the number of mapped bytes overlapping `start..end`.
+    #[must_use]
+    pub fn overlapping_bytes(&self, start: u64, end: u64) -> u64 {
         self.regions
             .range(self.overlapping_keys(start, end))
             .map(|(&s, &(e, _))| e.min(end).saturating_sub(s.max(start)))
@@ -320,7 +354,9 @@ impl AddressSpace {
         }
     }
 
-    pub(crate) fn format_proc_maps(&self, exe: &Path) -> String {
+    /// Formats the address space as a `/proc/<pid>/maps` body.
+    #[must_use]
+    pub fn format_proc_maps(&self, exe: &Path) -> String {
         use std::fmt::Write;
         let mut out = String::new();
         let heap_end = self.heap_end();
@@ -367,7 +403,9 @@ impl AddressSpace {
         out
     }
 
-    pub(crate) fn overlaps(&self, start: u64, end: u64) -> bool {
+    /// Reports whether any mapped range overlaps `start..end`.
+    #[must_use]
+    pub fn overlaps(&self, start: u64, end: u64) -> bool {
         start < end
             && self
                 .regions
@@ -376,7 +414,9 @@ impl AddressSpace {
                 .is_some_and(|(_, &(entry_end, _))| entry_end > start)
     }
 
-    pub(crate) fn is_fully_mapped(&self, start: u64, end: u64) -> bool {
+    /// Reports whether every byte in `start..end` is mapped.
+    #[must_use]
+    pub fn is_fully_mapped(&self, start: u64, end: u64) -> bool {
         let mut cursor = start;
         for (&base, &(stop, _)) in self.regions.range(self.overlapping_keys(start, end)) {
             if base > cursor {
@@ -387,7 +427,9 @@ impl AddressSpace {
         cursor >= end
     }
 
-    pub(crate) fn covering_meta(&self, start: u64, end: u64) -> Option<MappingMeta> {
+    /// Returns the combined metadata when one contiguous mapping covers `start..end`.
+    #[must_use]
+    pub fn covering_meta(&self, start: u64, end: u64) -> Option<MappingMeta> {
         let (_, &(mut cursor, mut meta)) = self.regions.range(..=start).next_back()?;
         while cursor < end {
             let &(next_end, next) = self.regions.get(&cursor)?;
@@ -441,7 +483,8 @@ impl AddressSpace {
         removed
     }
 
-    pub(crate) fn remove_range(&mut self, start: u64, end: u64) -> bool {
+    /// Removes mappings overlapping `start..end`, returning whether host VMAs need restoring.
+    pub fn remove_range(&mut self, start: u64, end: u64) -> bool {
         let mut had_host = false;
         self.drain_overlapping(start, end, |_, _, meta| {
             had_host |= meta.needs_host_restore();
@@ -466,7 +509,8 @@ impl AddressSpace {
             .map(|(start, (end, _))| (start, end))
     }
 
-    pub(crate) fn insert_range(&mut self, start: u64, end: u64, meta: MappingMeta) -> bool {
+    /// Inserts a mapping over `start..end`, returning whether host VMAs need restoring.
+    pub fn insert_range(&mut self, start: u64, end: u64, meta: MappingMeta) -> bool {
         let had_host = self.remove_range(start, end);
         if start >= end {
             return had_host;
@@ -497,7 +541,8 @@ impl AddressSpace {
         had_host
     }
 
-    pub(crate) fn set_prot(&mut self, start: u64, end: u64, prot: u32) {
+    /// Changes the guest protection of every mapped range overlapping `start..end`.
+    pub fn set_prot(&mut self, start: u64, end: u64, prot: u32) {
         let slices = self.take_overlapping(start, end);
         for (seg_start, seg_end, mut meta) in slices {
             meta.prot = prot;
@@ -505,7 +550,9 @@ impl AddressSpace {
         }
     }
 
-    pub(crate) fn find_free_top_down(&self, length: u64, floor: u64, ceiling: u64) -> Option<u64> {
+    /// Finds the highest free range of `length` bytes between `floor` and `ceiling`.
+    #[must_use]
+    pub fn find_free_top_down(&self, length: u64, floor: u64, ceiling: u64) -> Option<u64> {
         let low = floor.max(RESERVED_END);
         if length == 0 || ceiling <= low || ceiling - low < length {
             return None;

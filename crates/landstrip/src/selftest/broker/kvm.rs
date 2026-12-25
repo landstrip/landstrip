@@ -1,21 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use crate::host::linux::machine::fds::{BrokerBitmap, DEFAULT_RESERVE_FLOOR, HIGH_SPAN, LOW_LIMIT};
-use crate::host::linux::machine::memory::{GuestMemory, HostCString};
-use crate::host::linux::machine::network::{Info, Kind};
-use crate::host::linux::machine::payload::{
-    INTERPRETER_FLOOR, Image, MACHINE, PAYLOAD_BASE, SHEBANG_LIMIT, Shebang,
-};
-use crate::host::linux::machine::policy::{
-    Access, DirBase, Missing, Policy, ProbeOpen, ResolveFlags,
-};
-use crate::host::linux::machine::service::mm::{
-    AddressSpace, ImageSource, MappingKind, MappingMeta,
-};
-use crate::host::linux::machine::vm::{
-    MAPPING_CEILING, PAGE_BYTES, RESERVED_END, USER_ADDRESS_BYTES,
-};
 use crate::selftest::context::SandboxContext;
 use anyhow::{Context, Result, ensure};
 use fastrand::Rng;
@@ -24,6 +9,15 @@ use goblin::elf::program_header::program_header64::SIZEOF_PHDR;
 use goblin::elf::program_header::{PT_INTERP, PT_LOAD};
 use landstrip_linux::path_resolution::SymlinkMode;
 use landstrip_linux::sockaddr::UnixTarget;
+use landstrip_machine::fds::{BrokerBitmap, DEFAULT_RESERVE_FLOOR, HIGH_SPAN, LOW_LIMIT};
+use landstrip_machine::memory::{GuestMemory, HostCString};
+use landstrip_machine::network::{Info, Kind};
+use landstrip_machine::payload::{
+    INTERPRETER_FLOOR, Image, MACHINE, PAYLOAD_BASE, SHEBANG_LIMIT, Shebang,
+};
+use landstrip_machine::policy::{Access, DirBase, Missing, Policy, ProbeOpen, ResolveFlags};
+use landstrip_machine::service::mm::{AddressSpace, ImageSource, MappingKind, MappingMeta};
+use landstrip_machine::vm::{MAPPING_CEILING, PAGE_BYTES, RESERVED_END, USER_ADDRESS_BYTES};
 use landstrip_sandbox::policy::settings::{
     PathSelector, SandboxFilesystem, SandboxNetwork, Settings,
 };

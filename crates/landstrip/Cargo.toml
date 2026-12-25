@@ -19,8 +19,14 @@ required-features = ["appimage"]
 
 [features]
 default = []
-appimage = []
-selftest = ["dep:fastrand"]
+appimage = ["landstrip-machine/appimage"]
+selftest = [
+    "dep:fastrand",
+    "dep:goblin",
+    "dep:linux-raw-sys",
+    "dep:socket2",
+    "dep:syscalls",
+]
 
 [dependencies]
 anyhow = "1.0"
@@ -56,11 +62,23 @@ xattr = "1.6"
 nix = { version = "0.32", features = ["event", "fs", "poll", "resource", "signal", "user"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-landlock = "0.4"
+goblin = { version = "0.10", optional = true, default-features = false, features = [
+    "elf64",
+    "elf32",
+    "endian_fd",
+    "std",
+] }
+linux-raw-sys = { version = "0.12", optional = true, default-features = false, features = [
+    "elf_uapi",
+    "general",
+    "ioctl",
+    "mempolicy",
+    "prctl",
+    "ptrace",
+] }
 rustix = { version = "1.1.6", features = ["net", "param", "process"] }
-seccompiler = "0.5"
-socket2 = { version = "0.6", features = ["all"] }
-syscalls = { version = "0.8", default-features = false }
+socket2 = { version = "0.6", optional = true, features = ["all"] }
+syscalls = { version = "0.8", optional = true, default-features = false }
 nix = { version = "0.32", features = [
     "fs",
     "inotify",
@@ -76,30 +94,9 @@ nix = { version = "0.32", features = [
 ] }
 
 [target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+landstrip-container.workspace = true
 landstrip-linux.workspace = true
-bitflags = "2.13"
-clear-cache = "0.1"
-debus = { version = "0.1", default-features = false }
-enumflags2 = "0.7.12"
-goblin = { version = "0.10", default-features = false, features = [
-    "elf64",
-    "elf32",
-    "endian_fd",
-    "std",
-] }
-indexmap = { version = "2", features = ["serde"] }
-kvm-bindings = { version = "0.14", features = ["fam-wrappers"] }
-kvm-ioctls = "0.25"
-linux-raw-sys = { version = "0.12", default-features = false, features = [
-    "elf_uapi",
-    "general",
-    "ioctl",
-    "mempolicy",
-    "prctl",
-    "ptrace",
-] }
-memmap2 = "0.9.12"
-zerocopy = { version = "0.8", features = ["derive"] }
+landstrip-machine.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 chacha20 = { version = "0.10", features = ["rng", "zeroize"] }

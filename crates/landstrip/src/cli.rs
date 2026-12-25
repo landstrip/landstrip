@@ -238,7 +238,7 @@ impl RunCommand {
 
     #[cfg(linux_supported)]
     fn run_private(&mut self, shields: ShieldOrder, control: &dyn Control) -> Result<i32> {
-        use crate::host::linux::container::PrivateLaunch;
+        use landstrip_container::PrivateLaunch;
         use landstrip_sandbox::shield::Shield;
         use std::path::Path;
 

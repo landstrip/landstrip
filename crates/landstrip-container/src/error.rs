@@ -1,27 +1,40 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+//! Broker errors and their syscall result type.
+
 use landstrip_linux::errno::ErrnoExt;
 use std::io;
 use syscalls::Errno;
 
+/// Errors returned by container mediation operations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("{self:?}")]
-pub(crate) enum BrokerError {
+pub enum BrokerError {
+    /// The socket address family is not supported by the policy.
     AddressFamilyNotSupported,
+    /// A guest address could not be read or written.
     BadAddress,
+    /// The descriptor does not identify a valid target.
     BadFileDescriptor,
+    /// A guest pointer or argument is invalid.
     InvalidAddress,
+    /// A path or name exceeds the kernel limit.
     NameTooLong,
+    /// The policy denies the requested operation.
     PolicyDenied,
+    /// The kernel system call failed with the given error number.
     #[error("SystemCall {{ errno: {} }}", errno.into_raw())]
     SystemCall {
+        /// The errno returned by the system call.
         errno: Errno,
     },
 }
 
 impl BrokerError {
-    pub(crate) const fn syscall(errno: Errno) -> Self {
+    /// Constructs a system call error from an errno.
+    #[must_use]
+    pub const fn syscall(errno: Errno) -> Self {
         Self::SystemCall { errno }
     }
 
@@ -74,4 +87,5 @@ impl From<std::num::TryFromIntError> for BrokerError {
     }
 }
 
-pub(crate) type SysResult<T> = std::result::Result<T, BrokerError>;
+/// Result type for broker operations.
+pub type SysResult<T> = std::result::Result<T, BrokerError>;

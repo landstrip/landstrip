@@ -1,23 +1,37 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+//! Landlock and seccomp mediation on the host kernel.
+
+#![cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#![deny(clippy::all)]
+#![deny(clippy::pedantic)]
+#![deny(clippy::unwrap_used)]
+#![deny(clippy::expect_used)]
+#![deny(clippy::panic)]
+#![deny(clippy::todo, clippy::unimplemented, clippy::unreachable)]
+
 mod dbus;
-pub(crate) mod error;
+pub mod error;
 mod filter;
 mod fs;
 mod grant;
 mod landlock;
 mod mounts;
-pub(crate) mod network;
-pub(crate) mod notify;
+pub mod network;
+mod notify;
 mod private;
-pub(crate) mod process;
-pub(crate) mod procfs;
+pub mod process;
+pub mod procfs;
 mod relay;
 mod subreaper;
-pub(crate) mod supervise;
+pub mod supervise;
 
-pub(crate) use self::private::PrivateLaunch;
+pub use self::notify::QueryDecision;
+pub use self::private::PrivateLaunch;
 use anyhow::Result;
 use filter::FilterSet;
 use landlock::LandlockRuleset;
@@ -194,7 +208,7 @@ impl NotifySocket {
 }
 
 /// Landlock and seccomp mediation on the host kernel.
-pub(crate) struct ContainerShield;
+pub struct ContainerShield;
 
 impl Sandbox for ContainerShield {
     fn probe(&self, monitor: &'static dyn Monitor) -> Result<()> {
@@ -305,12 +319,15 @@ impl Container<'_> {
 
 /// When a machine enters its container layer.
 #[derive(Clone, Copy)]
-pub(crate) enum Activation {
+pub enum Activation {
+    /// Install the container layer before creating the virtual machine.
     BeforeVm,
+    /// Install the container layer after creating the virtual machine.
     AfterVm,
 }
 
-pub(super) struct Layer<'a> {
+/// Prepared container mediation state activated by the host process.
+pub struct Layer<'a> {
     policy: &'a AccessPolicy,
     socket: NotifySocket,
     filters: FilterSet,
@@ -323,7 +340,13 @@ impl AsRawFd for Layer<'_> {
 }
 
 impl<'a> Layer<'a> {
-    pub(super) fn prepare(
+    /// Prepares the container host state and its activation layer.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the notification channel or seccomp filter cannot
+    /// be prepared, or when the subreaper cannot be acquired.
+    pub fn prepare(
         policy: &'a AccessPolicy,
         monitored: bool,
         machine: bool,
@@ -352,7 +375,13 @@ impl<'a> Layer<'a> {
         ))
     }
 
-    pub(super) fn activate(&mut self) -> Result<()> {
+    /// Enforces the Landlock ruleset and installs the seccomp filter.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the ruleset or filter cannot be installed, or when
+    /// the notification listener cannot be sent to the host.
+    pub fn activate(&mut self) -> Result<()> {
         LandlockRuleset::try_from(self.policy)?.enforce()?;
         let notify = self.filters.install()?;
         self.socket.send_listener(notify.as_fd())?;
@@ -367,7 +396,8 @@ struct ContainerLaunch<'a, F> {
     host: ContainerHost<'a>,
 }
 
-pub(super) struct ContainerHost<'a> {
+/// Container supervisor state held by the host process.
+pub struct ContainerHost<'a> {
     policy: &'a AccessPolicy,
     needs_filesystem: bool,
     parent: NotifySocket,
@@ -410,7 +440,13 @@ impl<F: FnOnce() -> Result<i32>> HostPayload for ContainerLaunch<'_, F> {
 }
 
 impl ContainerHost<'_> {
-    pub(super) fn supervise(
+    /// Supervises the launched container process and returns its exit code.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when notification reception, waiting, or subreaper
+    /// teardown fails.
+    pub fn supervise(
         mut self,
         launch: HostLaunch<'_>,
         monitor: MonitorLink<'_>,

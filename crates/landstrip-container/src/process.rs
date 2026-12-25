@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+//! Guest process inspection and filesystem path resolution.
+
 use super::error::{BrokerError, SysResult};
 use super::procfs::{Anchor, ProcFd, ProcPath};
 use landstrip_linux::errno::ErrnoExt;
@@ -26,12 +28,15 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use syscalls::Errno;
 
-pub(crate) struct TargetProcess {
+/// A guest process identified by its host pid.
+pub struct TargetProcess {
     pub(super) pid: Pid,
 }
 
 impl TargetProcess {
-    pub(crate) fn new(pid: Pid) -> Self {
+    /// Creates a target process for the given pid.
+    #[must_use]
+    pub fn new(pid: Pid) -> Self {
         Self { pid }
     }
 
@@ -97,7 +102,13 @@ impl TargetProcess {
         Ok(buf)
     }
 
-    pub(crate) fn read_string(&self, addr: usize, max_len: usize) -> SysResult<Vec<u8>> {
+    /// Reads a NUL-terminated byte string from the target process.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the address is invalid, the string exceeds
+    /// `max_len`, or remote memory cannot be read.
+    pub fn read_string(&self, addr: usize, max_len: usize) -> SysResult<Vec<u8>> {
         if addr == 0 {
             return Err(BrokerError::BadAddress);
         }
@@ -137,7 +148,13 @@ impl TargetProcess {
         Ok(PathBuf::from(OsString::from_vec(buf)))
     }
 
-    pub(crate) fn read_nonempty_path(&self, path_ptr: usize) -> SysResult<PathBuf> {
+    /// Reads a non-empty path from the target process.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the address is invalid, the path is empty, or
+    /// remote memory cannot be read.
+    pub fn read_nonempty_path(&self, path_ptr: usize) -> SysResult<PathBuf> {
         let path = self.read_path(path_ptr)?;
         if path.as_os_str().is_empty() {
             return Err(BrokerError::SystemCall {
@@ -147,7 +164,13 @@ impl TargetProcess {
         Ok(path)
     }
 
-    pub(crate) fn read_bytes(&self, ptr: u64, size: u64) -> SysResult<Vec<u8>> {
+    /// Reads a bounded byte buffer from the target process.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the size is out of range, the address is invalid,
+    /// or remote memory cannot be read.
+    pub fn read_bytes(&self, ptr: u64, size: u64) -> SysResult<Vec<u8>> {
         const XATTR_MAX: usize = 65536;
 
         let len = usize::try_from(size).map_err(|_| BrokerError::SystemCall {
@@ -181,7 +204,13 @@ impl TargetProcess {
         Ok(Some(times))
     }
 
-    pub(crate) fn read_xattr_name(&self, ptr: u64) -> SysResult<CString> {
+    /// Reads an extended attribute name from the target process.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the address is invalid, the name is malformed or
+    /// too long, or remote memory cannot be read.
+    pub fn read_xattr_name(&self, ptr: u64) -> SysResult<CString> {
         const XATTR_NAME_MAX: usize = 255;
 
         let addr = usize::try_from(ptr).map_err(|_| BrokerError::BadAddress)?;
@@ -276,12 +305,16 @@ impl TargetProcess {
     }
 }
 
-pub(crate) struct ResolvedPath {
+/// A path resolved within a target filesystem.
+pub struct ResolvedPath {
     pub(super) lexical: PathBuf,
-    pub(crate) label: PathBuf,
-    pub(crate) trailing_slash: bool,
+    /// The path label visible inside the target filesystem.
+    pub label: PathBuf,
+    /// Whether the original path ended with a slash.
+    pub trailing_slash: bool,
     pub(super) anonymous: bool,
-    pub(crate) anchor: Option<Anchor>,
+    /// The anchored object backing the resolution, if the entry exists.
+    pub anchor: Option<Anchor>,
     pub(super) root_label: PathBuf,
 }
 
@@ -302,15 +335,17 @@ impl ResolvedPath {
     }
 }
 
-pub(crate) struct TargetFilesystem<'a> {
+/// Filesystem mediation view rooted at a target process.
+pub struct TargetFilesystem<'a> {
     process: &'a TargetProcess,
     pub(super) root: OwnedFd,
     pub(super) root_label: PathBuf,
 }
 
-#[cfg(feature = "selftest")]
 impl<'a> TargetFilesystem<'a> {
-    pub(crate) fn for_root(process: &'a TargetProcess, root: OwnedFd, root_label: PathBuf) -> Self {
+    /// Constructs a target filesystem view from an explicit root descriptor.
+    #[must_use]
+    pub fn for_root(process: &'a TargetProcess, root: OwnedFd, root_label: PathBuf) -> Self {
         Self {
             process,
             root,
@@ -492,7 +527,15 @@ impl TargetFilesystem<'_> {
         })
     }
 
-    pub(crate) fn resolve(
+    /// Resolves a guest path relative to a directory descriptor within the
+    /// target filesystem.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the directory descriptor is invalid, a symlink
+    /// loop is detected, a scoped path escapes the root, or a required entry
+    /// is missing.
+    pub fn resolve(
         &self,
         dirfd: RawFd,
         path: &Path,

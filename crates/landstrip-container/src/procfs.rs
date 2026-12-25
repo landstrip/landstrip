@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+//! Procfs path handling and pidfd root resolution.
+
 use super::error::{BrokerError, SysResult};
 use landstrip_linux::path_resolution::openat2;
 use linux_raw_sys::general::open_how;
@@ -17,13 +19,16 @@ use std::path::{Path, PathBuf};
 use syscalls::Errno;
 
 #[derive(Clone, Copy)]
-pub(crate) struct ProcPath {
+/// A formatted path under `/proc`.
+pub struct ProcPath {
     buf: [u8; 64],
     len: usize,
 }
 
 impl ProcPath {
-    pub(crate) fn self_fd(fd: RawFd) -> Self {
+    /// Formats the path of a process descriptor via `/proc/self/fd`.
+    #[must_use]
+    pub fn self_fd(fd: RawFd) -> Self {
         let mut buf = [0_u8; 64];
         let mut cursor = &mut buf[..63];
         let _ = write!(cursor, "/proc/self/fd/{fd}");
@@ -31,7 +36,9 @@ impl ProcPath {
         Self { buf, len }
     }
 
-    pub(crate) fn pid_entry(pid: Pid, entry: &str) -> Self {
+    /// Formats a named entry under a process proc directory.
+    #[must_use]
+    pub fn pid_entry(pid: Pid, entry: &str) -> Self {
         let mut buf = [0_u8; 64];
         let mut cursor = &mut buf[..63];
         let _ = write!(cursor, "/proc/{pid}/{entry}");
@@ -43,7 +50,9 @@ impl ProcPath {
         &self.buf[..self.len]
     }
 
-    pub(crate) fn as_path(&self) -> &Path {
+    /// Returns the formatted path.
+    #[must_use]
+    pub fn as_path(&self) -> &Path {
         Path::new(OsStr::from_bytes(self.as_bytes()))
     }
 
@@ -51,7 +60,12 @@ impl ProcPath {
         self.buf.as_ptr().cast()
     }
 
-    pub(crate) fn c_str(&self) -> SysResult<&CStr> {
+    /// Returns the formatted path as a NUL-terminated string.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the formatted path is not NUL-terminated.
+    pub fn c_str(&self) -> SysResult<&CStr> {
         CStr::from_bytes_with_nul(&self.buf[..=self.len]).map_err(|_| BrokerError::InvalidAddress)
     }
 }
@@ -69,10 +83,13 @@ impl AsRef<OsStr> for ProcPath {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct ProcFd<'a>(BorrowedFd<'a>);
+/// A borrowed descriptor whose `/proc/self/fd` link can be inspected.
+pub struct ProcFd<'a>(BorrowedFd<'a>);
 
 impl<'a> ProcFd<'a> {
-    pub(crate) fn new(fd: BorrowedFd<'a>) -> Self {
+    /// Wraps a borrowed descriptor for procfs inspection.
+    #[must_use]
+    pub fn new(fd: BorrowedFd<'a>) -> Self {
         Self(fd)
     }
 
@@ -83,7 +100,12 @@ impl<'a> ProcFd<'a> {
         Ok(unsafe { OwnedFd::from_raw_fd(fd) })
     }
 
-    pub(crate) fn open_path(path: &Path, flags: i32) -> SysResult<OwnedFd> {
+    /// Opens a path with the given flags.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the path contains a NUL byte or the open fails.
+    pub fn open_path(path: &Path, flags: i32) -> SysResult<OwnedFd> {
         let cpath = CString::new(path.as_os_str().as_bytes())?;
         Self::open_c_path(&cpath, flags)
     }
@@ -143,7 +165,13 @@ impl<'a> ProcFd<'a> {
         Ok(())
     }
 
-    pub(crate) fn label_under_root_opt(self, root: &Path) -> SysResult<Option<PathBuf>> {
+    /// Computes the path label of the descriptor under `root`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the descriptor link cannot be read or lies outside
+    /// the root.
+    pub fn label_under_root_opt(self, root: &Path) -> SysResult<Option<PathBuf>> {
         let Some(label) = FdLabel::try_from(self)?.into_path()? else {
             return Ok(None);
         };
@@ -232,14 +260,19 @@ impl TryFrom<ProcFd<'_>> for FdLabel {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct OpenHow {
-    pub(crate) flags: u64,
-    pub(crate) mode: u64,
-    pub(crate) resolve: u64,
+/// The `openat2` argument structure.
+pub struct OpenHow {
+    /// The open flags.
+    pub flags: u64,
+    /// The file creation mode.
+    pub mode: u64,
+    /// The path resolution flags.
+    pub resolve: u64,
 }
 
 impl OpenHow {
-    pub(crate) const SIZE: usize = 24;
+    /// The encoded size of an `open_how` structure.
+    pub const SIZE: usize = 24;
 
     pub(super) fn openat2(&self, dirfd: RawFd, path: &CStr) -> SysResult<OwnedFd> {
         let how = open_how {
@@ -288,7 +321,8 @@ impl TryFrom<&[u8]> for OpenHow {
     }
 }
 
-pub(crate) struct Anchor {
+/// An anchored filesystem entry and its optional target descriptor.
+pub struct Anchor {
     pub(super) dir: OwnedFd,
     pub(super) name: CString,
     pub(super) target: Option<OwnedFd>,

@@ -41,18 +41,32 @@ use std::path::Path;
 // A Varlink failure starts with JSON, never this byte.
 const READY: [u8; 1] = [0];
 
-pub(crate) struct PrivateLaunch<'a> {
-    pub(crate) runtime: &'a Path,
-    pub(crate) app: &'a Path,
-    pub(crate) cwd: &'a Path,
-    pub(crate) tool: &'a OsStr,
-    pub(crate) args: &'a [OsString],
-    pub(crate) monitor: MonitorLink<'a>,
-    pub(crate) control: &'a dyn Control,
+/// A private container launch using explicit runtime and application trees.
+pub struct PrivateLaunch<'a> {
+    /// The runtime tree granted to the container.
+    pub runtime: &'a Path,
+    /// The application tree granted to the container.
+    pub app: &'a Path,
+    /// The working directory inside the guest filesystem.
+    pub cwd: &'a Path,
+    /// The absolute guest executable path.
+    pub tool: &'a OsStr,
+    /// The arguments passed to the guest executable.
+    pub args: &'a [OsString],
+    /// The monitor connection for policy events.
+    pub monitor: MonitorLink<'a>,
+    /// The job control interface for the launch.
+    pub control: &'a dyn Control,
 }
 
 impl PrivateLaunch<'_> {
-    pub(crate) fn execute(self, inherited: Option<OwnedFd>) -> Result<i32> {
+    /// Runs the private container and returns its exit status.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the runtime or application tree is invalid,
+    /// mediation setup fails, or the guest process cannot be launched.
+    pub fn execute(self, inherited: Option<OwnedFd>) -> Result<i32> {
         if let Some(fd) = &inherited
             && !(getsockopt(fd, sockopt::SockType) == Ok(SockType::Stream)
                 && getpeername::<SockaddrStorage>(fd.as_raw_fd())

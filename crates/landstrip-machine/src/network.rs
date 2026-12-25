@@ -56,7 +56,7 @@ pub(crate) enum Verdict {
 
 /// The socket a guest descriptor refers to.
 #[derive(Clone, Copy)]
-pub(crate) struct Info {
+pub struct Info {
     domain: i32,
     ty: i32,
     proto: i32,
@@ -64,15 +64,21 @@ pub(crate) struct Info {
 
 /// Sockets the policy has something to say about.
 #[derive(Clone, Copy)]
-pub(crate) enum Kind {
+pub enum Kind {
+    /// An IPv4 or IPv6 TCP stream socket.
     Tcp,
+    /// An IPv4 or IPv6 UDP datagram socket.
     Udp,
+    /// A Unix domain socket.
     Unix,
+    /// A socket family or type the policy cannot mediate.
     Unsupported,
 }
 
 impl Info {
-    pub(crate) fn new(domain: i32, ty: i32, proto: i32) -> Self {
+    /// Creates socket metadata from raw domain, type, and protocol values.
+    #[must_use]
+    pub fn new(domain: i32, ty: i32, proto: i32) -> Self {
         Self {
             domain,
             ty: ty & sockaddr::SOCK_TYPE_MASK,
@@ -81,7 +87,12 @@ impl Info {
     }
 
     /// Refuses a socket the network policy cannot mediate with `EAFNOSUPPORT`.
-    pub(crate) fn admit(self, policy: &Policy) -> std::result::Result<(), Errno> {
+    ///
+    /// # Errors
+    ///
+    /// Returns `EAFNOSUPPORT` when the socket is unrestricted or local
+    /// binding is disabled for a UDP socket, or when the socket is unsupported.
+    pub fn admit(self, policy: &Policy) -> std::result::Result<(), Errno> {
         let network = &policy.rules().network_access;
         match self.kind() {
             _ if network.is_unrestricted() => Ok(()),
@@ -90,7 +101,9 @@ impl Info {
             Kind::Tcp | Kind::Udp | Kind::Unix => Ok(()),
         }
     }
-    pub(crate) fn from_fd(descriptor: RawFd) -> Option<Self> {
+    /// Inspects a raw socket descriptor.
+    #[must_use]
+    pub fn from_fd(descriptor: RawFd) -> Option<Self> {
         let borrowed = unsafe { BorrowedFd::borrow_raw(descriptor) };
         let socket = SockRef::from(&borrowed);
         Some(Self {
@@ -100,7 +113,9 @@ impl Info {
         })
     }
 
-    pub(crate) fn kind(self) -> Kind {
+    /// Classifies the socket for policy mediation.
+    #[must_use]
+    pub fn kind(self) -> Kind {
         let ip = matches!(self.domain, libc::AF_INET | libc::AF_INET6);
         let tcp = self.proto == libc::IPPROTO_TCP || self.proto == 0;
         let udp = self.proto == libc::IPPROTO_UDP || self.proto == 0;
@@ -117,7 +132,13 @@ impl Info {
 }
 
 impl Kind {
-    pub(crate) fn endpoint(self, address: &[u8]) -> std::result::Result<Option<SocketAddr>, Errno> {
+    /// Decodes an endpoint from a raw socket address.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the address is invalid for the socket kind or
+    /// the socket kind has no IP endpoint.
+    pub fn endpoint(self, address: &[u8]) -> std::result::Result<Option<SocketAddr>, Errno> {
         if matches!(self, Self::Udp) && sockaddr::family(address)? == libc::AF_UNSPEC {
             return Ok(None);
         }
