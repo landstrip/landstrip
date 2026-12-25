@@ -5,9 +5,9 @@ sha256_digest() {
   local output
 
   if command -v sha256sum >/dev/null 2>&1; then
-    output="$(sha256sum "$1")"
+    output="$(sha256sum "$1")" || return
   else
-    output="$(shasum -a 256 "$1")"
+    output="$(shasum -a 256 "$1")" || return
   fi
   printf '%s\n' "${output%% *}"
 }

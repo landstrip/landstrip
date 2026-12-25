@@ -19,14 +19,15 @@ GH="${GH:-gh}"
 NODE="${NODE:-node}"
 NPM="${NPM:-npm}"
 
-if command -v sha256sum >/dev/null 2>&1; then
-  SHA256=(sha256sum)
-elif command -v shasum >/dev/null 2>&1; then
-  SHA256=(shasum -a 256)
-else
+die() {
+  printf '%s\n' "$1" >&2
+  exit 1
+}
+
+if ! command -v sha256sum >/dev/null 2>&1 && \
+  ! command -v shasum >/dev/null 2>&1; then
   die "neither sha256sum nor shasum is available"
 fi
-
 platforms=(
   darwin-arm64
   darwin-x64
@@ -46,11 +47,6 @@ cleanup() {
 }
 
 trap cleanup EXIT
-
-die() {
-  printf '%s\n' "$1" >&2
-  exit 1
-}
 
 require_command() {
   command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"
@@ -274,10 +270,6 @@ platform_binary() {
 for command in "$CARGO" "$GH" "$NODE" "$NPM" git tar cmp od tr "$FILE"; do
   require_command "$command"
 done
-if ! command -v sha256sum >/dev/null 2>&1 && \
-  ! command -v shasum >/dev/null 2>&1; then
-  die "required command not found: sha256sum or shasum"
-fi
 
 repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" \
   || die "not inside a Git repository"
@@ -404,7 +396,7 @@ for platform in "${platforms[@]}"; do
   read -r expected_digest expected_asset extra <"$checksum_path"
   [[ -n "$expected_digest" && "$expected_asset" == "$asset" && -z "${extra:-}" ]] \
     || die "invalid checksum file: $checksum_path"
-  actual_digest="$("${SHA256[@]}" "$asset_path" | awk '{print $1}')"
+  actual_digest="$(sha256_digest "$asset_path")"
   [[ "$actual_digest" == "$expected_digest" ]] \
     || die "checksum mismatch: $asset_path"
   [[ "$(<"$commit_path")" == "$tag_commit" ]] \
