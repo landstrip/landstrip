@@ -7,7 +7,7 @@ import { extname, join, relative, sep } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 
 import type { AgentSource, ConfigObject } from './config.ts';
-import { formatError, isRecord } from './util.ts';
+import { formatError, isRecord, pruneUndefined } from './util.ts';
 
 export interface MarkdownAgentRaw {
   readonly name: string;
@@ -107,10 +107,7 @@ export function normalizeMarkdownAgentRaw(data: ConfigObject, prompt: string): C
   }
   if (Object.keys(options).length > 0) raw.options = options;
 
-  for (const key of Object.keys(raw)) {
-    if (raw[key] === undefined) delete raw[key];
-  }
-  return raw;
+  return pruneUndefined(raw);
 }
 
 export function parseMarkdownAgentRaw(content: string): ConfigObject {

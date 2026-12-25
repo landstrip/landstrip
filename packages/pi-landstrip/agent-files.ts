@@ -11,7 +11,7 @@ import { type AgentDefinition, validateAgentRaw } from './agents.ts';
 import { type ConfigObject, getLandstripConfigTarget } from './config.ts';
 import { editJsonDocument, parseJsonDocument } from './jsonc.ts';
 import { parseMarkdownAgentRaw } from './opencode-agents.ts';
-import { ensureFinalNewline, expandFileReferences, isRecord } from './util.ts';
+import { ensureFinalNewline, expandFileReferences, isRecord, pruneUndefined } from './util.ts';
 
 export interface AgentEditorDocument {
   readonly title: string;
@@ -121,10 +121,7 @@ function normalizedAgentRaw(agent: AgentDefinition): ConfigObject {
     options:
       Object.keys(agent.providerOptions).length > 0 ? { ...agent.providerOptions } : undefined,
   };
-  for (const key of Object.keys(raw)) {
-    if (raw[key] === undefined) delete raw[key];
-  }
-  return raw;
+  return pruneUndefined(raw);
 }
 
 function relocateGlobalPrompt(raw: ConfigObject, agent: AgentDefinition): ConfigObject {

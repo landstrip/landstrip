@@ -12,6 +12,13 @@ export function ensureFinalNewline(content: string): string {
   return content.endsWith('\n') ? content : `${content}\n`;
 }
 
+export function pruneUndefined(record: Record<string, unknown>): Record<string, unknown> {
+  for (const key of Object.keys(record)) {
+    if (record[key] === undefined) delete record[key];
+  }
+  return record;
+}
+
 /** Expand OpenCode-style `{file:path}` tokens. Relative paths use baseDir. */
 export function expandFileReferences(text: string, baseDir: string): string {
   if (!text.includes('{file:')) return text;
