@@ -398,11 +398,15 @@ impl GuestFd {
         }
     }
 
-    fn raise_host_soft_limit(cur: u64, max: u64) -> u64 {
-        let nr_open = fs::read_to_string("/proc/sys/fs/nr_open")
+    fn host_nr_open() -> u64 {
+        fs::read_to_string("/proc/sys/fs/nr_open")
             .ok()
             .and_then(|raw| raw.trim().parse::<u64>().ok())
-            .unwrap_or(HOST_NOFILE_CAP);
+            .unwrap_or(HOST_NOFILE_CAP)
+    }
+
+    fn raise_host_soft_limit(cur: u64, max: u64) -> u64 {
+        let nr_open = Self::host_nr_open();
         let target = if max == libc::RLIM64_INFINITY {
             nr_open.min(HOST_NOFILE_CAP).max(cur)
         } else {
@@ -490,10 +494,7 @@ impl GuestFd {
         if cur > max {
             return Err(Errno::EINVAL);
         }
-        let nr_open = fs::read_to_string("/proc/sys/fs/nr_open")
-            .ok()
-            .and_then(|raw| raw.trim().parse::<u64>().ok())
-            .unwrap_or(1_048_576);
+        let nr_open = Self::host_nr_open();
         if cur > nr_open || max > nr_open {
             return Err(Errno::EPERM);
         }
