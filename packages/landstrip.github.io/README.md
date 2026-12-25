@@ -22,8 +22,8 @@ The site serves IBM Plex Sans and IBM Plex Mono from `src/fonts/`. The Latin-1
 WOFF2 files come from [IBM Plex at `2e90fe366fdc`][plex]; the upstream `OFL.txt`
 accompanies them in the published site. No font CDN is needed.
 
-Artwork credits are in [ARTWORK.md](../../ARTWORK.md). From the repository root,
-run `make check-artwork` after adding or moving an image.
+Artwork credits and notice checks are described in
+[ARTWORK.md](../../ARTWORK.md).
 
 [plex]:
   https://github.com/IBM/plex/tree/2e90fe366fdc27c12682db13e5aa20ded3d90908
