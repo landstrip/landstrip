@@ -24,8 +24,32 @@ use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_DELETE_CHILD, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
 };
 
-pub(super) type Win32CallResult<T> = std::result::Result<T, (&'static str, io::Error)>;
-pub(super) const FILESYSTEM_ACL_LOCK: &str = "acquire filesystem ACL mutex";
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Win32Call {
+    AclLock,
+    GetSecurityInfo,
+    SetEntries,
+    SetSecurityInfo,
+    InitializeSecurityDescriptor,
+    SetSecurityDescriptorDacl,
+    SetFileSecurity,
+}
+
+impl Win32Call {
+    pub(super) const fn name(self) -> &'static str {
+        match self {
+            Self::AclLock => "acquire filesystem ACL mutex",
+            Self::GetSecurityInfo => "GetNamedSecurityInfoW",
+            Self::SetEntries => "SetEntriesInAclW",
+            Self::SetSecurityInfo => "SetNamedSecurityInfoW",
+            Self::InitializeSecurityDescriptor => "InitializeSecurityDescriptor",
+            Self::SetSecurityDescriptorDacl => "SetSecurityDescriptorDacl",
+            Self::SetFileSecurity => "SetFileSecurityW",
+        }
+    }
+}
+
+pub(super) type Win32CallResult<T> = std::result::Result<T, (Win32Call, io::Error)>;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -201,7 +225,7 @@ impl PathAccessEntry {
     pub(super) fn format_error(
         path: &Path,
         mode: ACCESS_MODE,
-        api: &str,
+        api: Win32Call,
         source: &io::Error,
     ) -> Error {
         let action = match mode {
@@ -211,7 +235,8 @@ impl PathAccessEntry {
             _ => "update",
         };
         Error::sandbox_setup(format!(
-            "{api} failed to {action} ACL for {}: {source}",
+            "{} failed to {action} ACL for {}: {source}",
+            api.name(),
             path.display()
         ))
     }
@@ -231,7 +256,7 @@ impl PathDacl {
         // A propagating write can affect descendants opened by other runs
         // under different paths, so the lock must cover the whole tree update.
         let _lock =
-            NamedMutex::lock_filesystem_acl().map_err(|error| (FILESYSTEM_ACL_LOCK, error))?;
+            NamedMutex::lock_filesystem_acl().map_err(|error| (Win32Call::AclLock, error))?;
         let path_wide = path.to_wide_nul();
         let mut old_dacl: *mut ACL = ptr::null_mut();
         let mut security_descriptor = ptr::null_mut();
@@ -248,7 +273,7 @@ impl PathDacl {
             )
         };
         if status != 0 {
-            return Err(("GetNamedSecurityInfoW", OsStatus::from_code(status)));
+            return Err((Win32Call::GetSecurityInfo, OsStatus::from_code(status)));
         }
         let _security_descriptor = unsafe { OwnedLocal::from_raw(security_descriptor) };
 
@@ -272,7 +297,7 @@ impl PathDacl {
         let status =
             unsafe { SetEntriesInAclW(1, &raw const explicit_access, old_dacl, &raw mut new_dacl) };
         if status != 0 {
-            return Err(("SetEntriesInAclW", OsStatus::from_code(status)));
+            return Err((Win32Call::SetEntries, OsStatus::from_code(status)));
         }
         let _new_dacl = unsafe { OwnedLocal::from_raw(new_dacl) };
         Self::apply_dacl(&path_wide, new_dacl, propagate)
@@ -292,7 +317,7 @@ impl PathDacl {
                 )
             };
             if status != 0 {
-                return Err(("SetNamedSecurityInfoW", OsStatus::from_code(status)));
+                return Err((Win32Call::SetSecurityInfo, OsStatus::from_code(status)));
             }
             return Ok(());
         }
@@ -305,10 +330,16 @@ impl PathDacl {
             )
         } == 0
         {
-            return Err(("InitializeSecurityDescriptor", io::Error::last_os_error()));
+            return Err((
+                Win32Call::InitializeSecurityDescriptor,
+                io::Error::last_os_error(),
+            ));
         }
         if unsafe { SetSecurityDescriptorDacl((&raw mut descriptor).cast(), 1, dacl, 0) } == 0 {
-            return Err(("SetSecurityDescriptorDacl", io::Error::last_os_error()));
+            return Err((
+                Win32Call::SetSecurityDescriptorDacl,
+                io::Error::last_os_error(),
+            ));
         }
         if unsafe {
             SetFileSecurityW(
@@ -318,7 +349,7 @@ impl PathDacl {
             )
         } == 0
         {
-            return Err(("SetFileSecurityW", io::Error::last_os_error()));
+            return Err((Win32Call::SetFileSecurity, io::Error::last_os_error()));
         }
         Ok(())
     }

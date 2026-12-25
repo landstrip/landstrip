@@ -7,7 +7,7 @@ mod doctor;
 
 pub(super) use doctor::{probe_null_device, status};
 
-use super::acl::{FILESYSTEM_ACL_LOCK, PathAccessEntry};
+use super::acl::{PathAccessEntry, Win32Call};
 use super::process::startup::{ProcThreadAttributeList, StandardHandles};
 use super::process::{
     BreakawayError, CommandLine, ExtendedCommand, HostJob, SandboxJob, SpawnedProcess,
@@ -431,11 +431,11 @@ impl<'a> GrantedAccess<'a> {
         };
         for entry in entries {
             if let Err((api, error)) = entry.apply(sid.0) {
-                if api == "SetNamedSecurityInfoW" {
+                if api == Win32Call::SetSecurityInfo {
                     // A failed propagating write may have updated part of the tree.
                     granted.entries.push(entry);
-                } else if api != FILESYSTEM_ACL_LOCK
-                    && api != "SetEntriesInAclW"
+                } else if api != Win32Call::AclLock
+                    && api != Win32Call::SetEntries
                     && entry.access_mode == GRANT_ACCESS
                     && OsStatus::is_locked(&error)
                 {
@@ -501,8 +501,9 @@ impl LookupRoots {
                     .apply(sid.as_ptr())
                     .map_err(|(api, error)| {
                         anyhow::anyhow!(
-                            "grant AppContainer lookup access on {}: {api} failed: {error}",
-                            root.display()
+                            "grant AppContainer lookup access on {}: {} failed: {error}",
+                            root.display(),
+                            api.name()
                         )
                     })?;
             }
@@ -547,7 +548,7 @@ impl Drop for GrantedAccess<'_> {
     fn drop(&mut self) {
         for entry in self.entries.iter().rev() {
             if let Err((api, error)) = entry.revoke(self.sid.0) {
-                tracing::warn!(path = %entry.path.display(), api, %error, "revoke AppContainer access");
+                tracing::warn!(path = %entry.path.display(), api = api.name(), %error, "revoke AppContainer access");
             }
         }
     }
