@@ -18,16 +18,16 @@ license = "LGPL-2.1-or-later"
 homepage = "https://github.com/landstrip/landstrip"
 repository = "https://github.com/landstrip/landstrip"
 rust-version = "1.95"
-version = "0.27.12"
+version = "0.27.14"
 
 [workspace.dependencies]
-landstrip-container = { version = "0.27.12", path = "crates/landstrip-container" }
-landstrip-linux = { version = "0.27.12", path = "crates/landstrip-linux" }
-landstrip-machine = { version = "0.27.12", path = "crates/landstrip-machine" }
-landstrip-macos = { version = "0.27.12", path = "crates/landstrip-macos" }
-landstrip-protocol = { version = "0.27.12", path = "crates/landstrip-protocol" }
-landstrip-sandbox = { version = "0.27.12", path = "crates/landstrip-sandbox" }
-landstrip-windows = { version = "0.27.12", path = "crates/landstrip-windows" }
+landstrip-container = { version = "0.27.14", path = "crates/landstrip-container" }
+landstrip-linux = { version = "0.27.14", path = "crates/landstrip-linux" }
+landstrip-machine = { version = "0.27.14", path = "crates/landstrip-machine" }
+landstrip-macos = { version = "0.27.14", path = "crates/landstrip-macos" }
+landstrip-protocol = { version = "0.27.14", path = "crates/landstrip-protocol" }
+landstrip-sandbox = { version = "0.27.14", path = "crates/landstrip-sandbox" }
+landstrip-windows = { version = "0.27.14", path = "crates/landstrip-windows" }
 
 [workspace.lints.clippy]
 all = "deny"
