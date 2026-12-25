@@ -331,7 +331,7 @@ if github_release_exists; then
       lock_excludes+=(":(exclude,literal)$lock_file")
     fi
   done
-  check_packaged_sources "${lock_excludes[@]}"
+  check_packaged_sources ${lock_excludes[@]+"${lock_excludes[@]}"}
   printf 'verifying staged landstrip %s\n' "$version"
   github_retry "$GH" release download "$version" --pattern '*.tgz' \
     --pattern '*.tgz.sha256' --pattern '*.AppImage*' --dir "$workdir/release"
@@ -403,7 +403,7 @@ for platform in "${platforms[@]}"; do
     || die "$asset was not built from tag $version"
 
   description="$("$FILE" -b "$source_bin")"
-  [[ "${description,,}" == *"$expected_arch"* ]] \
+  [[ "$(printf '%s' "$description" | tr '[:upper:]' '[:lower:]')" == *"$expected_arch"* ]] \
     || die "$source_bin has the wrong architecture: $description"
   if [[ "$platform" == linux-* ]]; then
     [[ "$(od -An -tx1 -j8 -N3 "$source_bin" | tr -d '[:space:]')" == 414902 ]] \

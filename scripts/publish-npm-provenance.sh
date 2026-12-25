@@ -38,7 +38,7 @@ verify_appimage() {
     *) printf 'unsupported Linux platform: %s\n' "$platform" >&2; exit 1 ;;
   esac
   description="$("$FILE" -b "$image")"
-  [[ "${description,,}" == "elf 64-bit lsb"*"$arch"* ]] \
+  [[ "$(printf '%s' "$description" | tr '[:upper:]' '[:lower:]')" == "elf 64-bit lsb"*"$arch"* ]] \
     || { printf 'wrong architecture for %s: %s\n' "$image" "$description" >&2; exit 1; }
   [[ "$(od -An -tx1 -j8 -N3 "$image" | tr -d '[:space:]')" == 414902 ]] \
     || { printf '%s is not a type-2 AppImage\n' "$image" >&2; exit 1; }
@@ -52,11 +52,17 @@ platforms=(npm/*)
 core=(packages/landstrip-cli packages/landstrip-api)
 extension_list="$(scripts/test-extensions.sh --list)"
 [[ -n "$extension_list" ]] || { printf 'no extension workspaces found\n' >&2; exit 1; }
-mapfile -t extensions <<<"$extension_list"
+extensions=()
+while IFS= read -r extension_dir; do
+  extensions+=("$extension_dir")
+done <<<"$extension_list"
 package_dirs=("${platforms[@]}" "${core[@]}" "${extensions[@]}")
 
-declare -A names archives
-for package_dir in "${package_dirs[@]}"; do
+names=()
+archives=()
+unique_dirs=0
+for index in "${!package_dirs[@]}"; do
+  package_dir="${package_dirs[index]}"
   [[ -f "$package_dir/package.json" ]] || { printf 'missing %s/package.json\n' "$package_dir" >&2; exit 1; }
   name="$($NODE -p "require('./$package_dir/package.json').name")"
   [[ "$($NODE -p "require('./$package_dir/package.json').version")" == "$version" ]] \
@@ -84,8 +90,14 @@ for package_dir in "${package_dirs[@]}"; do
   if [[ "$package_dir" == npm/linux-* ]]; then
     verify_appimage "${package_dir#npm/}" "$path"
   fi
-  names[$package_dir]="$name"
-  archives[$package_dir]="$path"
+  names[index]="$name"
+  archives[index]="$path"
+
+  # Repeated workspace paths still count as one release input.
+  for previous in "${package_dirs[@]:0:index}"; do
+    [[ "$package_dir" != "$previous" ]] || continue 2
+  done
+  ((unique_dirs += 1))
 done
 
 # Do not silently ignore extra or missing release inputs.
@@ -99,7 +111,7 @@ for path in "$assets"/*.tgz.sha256; do
   [[ -f "$path" ]] || continue
   ((sidecar_count += 1))
 done
-[[ "$count" -eq "${#archives[@]}" && "$sidecar_count" -eq "$count" ]] \
+[[ "$count" -eq "$unique_dirs" && "$sidecar_count" -eq "$count" ]] \
   || { printf 'unexpected npm tarballs or checksums in %s\n' "$assets" >&2; exit 1; }
 [[ "$mode" != verify ]] || exit 0
 
@@ -170,10 +182,10 @@ publish_package() {
 }
 
 publish_parallel() {
-  local dir pid result=0
+  local index start="$1" end="$2" pid result=0
   local -a pids=()
-  for dir in "$@"; do
-    publish_package "$dir" &
+  for ((index = start; index < end; index++)); do
+    publish_package "$index" &
     pids+=("$!")
   done
   for pid in "${pids[@]}"; do
@@ -183,20 +195,22 @@ publish_parallel() {
 }
 
 if [[ "$mode" == publish ]]; then
-  publish_parallel "${platforms[@]}"
-  for package_dir in "${core[@]}"; do
-    publish_package "$package_dir"
+  platform_end="${#platforms[@]}"
+  core_end=$((platform_end + ${#core[@]}))
+  publish_parallel 0 "$platform_end"
+  for ((index = platform_end; index < core_end; index++)); do
+    publish_package "$index"
   done
-  publish_parallel "${extensions[@]}"
+  publish_parallel "$core_end" "${#package_dirs[@]}"
   exit 0
 fi
 
 readonly npm_unpublished=75
 result=0
-for package_dir in "${package_dirs[@]}"; do
-  name="${names[$package_dir]}"
+for index in "${!package_dirs[@]}"; do
+  name="${names[index]}"
   status=0
-  check_published "$name" "${archives[$package_dir]}" || status=$?
+  check_published "$name" "${archives[index]}" || status=$?
   ((status == 0 || status == 1)) || exit "$status"
   [[ "$mode" == check ]] || continue
   if ((status == 0)); then
