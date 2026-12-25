@@ -319,7 +319,7 @@ validated=()
 for platform in "${requested[@]}"; do
   entry="$(platform_entry "$platform")" \
     || die "unknown platform: $platform (supported: ${supported_platforms[*]})"
-  for previous in "${validated[@]}"; do
+  for previous in ${validated[@]+"${validated[@]}"}; do
     [[ "$platform" != "$previous" ]] || die "duplicate platform: $platform"
   done
   validated+=("$platform")
