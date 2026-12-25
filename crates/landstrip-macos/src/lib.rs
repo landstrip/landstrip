@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-//! macOS Seatbelt (SBPL) sandbox platform.
+//! macOS Seatbelt sandbox backend for Landstrip.
+
+#![cfg(target_os = "macos")]
+#![deny(clippy::all)]
+#![deny(clippy::pedantic)]
+#![deny(clippy::unwrap_used)]
+#![deny(clippy::expect_used)]
+#![deny(clippy::panic)]
+#![deny(clippy::todo, clippy::unimplemented, clippy::unreachable)]
 
 mod native;
 
-pub(crate) use native::Native;
+pub use native::Native;
 
 use anyhow::Result;
 use landstrip_sandbox::error::{Error, PolicyViolation};
@@ -54,7 +62,8 @@ impl ProcessLimits for ResourceLimits {
     }
 }
 
-pub(super) struct Seatbelt;
+/// The macOS Seatbelt sandbox.
+pub struct Seatbelt;
 
 impl Sandbox for Seatbelt {
     fn probe(&self, _monitor: &'static dyn Monitor) -> Result<()> {

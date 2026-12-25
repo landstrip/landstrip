@@ -35,6 +35,7 @@ cargo_packages=(
   landstrip-linux
   landstrip-container
   landstrip-machine
+  landstrip-macos
   landstrip
 )
 platforms=(

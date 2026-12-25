@@ -28,7 +28,7 @@ const SIGNALS: [Signal; 5] = [
 ];
 
 /// Execution without a shield, in a process group of its own.
-pub(crate) struct Native;
+pub struct Native;
 
 impl Native {
     extern "C" fn handle_signal(_: libc::c_int) {}
@@ -41,7 +41,13 @@ impl Native {
         result.and(mask.thread_set_mask())
     }
 
-    pub(crate) fn probe(monitor: &'static dyn Monitor) -> Result<()> {
+    /// Probes unshielded process-group execution with `/usr/bin/true`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the probe process cannot be started or exits
+    /// with a nonzero status.
+    pub fn probe(monitor: &'static dyn Monitor) -> Result<()> {
         let status = Self::execute(LaunchRequest {
             cwd: Path::new("/"),
             tool: OsStr::new("/usr/bin/true"),
@@ -59,11 +65,17 @@ impl Native {
         Ok(())
     }
 
-    pub(crate) fn execute(launch: LaunchRequest<'_>) -> Result<i32> {
+    /// Executes a launch without a Seatbelt profile.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the child cannot be forked, prepared, or
+    /// supervised.
+    pub fn execute(launch: LaunchRequest<'_>) -> Result<i32> {
         Self::supervise(launch, None)
     }
 
-    pub(super) fn supervise(
+    pub(crate) fn supervise(
         launch: LaunchRequest<'_>,
         profile: Option<&SeatbeltProfile>,
     ) -> Result<i32> {

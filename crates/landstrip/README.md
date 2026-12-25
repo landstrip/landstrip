@@ -32,6 +32,8 @@ On Windows, use `../../target/debug/landstrip.exe`.
   container shield.
 - `crates/landstrip-machine/`: the KVM machine shield, guest memory, and
   syscall broker.
+- `crates/landstrip-macos/`: the Seatbelt backend and native process
+  supervision.
 - `crates/landstrip/`: the CLI, jobs, Varlink service, and sandbox backends.
 
 Keep platform-specific code of this crate under the most specific directory that

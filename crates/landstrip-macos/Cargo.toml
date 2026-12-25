@@ -1,0 +1,17 @@
+[package]
+authors.workspace = true
+description = "Seatbelt sandbox backend for Landstrip"
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+name = "landstrip-macos"
+rust-version.workspace = true
+version.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+anyhow = "1.0"
+landstrip-sandbox.workspace = true
+libc = "0.2"
+nix = { version = "0.32", features = ["event", "fs", "poll", "resource", "signal", "user"] }
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }

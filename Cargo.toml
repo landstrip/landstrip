@@ -5,6 +5,7 @@ members = [
     "crates/landstrip-container",
     "crates/landstrip-linux",
     "crates/landstrip-machine",
+    "crates/landstrip-macos",
     "crates/landstrip-protocol",
     "crates/landstrip-sandbox",
 ]
@@ -22,5 +23,6 @@ version = "0.27.10"
 landstrip-container = { version = "0.27.10", path = "crates/landstrip-container" }
 landstrip-linux = { version = "0.27.10", path = "crates/landstrip-linux" }
 landstrip-machine = { version = "0.27.10", path = "crates/landstrip-machine" }
+landstrip-macos = { version = "0.27.10", path = "crates/landstrip-macos" }
 landstrip-protocol = { version = "0.27.10", path = "crates/landstrip-protocol" }
 landstrip-sandbox = { version = "0.27.10", path = "crates/landstrip-sandbox" }

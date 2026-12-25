@@ -59,7 +59,8 @@ nix = "0.32"
 xattr = "1.6"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nix = { version = "0.32", features = ["event", "fs", "poll", "resource", "signal", "user"] }
+landstrip-macos.workspace = true
+nix = { version = "0.32", features = ["event", "fs", "poll", "signal", "user"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 goblin = { version = "0.10", optional = true, default-features = false, features = [
