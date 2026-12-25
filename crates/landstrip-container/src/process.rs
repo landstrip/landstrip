@@ -11,7 +11,7 @@ pub(crate) use landstrip_linux::path_resolution::MissingTarget;
 use landstrip_linux::path_resolution::{
     LinkTarget, LinkWalk, Lookup, ResolveFlags, SymlinkMode, WalkBase, WalkResult, probe,
 };
-use landstrip_linux::process::{ProcessStatus, open_pidfd};
+use landstrip_linux::process::{PidExt, ProcessStatus};
 use landstrip_linux::remote_memory::RemoteMemory;
 use landstrip_sandbox::monitor::ProcessContext;
 use landstrip_sandbox::paths::PathExt;
@@ -20,10 +20,12 @@ use nix::fcntl::OFlag;
 use nix::sys::stat::fstat;
 use nix::sys::statfs::{PROC_SUPER_MAGIC, fstatfs};
 use nix::unistd::Pid;
+use rustix::process::{PidfdFlags, PidfdGetfdFlags, pidfd_getfd};
 use std::ffi::{CString, OsStr, OsString};
 use std::fs;
+use std::io;
 use std::mem;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use syscalls::Errno;
@@ -257,30 +259,29 @@ impl TargetProcess {
     }
 
     pub(super) fn duplicate_fd(&self, fd: RawFd) -> SysResult<OwnedFd> {
-        let pidfd = match self.open_pidfd(libc::O_EXCL as libc::c_uint) {
+        let thread_flag = PidfdFlags::from_bits_retain(libc::PIDFD_THREAD);
+        let pidfd = match self.open_pidfd(thread_flag) {
             Ok(pidfd) => pidfd,
-            Err(Errno::EINVAL | Errno::ENOSYS) => match self.open_pidfd(0) {
+            Err(Errno::EINVAL | Errno::ENOSYS) => match self.open_pidfd(PidfdFlags::empty()) {
                 Ok(pidfd) => pidfd,
                 Err(Errno::EINVAL) => {
                     let leader = TargetProcess::new(self.thread_group_leader()?);
-                    leader.open_pidfd(0)?
+                    leader.open_pidfd(PidfdFlags::empty())?
                 }
                 Err(error) => return Err(error.into()),
             },
             Err(error) => return Err(error.into()),
         };
 
-        let target = unsafe { libc::syscall(libc::SYS_pidfd_getfd, pidfd.as_raw_fd(), fd, 0) };
-        if target < 0 {
-            return Err(Errno::last_os(Errno::EIO).into());
-        }
-
-        let target = RawFd::try_from(target).map_err(|_| BrokerError::BadFileDescriptor)?;
-        Ok(unsafe { OwnedFd::from_raw_fd(target) })
+        pidfd_getfd(pidfd.as_fd(), fd, PidfdGetfdFlags::empty())
+            .map_err(io::Error::from)
+            .map_err(|error| Errno::from_io(&error, Errno::EIO).into())
     }
 
-    pub(super) fn open_pidfd(&self, flags: libc::c_uint) -> std::result::Result<OwnedFd, Errno> {
-        open_pidfd(self.pid, flags).map_err(|error| Errno::from_io(&error, Errno::EIO))
+    pub(super) fn open_pidfd(&self, flags: PidfdFlags) -> std::result::Result<OwnedFd, Errno> {
+        self.pid
+            .open_pidfd(flags)
+            .map_err(|error| Errno::from_io(&error, Errno::EIO))
     }
 
     pub(super) fn open_proc(&self, entry: &str, flags: i32) -> SysResult<OwnedFd> {

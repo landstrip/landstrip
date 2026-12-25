@@ -30,7 +30,7 @@ impl Native {
     ///
     /// Returns an error when required namespace support is unavailable.
     pub fn probe(_monitor: &'static dyn Monitor) -> Result<()> {
-        namespace::probe()
+        namespace::Launch::probe()
     }
 
     /// Executes the payload in namespaces without a shield.

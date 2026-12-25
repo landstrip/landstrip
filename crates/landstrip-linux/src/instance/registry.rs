@@ -8,11 +8,11 @@
 
 use super::InstanceRecord;
 use crate::placement::cgroup::{Cgroup, Usage};
-use crate::process::{ProcessStatus, open_pidfd};
+use crate::process::{PidExt, ProcessStatus};
 use anyhow::{Context, anyhow};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::unistd::{Pid, Uid, geteuid};
-use rustix::process::{Signal, pidfd_send_signal};
+use rustix::process::{PidfdFlags, Signal, pidfd_send_signal};
 use std::fs::{self, File};
 use std::io;
 use std::iter;
@@ -66,7 +66,7 @@ struct Process {
 
 impl Process {
     fn open(pid: Pid) -> io::Result<Self> {
-        let pidfd = open_pidfd(pid, 0)?;
+        let pidfd = pid.open_pidfd(PidfdFlags::empty())?;
         Ok(Self { pid, pidfd })
     }
 

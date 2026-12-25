@@ -51,7 +51,7 @@ nix = { version = "0.32", features = [
     "uio",
     "user",
 ] }
-rustix = { version = "1.1.6", features = ["param"] }
+rustix = { version = "1.1.6", features = ["param", "process"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 socket2 = { version = "0.6", features = ["all"] }

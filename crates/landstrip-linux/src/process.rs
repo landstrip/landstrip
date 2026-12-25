@@ -3,28 +3,76 @@
 
 //! Process status and descriptor helpers.
 
+use nix::sys::signal::{self, Signal};
+use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::Pid;
+use rustix::process::{PidfdFlags, pidfd_open};
 use std::fs;
 use std::io;
 use std::num::NonZeroU32;
-use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+use std::os::fd::OwnedFd;
 use std::path::Path;
 
-/// Opens a pidfd for `pid` with the given `pidfd_open` flags.
-///
-/// # Errors
-///
-/// Returns the kernel error, such as `ESRCH` for a missing process or `EINVAL`
-/// for unsupported flags, or an error when the descriptor cannot be converted.
-pub fn open_pidfd(pid: Pid, flags: libc::c_uint) -> io::Result<OwnedFd> {
-    // SAFETY: pidfd_open takes only scalar arguments.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid.as_raw(), flags) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
+/// Process-identifier operations shared by the Linux sandbox backends.
+pub trait PidExt {
+    /// Opens a pidfd for the process with the given `pidfd_open` flags.
+    ///
+    /// # Errors
+    ///
+    /// Returns the kernel error, such as `ESRCH` for a missing process or
+    /// `EINVAL` for unsupported flags.
+    fn open_pidfd(self, flags: PidfdFlags) -> io::Result<OwnedFd>;
+
+    /// Waits until the child exits or is terminated by a signal.
+    ///
+    /// # Errors
+    ///
+    /// Returns the kernel error from `waitpid`.
+    fn wait_for_init(self) -> nix::Result<WaitStatus>;
+
+    /// Kills the child if it is still alive and reaps its exit status.
+    ///
+    /// # Errors
+    ///
+    /// Returns the kernel error from `waitpid` or `kill`.
+    fn kill_and_reap(self) -> nix::Result<()>;
+}
+
+impl PidExt for Pid {
+    fn open_pidfd(self, flags: PidfdFlags) -> io::Result<OwnedFd> {
+        let pid = rustix::process::Pid::from_raw(self.as_raw())
+            .ok_or_else(|| io::Error::from_raw_os_error(libc::ESRCH))?;
+        pidfd_open(pid, flags).map_err(io::Error::from)
     }
-    let fd = RawFd::try_from(fd).map_err(io::Error::other)?;
-    // SAFETY: the kernel returned a new descriptor that nothing else owns.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+
+    fn wait_for_init(self) -> nix::Result<WaitStatus> {
+        loop {
+            match waitpid(self, None) {
+                Ok(status @ (WaitStatus::Exited(..) | WaitStatus::Signaled(..))) => {
+                    return Ok(status);
+                }
+                Ok(_) | Err(nix::errno::Errno::EINTR) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    fn kill_and_reap(self) -> nix::Result<()> {
+        // Do not signal a PID that is no longer our child.
+        loop {
+            match waitpid(self, Some(WaitPidFlag::WNOHANG)) {
+                Ok(WaitStatus::StillAlive) => break,
+                Ok(WaitStatus::Exited(..) | WaitStatus::Signaled(..))
+                | Err(nix::errno::Errno::ECHILD) => return Ok(()),
+                Ok(_) | Err(nix::errno::Errno::EINTR) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        match signal::kill(self, Signal::SIGKILL) {
+            Ok(()) | Err(nix::errno::Errno::ESRCH) => self.wait_for_init().map(drop),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 /// A snapshot of `/proc/PID/status`. Linux truncates Name in bytes, so

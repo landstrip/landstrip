@@ -14,13 +14,14 @@ use super::fds::{BrokerFd, GuestFd};
 use super::handoff::{Inherited, RestartImage};
 use anyhow::{Context, Result, ensure};
 use kvm_ioctls::VmFd;
-use landstrip_linux::process::open_pidfd;
+use landstrip_linux::process::PidExt;
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::socket::{
     AddressFamily, ControlMessage, ControlMessageOwned, MsgFlags, SockFlag, SockType, recv,
     recvmsg, send, sendmsg, socketpair,
 };
+use rustix::process::PidfdFlags;
 use std::io::{self, IoSlice, IoSliceMut};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
@@ -136,7 +137,9 @@ impl Reaper {
 
     fn try_register(&self, vm: &VmFd) -> Result<Lease> {
         let _fd_lock = GuestFd::read_fd_table();
-        let owner = open_pidfd(nix::unistd::getpid(), 0).context("open the broker pidfd")?;
+        let owner = nix::unistd::getpid()
+            .open_pidfd(PidfdFlags::empty())
+            .context("open the broker pidfd")?;
         let (release, lease) = Self::socket_pair()?;
         let lease = GuestFd::relocate_above(lease)?;
         sendmsg::<()>(

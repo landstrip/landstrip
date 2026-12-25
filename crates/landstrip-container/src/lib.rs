@@ -213,7 +213,7 @@ impl Sandbox for ContainerShield {
         };
         NotificationChannel::ensure_supported()?;
         let (mut parent, mut child) = NotifySocket::pair().map_err(seccomp_error)?;
-        namespace::probe_with(
+        namespace::Launch::probe_with(
             || namespace::mount_procfs("/proc", MsFlags::MS_RDONLY),
             move || {
                 let listener = LandlockRuleset::probe().and_then(|()| FilterSet::probe_listener());

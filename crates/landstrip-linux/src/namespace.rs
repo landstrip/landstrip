@@ -3,7 +3,7 @@
 
 //! Namespace creation, identity maps, and launch gates.
 
-use super::process::open_pidfd;
+use super::process::PidExt;
 use anyhow::{Context, Result, bail, ensure};
 use landstrip_sandbox::descriptors::Retained;
 use linux_raw_sys::general::_LINUX_CAPABILITY_VERSION_3;
@@ -14,6 +14,7 @@ use nix::sys::prctl;
 use nix::sys::signal::{self, SaFlags, SigAction, SigHandler, SigSet, SigmaskHow, Signal};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::{Pid, getgid, getpid, getuid};
+use rustix::process::PidfdFlags;
 use std::fs::{self, File};
 use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
@@ -44,7 +45,9 @@ impl Launch {
     /// Returns an error when the launcher pidfd or launch pipe cannot be
     /// created.
     pub fn new() -> Result<Self> {
-        let broker = open_pidfd(getpid(), 0).context("open broker pidfd")?;
+        let broker = getpid()
+            .open_pidfd(PidfdFlags::empty())
+            .context("open broker pidfd")?;
         let (latch, gate) = io::pipe().context("create launch gate")?;
         Ok(Self {
             uid: getuid().as_raw(),
@@ -257,44 +260,6 @@ impl NamespaceChild {
     }
 }
 
-/// Waits until `child` exits or is terminated by a signal.
-///
-/// # Errors
-///
-/// Returns the kernel error from `waitpid`.
-pub fn wait_for_init(child: Pid) -> nix::Result<WaitStatus> {
-    loop {
-        match waitpid(child, None) {
-            Ok(status @ (WaitStatus::Exited(..) | WaitStatus::Signaled(..))) => return Ok(status),
-            Ok(_) | Err(Errno::EINTR) => {}
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-/// Kills `child` if it is still alive and reaps its exit status.
-///
-/// # Errors
-///
-/// Returns the kernel error from `waitpid` or `kill`.
-pub fn kill_and_reap(child: Pid) -> nix::Result<()> {
-    // Do not signal a PID that is no longer our child.
-    loop {
-        match waitpid(child, Some(WaitPidFlag::WNOHANG)) {
-            Ok(WaitStatus::StillAlive) => break,
-            Ok(WaitStatus::Exited(..) | WaitStatus::Signaled(..)) | Err(Errno::ECHILD) => {
-                return Ok(());
-            }
-            Ok(_) | Err(Errno::EINTR) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    match signal::kill(child, Signal::SIGKILL) {
-        Ok(()) | Err(Errno::ESRCH) => wait_for_init(child).map(drop),
-        Err(error) => Err(error),
-    }
-}
-
 fn make_mounts_private() -> Result<()> {
     mount(
         None::<&str>,
@@ -444,77 +409,79 @@ impl InitSignals {
     }
 }
 
-/// Probes namespace creation with a standard procfs mount.
-///
-/// # Errors
-///
-/// Returns an error when creating namespaces, mounting procfs, or waiting for
-/// the probe fails.
-pub fn probe() -> Result<()> {
-    probe_with(|| mount_procfs("/proc", MsFlags::empty()), || {}, || ())
-}
+impl Launch {
+    /// Probes namespace creation with a standard procfs mount.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when creating namespaces, mounting procfs, or waiting
+    /// for the probe fails.
+    pub fn probe() -> Result<()> {
+        Self::probe_with(|| mount_procfs("/proc", MsFlags::empty()), || {}, || ())
+    }
 
-/// Runs a shield-specific probe between the namespace tool and the launcher.
-/// Each callback owns its end of any channel used to communicate with the
-/// other; close the unused end before waiting on that channel.
-///
-/// # Errors
-///
-/// Returns an error when namespace creation, the callbacks, reading the probe
-/// result, or waiting for the probe process fails.
-pub fn probe_with<T>(
-    setup_mounts: impl FnOnce() -> Result<()>,
-    tool: impl FnOnce(),
-    broker: impl FnOnce() -> T,
-) -> Result<T> {
-    let launch = Launch::new()?;
-    let (reader, writer) = UnixStream::pair().context("create namespace probe channel")?;
-    let mut reader = File::from(OwnedFd::from(reader));
-    let mut writer = File::from(OwnedFd::from(writer));
-    // SAFETY: the launcher probes before starting threads; every child _exits.
-    match unsafe { launch.fork() }? {
-        ForkResult::Child(child) => {
-            drop(reader);
-            drop(broker);
-            let result = child.spawn_tool(&[writer.as_raw_fd()], setup_mounts);
-            let code = match result {
-                Ok(()) => {
-                    tool();
-                    0
-                }
-                Err(error) => {
-                    if write!(writer, "{error:#}").is_ok() {
-                        1
-                    } else {
-                        2
+    /// Runs a shield-specific probe between the namespace tool and the launcher.
+    /// Each callback owns its end of any channel used to communicate with the
+    /// other; close the unused end before waiting on that channel.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when namespace creation, the callbacks, reading the
+    /// probe result, or waiting for the probe process fails.
+    pub fn probe_with<T>(
+        setup_mounts: impl FnOnce() -> Result<()>,
+        tool: impl FnOnce(),
+        broker: impl FnOnce() -> T,
+    ) -> Result<T> {
+        let launch = Self::new()?;
+        let (reader, writer) = UnixStream::pair().context("create namespace probe channel")?;
+        let mut reader = File::from(OwnedFd::from(reader));
+        let mut writer = File::from(OwnedFd::from(writer));
+        // SAFETY: the launcher probes before starting threads; every child _exits.
+        match unsafe { launch.fork() }? {
+            ForkResult::Child(child) => {
+                drop(reader);
+                drop(broker);
+                let result = child.spawn_tool(&[writer.as_raw_fd()], setup_mounts);
+                let code = match result {
+                    Ok(()) => {
+                        tool();
+                        0
                     }
-                }
-            };
-            unsafe { libc::_exit(code) }
-        }
-        ForkResult::Parent(init) => {
-            drop(writer);
-            drop(setup_mounts);
-            drop(tool);
-            let child = init.open();
-            let outcome = broker();
-            let mut message = String::new();
-            let received = reader.read_to_string(&mut message);
-            let status = loop {
-                match waitpid(child, None) {
-                    Err(Errno::EINTR) => {}
-                    result => break result.context("wait for namespace probe"),
-                }
-            }?;
-            received.context("read namespace probe result")?;
-            if !message.is_empty() {
-                bail!("namespace probe: {message}");
+                    Err(error) => {
+                        if write!(writer, "{error:#}").is_ok() {
+                            1
+                        } else {
+                            2
+                        }
+                    }
+                };
+                unsafe { libc::_exit(code) }
             }
-            ensure!(
-                matches!(status, WaitStatus::Exited(_, 0)),
-                "namespace probe failed: {status:?}"
-            );
-            Ok(outcome)
+            ForkResult::Parent(init) => {
+                drop(writer);
+                drop(setup_mounts);
+                drop(tool);
+                let child = init.open();
+                let outcome = broker();
+                let mut message = String::new();
+                let received = reader.read_to_string(&mut message);
+                let status = loop {
+                    match waitpid(child, None) {
+                        Err(Errno::EINTR) => {}
+                        result => break result.context("wait for namespace probe"),
+                    }
+                }?;
+                received.context("read namespace probe result")?;
+                if !message.is_empty() {
+                    bail!("namespace probe: {message}");
+                }
+                ensure!(
+                    matches!(status, WaitStatus::Exited(_, 0)),
+                    "namespace probe failed: {status:?}"
+                );
+                Ok(outcome)
+            }
         }
     }
 }

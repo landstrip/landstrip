@@ -90,7 +90,7 @@ impl MachineShield {
     fn probe_machine() -> Result<()> {
         vm::Machine::probe()?;
         RemoteMemory::probe()?;
-        namespace::probe()
+        namespace::Launch::probe()
     }
 
     /// Continues a broker or reaper re-executed by the machine launch, before

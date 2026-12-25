@@ -11,9 +11,8 @@ use goblin::elf::header::EM_AARCH64 as NATIVE_MACHINE;
 use goblin::elf::header::EM_X86_64 as NATIVE_MACHINE;
 use goblin::elf::header::{EI_CLASS, EI_DATA, ELFCLASS64, ELFDATA2LSB, ET_DYN, ET_EXEC, header64};
 use landstrip_linux::instance::{Instance, LaunchMode};
-use landstrip_linux::namespace::{
-    ForkResult, Launch, NamespaceChild, kill_and_reap, wait_for_init,
-};
+use landstrip_linux::namespace::{ForkResult, Launch, NamespaceChild};
+use landstrip_linux::process::PidExt;
 use landstrip_linux::signals::PendingSignals;
 use landstrip_linux::supervision::HostSupervisor;
 use landstrip_sandbox::control::Control;
@@ -311,7 +310,7 @@ impl PrivateLaunch<'_> {
                 signals.forward_to(child)?;
             } else if let Some(signal) = signals.next_termination()?.or(action) {
                 // PID 1 may not have handlers yet. SIGKILL also tears down its namespace.
-                kill_and_reap(child).map_err(Error::supervise_errno)?;
+                child.kill_and_reap().map_err(Error::supervise_errno)?;
                 return Ok(128 + signal as i32);
             } else if acknowledge {
                 // Check pending cancellation before allowing PID 1 to fork.
@@ -328,7 +327,7 @@ impl PrivateLaunch<'_> {
             }
         }
         let record = String::from_utf8(record).map_err(Error::supervise)?;
-        let status = wait_for_init(child).map_err(Error::supervise_errno)?;
+        let status = child.wait_for_init().map_err(Error::supervise_errno)?;
         if record.is_empty() {
             Ok(HostSupervisor::exit_code(status))
         } else {

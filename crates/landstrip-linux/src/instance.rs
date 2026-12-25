@@ -9,9 +9,10 @@
 mod registry;
 
 pub use self::registry::{LookupError, Registry};
-use super::namespace::{ForkResult, Launch, NamespaceChild, NamespaceParent, kill_and_reap};
+use super::namespace::{ForkResult, Launch, NamespaceChild, NamespaceParent};
 pub use super::placement::cgroup::Usage;
 use super::placement::{Placement, PlacementRecord};
+use super::process::PidExt;
 use super::supervision::HostSupervisor;
 use anyhow::{Context, Result, ensure};
 use landstrip_sandbox::control::Control;
@@ -253,7 +254,7 @@ impl Instance {
     ) -> Result<T> {
         let pid = init.pid();
         let cleanup = |_: &anyhow::Error| {
-            if let Err(error) = kill_and_reap(pid) {
+            if let Err(error) = pid.kill_and_reap() {
                 tracing::error!(init_pid = pid.as_raw(), %error, "clean up namespace init");
             }
         };

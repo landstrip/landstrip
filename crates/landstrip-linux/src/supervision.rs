@@ -3,8 +3,8 @@
 
 //! Host-side supervision of namespaced init processes.
 
-use super::namespace::{NamespaceParent, wait_for_init};
-use super::process::open_pidfd;
+use super::namespace::NamespaceParent;
+use super::process::PidExt;
 use super::signals::{ForwardSignals, PendingSignals};
 use anyhow::Result;
 use landstrip_sandbox::control::Control;
@@ -15,6 +15,7 @@ use nix::sys::signal::Signal;
 use nix::sys::time::TimeSpec;
 use nix::sys::wait::WaitStatus;
 use nix::unistd::Pid;
+use rustix::process::PidfdFlags;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 const MAX_SOURCES: usize = 2;
@@ -60,7 +61,10 @@ impl<'a> HostSupervisor<'a> {
     pub fn new(init: NamespaceParent, control: &'a dyn Control) -> Result<Self> {
         let signals = ForwardSignals::new(init.pid(), control)
             .map_err(|error| Error::supervise(error.into_boxed_dyn_error()))?;
-        let pidfd = open_pidfd(init.pid(), 0).map_err(Error::supervise)?;
+        let pidfd = init
+            .pid()
+            .open_pidfd(PidfdFlags::empty())
+            .map_err(Error::supervise)?;
         Ok(Self {
             control,
             child: init.open(),
@@ -182,7 +186,7 @@ impl<'a> HostSupervisor<'a> {
                 }
             }
         }
-        let status = wait_for_init(self.child).map_err(Error::supervise_errno);
+        let status = self.child.wait_for_init().map_err(Error::supervise_errno);
         control.and(status).map_err(Into::into)
     }
 
