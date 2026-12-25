@@ -7,10 +7,11 @@ use crate::host::{NativeSandbox, Sandbox, ShieldOrder};
 use crate::policy::settings::{Settings, Source};
 use crate::protocol::diagnostics::Probe;
 use crate::protocol::policy::{Input, Request, Resolved, write_failure};
-use crate::protocol::{Empty, MAX_REPLY_BYTES, success_frame};
-use anyhow::{Context, Result, ensure};
+use crate::protocol::{Empty, MAX_REPLY_CAPACITY, bounded_success_frame, success_frame};
+use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::Value;
+use std::io::ErrorKind;
 use std::path::Path;
 use varlink::{Call, CallTrait, Interface};
 
@@ -82,13 +83,12 @@ impl Request {
                 let policy = input
                     .load()?
                     .resolve(&input.cwd, input.policy_root.as_deref())?;
-                let frame = success_frame(Resolved { policy })
-                    .context("encode resolved policy as UTF-8 JSON")?;
-                ensure!(
-                    frame.len() as u64 <= MAX_REPLY_BYTES,
-                    "resolved policy exceeds the frame limit"
-                );
-                Ok(frame)
+                match bounded_success_frame(Resolved { policy }, MAX_REPLY_CAPACITY) {
+                    Err(error) if error.io_error_kind() == Some(ErrorKind::FileTooLarge) => {
+                        bail!("resolved policy exceeds the frame limit")
+                    }
+                    frame => frame.context("encode resolved policy as UTF-8 JSON"),
+                }
             }
         }
     }

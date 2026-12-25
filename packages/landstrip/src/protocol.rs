@@ -28,7 +28,8 @@ pub(crate) type Endpoint = std::path::Path;
 pub(crate) type Endpoint = str;
 
 const MAX_REQUEST_BYTES: u64 = 64 * 1024;
-const MAX_REPLY_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
+const MAX_REPLY_BYTES: u64 = MAX_REPLY_CAPACITY as u64;
 
 #[derive(serde::Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -40,14 +41,52 @@ fn reply_frame(reply: impl Serialize) -> serde_json::Result<Vec<u8>> {
     Ok(frame)
 }
 
+#[derive(Serialize)]
+struct Success<T> {
+    parameters: T,
+}
+
 /// Encode typed parameters directly, without building a JSON value tree.
 pub(crate) fn success_frame(parameters: impl Serialize) -> serde_json::Result<Vec<u8>> {
-    #[derive(Serialize)]
-    struct Success<T> {
-        parameters: T,
+    reply_frame(Success { parameters })
+}
+
+#[cfg(any(linux_supported, target_os = "macos", windows))]
+fn bounded_success_frame(parameters: impl Serialize, limit: usize) -> serde_json::Result<Vec<u8>> {
+    struct Frame {
+        bytes: Vec<u8>,
+        limit: usize,
     }
 
-    reply_frame(Success { parameters })
+    impl Write for Frame {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let len = self.bytes.len();
+            // Count the trailing NUL against both the length and capacity limits.
+            if buf.len() >= self.limit - len {
+                return Err(io::ErrorKind::FileTooLarge.into());
+            }
+            let required = len + buf.len() + 1;
+            let capacity = self.bytes.capacity();
+            if required > capacity {
+                let next = capacity.saturating_mul(2).max(required).min(self.limit);
+                self.bytes.reserve_exact(next - len);
+            }
+            self.bytes.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut frame = Frame {
+        bytes: Vec::with_capacity(128.min(limit)),
+        limit,
+    };
+    serde_json::to_writer(&mut frame, &Success { parameters })?;
+    frame.bytes.push(0);
+    Ok(frame.bytes)
 }
 
 #[derive(Serialize)]
