@@ -6,6 +6,7 @@ use super::error::{BrokerError, SysResult};
 use super::notify::{NotificationChannel, NotificationResponse};
 use super::process::{ResolvedPath, TargetProcess};
 use super::procfs::{Anchor, OpenHow, ProcFd};
+use landstrip_linux::dbus::NonblockScope;
 use landstrip_linux::errno::ErrnoExt;
 use landstrip_linux::mediation::{Request, Target};
 use landstrip_linux::path_resolution::SymlinkMode;
@@ -105,33 +106,6 @@ impl From<SessionBusGrant> for Grant {
     }
 }
 
-struct NonblockScope<'a> {
-    sock: SockRef<'a>,
-    was_nonblocking: bool,
-}
-
-impl<'a> NonblockScope<'a> {
-    fn enter(fd: &'a OwnedFd) -> SysResult<Self> {
-        let sock = SockRef::from(fd);
-        let was_nonblocking = sock.nonblocking()?;
-        if !was_nonblocking {
-            sock.set_nonblocking(true)?;
-        }
-        Ok(Self {
-            sock,
-            was_nonblocking,
-        })
-    }
-}
-
-impl Drop for NonblockScope<'_> {
-    fn drop(&mut self) {
-        if !self.was_nonblocking {
-            let _ = self.sock.set_nonblocking(false);
-        }
-    }
-}
-
 pub(super) struct SessionBusGrant {
     sock: OwnedFd,
     upstream: OwnedFd,
@@ -158,17 +132,18 @@ impl SessionBusGrant {
                 return Ok(None);
             }
             let addr = SockAddr::unix(proc_path)?;
-            let scope = NonblockScope::enter(&self.sock)?;
+            let scope = NonblockScope::enter(self.sock.as_fd())?;
+            let sock = SockRef::from(&scope);
             let mut retry_dead_proxy = false;
             for step in 0..200 {
                 if step > 0 && !notify.is_id_valid(id).unwrap_or(false) {
                     return Ok(None);
                 }
-                match scope.sock.connect(&addr) {
+                match sock.connect(&addr) {
                     Ok(()) => return Ok(Some(0)),
                     Err(error) => {
                         let errno = Errno::from_io(&error, Errno::EIO);
-                        if errno == Errno::EAGAIN && !scope.was_nonblocking && step < 199 {
+                        if errno == Errno::EAGAIN && !scope.was_nonblocking() && step < 199 {
                             thread::sleep(Duration::from_millis(5));
                             continue;
                         }

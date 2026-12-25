@@ -13,6 +13,7 @@ use nix::unistd::{UnlinkatFlags, mkdtemp, read, unlinkat};
 use std::collections::{HashMap, hash_map::Entry};
 use std::fs;
 use std::hash::BuildHasher;
+use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use syscalls::Errno;
@@ -38,27 +39,102 @@ impl TryFrom<BorrowedFd<'_>> for InodeKey {
     }
 }
 
-/// Returns the live proxy for `key`, replacing a dead entry by calling `start`.
-///
-/// # Errors
-///
-/// Returns the error from `start` when no live proxy exists and starting one
-/// fails.
-pub fn get_or_start<P, E, S: BuildHasher>(
-    instances: &mut HashMap<InodeKey, P, S>,
-    key: InodeKey,
-    is_alive: impl FnOnce(&mut P) -> bool,
-    start: impl FnOnce() -> Result<P, E>,
-) -> Result<&mut P, E> {
-    if let Some(proxy) = instances.get_mut(&key)
-        && !is_alive(proxy)
-    {
-        instances.remove(&key);
+/// A proxy cache keyed by the upstream session-bus socket.
+pub trait ProxyCache {
+    /// The cached proxy type.
+    type Proxy;
+
+    /// Returns the live proxy for `key`, replacing a dead entry by calling
+    /// `start`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error from `start` when no live proxy exists and starting
+    /// one fails.
+    fn get_or_start<E>(
+        &mut self,
+        key: InodeKey,
+        is_alive: impl FnOnce(&mut Self::Proxy) -> bool,
+        start: impl FnOnce() -> Result<Self::Proxy, E>,
+    ) -> Result<&mut Self::Proxy, E>;
+}
+
+impl<P, S: BuildHasher> ProxyCache for HashMap<InodeKey, P, S> {
+    type Proxy = P;
+
+    fn get_or_start<E>(
+        &mut self,
+        key: InodeKey,
+        is_alive: impl FnOnce(&mut P) -> bool,
+        start: impl FnOnce() -> Result<P, E>,
+    ) -> Result<&mut P, E> {
+        if let Some(proxy) = self.get_mut(&key)
+            && !is_alive(proxy)
+        {
+            self.remove(&key);
+        }
+        Ok(match self.entry(key) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(start()?),
+        })
     }
-    Ok(match instances.entry(key) {
-        Entry::Occupied(entry) => entry.into_mut(),
-        Entry::Vacant(entry) => entry.insert(start()?),
-    })
+}
+
+/// Temporarily switches a socket descriptor to nonblocking mode.
+///
+/// The original flags are restored when the scope is dropped unless the
+/// descriptor was already nonblocking.
+pub struct NonblockScope<'a> {
+    fd: BorrowedFd<'a>,
+    original_flags: i32,
+    was_nonblocking: bool,
+}
+
+impl<'a> NonblockScope<'a> {
+    /// Switches `fd` to nonblocking mode for the lifetime of the scope.
+    ///
+    /// # Errors
+    ///
+    /// Returns the kernel error from inspecting or updating the descriptor
+    /// flags.
+    pub fn enter(fd: BorrowedFd<'a>) -> Result<Self, Errno> {
+        let raw = fd.as_raw_fd();
+        let flags = unsafe { libc::fcntl(raw, libc::F_GETFL) };
+        if flags < 0 {
+            return Err(Errno::from_io(&io::Error::last_os_error(), Errno::EBADF));
+        }
+        let was_nonblocking = flags & libc::O_NONBLOCK != 0;
+        if !was_nonblocking
+            && unsafe { libc::fcntl(raw, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
+        {
+            return Err(Errno::from_io(&io::Error::last_os_error(), Errno::EBADF));
+        }
+        Ok(Self {
+            fd,
+            original_flags: flags,
+            was_nonblocking,
+        })
+    }
+
+    /// Returns whether the descriptor was already nonblocking.
+    #[must_use]
+    pub const fn was_nonblocking(&self) -> bool {
+        self.was_nonblocking
+    }
+}
+
+impl AsFd for NonblockScope<'_> {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.fd
+    }
+}
+
+impl Drop for NonblockScope<'_> {
+    fn drop(&mut self) {
+        if !self.was_nonblocking {
+            let _ = unsafe { libc::fcntl(self.fd.as_raw_fd(), libc::F_SETFL, self.original_flags) };
+        }
+    }
 }
 
 /// File descriptors passed to a newly spawned session-bus proxy.

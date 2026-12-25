@@ -8,7 +8,8 @@
 use super::ErrnoExt;
 use super::fds::{BrokerFd, GuestFd};
 use landstrip_linux::dbus::{
-    self, InodeKey, Invocation, LaunchFds, Proxy as SharedProxy, StartError,
+    self, InodeKey, Invocation, LaunchFds, NonblockScope, Proxy as SharedProxy, ProxyCache,
+    StartError,
 };
 use landstrip_sandbox::sync::MutexExt;
 use nix::fcntl::OFlag;
@@ -122,8 +123,7 @@ impl DbusProxies {
         for attempt in 0..2 {
             let (proc_path, expected_pid) = {
                 let mut instances = self.instances.lock_ignore_poison();
-                let proxy = dbus::get_or_start(
-                    &mut instances,
+                let proxy = instances.get_or_start(
                     key,
                     |proxy| proxy.is_alive(),
                     || Proxy::launch(binary, upstream),
@@ -135,16 +135,16 @@ impl DbusProxies {
             };
 
             let addr = SockAddr::unix(proc_path).map_err(|_| Errno::EINVAL)?;
-            let scope = NonblockScope::enter(guest_sock)?;
+            let guest = unsafe { BorrowedFd::borrow_raw(guest_sock) };
+            let scope = NonblockScope::enter(guest)?;
+            let sock = SockRef::from(&scope);
             let mut retry_dead_proxy = false;
             for step in 0..200 {
-                let borrowed = unsafe { BorrowedFd::borrow_raw(scope.fd) };
-                let sock = SockRef::from(&borrowed);
                 match sock.connect(&addr) {
                     Ok(()) => {
-                        if !Proxy::verify_peer_pid(scope.fd, expected_pid) {
+                        if !Proxy::verify_peer_pid(guest_sock, expected_pid) {
                             unsafe {
-                                libc::shutdown(scope.fd, libc::SHUT_RDWR);
+                                libc::shutdown(guest_sock, libc::SHUT_RDWR);
                             }
                             return Err(Errno::EACCES);
                         }
@@ -152,7 +152,7 @@ impl DbusProxies {
                     }
                     Err(error) => {
                         let errno = Errno::from_io(&error, Errno::EIO);
-                        if errno == Errno::EAGAIN && !scope.was_nonblocking && step < 199 {
+                        if errno == Errno::EAGAIN && !scope.was_nonblocking() && step < 199 {
                             thread::sleep(Duration::from_millis(5));
                             continue;
                         }
@@ -174,40 +174,6 @@ impl DbusProxies {
             return Err(Errno::ECONNREFUSED);
         }
         Err(Errno::ECONNREFUSED)
-    }
-}
-
-struct NonblockScope {
-    fd: RawFd,
-    original_flags: i32,
-    was_nonblocking: bool,
-}
-
-impl NonblockScope {
-    fn enter(fd: RawFd) -> Result<Self, Errno> {
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        if flags < 0 {
-            return Err(Errno::EBADF);
-        }
-        let was_nonblocking = (flags & libc::O_NONBLOCK) != 0;
-        if !was_nonblocking
-            && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
-        {
-            return Err(Errno::EBADF);
-        }
-        Ok(Self {
-            fd,
-            original_flags: flags,
-            was_nonblocking,
-        })
-    }
-}
-
-impl Drop for NonblockScope {
-    fn drop(&mut self) {
-        if !self.was_nonblocking {
-            let _ = unsafe { libc::fcntl(self.fd, libc::F_SETFL, self.original_flags) };
-        }
     }
 }
 

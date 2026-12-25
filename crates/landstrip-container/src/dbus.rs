@@ -3,7 +3,7 @@
 
 use super::error::{BrokerError, SysResult};
 use super::procfs::ProcFd;
-use landstrip_linux::dbus::{self, Invocation, LaunchFds, Proxy, StartError};
+use landstrip_linux::dbus::{self, Invocation, LaunchFds, Proxy, ProxyCache, StartError};
 use landstrip_linux::errno::ErrnoExt;
 use nix::fcntl::OFlag;
 use nix::sys::prctl;
@@ -46,8 +46,7 @@ impl DbusProxies {
         upstream: BorrowedFd<'_>,
     ) -> SysResult<BorrowedFd<'_>> {
         let binary = self.binary.as_deref().ok_or(BrokerError::PolicyDenied)?;
-        let proxy = dbus::get_or_start(
-            &mut self.instances,
+        let proxy = self.instances.get_or_start(
             key,
             |proxy| matches!(proxy.process.0.try_wait(), Ok(None)),
             || DbusProxy::launch(binary, upstream),
