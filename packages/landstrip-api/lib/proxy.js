@@ -47,10 +47,8 @@ function splitHostPort(target) {
 
 const proxyAuthenticateChallenge = 'Basic realm="landstrip"';
 const httpTokenPattern = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
-const forbiddenInjectedHeaders = new Set([
+const hopByHopHeaders = [
   'connection',
-  'content-length',
-  'host',
   'keep-alive',
   'proxy-authenticate',
   'proxy-authorization',
@@ -59,7 +57,8 @@ const forbiddenInjectedHeaders = new Set([
   'trailer',
   'transfer-encoding',
   'upgrade',
-]);
+];
+const forbiddenInjectedHeaders = new Set([...hopByHopHeaders, 'content-length', 'host']);
 
 function normalizeMethodAllowlist(methods, label) {
   if (methods === undefined) return null;
@@ -362,18 +361,6 @@ function startFilterProxy(options) {
   let boundPort = null;
   const sockets = new Set();
   let onDrained;
-  const hopByHopHeaders = [
-    'connection',
-    'keep-alive',
-    'proxy-authenticate',
-    'proxy-authorization',
-    'proxy-connection',
-    'te',
-    'trailer',
-    'transfer-encoding',
-    'upgrade',
-  ];
-
   function trackSocket(socket) {
     sockets.add(socket);
     socket.once('close', () => {
