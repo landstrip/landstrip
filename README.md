@@ -172,9 +172,9 @@ starts the command even if some limits are unavailable. See the manual for
 with a policy can also ask the monitor to approve an operation. Use a monitor
 client from the same release as `landstrip`.
 
-Varlink-based commands print one NUL-terminated JSON reply. They start a local
-service by default. To use a persistent service instead, pass `--endpoint` after
-the command:
+`check`, `resolve`, `doctor`, `windows status`, and the job commands print one
+NUL-terminated JSON reply. They start `serve --stdio` by default. To use a
+persistent service, pass `--endpoint` after the command:
 
 ```powershell
 npx landstrip serve --listen pipe:landstrip

@@ -399,6 +399,8 @@ On Unix, choose a new socket path in a private directory.
 .B landstrip
 creates the socket with mode 0600 and exits with an error if the path exists.
 On Windows, the pipe accepts local connections from the current user.
+Keep the endpoint private: clients can launch commands with the service's
+privileges.
 .SS Endpoint syntax
 .TP
 .BI unix: /absolute/path
@@ -1142,8 +1144,6 @@ include a diagnostic.
 .B io.github.landstrip.Jobs
 uses the reply fields described under
 .BR OUTPUT .
-Keep the endpoint private: clients can launch commands with the service's
-privileges.
 .P
 A job record contains
 .BR id ", " program ", " state ", and " startedUsec .

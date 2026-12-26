@@ -62,9 +62,9 @@ node -p "require('@landstrip/landstrip').binaryPath()"
 
 ## Varlink service
 
-See [listener examples] for Linux, macOS and Windows, and [Varlink service] for
-request limits and available interfaces. Keep the endpoint private: clients can
-launch jobs with the service's privileges.
+See [service options] for listener setup and safety, [listener examples] for
+Linux, macOS and Windows, and [Varlink service] for request limits and available
+interfaces.
 
 ## License
 
@@ -80,6 +80,7 @@ The launcher uses [Apache-2.0][launcher license] and the native executable uses
 [monitor protocol]:
   https://landstrip.github.io/landstrip.1.html#Monitor_protocol
 [endpoint syntax]: https://landstrip.github.io/landstrip.1.html#Endpoint_syntax
+[service options]: https://landstrip.github.io/landstrip.1.html#Service_options
 [listener examples]: https://landstrip.github.io/landstrip.1.html#EXAMPLES
 [Varlink service]: https://landstrip.github.io/landstrip.1.html#Varlink_service
 [launcher license]:
