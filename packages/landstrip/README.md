@@ -104,9 +104,8 @@ make package PLATFORMS=linux-x64
 Packaging requires a clean checkout and either Docker with BuildKit or Apple
 `container`. The Debian 12 builder runs natively on the host CPU. For other
 architectures, it uses a GNU cross-compiler and runs smoke tests under QEMU.
-Both `landstrip` and the KVM broker link with mold. The AppImage in
-`../../artifacts/` requires glibc 2.36 or later. Set
-`APPIMAGE_EXTRACT_AND_RUN=1` to extract and run it without FUSE.
+Both `landstrip` and the KVM broker link with mold. AppImages are in
+`../../artifacts/`; see the [launcher guide] for runtime requirements.
 
 ## Tests
 
@@ -127,6 +126,8 @@ also checks the npm packages and extensions.
 [LGPL-2.1-or-later](LICENSE)
 
 [landstrip(1)]: https://landstrip.github.io/landstrip.1.html
+[launcher guide]:
+  https://www.npmjs.com/package/@landstrip/landstrip#installation
 [Varlink service]: https://landstrip.github.io/landstrip.1.html#Varlink_service
 [Jobs]: https://landstrip.github.io/landstrip.1.html#Jobs
 [manual examples]: https://landstrip.github.io/landstrip.1.html#EXAMPLES
