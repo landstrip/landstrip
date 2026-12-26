@@ -46,19 +46,16 @@ impl DoctorReport {
         #[cfg(linux_supported)] placement: PlacementReport,
         probe: anyhow::Result<()>,
     ) -> Self {
+        let shielded = !shields.is_empty();
         let supported = FeatureCapabilities {
-            filesystem_tiers: Cow::Borrowed(<FilesystemTier as strum::VariantArray>::VARIANTS),
-            network_mediation: true,
-            unix_socket_filtering: cfg!(unix),
+            filesystem_tiers: Cow::Borrowed(if shielded {
+                <FilesystemTier as strum::VariantArray>::VARIANTS
+            } else {
+                &[]
+            }),
+            network_mediation: shielded,
+            unix_socket_filtering: shielded && cfg!(unix),
             process_isolation: cfg!(linux_supported),
-        };
-        let supported = if shields.is_empty() {
-            FeatureCapabilities {
-                process_isolation: supported.process_isolation,
-                ..FeatureCapabilities::default()
-            }
-        } else {
-            supported
         };
         let ok = probe.is_ok();
         Self {
