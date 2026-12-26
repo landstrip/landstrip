@@ -40,7 +40,7 @@ impl Sandbox for Seatbelt {
     }
 
     fn execute(&self, policy: &AccessPolicy, launch: LaunchRequest<'_>) -> Result<i32> {
-        Native::supervise(launch, Some(&SeatbeltProfile::try_from(policy)?))
+        Native::supervise(launch, Some(SeatbeltProfile::try_from(policy)?))
     }
 }
 

@@ -78,7 +78,7 @@ impl Native {
 
     pub(super) fn supervise(
         launch: LaunchRequest<'_>,
-        profile: Option<&SeatbeltProfile>,
+        profile: Option<SeatbeltProfile>,
     ) -> Result<i32> {
         let mut signals = SigSet::empty();
         for signal in SIGNALS {
@@ -122,6 +122,8 @@ impl Native {
                     drop(writer);
                     drop(launch.monitor_stream.take());
                     drop(launch.inherited_fds);
+                    drop(inherited_fds);
+                    drop(profile);
                     let code = ProcessGroup {
                         leader: child,
                         control: launch.control,
@@ -136,7 +138,7 @@ impl Native {
                         &launch,
                         old_mask,
                         &previous,
-                        profile,
+                        profile.as_ref(),
                         &writer,
                         &inherited_fds,
                     );
