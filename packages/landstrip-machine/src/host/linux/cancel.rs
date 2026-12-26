@@ -14,7 +14,6 @@ use super::ErrnoExt;
 use super::fds::{BrokerHandle, GuestFd};
 use super::payload::RANDOM_SIZE;
 use super::robust::{NativeHead, RobustMirror};
-use super::syscall;
 use anyhow::{Context, Result, bail};
 use landstrip_linux::process::ProcessStatus;
 use landstrip_linux::remote_memory::RemoteMemory;
@@ -40,6 +39,8 @@ const FUTEX_OPCODE_MASK: u64 = (FUTEX_PRIVATE_FLAG - 1) as u64;
 const SYSCALL_STOP_SIGNAL: i32 = libc::SIGTRAP | 0x80;
 
 pub(super) struct SyscallStop {
+    pub(super) tid: i32,
+    pub(super) regs: libc::user_regs_struct,
     pub(super) pc: u64,
     pub(super) number: u64,
     pub(super) arg1: u64,
@@ -828,7 +829,7 @@ impl Supervisor {
     }
 
     fn interrupt_syscall(tid: i32, phase: u32, cancel: &Cancel) -> Result<bool> {
-        let (mut registers, stop) = syscall::read_stop(tid)?;
+        let stop = SyscallStop::read(tid)?;
         let broker = stop.pc == cancel.return_pc;
         let kvm =
             stop.number == Sysno::ioctl as u64 && stop.arg1 == u64::from(u32::try_from(KVM_RUN)?);
@@ -846,7 +847,7 @@ impl Supervisor {
         if phase == PTRACE_SYSCALL_INFO_EXIT && cancel.skipped
             || eligible && (phase == PTRACE_SYSCALL_INFO_ENTRY || restarting)
         {
-            syscall::interrupt(tid, &mut registers)?;
+            stop.interrupt()?;
         }
         Ok(if phase == PTRACE_SYSCALL_INFO_NONE {
             cancel.skipped

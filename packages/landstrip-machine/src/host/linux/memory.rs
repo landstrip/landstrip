@@ -114,7 +114,11 @@ impl HostCString {
     /// Returns the string bytes without the terminator, if non-null.
     #[must_use]
     pub fn as_bytes(&self) -> Option<&[u8]> {
-        self.0.as_deref().map(CStr::to_bytes)
+        self.as_c_str().map(CStr::to_bytes)
+    }
+
+    pub(crate) fn as_c_str(&self) -> Option<&CStr> {
+        self.0.as_deref()
     }
 
     pub(crate) fn as_path(&self) -> &Path {
@@ -628,7 +632,6 @@ impl GuestMemory {
         self.read_slice(offset, length)
     }
 
-    #[cfg(target_arch = "x86_64")]
     pub(crate) fn read_supervisor_words(&self, offset: u64, words: &mut [u64]) -> Result<()> {
         let bytes = words.as_mut_bytes();
         let length = u64::try_from(bytes.len()).context("supervisor read length")?;
@@ -643,10 +646,9 @@ impl GuestMemory {
     ///
     /// Returns an error when the range is outside supervisor memory.
     pub fn read_supervisor_u64(&self, offset: u64) -> Result<u64> {
-        let range = self.supervisor_range(offset, 8)?;
-        let mut bytes = [0u8; 8];
-        self.copy_into(range.start, &mut bytes);
-        Ok(u64::from_le_bytes(bytes))
+        let mut word = [0];
+        self.read_supervisor_words(offset, &mut word)?;
+        Ok(u64::from_le(word[0]))
     }
 
     /// Writes `bytes` to guest memory at `offset`.
@@ -699,11 +701,6 @@ impl GuestMemory {
     /// Returns an error when the range is outside payload memory.
     pub fn write_obj<T: IntoBytes + Immutable>(&self, offset: u64, value: &T) -> Result<()> {
         self.write(offset, value.as_bytes())
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    pub(crate) fn write_supervisor_u64(&self, offset: u64, value: u64) -> Result<()> {
-        self.write_supervisor(offset, &value.to_le_bytes())
     }
 
     /// Atomically stores a 64-bit supervisor word at `offset`.

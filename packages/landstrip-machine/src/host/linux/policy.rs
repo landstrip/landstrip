@@ -793,14 +793,11 @@ impl Policy {
     pub(crate) fn is_proc_self_entry_at(
         &self,
         dir: DirBase<'_>,
-        raw_path: &[u8],
+        raw_path: &CStr,
         follow: SymlinkMode,
         entry: &str,
     ) -> bool {
-        let Ok(cpath) = CString::new(raw_path) else {
-            return false;
-        };
-        let candidate = Path::new(OsStr::from_bytes(raw_path));
+        let candidate = Path::new(OsStr::from_bytes(raw_path.to_bytes()));
         let raw_dirfd = if candidate.is_absolute() {
             libc::AT_FDCWD
         } else {
@@ -813,7 +810,8 @@ impl Policy {
             libc::AT_SYMLINK_NOFOLLOW
         };
         let mut stat = MaybeUninit::<libc::stat>::uninit();
-        if unsafe { libc::fstatat(raw_dirfd, cpath.as_ptr(), stat.as_mut_ptr(), stat_flags) } < 0 {
+        if unsafe { libc::fstatat(raw_dirfd, raw_path.as_ptr(), stat.as_mut_ptr(), stat_flags) } < 0
+        {
             return false;
         }
         let stat = unsafe { stat.assume_init() };
@@ -994,7 +992,7 @@ impl Policy {
         const MAX_SYMLINKS: usize = 40;
         let mut current: Cow<'_, Path> = Cow::Borrowed(lexical);
         for _ in 0..=MAX_SYMLINKS {
-            if let Some((fd, remainder, is_fdinfo)) = self.match_proc_self_fd(&current, true) {
+            if let Some((fd, remainder, is_fdinfo)) = self.match_proc_self_fd(&current) {
                 if RawFd::try_from(fd)
                     .ok()
                     .is_some_and(|raw| GuestFd::from_raw(raw).is_broker())
@@ -1049,12 +1047,7 @@ impl Policy {
         SpecialPath::Ordinary
     }
 
-    fn match_proc_self_fd(
-        &self,
-        path: &Path,
-        include_fdinfo: bool,
-    ) -> Option<(i64, PathBuf, bool)> {
-        let mut ancestors: Vec<&OsStr> = Vec::new();
+    fn match_proc_self_fd(&self, path: &Path) -> Option<(i64, PathBuf, bool)> {
         let mut cursor = path;
         while let (Some(parent), Some(name)) = (cursor.parent(), cursor.file_name()) {
             if let Some(fd) = name.to_str().and_then(|s| s.parse::<i64>().ok())
@@ -1066,21 +1059,19 @@ impl Policy {
                     || (rel.starts_with("task")
                         && rel.file_name() == Some(OsStr::new("fd"))
                         && rel.components().count() == 3);
-                let is_fdinfo = include_fdinfo
-                    && ancestors.is_empty()
+                let is_fdinfo = cursor == path
                     && (rel == Path::new("fdinfo") && rel.components().count() == 1
                         || (rel.starts_with("task")
                             && rel.file_name() == Some(OsStr::new("fdinfo"))
                             && rel.components().count() == 3));
                 if is_fd || is_fdinfo {
-                    let mut remainder = PathBuf::new();
-                    for part in ancestors.into_iter().rev() {
-                        remainder.push(part);
-                    }
+                    let remainder = path
+                        .components()
+                        .skip(cursor.components().count())
+                        .collect();
                     return Some((fd, remainder, is_fdinfo));
                 }
             }
-            ancestors.push(name);
             cursor = parent;
             if cursor.as_os_str().is_empty() || cursor == Path::new("/") {
                 break;

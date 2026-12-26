@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::super::cancel::Client;
+use super::super::fds::{BrokerFd, GuestFd};
+use super::super::handoff::Inherited;
+use super::super::memory::HostCString;
+use super::super::policy::{self, Access, DirBase, Missing, Policy, ResolveFlags};
+use super::super::vm::Regs;
+use super::super::{ErrnoExt, MachineLaunch};
 use super::WORD_SIZE;
-use crate::cancel::Client;
-use crate::fds::{BrokerFd, GuestFd};
-use crate::memory::HostCString;
-use crate::policy::{self, Access, DirBase, Missing, Policy, ResolveFlags};
-use crate::vm::Regs;
-use crate::{ErrnoExt, MachineLaunch};
 use anyhow::{Context, Result};
 use indexmap::IndexSet;
 use landstrip_linux::denial::{Approvals, Denial};
@@ -139,17 +140,11 @@ impl Denials {
         self.cancelled.store(value, Ordering::Release);
     }
 
-    pub(super) fn keep_channel(
-        &self,
-        inherit: &mut crate::handoff::Inherited,
-    ) -> Result<[RawFd; 2]> {
+    pub(super) fn keep_channel(&self, inherit: &mut Inherited) -> Result<[RawFd; 2]> {
         self.channel.keep(inherit)
     }
 
-    pub(super) fn keep_monitor(
-        &self,
-        inherit: &mut crate::handoff::Inherited,
-    ) -> Result<Option<RawFd>> {
+    pub(super) fn keep_monitor(&self, inherit: &mut Inherited) -> Result<Option<RawFd>> {
         self.stream
             .as_ref()
             .map(|fd| inherit.keep(fd.as_fd()))
@@ -575,7 +570,7 @@ impl Channel {
         self.writer.close_for_forked_parent();
     }
 
-    pub(super) fn keep(&self, inherit: &mut crate::handoff::Inherited) -> Result<[RawFd; 2]> {
+    pub(super) fn keep(&self, inherit: &mut Inherited) -> Result<[RawFd; 2]> {
         Ok([
             inherit.keep(self.reader.as_fd())?,
             inherit.keep(self.writer.as_fd())?,
@@ -583,7 +578,6 @@ impl Channel {
     }
 
     pub(super) fn from_exec([reader, writer]: [RawFd; 2], floor: RawFd) -> Result<Self> {
-        use crate::handoff::Inherited;
         Ok(Self {
             reader: Inherited::adopt(reader, floor)?,
             writer: Inherited::adopt(writer, floor)?,

@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::super::ErrnoExt;
+use super::super::abi::{SigAction, SigFault, SigInfo, StackT, Timespec};
+use super::super::arch::GUEST_MINSIGSTKSZ;
+use super::super::memory::GuestMemory;
+use super::super::vm::{
+    GuestFault, Machine, RESERVED_END, Regs, SEGV_ACCERR, SEGV_MAPERR, VcpuState,
+};
 use super::{
     Arg, ExitKind, GuestReg, Process, SIGINFO_BYTES, SyscallArgs, SysnoExt, ThreadState, WORD_SIZE,
 };
-use crate::ErrnoExt;
-use crate::abi::{SigAction, SigFault, SigInfo, StackT, Timespec};
-use crate::memory::GuestMemory;
-use crate::vm::{GuestFault, Machine, RESERVED_END, Regs, SEGV_ACCERR, SEGV_MAPERR, VcpuState};
 use anyhow::{Context, Result};
 use kvm_ioctls::VcpuFd;
 use landstrip_sandbox::sync::MutexExt;
@@ -20,10 +23,6 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize,
 use syscalls::{Errno, Sysno};
 use zerocopy::FromZeros;
 
-#[cfg(target_arch = "x86_64")]
-const GUEST_MINSIGSTKSZ: u64 = 2048;
-#[cfg(target_arch = "aarch64")]
-const GUEST_MINSIGSTKSZ: u64 = 5120;
 const SIGNAL_SLOTS: usize = 64;
 const SLOT_FREE: u8 = 0;
 const SLOT_WRITING: u8 = 1;

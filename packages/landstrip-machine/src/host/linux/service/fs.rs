@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-#[cfg(target_arch = "x86_64")]
-use super::TIMEVAL_BYTES;
+use super::super::ErrnoExt;
+use super::super::arch;
+use super::super::fds::{BrokerFd, GuestFd};
+use super::super::memory::{GuestMemory, HostCString};
+use super::super::policy::{
+    self, Access, DirBase, Mutation, Policy, Resolution, ResolveFlags, Resolved,
+};
+use super::super::vm::{PAGE_BYTES, Regs};
 use super::{Arg, Denials, GuestReg, Process, Request, SyscallArgs, TIMESPEC_BYTES, Target};
-use crate::ErrnoExt;
-use crate::fds::{BrokerFd, GuestFd};
-use crate::memory::{GuestMemory, HostCString};
-use crate::policy::{self, Access, DirBase, Mutation, Policy, Resolution, ResolveFlags, Resolved};
-use crate::vm::{PAGE_BYTES, Regs};
 use landstrip_linux::mutations::{MutationSpec, PathSpec};
 use landstrip_linux::path_resolution::SymlinkMode;
 use linux_raw_sys::general::{
@@ -24,8 +25,6 @@ use std::os::unix::ffi::OsStrExt;
 use syscalls::{Errno, Sysno};
 
 mod metadata;
-#[cfg(target_arch = "x86_64")]
-const UTIMBUF_BYTES: u64 = std::mem::size_of::<libc::utimbuf>() as u64;
 
 pub(super) trait SysnoExt: Copy {
     fn is_denied(self) -> bool;
@@ -46,19 +45,13 @@ pub(super) struct Call<'a> {
 impl Call<'_> {
     pub(super) fn open_syscall(self) -> Option<Result<u64, Errno>> {
         let arguments = SyscallArgs::raw(self.registers);
-        let status = match self.syscall {
-            #[cfg(target_arch = "x86_64")]
-            Sysno::open => self.open(false, 0, GuestReg(arguments[1]).as_i32()),
-            #[cfg(target_arch = "x86_64")]
-            Sysno::creat => self.open(false, 0, libc::O_CREAT | libc::O_WRONLY | libc::O_TRUNC),
-            Sysno::openat => self.open(true, 1, GuestReg(arguments[2]).as_i32()),
+        let syscall = self.syscall;
+        let status = dispatch_methods! {
+            syscall + open(self, arguments);
+            Sysno::openat => self.open(1, GuestReg(arguments[2]).as_i32(), arguments[3]),
             Sysno::openat2 => self.openat2(),
-            #[cfg(target_arch = "x86_64")]
-            Sysno::access => self.access_syscall(&arguments),
-            Sysno::faccessat | Sysno::faccessat2 => self.access_syscall(&arguments),
-            #[cfg(target_arch = "x86_64")]
-            Sysno::readlink => self.readlink_syscall(false, 0, &arguments),
-            Sysno::readlinkat => self.readlink_syscall(true, 1, &arguments),
+            Sysno::faccessat | Sysno::faccessat2 => self.access_syscall(1, &arguments),
+            Sysno::readlinkat => self.readlink_syscall(1, &arguments),
             Sysno::inotify_add_watch => self.inotify_add_watch_syscall(&arguments),
             _ => return None,
         };
@@ -226,15 +219,11 @@ impl Call<'_> {
         SyscallArgs::forward_translated(self.registers, self.memory, self.syscall, &specs)
     }
 
-    fn access_syscall(self, arguments: &[u64; 6]) -> Result<u64, Errno> {
+    fn access_syscall(self, path_index: usize, arguments: &[u64; 6]) -> Result<u64, Errno> {
         const KNOWN_FLAGS: i32 = libc::AT_EACCESS | libc::AT_SYMLINK_NOFOLLOW | libc::AT_EMPTY_PATH;
         const KNOWN_MODE: i32 = libc::R_OK | libc::W_OK | libc::X_OK;
         let syscall = self.syscall;
-        #[cfg(target_arch = "x86_64")]
-        let is_legacy = syscall == Sysno::access;
-        #[cfg(target_arch = "aarch64")]
-        let is_legacy = false;
-        let path_index = usize::from(!is_legacy);
+        let is_legacy = path_index == 0;
         let mode = GuestReg(arguments[path_index + 1]).as_i32();
         let path = HostCString::read(self.memory, arguments[path_index])?;
         let _cwd = self.policy.read_cwd();
@@ -312,7 +301,8 @@ impl Call<'_> {
         Ok(fd_val)
     }
 
-    fn open(self, has_dirfd: bool, index: usize, flags: i32) -> Result<u64, Errno> {
+    fn open(self, index: usize, flags: i32, mode: u64) -> Result<u64, Errno> {
+        let has_dirfd = index != 0;
         let arguments = SyscallArgs::raw(self.registers);
         let path = HostCString::read(self.memory, arguments[index])?;
         let is_abs = path.as_path().is_absolute();
@@ -356,14 +346,6 @@ impl Call<'_> {
             return fd;
         }
         let raw_res = if !has_dirfd && let PinnedDir::Pinned(fd) = &pinned_dfd {
-            #[cfg(target_arch = "x86_64")]
-            let mode = if self.syscall == Sysno::creat {
-                arguments[1]
-            } else {
-                arguments[2]
-            };
-            #[cfg(target_arch = "aarch64")]
-            let mode = arguments[2];
             SyscallArgs([
                 u64::from(fd.as_raw_fd().cast_unsigned()),
                 path.host_ptr(),
@@ -523,7 +505,7 @@ impl Call<'_> {
         if flags & (libc::O_WRONLY | libc::O_RDWR | libc::O_CREAT | libc::O_PATH) != 0 {
             return None;
         }
-        let raw = path.as_bytes()?;
+        let raw = path.as_c_str()?;
         let entry = name.to_str().ok()?;
         if !self.policy.is_proc_self_entry_at(dir, raw, follow, entry) {
             return None;
@@ -593,12 +575,8 @@ impl Call<'_> {
         Some(self.verify_opened_fd(result, flags))
     }
 
-    fn readlink_syscall(
-        self,
-        has_dirfd: bool,
-        index: usize,
-        arguments: &[u64; 6],
-    ) -> Result<u64, Errno> {
+    fn readlink_syscall(self, index: usize, arguments: &[u64; 6]) -> Result<u64, Errno> {
+        let has_dirfd = index != 0;
         let path = HostCString::read(self.memory, arguments[index])?;
         let _cwd = self.policy.read_cwd();
         let active = has_dirfd && !path.is_null() && !path.as_path().is_absolute();
@@ -655,8 +633,7 @@ impl Call<'_> {
 
 impl SysnoExt for Sysno {
     fn is_denied(self) -> bool {
-        #[cfg(target_arch = "x86_64")]
-        if matches!(self, Self::ioperm | Self::iopl) {
+        if arch::DENIED.contains(&self) {
             return true;
         }
         matches!(
@@ -725,10 +702,11 @@ impl SysnoExt for Sysno {
     }
 
     fn is_restartable(self, origin: &Regs) -> bool {
+        if arch::NON_RESTARTABLE.contains(&self) {
+            return false;
+        }
         let args = origin.arguments();
         match self {
-            #[cfg(target_arch = "x86_64")]
-            Self::pause | Self::poll | Self::select | Self::epoll_wait => false,
             Self::semop
             | Self::semtimedop
             | Self::msgsnd
@@ -737,8 +715,8 @@ impl SysnoExt for Sysno {
             | Self::futex_waitv
             | Self::mq_timedsend
             | Self::mq_timedreceive
-            | Self::restart_syscall => false,
-            Self::rt_sigsuspend
+            | Self::restart_syscall
+            | Self::rt_sigsuspend
             | Self::rt_sigtimedwait
             | Self::ppoll
             | Self::pselect6
@@ -783,11 +761,8 @@ impl Call<'_> {
             if fd == i64::from(libc::AT_FDCWD) {
                 return false;
             }
-            #[cfg(target_arch = "x86_64")]
-            if syscall == Sysno::futimesat && spec_index == 0 {
-                return true;
-            }
-            return syscall == Sysno::utimensat && spec_index == 0;
+            return spec_index == 0
+                && (syscall == Sysno::utimensat || arch::NULL_PATH_TIMES.contains(&syscall));
         }
         if !path.is_empty_non_null() || spec_index != 0 {
             return false;
@@ -949,23 +924,10 @@ impl Call<'_> {
 
     fn extra_args(syscall: Sysno) -> &'static [Arg<'static>] {
         const SYMLINK: &[Arg<'static>] = &[Arg::cstr(0)];
-        #[cfg(target_arch = "x86_64")]
-        const UTIME: &[Arg<'static>] = &[Arg::bytes(1, UTIMBUF_BYTES)];
-        #[cfg(target_arch = "x86_64")]
-        const UTIMES: &[Arg<'static>] = &[Arg::bytes(1, 2 * TIMEVAL_BYTES)];
-        #[cfg(target_arch = "x86_64")]
-        const FUTIMESAT: &[Arg<'static>] = &[Arg::bytes(2, 2 * TIMEVAL_BYTES)];
         const UTIMENSAT: &[Arg<'static>] = &[Arg::bytes(2, 2 * TIMESPEC_BYTES)];
-        match syscall {
-            #[cfg(target_arch = "x86_64")]
-            Sysno::symlink => SYMLINK,
+        dispatch_methods! {
+            syscall + extra_args();
             Sysno::symlinkat => SYMLINK,
-            #[cfg(target_arch = "x86_64")]
-            Sysno::utime => UTIME,
-            #[cfg(target_arch = "x86_64")]
-            Sysno::utimes => UTIMES,
-            #[cfg(target_arch = "x86_64")]
-            Sysno::futimesat => FUTIMESAT,
             Sysno::utimensat => UTIMENSAT,
             _ => &[],
         }
@@ -1120,20 +1082,11 @@ impl Pinned {
     fn mutate(&self, syscall: Sysno, arguments: &[u64; 6]) -> Result<u64, Errno> {
         let path = self.path();
         let path = path.as_ptr();
-        let result = match syscall {
+        let result = dispatch_methods! {
+            syscall + pinned(path, arguments);
             Sysno::truncate => unsafe { libc::truncate(path, GuestReg(arguments[1]).as_c_long()) },
-            #[cfg(target_arch = "x86_64")]
-            Sysno::chmod => unsafe { libc::chmod(path, GuestReg(arguments[1]).as_u32()) },
             Sysno::fchmodat | Sysno::fchmodat2 => unsafe {
                 libc::chmod(path, GuestReg(arguments[2]).as_u32())
-            },
-            #[cfg(target_arch = "x86_64")]
-            Sysno::chown => unsafe {
-                libc::chown(
-                    path,
-                    GuestReg(arguments[1]).as_u32(),
-                    GuestReg(arguments[2]).as_u32(),
-                )
             },
             Sysno::fchownat => unsafe {
                 libc::chown(
@@ -1142,12 +1095,6 @@ impl Pinned {
                     GuestReg(arguments[3]).as_u32(),
                 )
             },
-            #[cfg(target_arch = "x86_64")]
-            Sysno::utime => unsafe { libc::utime(path, arguments[1] as *const libc::utimbuf) },
-            #[cfg(target_arch = "x86_64")]
-            Sysno::utimes => unsafe { libc::utimes(path, arguments[1] as *const libc::timeval) },
-            #[cfg(target_arch = "x86_64")]
-            Sysno::futimesat => unsafe { libc::utimes(path, arguments[2] as *const libc::timeval) },
             Sysno::utimensat => unsafe {
                 libc::utimensat(
                     libc::AT_FDCWD,

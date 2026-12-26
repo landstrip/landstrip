@@ -14,12 +14,13 @@
 //! `ELR_EL1` and `SPSR_EL1`, so writing the payload's program counter never
 //! races the program counter advance that completes an MMIO exit.
 
-use super::{
+use crate::host::linux::fds::{BrokerHandle, Range as FdRange};
+use crate::host::linux::memory::GuestMemory;
+use crate::host::linux::vm::{
     ADDRESS_SPACE_BYTES, ExitReason, FPE_FLTINV, GIB_BYTES, GuestFault, HUGE_PAGE_SIZE, PAGE_BYTES,
     PAGE_LEN, PT_ARENA_BASE, RESERVED_END, SEGV_ACCERR, SEGV_MAPERR, TABLE_ENTRIES,
     USER_ADDRESS_BYTES, VcpuPool,
 };
-use crate::memory::GuestMemory;
 use anyhow::{Context, Result, bail};
 use kvm_bindings::{
     KVM_REG_ARM_CORE, KVM_REG_ARM64, KVM_REG_ARM64_SYSREG, KVM_REG_ARM64_SYSREG_CRM_SHIFT,
@@ -28,7 +29,7 @@ use kvm_bindings::{
     KVM_SPSR_EL1, PSR_MODE_EL0t, PSR_MODE_EL1h, PSR_MODE_MASK, PSR_MODE32_BIT, kvm_regs,
     kvm_userspace_memory_region, kvm_vcpu_init, user_fpsimd_state, user_pt_regs,
 };
-use kvm_ioctls::{VcpuExit, VcpuFd, VmFd};
+use kvm_ioctls::{Kvm, VcpuExit, VcpuFd, VmFd};
 use std::mem::offset_of;
 use std::ops::Range;
 
@@ -259,6 +260,10 @@ pub(crate) struct Regs {
 }
 
 impl Regs {
+    pub(crate) const CLONE_CHILD_TID_ARGUMENT: usize = 4;
+    pub(crate) const CLONE_TLS_ARGUMENT: usize = 3;
+    pub(crate) const TLS_RANGE: std::ops::RangeInclusive<u64> = 0..=u64::MAX;
+
     /// Registers that enter a freshly loaded program at `entry` on `stack`.
     pub(crate) fn start(entry: u64, stack: u64) -> Self {
         Self {
@@ -423,10 +428,10 @@ impl HugeBlock {
 
 pub(crate) struct Machine {
     pub(crate) memory: GuestMemory,
-    pub(super) vm: super::BrokerHandle<VmFd>,
-    pub(crate) device: super::BrokerHandle<super::Kvm>,
+    pub(crate) vm: BrokerHandle<VmFd>,
+    pub(crate) device: BrokerHandle<Kvm>,
     target: kvm_vcpu_init,
-    pub(super) pool: VcpuPool,
+    pub(crate) pool: VcpuPool,
 }
 
 impl Machine {
@@ -438,8 +443,8 @@ impl Machine {
         trapped: &VcpuState,
         memory: GuestMemory,
         tls: Option<u64>,
-    ) -> Result<(Self, super::BrokerHandle<VcpuFd>)> {
-        let _range = crate::fds::Range::occupy_unused()?;
+    ) -> Result<(Self, BrokerHandle<VcpuFd>)> {
+        let _range = FdRange::occupy_unused()?;
         let (machine, mut vcpu) = Self::attach(memory, self.clone_device()?)?;
         machine.restore(vcpu.get_mut(), trapped)?;
         if let Some(pointer) = tls {
@@ -493,13 +498,12 @@ impl Machine {
         Register::write_word(vcpu, Register::FPCR, 0)
     }
 
-    pub(super) fn attach(
+    pub(crate) fn attach(
         memory: GuestMemory,
-        device: super::BrokerHandle<super::Kvm>,
-    ) -> Result<(Self, super::BrokerHandle<VcpuFd>)> {
+        device: BrokerHandle<Kvm>,
+    ) -> Result<(Self, BrokerHandle<VcpuFd>)> {
         let kvm = device.get();
-        let vm =
-            super::BrokerHandle::register(kvm.create_vm().context("create a KVM virtual machine")?);
+        let vm = BrokerHandle::register(kvm.create_vm().context("create a KVM virtual machine")?);
         let region = kvm_userspace_memory_region {
             slot: 0,
             guest_phys_addr: TRAP_END,
@@ -512,8 +516,7 @@ impl Machine {
         vm.get()
             .get_preferred_target(&mut target)
             .context("read the preferred vCPU target")?;
-        let mut vcpu =
-            super::BrokerHandle::register(vm.get().create_vcpu(0).context("create a vCPU")?);
+        let mut vcpu = BrokerHandle::register(vm.get().create_vcpu(0).context("create a vCPU")?);
         let machine = Self {
             memory,
             vm,
@@ -545,13 +548,13 @@ impl Machine {
     }
 
     /// Allocates a fresh vCPU above the payload descriptor ceiling.
-    pub(crate) fn allocate_vcpu(&self) -> Result<super::BrokerHandle<VcpuFd>> {
-        let _range = crate::fds::Range::occupy_unused()?;
+    pub(crate) fn allocate_vcpu(&self) -> Result<BrokerHandle<VcpuFd>> {
+        let _range = FdRange::occupy_unused()?;
         let id = self.pool.next_id()?;
         self.vm
             .get()
             .create_vcpu(id)
-            .map(super::BrokerHandle::register)
+            .map(BrokerHandle::register)
             .context("create thread vCPU")
     }
 
@@ -650,9 +653,9 @@ impl Machine {
         Ok(())
     }
 
-    #[allow(clippy::unused_self)]
-    pub(crate) fn set_tls(&self, vcpu: &mut VcpuFd, pointer: u64) -> Result<()> {
-        Register::write(vcpu, Register::TPIDR_EL0, pointer)
+    pub(crate) fn reset_on_exec(&self, vcpu: &mut VcpuFd) -> Result<()> {
+        Register::write(vcpu, Register::TPIDR_EL0, 0)?;
+        self.reset_fpu(vcpu)
     }
 
     pub(crate) fn hwcaps() -> (u64, u64) {
@@ -989,7 +992,7 @@ impl Machine {
         }
     }
 
-    pub(super) fn install_layout(&self) -> Result<()> {
+    pub(crate) fn install_layout(&self) -> Result<()> {
         self.install_page_tables()?;
         for vector in 0..VECTOR_COUNT {
             let store = STORE_ZERO | (u32::try_from(vector)? << STORE_OFFSET_SHIFT);
@@ -1012,7 +1015,7 @@ impl Machine {
     /// Maps `0..RESERVED_END` with EL1-only 4 KiB pages, of which the trap
     /// window is device memory, and the rest of guest memory with EL0 blocks
     /// that EL1 cannot execute.
-    pub(super) fn install_page_tables(&self) -> Result<()> {
+    pub(crate) fn install_page_tables(&self) -> Result<()> {
         let size = self.memory.size();
         let gib_count = size.div_ceil(GIB_BYTES);
         if gib_count > TABLE_ENTRIES || L2_BASE + gib_count * PAGE_BYTES > RESERVED_END {

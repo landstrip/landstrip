@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::super::abi::{FOwnerEx, FileCloneRange};
+use super::super::fds::GuestFd;
 use super::monitor::Request;
 use super::{Arg, GuestMemory, GuestReg, Process, Regs, SyscallArgs, TIMESPEC_BYTES, ThreadState};
-use crate::abi::{FOwnerEx, FileCloneRange};
-use crate::fds::GuestFd;
 use linux_raw_sys::general::termios2;
 use linux_raw_sys::general::{
     F_ADD_SEALS, F_DUPFD, F_DUPFD_CLOEXEC, F_GET_FILE_RW_HINT, F_GET_RW_HINT, F_GET_SEALS, F_GETFD,
@@ -47,9 +47,7 @@ enum EpollCall {
         target: GuestFd,
         event: u64,
     },
-    #[cfg(target_arch = "x86_64")]
-    Wait { output: EpollOutput, timeout: u64 },
-    Pwait {
+    Wait {
         output: EpollOutput,
         timeout: EpollTimeout,
         mask: EpollMask,
@@ -80,19 +78,15 @@ impl EpollCall {
             events: second,
             capacity: GuestReg(third).as_i32(),
         };
-        Some(match syscall {
+        Some(dispatch_methods! {
+            syscall + epoll(output, fourth);
             Sysno::epoll_ctl => Self::Control {
                 epoll,
                 operation: second,
                 target: GuestFd::from_reg(third),
                 event: fourth,
             },
-            #[cfg(target_arch = "x86_64")]
-            Sysno::epoll_wait => Self::Wait {
-                output: output(),
-                timeout: fourth,
-            },
-            Sysno::epoll_pwait | Sysno::epoll_pwait2 => Self::Pwait {
+            Sysno::epoll_pwait | Sysno::epoll_pwait2 => Self::Wait {
                 output: output(),
                 timeout: if syscall == Sysno::epoll_pwait {
                     EpollTimeout::Millis(fourth)
@@ -132,13 +126,7 @@ impl EpollCall {
                     0,
                 ]
             }
-            #[cfg(target_arch = "x86_64")]
-            Self::Wait { output, timeout } => {
-                let mut args = output.wait_args(memory)?;
-                args[3] = timeout;
-                args
-            }
-            Self::Pwait {
+            Self::Wait {
                 output,
                 timeout,
                 mask,
@@ -288,7 +276,8 @@ impl DescriptorCall<'_> {
     pub(super) fn dispatch(&self, syscall: Sysno) -> Option<Result<u64, Errno>> {
         let registers = self.registers;
         let memory = &self.process.machine.memory;
-        Some(match syscall {
+        Some(dispatch_methods! {
+            syscall + descriptor(registers);
             Sysno::close => GuestFd::from_reg(registers.arguments()[0]).close(),
             Sysno::close_range => SyscallArgs::close_range(registers),
             Sysno::dup => GuestFd::guard_created(SyscallArgs::forward_translated(
@@ -307,8 +296,6 @@ impl DescriptorCall<'_> {
             | Sysno::readahead => {
                 SyscallArgs::forward_translated(registers, memory, syscall, &[Arg::fd(0)])
             }
-            #[cfg(target_arch = "x86_64")]
-            Sysno::dup2 => SyscallArgs::duplicate(registers, syscall),
             Sysno::dup3 => SyscallArgs::duplicate(registers, syscall),
             Sysno::ioctl => self.ioctl_syscall(registers, memory),
             _ => return None,

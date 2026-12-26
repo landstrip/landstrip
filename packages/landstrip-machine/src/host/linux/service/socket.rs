@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::super::fds::{BrokerFd, GuestFd};
+use super::super::{network, policy::Denial};
 use super::args::KernelMsghdr;
 use super::monitor::QueryOutcome;
 use super::{Arg, GuestMemory, GuestReg, Process, Regs, SyscallArgs};
-use crate::fds::{BrokerFd, GuestFd};
-use crate::{network, policy::Denial};
 use landstrip_sandbox::monitor::NetworkOperation;
 use std::ffi::OsString;
 use std::os::fd::{AsRawFd, RawFd};

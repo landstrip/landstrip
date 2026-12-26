@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::super::ErrnoExt;
+use super::super::abi::{
+    Cmsghdr, FutexWaitv, Iovec, Mmsghdr, Msghdr, PollFd, Rlimit, SigInfo, SigsetArg, Timespec,
+};
+use super::super::cancel::Client;
+use super::super::fds::{BrokerFd, GuestFd};
+use super::super::memory::{GuardedBuffer, GuestMemory, HostCString};
+use super::super::policy::{DirBase, Policy};
+use super::super::ptrace::PtraceTable;
+use super::super::vm::Regs;
 use super::{
     ARG_BYTES_LIMIT, GuestReg, Process, SIGINFO_BYTES, TIMESPEC_BYTES, TIMEVAL_BYTES, ThreadState,
     WORD_SIZE,
 };
-use crate::ErrnoExt;
-use crate::abi::{
-    Cmsghdr, FutexWaitv, Iovec, Mmsghdr, Msghdr, PollFd, Rlimit, SigInfo, SigsetArg, Timespec,
-};
-use crate::cancel::Client;
-use crate::fds::{BrokerFd, GuestFd};
-use crate::memory::{GuardedBuffer, GuestMemory, HostCString};
-use crate::policy::{DirBase, Policy};
-use crate::ptrace::PtraceTable;
-use crate::vm::Regs;
 use landstrip_linux::path_resolution::SymlinkMode;
 use linux_raw_sys::general::{
     FUTEX_CMD_MASK, FUTEX_CMP_REQUEUE, FUTEX_CMP_REQUEUE_PI, FUTEX_LOCK_PI, FUTEX_LOCK_PI2,
@@ -38,7 +38,7 @@ const FUTEX_WAITV_BYTES: u64 = std::mem::size_of::<futex_waitv>() as u64;
 const TASK_COMM_LEN: u64 = 16;
 
 #[derive(Clone, Copy)]
-pub(super) enum Arg<'a> {
+pub(in crate::host::linux) enum Arg<'a> {
     Fd(usize),
     DirFd(usize),
     BorrowedFd(usize, BorrowedFd<'a>),
@@ -78,7 +78,7 @@ impl<'a> Arg<'a> {
         Self::CopiedBytes(ptr, bytes)
     }
 
-    pub(super) const fn bytes(ptr: usize, len: u64) -> Self {
+    pub(in crate::host::linux) const fn bytes(ptr: usize, len: u64) -> Self {
         Self::Bytes { ptr, len }
     }
 }
@@ -98,7 +98,7 @@ impl TranslatedArgs {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct SyscallArgs(pub(super) [u64; 6]);
+pub(in crate::host::linux) struct SyscallArgs(pub(in crate::host::linux) [u64; 6]);
 
 struct SocketOutput {
     buffer: u64,
@@ -150,7 +150,10 @@ impl SyscallArgs {
         Self(Self::raw(registers))
     }
 
-    pub(super) fn invoke(syscall: Sysno, arguments: &[u64; 6]) -> Result<u64, Errno> {
+    pub(in crate::host::linux) fn invoke(
+        syscall: Sysno,
+        arguments: &[u64; 6],
+    ) -> Result<u64, Errno> {
         Client::invoke(syscall, arguments)
     }
 
@@ -240,7 +243,7 @@ impl SyscallArgs {
         self.translate(memory, specs)?.forward(syscall)
     }
 
-    pub(super) fn forward_translated(
+    pub(in crate::host::linux) fn forward_translated(
         registers: &Regs,
         memory: &GuestMemory,
         syscall: Sysno,
@@ -438,16 +441,14 @@ impl SyscallArgs {
             return Some(result);
         }
         Some(dispatch_methods! {
-            syscall, raw(memory) => [kcmp, get_mempolicy, set_mempolicy, migrate_pages, move_pages];
+            syscall, raw(memory) => [
+                kcmp, get_mempolicy, set_mempolicy, migrate_pages, move_pages,
+            ] + plain(raw, memory);
             Sysno::kill | Sysno::tkill | Sysno::tgkill => Self::signal_syscall(syscall, registers),
             Sysno::lseek | Sysno::shutdown => raw.forward_fd(syscall),
             Sysno::fchdir => {
                 let _cwd = process.policy.write_cwd();
                 raw.forward_fd(syscall)
-            }
-            #[cfg(target_arch = "x86_64")]
-            Sysno::eventfd | Sysno::epoll_create | Sysno::inotify_init => {
-                GuestFd::guard_created(raw.forward(syscall))
             }
             Sysno::socket
             | Sysno::eventfd2
@@ -463,16 +464,6 @@ impl SyscallArgs {
                 }
                 GuestFd::guard_created(raw.forward(syscall))
             }
-            #[cfg(target_arch = "x86_64")]
-            Sysno::ustat => {
-                let [device, output, ..] = raw.0;
-                let output = memory.translated_address(output, 32);
-                Self::invoke(syscall, &[device, output, 0, 0, 0, 0])
-            }
-            #[cfg(target_arch = "x86_64")]
-            Sysno::sysfs => raw.sysfs_syscall(memory),
-            #[cfg(target_arch = "x86_64")]
-            Sysno::getpgrp | Sysno::pause => raw.forward(syscall),
             Sysno::getppid
             | Sysno::setpgid
             | Sysno::getpgid
@@ -501,7 +492,8 @@ impl SyscallArgs {
         memory: &GuestMemory,
         syscall: Sysno,
     ) -> Option<Result<u64, Errno>> {
-        match syscall {
+        dispatch_methods! {
+            syscall + directory(self, memory);
             Sysno::inotify_rm_watch => Some(self.forward_fd(syscall)),
             Sysno::readv
             | Sysno::writev
@@ -510,8 +502,6 @@ impl SyscallArgs {
             | Sysno::preadv2
             | Sysno::pwritev2
             | Sysno::vmsplice => Some(Self::vectored_io(registers, memory, syscall)),
-            #[cfg(target_arch = "x86_64")]
-            Sysno::getdents => Some(self.getdents(memory, syscall)),
             Sysno::getdents64 => Some(self.getdents(memory, syscall)),
             Sysno::chdir => {
                 let path = match HostCString::read(memory, self.0[0]) {
@@ -622,18 +612,12 @@ impl SyscallArgs {
         Some(dispatch_methods! {
             syscall, self(memory) => [
                 getgroups, setgroups, clock_settime, settimeofday, getrlimit, setrlimit, sched_setattr,
-            ];
+            ] + time_or_proc(self, memory);
             Sysno::adjtimex | Sysno::clock_adjtime => self.clock_adjustment(memory, syscall),
-            #[cfg(target_arch = "x86_64")]
-            Sysno::alarm => self.forward(syscall),
-            #[cfg(target_arch = "x86_64")]
-            Sysno::pipe => self.forward_fd_pair(memory, syscall, 0),
             Sysno::pipe2 => self.forward_fd_pair(memory, syscall, 0),
             Sysno::prlimit64 => self.prlimit64(process, memory),
             Sysno::wait4 => self.wait4_syscall(&process.ptrace, memory),
             Sysno::waitid => self.waitid_syscall(&process.ptrace, memory),
-            #[cfg(target_arch = "x86_64")]
-            Sysno::signalfd => self.signalfd(memory, syscall),
             Sysno::signalfd4 => self.signalfd(memory, syscall),
             _ => return None,
         })
@@ -1156,34 +1140,15 @@ impl SyscallArgs {
         result
     }
 
-    #[cfg(target_arch = "x86_64")]
-    fn sysfs_syscall(self, memory: &GuestMemory) -> Result<u64, Errno> {
-        let [option, first, second, ..] = self.0;
-        match GuestReg(option).as_i32() {
-            1 => {
-                let name = HostCString::read(memory, first)?;
-                Self::invoke(Sysno::sysfs, &[option, name.host_ptr(), 0, 0, 0, 0])
-            }
-            2 => {
-                let output = memory.translated_address(second, 256);
-                Self::invoke(Sysno::sysfs, &[option, first, output, 0, 0, 0])
-            }
-            _ => Self::invoke(Sysno::sysfs, &[option, 0, 0, 0, 0, 0]),
-        }
-    }
-
     fn poll_or_select(
         self,
         thread: &mut ThreadState,
         memory: &GuestMemory,
         syscall: Sysno,
     ) -> Option<Result<u64, Errno>> {
-        match syscall {
-            #[cfg(target_arch = "x86_64")]
-            Sysno::poll => Some(self.poll_fds(thread, memory, syscall)),
+        dispatch_methods! {
+            syscall + poll(self, thread, memory);
             Sysno::ppoll => Some(self.poll_fds(thread, memory, syscall)),
-            #[cfg(target_arch = "x86_64")]
-            Sysno::select => Some(self.select_fds(thread, memory, syscall)),
             Sysno::pselect6 => Some(self.select_fds(thread, memory, syscall)),
             _ => None,
         }

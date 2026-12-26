@@ -9,20 +9,23 @@
 //! stub are written into guest physical memory by the VMM before the vCPU
 //! starts.
 
-use super::{
+use crate::host::linux::fds::{BrokerHandle, Range as FdRange};
+use crate::host::linux::memory::GuestMemory;
+use crate::host::linux::service::GuestReg;
+use crate::host::linux::vm::{
     ExitReason, FPE_FLTINV, GIB_BYTES, GuestFault, HUGE_PAGE_SIZE, PAGE_BYTES, PAGE_LEN,
     PT_ARENA_BASE, RESERVED_END, SEGV_ACCERR, SEGV_MAPERR, TABLE_ENTRIES, USER_ADDRESS_BYTES,
     VcpuPool,
 };
-use crate::memory::GuestMemory;
 use anyhow::{Context, Result, bail};
 use kvm_bindings::{
     CpuId, KVM_MAX_CPUID_ENTRIES, Msrs, kvm_fpu, kvm_msr_entry, kvm_regs, kvm_segment, kvm_sregs,
     kvm_userspace_memory_region, kvm_xcrs, kvm_xsave,
 };
-use kvm_ioctls::{Cap, SyncReg, VcpuExit, VcpuFd, VmFd};
+use kvm_ioctls::{Cap, Kvm, SyncReg, VcpuExit, VcpuFd, VmFd};
 use std::mem::offset_of;
 use std::ops::Range;
+use syscalls::Errno;
 
 const PML4: u64 = 0x1000;
 const PDP: u64 = 0x2000;
@@ -116,6 +119,10 @@ pub(crate) struct Regs {
 }
 
 impl Regs {
+    pub(crate) const CLONE_CHILD_TID_ARGUMENT: usize = 3;
+    pub(crate) const CLONE_TLS_ARGUMENT: usize = 4;
+    pub(crate) const TLS_RANGE: std::ops::RangeInclusive<u64> = 0..=((1 << 47) - PAGE_BYTES - 1);
+
     /// Registers that enter a freshly loaded program at `entry` on `stack`.
     pub(crate) fn start(entry: u64, stack: u64) -> Self {
         Self {
@@ -365,14 +372,20 @@ impl HugeBlock {
 
 pub(crate) struct Machine {
     pub(crate) memory: GuestMemory,
-    pub(super) vm: super::BrokerHandle<VmFd>,
-    pub(crate) device: super::BrokerHandle<super::Kvm>,
+    pub(crate) vm: BrokerHandle<VmFd>,
+    pub(crate) device: BrokerHandle<Kvm>,
     cpuid: CpuId,
     xcr0: Option<u64>,
     nxe: bool,
     fsgsbase: bool,
     sync_regs: bool,
-    pub(super) pool: VcpuPool,
+    pub(crate) pool: VcpuPool,
+}
+
+impl GuestMemory {
+    fn write_supervisor_u64(&self, offset: u64, value: u64) -> Result<()> {
+        self.write_supervisor(offset, &value.to_le_bytes())
+    }
 }
 
 impl Machine {
@@ -384,8 +397,8 @@ impl Machine {
         trapped: &VcpuState,
         memory: GuestMemory,
         tls: Option<u64>,
-    ) -> Result<(Self, super::BrokerHandle<VcpuFd>)> {
-        let _range = crate::fds::Range::occupy_unused()?;
+    ) -> Result<(Self, BrokerHandle<VcpuFd>)> {
+        let _range = FdRange::occupy_unused()?;
         let (machine, mut vcpu) = Self::attach(memory, self.clone_device()?)?;
         let mut sregs = machine.raw_sregs(vcpu.get())?;
         sregs.fs = trapped.sregs.fs;
@@ -423,6 +436,43 @@ impl Machine {
         Self::restore_fpu(vcpu, state)
     }
 
+    pub(crate) fn arch_prctl(
+        &self,
+        vcpu: &mut VcpuFd,
+        registers: &Regs,
+    ) -> Result<Result<u64, Errno>> {
+        use linux_raw_sys::general::ARCH_SET_FS;
+        const ARCH_SET_GS: u32 = 0x1001;
+        const ARCH_GET_FS: u32 = 0x1003;
+        const ARCH_GET_GS: u32 = 0x1004;
+        let [code, address, ..] = registers.arguments();
+        let code = GuestReg(code).as_u32();
+        match code {
+            ARCH_SET_FS | ARCH_SET_GS => {
+                if !Regs::TLS_RANGE.contains(&address) {
+                    return Ok(Err(Errno::EPERM));
+                }
+                self.set_segment_base(vcpu, code == ARCH_SET_GS, address)?;
+                Ok(Ok(0))
+            }
+            ARCH_GET_FS | ARCH_GET_GS => {
+                let base = self.segment_base(vcpu, code == ARCH_GET_GS)?;
+                Ok(self
+                    .memory
+                    .write_obj(address, &base)
+                    .map(|()| 0)
+                    .map_err(|_| Errno::EFAULT))
+            }
+            _ => Ok(Err(Errno::EINVAL)),
+        }
+    }
+
+    pub(crate) fn reset_on_exec(&self, vcpu: &mut VcpuFd) -> Result<()> {
+        self.set_segment_base(vcpu, false, 0)?;
+        self.set_segment_base(vcpu, true, 0)?;
+        self.reset_fpu(vcpu)
+    }
+
     pub(crate) fn reset_fpu(&self, vcpu: &mut VcpuFd) -> Result<()> {
         let fpu = kvm_fpu {
             fcw: 0x037f,
@@ -448,13 +498,12 @@ impl Machine {
         }
     }
 
-    pub(super) fn attach(
+    pub(crate) fn attach(
         memory: GuestMemory,
-        device: super::BrokerHandle<super::Kvm>,
-    ) -> Result<(Self, super::BrokerHandle<VcpuFd>)> {
+        device: BrokerHandle<Kvm>,
+    ) -> Result<(Self, BrokerHandle<VcpuFd>)> {
         let kvm = device.get();
-        let vm =
-            super::BrokerHandle::register(kvm.create_vm().context("create a KVM virtual machine")?);
+        let vm = BrokerHandle::register(kvm.create_vm().context("create a KVM virtual machine")?);
         let region = kvm_userspace_memory_region {
             slot: 0,
             guest_phys_addr: 0,
@@ -465,8 +514,7 @@ impl Machine {
         unsafe { vm.get().set_user_memory_region(region) }.context("register guest memory")?;
 
         let sync_regs = kvm.check_extension(Cap::SyncRegs);
-        let mut vcpu =
-            super::BrokerHandle::register(vm.get().create_vcpu(0).context("create a vCPU")?);
+        let mut vcpu = BrokerHandle::register(vm.get().create_vcpu(0).context("create a vCPU")?);
         let mut cpuid = kvm
             .get_supported_cpuid(KVM_MAX_CPUID_ENTRIES)
             .context("read supported CPUID")?;
@@ -504,12 +552,12 @@ impl Machine {
     }
 
     /// Allocates a fresh vCPU above the payload descriptor ceiling.
-    pub(crate) fn allocate_vcpu(&self) -> Result<super::BrokerHandle<VcpuFd>> {
+    pub(crate) fn allocate_vcpu(&self) -> Result<BrokerHandle<VcpuFd>> {
         let id;
         let mut vcpu = {
-            let _range = crate::fds::Range::occupy_unused()?;
+            let _range = FdRange::occupy_unused()?;
             id = self.pool.next_id()?;
-            super::BrokerHandle::register(
+            BrokerHandle::register(
                 self.vm
                     .get()
                     .create_vcpu(id)
@@ -650,12 +698,12 @@ impl Machine {
     }
 
     /// Reads the guest's FS or GS base without touching the host thread state.
-    pub(crate) fn segment_base(&self, vcpu: &VcpuFd, gs: bool) -> Result<u64> {
+    fn segment_base(&self, vcpu: &VcpuFd, gs: bool) -> Result<u64> {
         let sregs = self.raw_sregs(vcpu)?;
         Ok(if gs { sregs.gs.base } else { sregs.fs.base })
     }
 
-    pub(crate) fn set_segment_base(&self, vcpu: &mut VcpuFd, gs: bool, base: u64) -> Result<()> {
+    fn set_segment_base(&self, vcpu: &mut VcpuFd, gs: bool, base: u64) -> Result<()> {
         if self.sync_regs {
             let sregs = &mut vcpu.sync_regs_mut().sregs;
             let segment = if gs { &mut sregs.gs } else { &mut sregs.fs };
@@ -959,7 +1007,7 @@ impl Machine {
         rip >= STUB && rip < STUB + STUB_LEN
     }
 
-    pub(super) fn install_layout(&self) -> Result<()> {
+    pub(crate) fn install_layout(&self) -> Result<()> {
         self.install_page_tables()?;
         self.memory.write_supervisor_u64(GDT, 0)?;
         self.memory
@@ -984,7 +1032,7 @@ impl Machine {
         self.memory.write_supervisor(STUB, &stub)
     }
 
-    pub(super) fn install_page_tables(&self) -> Result<()> {
+    pub(crate) fn install_page_tables(&self) -> Result<()> {
         // The first huge page uses 4 KiB entries without `PAGE_USER` on its
         // directory entry so ring-0 structures and page zero cannot be touched
         // by user mode, while ring 0 still addresses `0..RESERVED_END`.

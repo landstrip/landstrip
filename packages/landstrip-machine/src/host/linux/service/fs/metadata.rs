@@ -21,14 +21,10 @@ enum Metadata {
         fd: GuestFd,
         output: u64,
     },
-    Statfs {
+    Path {
         path: u64,
         output: u64,
-    },
-    #[cfg(target_arch = "x86_64")]
-    Stat {
-        path: u64,
-        output: u64,
+        size: u64,
     },
     Fstatat(StatAt),
     Statx {
@@ -52,7 +48,8 @@ impl Metadata {
             flags: fourth,
             output: third,
         };
-        Some(match syscall {
+        Some(dispatch_methods! {
+            syscall + metadata(first, second);
             Sysno::fstat => Self::Fstat {
                 fd: fd(),
                 output: second,
@@ -61,19 +58,12 @@ impl Metadata {
                 fd: fd(),
                 output: second,
             },
-            Sysno::statfs => Self::Statfs {
+            Sysno::statfs => Self::Path {
                 path: first,
                 output: second,
+                size: size_of::<libc::statfs>() as u64,
             },
-            #[cfg(target_arch = "x86_64")]
-            Sysno::stat | Sysno::lstat => Self::Stat {
-                path: first,
-                output: second,
-            },
-            #[cfg(target_arch = "x86_64")]
-            Sysno::newfstatat => Self::Fstatat(at()),
-            #[cfg(target_arch = "aarch64")]
-            Sysno::fstatat => Self::Fstatat(at()),
+            super::arch::FSTATAT => Self::Fstatat(at()),
             Sysno::statx => Self::Statx {
                 args: StatAt {
                     dir: fd(),
@@ -102,9 +92,7 @@ impl Metadata {
             Self::Fstatfs { fd, output } => {
                 [fd.syscall_fd(), translate(output, STATFS), 0, 0, 0, 0]
             }
-            Self::Statfs { path, output } => return call.metadata_path(path, output, STATFS),
-            #[cfg(target_arch = "x86_64")]
-            Self::Stat { path, output } => return call.metadata_path(path, output, STAT),
+            Self::Path { path, output, size } => return call.metadata_path(path, output, size),
             Self::Fstatat(args) => {
                 let path = call.metadata_name(Some(args.dir), args.path)?;
                 return SyscallArgs::invoke(
@@ -152,7 +140,7 @@ impl Metadata {
 }
 
 impl Call<'_> {
-    pub(in crate::service) fn metadata_syscall(self) -> Option<Result<u64, Errno>> {
+    pub(in crate::host::linux::service) fn metadata_syscall(self) -> Option<Result<u64, Errno>> {
         let call = Metadata::decode(self.syscall, self.registers.arguments())?;
         Some(call.forward(self))
     }

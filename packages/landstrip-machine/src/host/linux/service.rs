@@ -9,12 +9,22 @@
 
 // Expand same-named handlers and exceptional arms into one exhaustive match.
 macro_rules! dispatch_methods {
-    ($syscall:ident, $receiver:ident $args:tt => [$($method:ident),+ $(,)?]; $($other:tt)*) => {{
-        #[deny(unreachable_patterns)]
-        match $syscall {
+    ($syscall:ident, $receiver:ident $args:tt => [$($method:ident),+ $(,)?]
+        $(+ $group:ident $context:tt)?; $($other:tt)*) => {
+        dispatch_methods! {
+            $syscall $(+ $group $context)?;
             $(Sysno::$method => $receiver.$method $args,)+
             $($other)*
         }
+    };
+    ($syscall:ident + $group:ident $args:tt; $($shared:tt)*) => {
+        $crate::host::linux::arch::syscall_entries! {
+            $group $args $syscall { $($shared)* }
+        }
+    };
+    ($syscall:ident; $($arms:tt)*) => {{
+        #[deny(unreachable_patterns)]
+        match $syscall { $($arms)* }
     }};
 }
 mod args;
@@ -36,13 +46,14 @@ pub(crate) use monitor::Channel;
 pub(super) use monitor::Denials;
 pub(super) use restart::State as RestartState;
 
-use self::args::{Arg, SyscallArgs};
+pub(super) use self::args::{Arg, SyscallArgs};
 use self::fs::SysnoExt;
 use self::mm::{AddressSpace, MAPPING_CEILING};
 use self::monitor::{PendingDenials, QueryState, Request, Target};
 use self::signal::{AltStack, GuestSignals, PendingSignal, SIGNAL_QUEUE, SavedFrame};
 use self::timer::Timers;
 use super::ErrnoExt;
+use super::arch;
 use super::cancel::{Client, Request as CancelRequest};
 use super::dbus::DbusProxies;
 use super::fds::{BrokerFd, BrokerHandle, GuestFd};
@@ -53,7 +64,6 @@ use super::policy::{Access, DirBase, Missing, Policy};
 use super::ptrace::PtraceTable;
 use super::reaper::{Lease, Reaper};
 use super::robust::RobustMirror;
-use super::syscall::{CLONE_CHILD_TID_ARGUMENT, CLONE_TLS_ARGUMENT};
 use super::vm::{ExitReason, Machine, PAGE_BYTES, RESERVED_END, Regs, VcpuState};
 use anyhow::{Context, Result, bail};
 use kvm_ioctls::VcpuFd;
@@ -89,16 +99,16 @@ const ARG_BYTES_LIMIT: usize = 8 << 20;
 const SIGINFO_BYTES: u64 = std::mem::size_of::<libc::siginfo_t>() as u64;
 
 #[derive(Clone, Copy)]
-struct GuestReg(u64);
+pub(super) struct GuestReg(pub(super) u64);
 
 impl GuestReg {
-    fn as_i32(self) -> i32 {
+    pub(super) fn as_i32(self) -> i32 {
         let low = self.as_u32();
         i32::from_ne_bytes(low.to_ne_bytes())
     }
 
     #[allow(clippy::cast_possible_truncation)]
-    const fn as_u32(self) -> u32 {
+    pub(super) const fn as_u32(self) -> u32 {
         self.0 as u32
     }
 
@@ -756,13 +766,10 @@ impl Broker {
         registers: &mut Regs,
     ) -> Result<Option<ExitKind>> {
         let syscall = registers.syscall();
-        let changes_lifecycle = matches!(
-            syscall,
-            Some(Sysno::execve | Sysno::execveat | Sysno::clone)
-        );
-        #[cfg(target_arch = "x86_64")]
-        let changes_lifecycle =
-            changes_lifecycle || matches!(syscall, Some(Sysno::fork | Sysno::vfork));
+        let changes_lifecycle = syscall.is_some_and(|call| {
+            matches!(call, Sysno::execve | Sysno::execveat | Sysno::clone)
+                || arch::FORK_SYSCALLS.contains(&call)
+        });
         let lifecycle = changes_lifecycle.then(|| Arc::clone(&process.lifecycle));
         let _lifecycle_guard = lifecycle
             .as_ref()
@@ -770,43 +777,36 @@ impl Broker {
         if process.denials.is_cancelled() {
             return Ok(None);
         }
-        #[cfg(target_arch = "x86_64")]
-        if (u64::from(linux_raw_sys::general::__X32_SYSCALL_BIT)..=i32::MAX as u64)
-            .contains(&registers.number())
-        {
-            bail!("payload issued the x32 system call {}", registers.number());
-        }
-        let Some(syscall) = syscall else {
-            tracing::debug!(syscall_number = registers.number(), "unhandled syscall");
-            registers.set_syscall_result(Err(Errno::ENOSYS));
-            return Ok(None);
-        };
-        match syscall {
-            Sysno::exit => {
+        dispatch_methods! {
+            syscall + control(process, vcpu, registers);
+            None => {
+                tracing::debug!(syscall_number = registers.number(), "unhandled syscall");
+                registers.set_syscall_result(Err(Errno::ENOSYS));
+            }
+            Some(Sysno::exit) => {
                 let status =
                     i32::try_from(registers.arguments()[0] & u64::from(u8::MAX)).unwrap_or(1);
                 return Ok(Some(ExitKind::Thread(status)));
             }
-            Sysno::exit_group => {
+            Some(Sysno::exit_group) => {
                 let status =
                     i32::try_from(registers.arguments()[0] & u64::from(u8::MAX)).unwrap_or(1);
                 return Ok(Some(ExitKind::Group(status)));
             }
-            Sysno::rt_sigreturn => {
+            Some(Sysno::rt_sigreturn) => {
                 if let Some(fault) =
                     GuestSignals::rt_sigreturn(&process.machine, vcpu.get_mut(), thread, registers)?
                 {
                     return process.deliver_fault(vcpu.get_mut(), thread, fault);
                 }
             }
-            Sysno::execve | Sysno::execveat => {
+            Some(syscall @ (Sysno::execve | Sysno::execveat)) => {
                 process.exec(vcpu.get_mut(), syscall, registers, thread)?;
             }
-            #[cfg(target_arch = "x86_64")]
-            Sysno::fork | Sysno::vfork => {
+            Some(syscall) if arch::FORK_SYSCALLS.contains(&syscall) => {
                 Self::fork_process(process, vcpu, thread, registers, syscall)?;
             }
-            Sysno::clone => match Self::validate_clone_flags(registers.arguments()[0]) {
+            Some(Sysno::clone) => match Self::validate_clone_flags(registers.arguments()[0]) {
                 Err(errno) => registers.set_syscall_result(Err(errno)),
                 Ok(true) => {
                     registers.set_syscall_result(Self::spawn_thread(
@@ -819,11 +819,7 @@ impl Broker {
                     Self::fork_process(process, vcpu, thread, registers, Sysno::clone)?;
                 }
             },
-            #[cfg(target_arch = "x86_64")]
-            Sysno::arch_prctl => {
-                registers.set_syscall_result(process.arch_prctl(vcpu.get_mut(), registers)?);
-            }
-            _ => registers.set_syscall_result(process.serve(thread, syscall, registers)),
+            Some(syscall) => registers.set_syscall_result(process.serve(thread, syscall, registers)),
         }
         Ok(None)
     }
@@ -900,7 +896,7 @@ impl Broker {
     ) -> Result<Result<u64, Errno>> {
         let flags = registers.arguments()[0];
         let parent_tidptr = registers.arguments()[2];
-        let child_tidptr = registers.arguments()[CLONE_CHILD_TID_ARGUMENT];
+        let child_tidptr = registers.arguments()[Regs::CLONE_CHILD_TID_ARGUMENT];
         if flags & u64::from(CLONE_PARENT_SETTID) != 0
             && process.machine.memory.address(parent_tidptr, 4).is_err()
         {
@@ -911,7 +907,7 @@ impl Broker {
         {
             return Ok(Err(Errno::EFAULT));
         }
-        let tls = match Self::clone_tls(registers) {
+        let tls = match registers.clone_tls() {
             Ok(tls) => tls,
             Err(errno) => return Ok(Err(errno)),
         };
@@ -994,7 +990,7 @@ impl Broker {
     ) -> Result<()> {
         let flags = registers.arguments()[0];
         if syscall == Sysno::clone {
-            if let Err(errno) = Self::clone_tls(registers) {
+            if let Err(errno) = registers.clone_tls() {
                 registers.set_syscall_result(Err(errno));
                 return Ok(());
             }
@@ -1009,9 +1005,8 @@ impl Broker {
                 return Ok(());
             }
         }
-        let mut vfork_pair = match syscall {
-            #[cfg(target_arch = "x86_64")]
-            Sysno::vfork => Some(VforkSync::pair(true)?),
+        let mut vfork_pair = dispatch_methods! {
+            syscall + vfork();
             Sysno::clone if flags & u64::from(CLONE_VFORK) != 0 => {
                 Some(VforkSync::pair(flags & u64::from(CLONE_VM) != 0)?)
             }
@@ -1046,27 +1041,17 @@ impl Broker {
         });
         snapshot.into_child(process, vcpu, thread, registers, syscall, child_vfork)
     }
+}
 
+impl Regs {
     /// Thread pointer a `clone` with `CLONE_SETTLS` installs in the child.
-    #[cfg_attr(
-        target_arch = "aarch64",
-        allow(
-            clippy::unnecessary_wraps,
-            reason = "uniform with x86-64, which validates canonical TLS addresses"
-        )
-    )]
-    fn clone_tls(registers: &Regs) -> std::result::Result<Option<u64>, Errno> {
-        let arguments = registers.arguments();
-        if arguments[0] & u64::from(CLONE_SETTLS) == 0 {
+    fn clone_tls(&self) -> std::result::Result<Option<u64>, Errno> {
+        if self.arguments()[0] & u64::from(CLONE_SETTLS) == 0 {
             return Ok(None);
         }
-        let tls = arguments[CLONE_TLS_ARGUMENT];
-        #[cfg(target_arch = "x86_64")]
-        {
-            const TASK_SIZE_MAX: u64 = (1 << 47) - PAGE_BYTES;
-            if tls >= TASK_SIZE_MAX {
-                return Err(Errno::EPERM);
-            }
+        let tls = self.arguments()[Self::CLONE_TLS_ARGUMENT];
+        if !Self::TLS_RANGE.contains(&tls) {
+            return Err(Errno::EPERM);
         }
         Ok(Some(tls))
     }
@@ -1523,14 +1508,7 @@ impl Process {
         )?;
         self.timers.delete_on_exec()?;
         GuestFd::close_cloexec();
-        #[cfg(target_arch = "x86_64")]
-        {
-            self.machine.set_segment_base(vcpu, false, 0)?;
-            self.machine.set_segment_base(vcpu, true, 0)?;
-        }
-        #[cfg(target_arch = "aarch64")]
-        self.machine.set_tls(vcpu, 0)?;
-        self.machine.reset_fpu(vcpu)?;
+        self.machine.reset_on_exec(vcpu)?;
         if !loaded.executable.as_os_str().is_empty() {
             self.policy.set_exe(&loaded.executable);
         }
@@ -1550,38 +1528,6 @@ impl Process {
         self.machine.set_regs(vcpu, registers)?;
         nix::sys::prctl::set_name(&loaded.comm).context("set payload exec name")?;
         Ok(Replacement::Done)
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    fn arch_prctl(&self, vcpu: &mut VcpuFd, registers: &Regs) -> Result<Result<u64, Errno>> {
-        use linux_raw_sys::general::ARCH_SET_FS;
-        const ARCH_SET_GS: u32 = 0x1001;
-        const ARCH_GET_FS: u32 = 0x1003;
-        const ARCH_GET_GS: u32 = 0x1004;
-        // The guest always uses four-level paging. Linux excludes the top user page.
-        const TASK_SIZE_MAX: u64 = (1 << 47) - PAGE_BYTES;
-        let [code, address, ..] = registers.arguments();
-        let code = GuestReg(code).as_u32();
-        match code {
-            ARCH_SET_FS | ARCH_SET_GS => {
-                if address >= TASK_SIZE_MAX {
-                    return Ok(Err(Errno::EPERM));
-                }
-                self.machine
-                    .set_segment_base(vcpu, code == ARCH_SET_GS, address)?;
-                Ok(Ok(0))
-            }
-            ARCH_GET_FS | ARCH_GET_GS => {
-                let base = self.machine.segment_base(vcpu, code == ARCH_GET_GS)?;
-                Ok(self
-                    .machine
-                    .memory
-                    .write_obj(address, &base)
-                    .map(|()| 0)
-                    .map_err(|_| Errno::EFAULT))
-            }
-            _ => Ok(Err(Errno::EINVAL)),
-        }
     }
 }
 
@@ -1620,7 +1566,7 @@ impl ForkSnapshot {
         process.machine.memory.disown();
 
         let tls = if syscall == Sysno::clone {
-            Broker::clone_tls(registers).ok().flatten()
+            registers.clone_tls().ok().flatten()
         } else {
             None
         };
@@ -1675,7 +1621,7 @@ impl ForkSnapshot {
         thread.temp_signal_mask = None;
         if syscall == Sysno::clone {
             let arguments = registers.arguments();
-            let child_tidptr = arguments[CLONE_CHILD_TID_ARGUMENT];
+            let child_tidptr = arguments[Regs::CLONE_CHILD_TID_ARGUMENT];
             stack = arguments[1];
             if flags & u64::from(CLONE_CHILD_SETTID) != 0 {
                 let tid = unsafe { libc::gettid() }.cast_unsigned();

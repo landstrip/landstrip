@@ -1,21 +1,17 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::super::ErrnoExt;
+use super::super::abi::Sigevent;
+use super::super::arch::SEMID64_BYTES;
+use super::super::fds::BrokerFd;
+use super::super::memory::HostCString;
 use super::{GuestFd, GuestMemory, GuestReg, Regs, SyscallArgs, TIMESPEC_BYTES, WORD_SIZE};
-use crate::ErrnoExt;
-use crate::abi::Sigevent;
-use crate::fds::BrokerFd;
-use crate::memory::HostCString;
 use nix::sys::stat::fstat;
 use std::mem::size_of;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use syscalls::{Errno, Sysno};
 
-// Linux UAPI `struct semid64_ds`; x86-64 has two extra padding words.
-#[cfg(target_arch = "x86_64")]
-const SEMID64_BYTES: usize = 104;
-#[cfg(target_arch = "aarch64")]
-const SEMID64_BYTES: usize = 88;
 const NOTIFY_COOKIE_LEN: usize = 32;
 
 #[derive(Clone, Copy)]

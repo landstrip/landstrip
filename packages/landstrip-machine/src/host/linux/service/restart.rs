@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::{
-    Broker, BrokerFiles, Channel, Client, GuestFd, GuestMemory, GuestSignals, Machine,
-    MqueueNamespace, PendingDenials, PreparedExec, Process, QueryState, Regs, SIGNAL_QUEUE,
-    ThreadState,
-};
-use crate::{
+use super::super::{
     MachineLaunch, RAM_SIZE,
     dbus::ExecProxies,
     fds::{BrokerHandle, Range, SavedFdLimits},
@@ -16,6 +11,11 @@ use crate::{
     ptrace::PtraceTable,
     reaper::{Lease, Reaper},
     robust::RobustMirror,
+};
+use super::{
+    Broker, BrokerFiles, Channel, Client, GuestFd, GuestMemory, GuestSignals, Machine,
+    MqueueNamespace, PendingDenials, PreparedExec, Process, QueryState, Regs, SIGNAL_QUEUE,
+    ThreadState,
 };
 use anyhow::{Context, Result, ensure};
 use landstrip_sandbox::monitor::Monitor;

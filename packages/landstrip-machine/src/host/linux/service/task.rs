@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-#[cfg(target_arch = "x86_64")]
-use super::Arg;
+use super::super::abi::CapUserHeader;
+use super::super::cancel::Request as CancelRequest;
+use super::super::robust::HEAD_BYTES as ROBUST_HEAD_BYTES;
 use super::signal::GuestSignals;
 use super::{GuestMemory, GuestReg, Process, Regs, SyscallArgs, TIMESPEC_BYTES, ThreadState};
-use crate::abi::CapUserHeader;
-use crate::cancel::Request as CancelRequest;
-use crate::robust::HEAD_BYTES as ROBUST_HEAD_BYTES;
 use linux_raw_sys::general::{
     _LINUX_CAPABILITY_VERSION_1, _LINUX_CAPABILITY_VERSION_2, _LINUX_CAPABILITY_VERSION_3,
     membarrier_cmd, membarrier_cmd_flag,
@@ -205,7 +203,8 @@ impl TaskCall<'_> {
         let registers = self.registers;
         let memory = &self.process.machine.memory;
         let thread = self.thread;
-        Some(match syscall {
+        Some(dispatch_methods! {
+            syscall + task(registers, memory);
             Sysno::ptrace => {
                 let args = registers.arguments();
                 self.process
@@ -214,8 +213,6 @@ impl TaskCall<'_> {
             }
             Sysno::restart_syscall => Err(Errno::EINTR),
             Sysno::personality => Self::personality(registers),
-            #[cfg(target_arch = "x86_64")]
-            Sysno::modify_ldt => Self::modify_ldt(registers, memory),
             Sysno::prctl => SyscallArgs::prctl(registers, memory),
             Sysno::rt_sigaction => self.process.signals.rt_sigaction(registers, memory),
             Sysno::rt_sigprocmask => GuestSignals::rt_sigprocmask(registers, memory),
@@ -270,21 +267,6 @@ impl TaskCall<'_> {
             SyscallArgs::invoke(Sysno::personality, &[u64::from(u32::MAX), 0, 0, 0, 0, 0])
         } else {
             Err(Errno::EINVAL)
-        }
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    fn modify_ldt(registers: &Regs, memory: &GuestMemory) -> Result<u64, Errno> {
-        let args = registers.arguments();
-        match GuestReg(args[0]).as_i32() {
-            0 | 2 => SyscallArgs::forward_translated(
-                registers,
-                memory,
-                Sysno::modify_ldt,
-                &[Arg::bytes(1, args[2])],
-            ),
-            1 | 0x11 => Err(Errno::EPERM),
-            _ => SyscallArgs::invoke(Sysno::modify_ldt, &[args[0], 0, 0, 0, 0, 0]),
         }
     }
 

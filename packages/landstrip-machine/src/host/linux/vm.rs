@@ -9,11 +9,7 @@
 //! Each architecture provides the same `Machine`, `VcpuState`, and `Regs`
 //! interface, so the syscall broker never names a guest register.
 
-#[cfg_attr(target_arch = "aarch64", path = "arch/arm64/vm.rs")]
-#[cfg_attr(target_arch = "x86_64", path = "arch/x64/vm.rs")]
-mod arch;
-
-pub(super) use arch::{Machine, Regs, VcpuState};
+pub(super) use super::arch::{Machine, Regs, VcpuState};
 
 use super::ErrnoExt;
 use super::fds::BrokerHandle;
@@ -34,26 +30,26 @@ pub(crate) const ADDRESS_SPACE_BYTES: u64 = ADDRESS_SPACE_SIZE as u64;
 const PT_ARENA_BYTES: u64 = 128 << 20;
 /// Number of guest virtual address bytes usable by the payload.
 pub const USER_ADDRESS_BYTES: u64 = ADDRESS_SPACE_BYTES - PT_ARENA_BYTES;
-const PT_ARENA_BASE: u64 = USER_ADDRESS_BYTES;
+pub(super) const PT_ARENA_BASE: u64 = USER_ADDRESS_BYTES;
 pub(crate) const STACK_TOP: u64 = USER_ADDRESS_BYTES - PAGE_BYTES;
 const MAPPING_RESERVE: u64 = 0x0100_0000;
 /// Highest guest address the broker may map a payload region below.
 pub const MAPPING_CEILING: u64 = STACK_TOP - MAPPING_RESERVE;
 
 /// Guest page size, which the payload sees as `AT_PAGESZ`.
-const PAGE_LEN: usize = 4096;
+pub(super) const PAGE_LEN: usize = 4096;
 /// Guest page size in bytes.
 pub const PAGE_BYTES: u64 = PAGE_LEN as u64;
-const HUGE_PAGE_SIZE: u64 = 2 << 20;
-const GIB_BYTES: u64 = 1 << 30;
-const TABLE_ENTRIES: u64 = PAGE_BYTES / 8;
+pub(super) const HUGE_PAGE_SIZE: u64 = 2 << 20;
+pub(super) const GIB_BYTES: u64 = 1 << 30;
+pub(super) const TABLE_ENTRIES: u64 = PAGE_BYTES / 8;
 
 /// End of the supervisor-only first huge page, which the payload must not map.
 pub const RESERVED_END: u64 = HUGE_PAGE_SIZE;
 const KVM_API_VERSION: i32 = 12;
 pub(super) const SEGV_MAPERR: i32 = 1;
 pub(super) const SEGV_ACCERR: i32 = 2;
-const FPE_FLTINV: i32 = 7;
+pub(super) const FPE_FLTINV: i32 = 7;
 
 #[derive(Clone, Copy)]
 pub(super) struct GuestFault {
@@ -100,7 +96,7 @@ impl Regs {
 
 /// vCPUs of exited guest threads, kept so later threads reuse their kernel
 /// slots instead of exhausting the per-VM vCPU limit.
-struct VcpuPool {
+pub(super) struct VcpuPool {
     next_id: AtomicU64,
     id_limit: u64,
     tlb_epoch: AtomicU64,
@@ -108,7 +104,7 @@ struct VcpuPool {
 }
 
 impl VcpuPool {
-    fn new(kvm: &Kvm, arch_limit: u64) -> Self {
+    pub(super) fn new(kvm: &Kvm, arch_limit: u64) -> Self {
         Self {
             next_id: AtomicU64::new(1),
             id_limit: (kvm.get_max_vcpus().min(kvm.get_max_vcpu_id()) as u64).min(arch_limit),
@@ -117,7 +113,7 @@ impl VcpuPool {
         }
     }
 
-    fn next_id(&self) -> Result<u64> {
+    pub(super) fn next_id(&self) -> Result<u64> {
         self.next_id
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
                 if id < self.id_limit {
@@ -130,11 +126,11 @@ impl VcpuPool {
             .context("allocate a guest vCPU ID")
     }
 
-    fn bump_tlb(&self) {
+    pub(super) fn bump_tlb(&self) {
         self.tlb_epoch.fetch_add(1, Ordering::Release);
     }
 
-    fn tlb_epoch(&self) -> u64 {
+    pub(super) fn tlb_epoch(&self) -> u64 {
         self.tlb_epoch.load(Ordering::Acquire)
     }
 }
@@ -185,7 +181,7 @@ impl Machine {
         fd.map_same_fd(|fd| unsafe { Kvm::from_raw_fd(fd.into_raw_fd()) })
     }
 
-    fn clone_device(&self) -> Result<BrokerHandle<Kvm>> {
+    pub(super) fn clone_device(&self) -> Result<BrokerHandle<Kvm>> {
         Ok(Self::restore_device(super::fds::GuestFd::duplicate_above(
             self.device.as_raw_fd(),
         )?))

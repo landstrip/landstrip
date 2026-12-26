@@ -3,17 +3,16 @@
 
 //! Guest virtual memory map bookkeeping.
 
+use super::super::ErrnoExt;
+use super::super::arch::{LOW_MAPPING, PROT_EXTRA};
+use super::super::fds::GuestFd;
+use super::super::memory::GuestMemory;
+use super::super::payload::MappedSegment;
+pub(super) use super::super::vm::MAPPING_CEILING;
+use super::super::vm::{Machine, PAGE_BYTES, RESERVED_END, Regs, STACK_TOP, USER_ADDRESS_BYTES};
 use super::{GuestReg, Process, SyscallArgs, WORD_SIZE};
-use crate::ErrnoExt;
-use crate::fds::GuestFd;
-use crate::memory::GuestMemory;
-use crate::payload::MappedSegment;
-pub(super) use crate::vm::MAPPING_CEILING;
-use crate::vm::{Machine, PAGE_BYTES, RESERVED_END, Regs, STACK_TOP, USER_ADDRESS_BYTES};
 use anyhow::Result;
 use landstrip_sandbox::sync::MutexExt;
-#[cfg(target_arch = "x86_64")]
-use linux_raw_sys::general::MAP_32BIT;
 use linux_raw_sys::general::{
     MAP_ANONYMOUS, MAP_FIXED, MAP_FIXED_NOREPLACE, MAP_PRIVATE, MAP_SHARED, MAP_SHARED_VALIDATE,
     MAP_TYPE, MREMAP_DONTUNMAP, MREMAP_FIXED, MREMAP_MAYMOVE, PROT_EXEC, PROT_READ, PROT_WRITE,
@@ -24,13 +23,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use syscalls::{Errno, Sysno};
 
-#[cfg(target_arch = "x86_64")]
-const MAP_32BIT_CEILING: u64 = 0x8000_0000;
 const PROT_RWX: u32 = PROT_READ | PROT_WRITE | PROT_EXEC;
-#[cfg(target_arch = "x86_64")]
-const PROT_MASK: u32 = PROT_RWX;
-#[cfg(target_arch = "aarch64")]
-const PROT_MASK: u32 = PROT_RWX | linux_raw_sys::general::PROT_BTI;
+const PROT_MASK: u32 = PROT_RWX | PROT_EXTRA;
 
 static NEXT_SHM_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -583,10 +577,8 @@ struct HostMapping {
 
 impl HostMapping {
     fn install(&self, memory: &GuestMemory) -> std::result::Result<(), Errno> {
-        #[cfg(target_arch = "x86_64")]
-        let placement_mask = u64::from(MAP_FIXED | MAP_FIXED_NOREPLACE | MAP_32BIT);
-        #[cfg(target_arch = "aarch64")]
-        let placement_mask = u64::from(MAP_FIXED | MAP_FIXED_NOREPLACE);
+        let placement_mask =
+            u64::from(MAP_FIXED | MAP_FIXED_NOREPLACE | LOW_MAPPING.map_or(0, |(flag, _)| flag));
 
         let flags = self.flags;
         let unsupported = u64::from((libc::MAP_GROWSDOWN | libc::MAP_HUGETLB).cast_unsigned());
@@ -774,14 +766,9 @@ impl Process {
             }
             return Ok(hint);
         }
-        #[cfg(target_arch = "x86_64")]
-        let ceiling = if flags & u64::from(MAP_32BIT) != 0 {
-            MAP_32BIT_CEILING
-        } else {
-            MAPPING_CEILING
-        };
-        #[cfg(target_arch = "aarch64")]
-        let ceiling = MAPPING_CEILING;
+        let ceiling = LOW_MAPPING
+            .filter(|&(flag, _)| flags & u64::from(flag) != 0)
+            .map_or(MAPPING_CEILING, |(_, ceiling)| ceiling);
         if hint != 0 {
             let aligned_hint = hint & !(PAGE_BYTES - 1);
             if aligned_hint >= RESERVED_END

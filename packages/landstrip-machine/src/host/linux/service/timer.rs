@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::super::ErrnoExt;
+use super::super::abi::Sigevent;
 use super::{
     GuestFd, GuestMemory, GuestReg, ITIMERSPEC_BYTES, Regs, SyscallArgs, TIMESPEC_BYTES,
     TIMEVAL_BYTES,
 };
-use crate::ErrnoExt;
-use crate::abi::Sigevent;
 use anyhow::{Context, Result};
 use landstrip_sandbox::sync::MutexExt;
 use std::collections::HashSet;
@@ -50,10 +50,6 @@ enum ClockCall {
         time: u64,
         zone: u64,
     },
-    #[cfg(target_arch = "x86_64")]
-    ReadSeconds {
-        output: u64,
-    },
 }
 
 impl ClockCall {
@@ -91,8 +87,6 @@ impl ClockCall {
                 time: first,
                 zone: second,
             },
-            #[cfg(target_arch = "x86_64")]
-            Sysno::time => Self::ReadSeconds { output: first },
             _ => return None,
         })
     }
@@ -132,21 +126,6 @@ impl ClockCall {
                 [
                     memory.translated_address(time, TIMEVAL_BYTES),
                     memory.translated_address(zone, size_of::<libc::timezone>() as u64),
-                    0,
-                    0,
-                    0,
-                    0,
-                ],
-            ),
-            #[cfg(target_arch = "x86_64")]
-            Self::ReadSeconds { output } => (
-                Sysno::time,
-                [
-                    memory.translated_address(
-                        output,
-                        size_of::<linux_raw_sys::general::__kernel_old_time_t>() as u64,
-                    ),
-                    0,
                     0,
                     0,
                     0,
@@ -290,18 +269,14 @@ impl Timers {
         if let Some(call) = TimerFdCall::decode(syscall, registers.arguments()) {
             return Some(call.forward(syscall, memory));
         }
-        if syscall == Sysno::timer_create {
-            let [clock, event, output, _, _, _] = registers.arguments();
-            return Some(self.create(
-                CreateTimer {
-                    clock,
-                    event,
-                    output,
-                },
-                memory,
-            ));
-        }
-        let call = TimerCall::decode(syscall, registers)?;
+        let call = dispatch_methods! {
+            syscall + clock(registers, memory);
+            Sysno::timer_create => {
+                let [clock, event, output, ..] = registers.arguments();
+                return Some(self.create(CreateTimer { clock, event, output }, memory));
+            }
+            _ => TimerCall::decode(syscall, registers)?,
+        };
         let id = call.id();
         let mut timers = self.0.lock_ignore_poison();
         if !timers.contains(&id) {
