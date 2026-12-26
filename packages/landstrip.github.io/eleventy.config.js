@@ -16,7 +16,7 @@ export default function (config) {
   config.addPassthroughCopy('src/fonts');
   config.addPassthroughCopy('logo.png');
 
-  const source = '../../crates/landstrip/man/man1/landstrip.1';
+  const source = '../landstrip/man/man1/landstrip.1';
   config.addWatchTarget(source);
   config.addShortcode('manual', () => {
     const args = ['-Thtml', '-Ofragment', '-Werror', source];

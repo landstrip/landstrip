@@ -5,7 +5,7 @@ commands, launch settings, policies, and protocols.
 
 ## Build
 
-Use the Rust toolchain in [rust-toolchain.toml]. From `crates/landstrip`, run:
+Use the Rust toolchain in [rust-toolchain.toml]. From `packages/landstrip`, run:
 
 ```sh
 make all
@@ -22,24 +22,24 @@ On Windows, use `../../target/debug/landstrip.exe`.
 
 ## Source layout
 
-- `crates/landstrip-sandbox/`: policy documents, their lowering to access rules,
+- `packages/landstrip-sandbox/`: policy documents, their lowering to access rules,
   and the traits every sandbox backend implements.
-- `crates/landstrip-protocol/`: Varlink interfaces, their wire types, the launch
+- `packages/landstrip-protocol/`: Varlink interfaces, their wire types, the launch
   document, and the monitor encoding.
-- `crates/landstrip-linux/`: shared Linux kernel interfaces for path resolution,
+- `packages/landstrip-linux/`: shared Linux kernel interfaces for path resolution,
   mediation, namespaces, supervision, and placement.
-- `crates/landstrip-container/`: Landlock and seccomp mediation for the
+- `packages/landstrip-container/`: Landlock and seccomp mediation for the
   container shield.
-- `crates/landstrip-machine/`: the KVM machine shield, guest memory, syscall
+- `packages/landstrip-machine/`: the KVM machine shield, guest memory, syscall
   broker, and per-architecture code under `src/arch/`.
-- `crates/landstrip-macos/`: the Seatbelt profile and native process
+- `packages/landstrip-macos/`: the Seatbelt profile and native process
   supervision.
-- `crates/landstrip-windows/`: the `AppContainer` and restricted-user backends.
-- `crates/landstrip/`: the CLI, jobs, Varlink service, selftest, and host
+- `packages/landstrip-windows/`: the `AppContainer` and restricted-user backends.
+- `packages/landstrip/`: the CLI, jobs, Varlink service, selftest, and host
   dispatcher.
 
 Backend crates keep their platform code in `src/`, with architecture-specific
-machine code under `crates/landstrip-machine/src/arch/<cpu>/`. The machine
+machine code under `packages/landstrip-machine/src/arch/<cpu>/`. The machine
 crate's `vm.rs` defines the common KVM interface and selects `arch/<cpu>/vm.rs`
 for `arm64` (AArch64) or `x64` (x86-64). `src/lib.rs` selects the matching
 `syscall.rs`, and ELF machine IDs live in `src/arch/<cpu>/elf.rs`.
@@ -76,11 +76,11 @@ printf '%s\0' '{"method":"io.github.landstrip.Policy.Resolve",
 
 See [manual examples] for Unix socket and Windows named pipe listeners.
 
-Change `Sandbox` errors in `crates/landstrip-protocol/src/failure/schema.rs`,
+Change `Sandbox` errors in `packages/landstrip-protocol/src/failure/schema.rs`,
 then regenerate the interface from the repository root:
 
 ```sh
-interface=crates/landstrip-protocol/varlink/io.github.landstrip.Sandbox.varlink
+interface=packages/landstrip-protocol/varlink/io.github.landstrip.Sandbox.varlink
 cargo run -p landstrip-protocol --example sandbox_interface > "$interface.tmp" &&
   mv "$interface.tmp" "$interface"
 ```

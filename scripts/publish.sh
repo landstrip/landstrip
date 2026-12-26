@@ -331,7 +331,7 @@ check_packaged_sources() {
   # tree with different content than the tag.
   if [[ "$tag_commit" != "$head_commit" ]] &&
     ! git diff --quiet "$tag_commit" "$head_commit" -- \
-      npm packages package-lock.json crates Cargo.toml Cargo.lock "$@"; then
+      npm packages package-lock.json Cargo.toml Cargo.lock "$@"; then
     die "packaged sources changed since tag $version"
   fi
 }

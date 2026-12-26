@@ -297,7 +297,8 @@ build_appimage() {
   esac
 
   mkdir -p "$context" || return 1
-  git archive "$head_commit" Cargo.toml Cargo.lock crates \
+  local manifests=(packages/*/Cargo.toml)
+  git archive "$head_commit" Cargo.toml Cargo.lock "${manifests[@]%/Cargo.toml}" \
     | "$TAR" -xf - -C "$context" || return 1
   if [[ -z "$runtime" && -f "$cache/runtime-20251108-$arch" ]]; then
     runtime="$cache/runtime-20251108-$arch"
@@ -314,7 +315,7 @@ build_appimage() {
 
   # Apple container otherwise exports into a linux_<arch> subdirectory.
   "$CONTAINER" build --platform "linux/$oci_arch" \
-    --file "$context/crates/landstrip/scripts/Containerfile" \
+    --file "$context/packages/landstrip/scripts/Containerfile" \
     --build-arg "RUST_TARGET=$target" --build-arg "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH" \
     --output "type=local,dest=$output,platform-split=false" "$context"
 }

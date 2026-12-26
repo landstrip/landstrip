@@ -58,7 +58,7 @@ fn main() -> anyhow::Result<()> {
     if check {
         ensure!(
             suffix == errors,
-            "Sandbox Varlink errors are out of date; see crates/landstrip/README.md"
+            "Sandbox Varlink errors are out of date; see packages/landstrip/README.md"
         );
     } else {
         let mut output = io::stdout().lock();

@@ -129,7 +129,7 @@ done
 
 "${extension_dirs[0]}/node_modules/.bin/oxfmt" --check \
   -c "${extension_dirs[0]}/.oxfmtrc.json" \
-  README.md crates/*/README.md packages/*/README.md packages/landstrip-api/lib/*.d.ts
+  README.md packages/*/README.md packages/landstrip-api/lib/*.d.ts
 
 if ((restricted_user_setup)); then
   "target/debug/$binary" windows uninstall

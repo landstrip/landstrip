@@ -47,7 +47,7 @@ release_files=(
   npm/linux-arm64/package.json
   npm/win32-x64/package.json
   npm/win32-arm64/package.json
-  crates/landstrip/man/man1/landstrip.1
+  packages/landstrip/man/man1/landstrip.1
 )
 for package_dir in "${extension_dirs[@]}"; do
   release_files+=("$package_dir/package.json" "$package_dir/package-lock.json")
@@ -242,7 +242,7 @@ cargo metadata --format-version 1 >/dev/null
 grep -A2 '^name = "landstrip"' Cargo.lock | grep -Fx "version = \"$next_ver\"" >/dev/null \
   || die "failed to update version in Cargo.lock"
 
-manpage=crates/landstrip/man/man1/landstrip.1
+manpage=packages/landstrip/man/man1/landstrip.1
 header=".TH LANDSTRIP 1 $(date -u +%Y-%m-%d) \"landstrip $next_ver\""
 sed -i.bak "s/^\\.TH LANDSTRIP 1 .*/$header/" "$manpage"
 rm -f "$manpage.bak"
