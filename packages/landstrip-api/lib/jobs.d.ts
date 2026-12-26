@@ -52,7 +52,7 @@ export type JobContext =
       gid?: never;
     };
 
-export interface Launch<Command extends 'run' | 'start' = 'run' | 'start'> {
+interface LaunchSettings<Command extends 'run' | 'start'> {
   execution?: {
     cwd?: string;
     output?: Command extends 'start' ? string : never;
@@ -67,6 +67,10 @@ export interface Launch<Command extends 'run' | 'start' = 'run' | 'start'> {
   };
   resources?: LandstripResourceLimits;
 }
+
+export type Launch<Command extends 'run' | 'start' = 'run' | 'start'> = {
+  [C in Command]: LaunchSettings<C>;
+}[Command];
 
 export interface RunJobOptions extends LocalContext {
   launch?: Launch<'run'>;
