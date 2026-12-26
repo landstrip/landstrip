@@ -557,9 +557,8 @@ impl SupervisorSocketSet {
             .collect();
         bus_paths.normalize_roots();
 
-        let mut all = system.clone();
-        all.extend(bus_paths.iter().cloned());
-        all.normalize_roots();
+        let mut all: Vec<_> = system.iter().chain(&bus_paths).cloned().collect();
+        all.sort_and_dedup();
 
         let session_buses = bus_paths
             .into_iter()
