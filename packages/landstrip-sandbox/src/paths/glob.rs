@@ -24,26 +24,19 @@ fn is_glob_component(component: Component<'_>) -> bool {
     )
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
+#[serde(transparent)]
 pub struct GlobPattern {
     pattern: String,
-    base: PathBuf,
+    #[serde(skip)]
+    base_len: usize,
+    #[serde(skip)]
     suffix_offset: usize,
+    #[serde(skip)]
     matcher: GlobSet,
     #[cfg(target_os = "macos")]
+    #[serde(skip)]
     sbpl_regex: String,
-}
-
-impl Serialize for GlobPattern {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        if self.base.to_str().is_none() {
-            return Err(serde::ser::Error::custom("non-UTF-8 glob base"));
-        }
-        serializer.serialize_str(&self.pattern)
-    }
 }
 
 impl PartialEq for GlobPattern {
@@ -105,21 +98,26 @@ impl GlobPattern {
 
     // All callers supply a lexically clean base. Keep its allocation.
     fn from_parts(base: PathBuf, suffix: &str) -> Result<Self> {
-        let base_str = base.to_str().ok_or(PolicyViolation::NonUtf8Path)?;
-        let needs_sep = !base_str.is_empty()
-            && !base_str
+        let mut pattern = base
+            .into_os_string()
+            .into_string()
+            .map_err(|_| PolicyViolation::NonUtf8Path)?;
+        let base_len = pattern.len();
+        let needs_sep = !pattern.is_empty()
+            && !pattern
                 .chars()
                 .next_back()
                 .is_some_and(|ch| is_separator(ch) || (cfg!(windows) && ch == ':'));
         let sep = if needs_sep { MAIN_SEPARATOR_STR } else { "" };
-        let suffix_offset = base_str.len() + sep.len();
+        let suffix_offset = base_len + sep.len();
         if suffix_offset + suffix.len() > MAX_PATTERN_BYTES {
             return Err(PolicyViolation::GlobTooLong.into());
         }
-        let pattern = format!("{base_str}{sep}{suffix}");
-        let mut compiled = globset::escape(base_str);
-        compiled.push_str(sep);
-        compiled.push_str(suffix);
+        let mut compiled = globset::escape(&pattern);
+        pattern.reserve(sep.len() + suffix.len());
+        pattern.push_str(sep);
+        pattern.push_str(suffix);
+        compiled.push_str(&pattern[base_len..]);
         let glob = GlobBuilder::new(&compiled)
             .literal_separator(true)
             .case_insensitive(cfg!(windows))
@@ -145,7 +143,7 @@ impl GlobPattern {
             .map_err(Error::parse_failed)?;
         Ok(Self {
             pattern,
-            base,
+            base_len,
             suffix_offset,
             matcher,
             #[cfg(target_os = "macos")]
@@ -156,7 +154,7 @@ impl GlobPattern {
     #[cfg(target_os = "linux")]
     #[must_use]
     pub fn exec_parts(&self) -> (std::ffi::OsString, String) {
-        (self.base.clone().into_os_string(), self.suffix().to_owned())
+        (self.base().as_os_str().to_owned(), self.suffix().to_owned())
     }
 
     #[cfg(target_os = "linux")]
@@ -170,7 +168,7 @@ impl GlobPattern {
 
     #[must_use]
     pub fn base(&self) -> &Path {
-        &self.base
+        Path::new(&self.pattern[..self.base_len])
     }
 
     #[must_use]
@@ -196,10 +194,10 @@ impl GlobPattern {
 
     #[cfg(target_os = "linux")]
     pub fn has_unexcused_under(&self, root: &Path, is_denied: impl FnMut(&Path) -> bool) -> bool {
-        if self.base.is_under(root) {
+        if self.base().is_under(root) {
             return true;
         }
-        if !root.is_under(&self.base) {
+        if !root.is_under(self.base()) {
             return false;
         }
         self.any_match(root, is_denied).unwrap_or(true)
@@ -213,9 +211,9 @@ impl GlobPattern {
     /// read.
     pub fn expand_into(&self, roots: &mut Vec<PathBuf>) -> Result<bool> {
         let before = roots.len();
-        match fs::symlink_metadata(&self.base) {
+        match fs::symlink_metadata(self.base()) {
             Ok(_) => {
-                self.any_match(&self.base, |candidate| {
+                self.any_match(self.base(), |candidate| {
                     roots.extend(candidate.spellings());
                     false
                 })?;
@@ -232,13 +230,13 @@ impl GlobPattern {
         const LIMIT: usize = 40;
         // WalkDir appends normal file names. A clean starting path stays clean,
         // so expansion can borrow each entry instead of rebuilding its path.
-        let clean_root = path.as_os_str() == self.base.as_os_str()
+        let clean_root = path.as_os_str() == self.base().as_os_str()
             || path.as_os_str() == path.clean_lexically().as_os_str();
         let mut walker = walkdir::WalkDir::new(path)
             .follow_links(false)
             .follow_root_links(false);
         if !self.is_recursive()
-            && let Ok(relative) = path.strip_prefix(&self.base)
+            && let Ok(relative) = path.strip_prefix(self.base())
         {
             let pattern_depth = Path::new(self.suffix()).components().count();
             let Some(max_depth) = pattern_depth.checked_sub(relative.components().count()) else {
@@ -327,8 +325,8 @@ impl GlobPattern {
     ///
     /// Returns an error when the canonical pattern is not a valid glob.
     pub fn into_spellings(self) -> Result<impl Iterator<Item = Self>> {
-        let canonical = self.base.canonicalize_existing_prefix().clean_lexically();
-        let alias = (canonical != self.base)
+        let canonical = self.base().canonicalize_existing_prefix().clean_lexically();
+        let alias = (canonical != self.base())
             .then(|| Self::from_parts(canonical, self.suffix()))
             .transpose()?;
         Ok(std::iter::once(self).chain(alias))
@@ -376,16 +374,16 @@ impl OverridesDeny<GlobPattern> for Path {
 
 impl OverridesDeny<Path> for GlobPattern {
     fn overrides_deny(&self, deny: &Path) -> bool {
-        self.base.is_under(deny)
+        self.base().is_under(deny)
     }
 }
 
 impl OverridesDeny<GlobPattern> for GlobPattern {
     fn overrides_deny(&self, deny: &GlobPattern) -> bool {
-        if self.base.is_strictly_under(&deny.base) {
+        if self.base().is_strictly_under(deny.base()) {
             return true;
         }
-        if self.base != deny.base {
+        if self.base() != deny.base() {
             return false;
         }
         let allow_tail = self.suffix();
