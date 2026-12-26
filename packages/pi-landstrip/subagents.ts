@@ -4805,16 +4805,22 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     }
   }
 
+  private runtimeContext(ctx: ExtensionContext): LandstripContextV3 {
+    return (
+      this.integration.getContext?.(ctx) ?? {
+        version: LANDSTRIP_RUNTIME_VERSION,
+        host: 'pi',
+        role: 'primary',
+        sandbox: 'unavailable',
+        cwd: ctx.cwd,
+        sessionId: ctx.sessionManager.getSessionId(),
+        depth: 0,
+      }
+    );
+  }
+
   private taskContext(task: TaskRecord, ctx: ExtensionContext): LandstripContextV3 {
-    const context = this.integration.getContext?.(ctx) ?? {
-      version: LANDSTRIP_RUNTIME_VERSION,
-      host: 'pi',
-      role: 'primary',
-      sandbox: 'unavailable',
-      cwd: ctx.cwd,
-      sessionId: ctx.sessionManager.getSessionId(),
-      depth: 0,
-    };
+    const context = this.runtimeContext(ctx);
     return {
       ...context,
       cwd: task.cwd ?? context.cwd,
@@ -4828,16 +4834,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
   }
 
   private permissionContext(ctx: ExtensionContext): LandstripContextV3 {
-    const context = this.integration.getContext?.(ctx) ?? {
-      version: LANDSTRIP_RUNTIME_VERSION,
-      host: 'pi',
-      role: 'primary',
-      sandbox: 'unavailable',
-      cwd: ctx.cwd,
-      sessionId: ctx.sessionManager.getSessionId(),
-      depth: 0,
-    };
-    return { ...context, agent: this.primaryAgent?.name };
+    return { ...this.runtimeContext(ctx), agent: this.primaryAgent?.name };
   }
 
   private piInvocation(): { command: string; args: string[] } {
