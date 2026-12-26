@@ -392,19 +392,19 @@ impl AccessRequest {
         }))
     }
 
+    fn uses_fd(&self) -> bool {
+        self.flags.empty_path() && self.path.as_os_str().is_empty()
+    }
+
     fn resolve(&self) -> SysResult<Option<AccessTarget>> {
-        if self.flags.empty_path() && self.path.as_os_str().is_empty() {
+        if self.uses_fd() {
             let filesystem = self.process.filesystem()?;
             let target = self.process.duplicate_fd(self.dirfd)?;
             let Some(label) = filesystem.label_opt(target.as_fd())? else {
                 return Ok(None);
             };
             let lexical = label.clean_lexically();
-            return Ok(Some(AccessTarget {
-                requested_path: label.clone(),
-                label,
-                lexical,
-            }));
+            return Ok(Some(AccessTarget { label, lexical }));
         }
         let target = self.process.filesystem()?.resolve(
             self.dirfd,
@@ -416,7 +416,6 @@ impl AccessRequest {
         Ok(Some(AccessTarget {
             label: target.label,
             lexical: target.lexical,
-            requested_path: self.path.clone(),
         }))
     }
 }
@@ -424,7 +423,6 @@ impl AccessRequest {
 struct AccessTarget {
     label: PathBuf,
     lexical: PathBuf,
-    requested_path: PathBuf,
 }
 
 impl AccessTarget {
@@ -491,10 +489,15 @@ impl FsBroker {
         let Some(refusal) = refusal else {
             return Ok(NotificationResult::Continue);
         };
+        let requested_path = if access.uses_fd() {
+            target.label.clone()
+        } else {
+            access.path
+        };
         let denial = Self::denied(
             refusal,
             target.label,
-            target.requested_path,
+            requested_path,
             access.syscall.name(),
             Vec::new(),
             access.process.context(),
