@@ -34,7 +34,9 @@ apply.
 
 On Linux, `/sandbox shields machine container` selects both shields in that
 order. Use `/sandbox shields none` to disable shields or
-`/sandbox shields inherit` to remove the override in the current scope.
+`/sandbox shields inherit` to remove the override in the current scope. New
+commands and workers use the updated selection. Restart running tasks to change
+their shields.
 
 In `@build:0D:2W`, `build` is the primary agent. The sandbox has no configured
 domains (`0D`) and two writable paths (`2W`). Session grants apply separately.

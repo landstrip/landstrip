@@ -2805,6 +2805,13 @@ function createLandstripIntegrationWithPrompts(
   ): Promise<void> {
     await new SandboxConfigStore(ctx.cwd).setShields(scope, shields);
     ensureManaged(ctx, true);
+    if (subagentRuntime?.getTasks().some((task) => task.state === 'running')) {
+      notify(
+        ctx,
+        'Running tasks keep their original shields. Restart them to apply the change.',
+        'info',
+      );
+    }
   }
 
   function sandboxOverview(cwd: string, includeProject: boolean): SandboxOverview {
