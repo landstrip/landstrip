@@ -842,16 +842,6 @@ export function createPosixShellProvider(): LandstripShellProvider {
   };
 }
 
-function shellEnvironment(
-  env: NodeJS.ProcessEnv | undefined,
-  cwd: string,
-  proxyPort: number | null,
-  proxyToken?: string,
-): NodeJS.ProcessEnv {
-  const result: NodeJS.ProcessEnv = { ...process.env, ...env, PWD: resolve(cwd) };
-  return createProxyEnvironment(proxyPort, { token: proxyToken, baseEnv: result });
-}
-
 // The runner needs ProgramData and LOCALAPPDATA to set up the AppContainer
 // (without them the launch fails with ERROR_ENVVAR_NOT_FOUND, os error 203),
 // and the sandboxed program needs SystemRoot and its companions to start.
@@ -1517,21 +1507,18 @@ function createLandstripIntegrationWithPrompts(
     allowances: ExecutionAllowances,
     shields: ShieldSelection,
     signal?: AbortSignal,
-    authorization?: string,
-  ): Promise<{ port: number; stop: () => Promise<void> }> {
-    return startFilterProxy({
-      isDomainAllowed: async (domain, clientSignal?: AbortSignal) => {
-        // Earlier 0.24 releases only pass the domain.
-        const requestSignal =
-          signal && clientSignal
-            ? AbortSignal.any([signal, clientSignal])
-            : (signal ?? clientSignal);
+  ) {
+    const { token, authorization } = createProxyCredentials();
+    const proxy = await startFilterProxy({
+      isDomainAllowed: (domain, clientSignal) => {
+        const requestSignal = signal ? AbortSignal.any([signal, clientSignal]) : clientSignal;
         return ensureDomainAllowed(ctx, domain, allowances, requestSignal);
       },
       authorization,
       portRange:
         shields[0] === 'restricted-user' ? await restrictedUserProxyPortRange(signal) : undefined,
     });
+    return { token, port: proxy.port, stop: () => proxy.stop() };
   }
 
   type MonitorQueryResult =
@@ -1904,16 +1891,9 @@ function createLandstripIntegrationWithPrompts(
       startupAllowances = processAllowances;
     }
     const processAllowances = startupAllowances;
-    const { token: proxyToken, authorization: proxyAuthorization } = createProxyCredentials();
     const proxy =
       processAllowances && shouldStartProxy(config, shields)
-        ? await startProxy(
-            options.ctx,
-            processAllowances,
-            shields,
-            options.signal,
-            proxyAuthorization,
-          )
+        ? await startProxy(options.ctx, processAllowances, shields, options.signal)
         : null;
     let policy: ReturnType<typeof writePolicyFile> | undefined;
     let monitorSocket: NetSocket | undefined;
@@ -1981,7 +1961,7 @@ function createLandstripIntegrationWithPrompts(
     const workerMonitorPipe = monitorPipe;
     const workerEnv = processAllowances
       ? createProxyEnvironment(proxy?.port ?? null, {
-          token: proxyToken,
+          token: proxy?.token,
           baseEnv: options.env ?? {},
         })
       : options.env;
@@ -2118,12 +2098,11 @@ function createLandstripIntegrationWithPrompts(
 
         const provider = activeShellProvider();
         const shielded = shields.length > 0;
-        const { token: proxyToken, authorization: proxyAuthorization } = createProxyCredentials();
         // Both the proxy and monitor ask on behalf of this attempt only.
         const execAbort = new AbortController();
         const querySignal = signal ? AbortSignal.any([signal, execAbort.signal]) : execAbort.signal;
         const proxy = shouldStartProxy(config, shields)
-          ? await startProxy(ctx, allowances, shields, querySignal, proxyAuthorization)
+          ? await startProxy(ctx, allowances, shields, querySignal)
           : null;
 
         let policy: ReturnType<typeof writePolicyFile> | undefined;
@@ -2154,9 +2133,12 @@ function createLandstripIntegrationWithPrompts(
           invocation = await provider.prepare({
             command,
             cwd,
-            env: shielded
-              ? shellEnvironment(env, cwd, proxy?.port ?? null, proxy ? proxyToken : undefined)
-              : { ...process.env, ...env, PWD: resolve(cwd) },
+            env: {
+              ...process.env,
+              ...env,
+              PWD: resolve(cwd),
+              ...(proxy && createProxyEnvironment(proxy.port, { token: proxy.token })),
+            },
             signal,
           });
           if (!invocation.executable.trim()) {
