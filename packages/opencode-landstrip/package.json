@@ -1,6 +1,6 @@
 {
   "name": "opencode-landstrip",
-  "version": "0.27.16",
+  "version": "0.27.17",
   "description": "Restrict file and network access and limit resource use for OpenCode shell commands",
   "keywords": [
     "kvm",
@@ -49,7 +49,7 @@
     "ci:test": "npm test"
   },
   "dependencies": {
-    "@landstrip/landstrip-api": "^0.27.16",
+    "@landstrip/landstrip-api": "^0.27.17",
     "@opentui/core": ">=0.5.12",
     "@opentui/solid": ">=0.5.12",
     "semver": "^7.8.6",
