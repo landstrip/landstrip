@@ -9,18 +9,9 @@
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 
-pub mod dbus;
-pub mod denial;
-pub mod errno;
-pub mod instance;
-pub mod mediation;
-pub mod mutations;
-pub mod namespace;
-pub mod native;
-pub mod path_resolution;
-pub mod placement;
-pub mod process;
-pub mod remote_memory;
-pub mod signals;
-pub mod sockaddr;
-pub mod supervision;
+mod host;
+
+pub use host::linux::{
+    dbus, denial, errno, instance, mediation, mutations, namespace, native, path_resolution,
+    placement, process, remote_memory, signals, sockaddr, supervision,
+};
