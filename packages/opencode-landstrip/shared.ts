@@ -86,7 +86,7 @@ export class SandboxConfigStore {
 
   private static read(configPath: string, ignored?: string[]) {
     try {
-      const raw: SandboxConfigOverrides = existsSync(configPath)
+      const raw: Record<string, unknown> = existsSync(configPath)
         ? JSON.parse(readFileSync(configPath, 'utf-8'))
         : {};
       const config = parseSandboxConfig(
@@ -132,10 +132,10 @@ export class SandboxConfigStore {
   }
 
   private static write(configPath: string, update: SandboxConfigOverrides): void {
-    const next: Record<string, unknown> = { ...SandboxConfigStore.read(configPath).raw };
+    const { raw } = SandboxConfigStore.read(configPath);
     for (const [key, value] of Object.entries(parseSandboxConfig(update))) {
-      const previous = next[key];
-      const section: Record<string, unknown> = isRecord(previous) ? { ...previous } : {};
+      const previous = raw[key];
+      const section = isRecord(previous) ? previous : {};
       for (const [field, fieldValue] of Object.entries(value)) {
         if (fieldValue === undefined) continue;
         const existing = section[field];
@@ -144,10 +144,10 @@ export class SandboxConfigStore {
             ? mergeArray(Array.isArray(existing) ? existing : [], fieldValue)
             : fieldValue;
       }
-      next[key] = section;
+      raw[key] = section;
     }
 
-    writeSandboxConfigFile(configPath, next);
+    writeSandboxConfigFile(configPath, raw);
   }
 
   get shieldsManagedByOptions(): boolean {
