@@ -3,7 +3,7 @@
 
 //! Persistent installation state and DPAPI-protected account credentials.
 
-use crate::win32::{
+use crate::host::windows::win32::{
     AtomicFile, NamedMutex, OsStatus, OwnedLocal, OwnedSecurityDescriptor, ProcessToken, ToWideNul,
 };
 use anyhow::{Context, Result, bail};

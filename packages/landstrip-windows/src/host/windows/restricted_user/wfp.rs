@@ -8,7 +8,7 @@
 //! duration of a single run and disappear when that session closes.
 
 use super::state::{Account, Installation, LEGACY_INSTALLATION_VERSION, NetworkMode};
-use crate::win32::{OwnedSecurityDescriptor, ToWideNul};
+use crate::host::windows::win32::{OwnedSecurityDescriptor, ToWideNul};
 use anyhow::{Context, Result, bail};
 use std::ptr;
 use windows_sys::Win32::Foundation::{

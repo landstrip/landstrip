@@ -3,8 +3,8 @@
 
 //! Temporary filesystem grants for a leased sandbox account.
 
-use crate::acl::{PathAccessEntry, Win32Call};
-use crate::win32::{LocalSid, OsStatus};
+use crate::host::windows::acl::{PathAccessEntry, Win32Call};
+use crate::host::windows::win32::{LocalSid, OsStatus};
 use anyhow::Result;
 use landstrip_sandbox::error::Error as LandstripError;
 use landstrip_sandbox::policy::AccessPolicy;

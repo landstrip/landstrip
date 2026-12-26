@@ -2,10 +2,12 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::{AppContainerProfile, LookupRoots};
-use crate::null_device;
-use crate::process::startup::ProcThreadAttributeList;
-use crate::process::{BreakawayError, ExtendedCommand, HostJob, SandboxJob, SpawnedProcess};
-use crate::win32::OwnedSecurityDescriptor;
+use crate::host::windows::null_device;
+use crate::host::windows::process::startup::ProcThreadAttributeList;
+use crate::host::windows::process::{
+    BreakawayError, ExtendedCommand, HostJob, SandboxJob, SpawnedProcess,
+};
+use crate::host::windows::win32::OwnedSecurityDescriptor;
 use anyhow::{Context, Result, anyhow, bail};
 use landstrip_sandbox::policy::settings::AppContainerMode;
 use landstrip_sandbox::windows::Status;

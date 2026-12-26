@@ -6,9 +6,9 @@
 use super::lease::Lease;
 use super::state::{Account, INSTALLATION_VERSION, Installation, NetworkMode, StateStore};
 use super::wfp::{FILTERS_PER_RESTRICTED_ACCOUNT, WfpPolicy};
-use crate::RESTRICTED_USER_RUNNER;
-use crate::process::SpawnedProcess;
-use crate::win32::{AtomicFile, NamedMutex, ProcessToken};
+use crate::host::windows::RESTRICTED_USER_RUNNER;
+use crate::host::windows::process::SpawnedProcess;
+use crate::host::windows::win32::{AtomicFile, NamedMutex, ProcessToken};
 use anyhow::{Context, Result, bail};
 use landstrip_sandbox::windows::Status;
 use std::env;

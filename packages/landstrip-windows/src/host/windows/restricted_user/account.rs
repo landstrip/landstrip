@@ -4,7 +4,7 @@
 //! Local sandbox account provisioning.
 
 use super::state::{Account, NetworkMode, SecretWide};
-use crate::win32::{LocalSid, OsStatus, ToWideNul};
+use crate::host::windows::win32::{LocalSid, OsStatus, ToWideNul};
 use anyhow::{Context, Result};
 use chacha20::ChaCha20Rng;
 use rand::SeedableRng;
