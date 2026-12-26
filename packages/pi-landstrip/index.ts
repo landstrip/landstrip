@@ -58,6 +58,7 @@ import {
   deepMergeSandboxConfig as deepMerge,
   domainMatchesAny,
   evaluateDomainAccess,
+  evaluateWriteAccess,
   formatMonitorEvent,
   isFilesystemDenial,
   isPathReadAllowed,
@@ -1634,14 +1635,20 @@ function createLandstripIntegrationWithPrompts(
         return { action: 'deny', reason: 'hard-deny' };
       }
       const config = loadConfig(ctx);
-      if (
-        trap.operation === 'read' &&
-        matchesPattern(path, config.filesystem.denyReadAlways, cwd)
-      ) {
+      if (trap.operation === 'write') {
+        const allowWrite = sessionGrants.effectiveAllowWrite(config, allowances);
+        const decision = evaluateWriteAccess(
+          path,
+          { ...config.filesystem, allowWrite },
+          { baseDirectory: cwd },
+        );
+        if (decision === 'deny') return { action: 'deny', reason: 'hard-deny' };
+        return decision === 'allow' ? { action: 'allow' } : undefined;
+      }
+      if (matchesPattern(path, config.filesystem.denyReadAlways, cwd)) {
         return { action: 'deny', reason: 'hard-deny' };
       }
       if (
-        trap.operation === 'read' &&
         allowances.explicitDenyRead &&
         matchesPattern(
           path,
@@ -1666,32 +1673,14 @@ function createLandstripIntegrationWithPrompts(
           ? { action: 'allow' }
           : undefined;
       }
-      if (
-        trap.operation === 'write' &&
-        matchesWriteDenyPattern(
-          path,
-          config.filesystem.denyWriteAlways,
-          cwd,
-          sessionGrants.effectiveAllowWrite(config, allowances),
-        )
-      ) {
-        return { action: 'deny', reason: 'hard-deny' };
-      }
-      const allowed =
-        trap.operation === 'read'
-          ? isPathReadAllowed(
-              path,
-              sessionGrants.effectiveAllowRead(config, cwd, allowances),
-              getEffectiveDenyRead(config, cwd),
-              cwd,
-            )
-          : !shouldPromptForWrite(
-              path,
-              sessionGrants.effectiveAllowWrite(config, allowances),
-              config.filesystem.denyWrite,
-              cwd,
-            );
-      return allowed ? { action: 'allow' } : undefined;
+      return isPathReadAllowed(
+        path,
+        sessionGrants.effectiveAllowRead(config, cwd, allowances),
+        getEffectiveDenyRead(config, cwd),
+        cwd,
+      )
+        ? { action: 'allow' }
+        : undefined;
     };
     if (!ctx.hasUI || !promptOnBlock) {
       return current() ?? { action: 'deny', reason: 'unprompted' };
