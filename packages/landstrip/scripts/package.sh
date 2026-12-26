@@ -6,12 +6,6 @@
 #   Linux — host-native containers, GNU cross-compilers for other architectures
 #   Other triples — cargo (native) or cargo-zigbuild (cross)
 #
-# Platforms:
-#   linux-x64, linux-arm64 — x86_64/aarch64-unknown-linux-gnu (AppImage)
-#   win32-x64 — x86_64-pc-windows-gnu
-#   win32-arm64 — aarch64-pc-windows-gnullvm
-#   darwin-arm64, darwin-x64 — aarch64/x86_64-apple-darwin
-#
 # Exit 0 if every requested platform was packaged.
 # Exit 2 if a requested build fails while another succeeds.
 # Exit 1 if nothing was packaged or a hard prerequisite is missing.
