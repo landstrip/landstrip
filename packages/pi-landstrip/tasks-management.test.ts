@@ -22,7 +22,7 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { visibleWidth } from '@earendil-works/pi-tui';
 import { binaryPath } from '@landstrip/landstrip-api';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest';
 
 import type { AgentCatalog } from './agents.ts';
