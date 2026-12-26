@@ -2286,13 +2286,18 @@ function createLandstripIntegrationWithPrompts(
               });
             };
 
-            const finalizeExec = (code: number | null): void => {
-              if (execSettled) return;
+            const settleExec = (): boolean => {
+              if (execSettled) return false;
               execSettled = true;
               execAbort.abort();
               if (postExitTimer) clearTimeout(postExitTimer);
               child.stdout?.destroy();
               child.stderr?.destroy();
+              return true;
+            };
+
+            const finalizeExec = (code: number | null): void => {
+              if (!settleExec()) return;
               void (async () => {
                 await cleanup();
                 if (messages.size) callbacks.onMonitorMessages?.([...messages.keys()].join('\n'));
@@ -2449,10 +2454,7 @@ function createLandstripIntegrationWithPrompts(
             });
 
             function onChildError(error: unknown): void {
-              if (execSettled) return;
-              execSettled = true;
-              execAbort.abort();
-              if (postExitTimer) clearTimeout(postExitTimer);
+              if (!settleExec()) return;
               void rethrowAfterCleanup(error, cleanup).catch(reject);
             }
             child.on('error', onChildError);
