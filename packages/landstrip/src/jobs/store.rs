@@ -116,8 +116,10 @@ impl Store {
     }
 
     fn is_job_directory(entry: &fs::DirEntry) -> io::Result<bool> {
-        Ok(entry.file_name().to_string_lossy().parse::<JobId>().is_ok()
-            && entry.file_type()?.is_dir())
+        let Ok(name) = entry.file_name().into_string() else {
+            return Ok(false);
+        };
+        Ok(JobId::try_from(name).is_ok() && entry.file_type()?.is_dir())
     }
 
     fn collect(root: &Path) -> Result<()> {

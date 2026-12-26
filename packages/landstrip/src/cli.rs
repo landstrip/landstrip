@@ -94,8 +94,8 @@ impl Invocation {
     fn dispatch(&mut self) -> Result<CommandOutcome> {
         match &mut self.command {
             Command::Run(shields, command, options) => {
-                let program = command.tool.clone();
-                JobControl::supervise(options, &program, |control| command.run(*shields, control))
+                let program = command.tool.to_string_lossy().into_owned();
+                JobControl::supervise(options, program, |control| command.run(*shields, control))
                     .map(CommandOutcome::Exit)
             }
             Command::Job(endpoint, request) => request.call(endpoint.as_deref()),

@@ -12,7 +12,6 @@ use landstrip_sandbox::control::{Action, Control, POLL_INTERVAL};
 pub(crate) use launch::Launcher;
 use owner::Owner;
 use std::cell::Cell;
-use std::ffi::OsStr;
 use std::io;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
@@ -53,8 +52,8 @@ pub(crate) struct JobControl {
 
 impl JobControl {
     pub(crate) fn supervise(
-        options: &Options,
-        program: &OsStr,
+        options: &mut Options,
+        program: String,
         execute: impl FnOnce(&dyn Control) -> Result<i32>,
     ) -> Result<i32> {
         if options.output.is_some() {
@@ -81,18 +80,18 @@ impl JobControl {
             .transpose()
             .context("watch job owner")?;
         let mut job = Job {
-            id: match &options.id {
-                Some(id) => id.clone(),
+            id: match options.id.take() {
+                Some(id) => id,
                 None => JobId::generate()?,
             },
-            program: program.to_string_lossy().into_owned(),
+            program,
             state: State::Running,
             started_usec: SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)?
                 .as_micros()
                 .try_into()?,
             owner_pid,
-            output: options.output.clone(),
+            output: options.output.take(),
         };
         let now = Instant::now();
         let grace = Duration::from_millis(options.supervision.grace_ms.unwrap_or(1000));
