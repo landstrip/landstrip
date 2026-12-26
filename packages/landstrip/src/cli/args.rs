@@ -516,8 +516,7 @@ impl ParseOutcome {
         if is_restricted_user_runner()? {
             return Invocation::try_from_worker_args(&args).map(Self::Invocation);
         }
-        let mut input = Argv(args.iter().map(OsString::as_os_str).collect());
-        let strings = input.strings()?;
+        let (input, strings) = Argv::tokenize(&args)?;
         let args: Vec<_> = strings.iter().map(AsRef::as_ref).collect();
         if let [Probe::WORKER, request] = args.as_slice() {
             let probe = serde_json::from_str(request)
@@ -566,29 +565,36 @@ impl ParseOutcome {
 
 /// argh expects UTF-8. A NUL cannot occur in argv, so use it to identify
 /// non-UTF-8 values and recover the original OS strings for paths and tools.
-struct Argv<'a>(Vec<&'a OsStr>);
+struct Argv<'a> {
+    // Sorted by original argv index, before token normalization.
+    non_utf8: Vec<(usize, &'a OsStr)>,
+}
 
 impl<'a> Argv<'a> {
     // Normalize global --debug and attached option values only on the launcher
     // side. The program and its arguments must pass through unchanged.
-    fn strings(&mut self) -> Result<Vec<Cow<'a, str>>, Error> {
+    fn tokenize(args: &'a [OsString]) -> Result<(Self, Vec<Cow<'a, str>>), Error> {
         enum Position {
             Command,
             Run,
             Other,
         }
-        let mut tokens = Vec::with_capacity(self.0.len());
-        let token = |(index, arg): (usize, &mut &'a OsStr)| {
-            arg.to_str()
-                .map_or_else(|| Cow::Owned(format!("\0{index}")), Cow::Borrowed)
+        let mut tokens = Vec::with_capacity(args.len());
+        let mut non_utf8 = Vec::new();
+        let mut token = |(index, arg): (usize, &'a OsStr)| {
+            if let Some(value) = arg.to_str() {
+                Cow::Borrowed(value)
+            } else {
+                non_utf8.push((index, arg));
+                Cow::Owned(format!("\0{index}"))
+            }
         };
-        let mut args = self.0.iter_mut().enumerate();
+        let mut args = args.iter().map(OsString::as_os_str).enumerate();
         let mut position = Position::Command;
         while let Some((index, raw)) = args.next() {
             if let Some((key, value)) = Self::attached_value(raw) {
-                *raw = value;
                 tokens.push(Cow::Borrowed(key));
-                tokens.push(token((index, raw)));
+                tokens.push(token((index, value)));
                 continue;
             }
             let arg = token((index, raw));
@@ -601,7 +607,7 @@ impl<'a> Argv<'a> {
                 "--help" | "-h" | "-V" | "--version" | "--stdio" => tokens.push(arg),
                 flag if flag.starts_with('-') => {
                     tokens.push(arg);
-                    if let Some(value) = args.next().map(token) {
+                    if let Some(value) = args.next().map(&mut token) {
                         if value.starts_with('-') && value != "-" {
                             return Err(Error::usage(format!("missing value before {value}")));
                         }
@@ -625,7 +631,7 @@ impl<'a> Argv<'a> {
             }
         }
         tokens.extend(args.map(token));
-        Ok(tokens)
+        Ok((Self { non_utf8 }, tokens))
     }
 
     fn attached_value(flag: &OsStr) -> Option<(&str, &OsStr)> {
@@ -652,14 +658,20 @@ impl<'a> Argv<'a> {
         Some((key, unsafe { OsStr::from_encoded_bytes_unchecked(value) }))
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "tokenization emits only recorded indices"
+    )]
     fn native(&self, value: String) -> OsString {
-        if let Some(index) = value
-            .strip_prefix('\0')
-            .and_then(|s| s.parse::<usize>().ok())
-        {
-            return self.0[index].to_owned();
-        }
-        value.into()
+        let Some(index) = value.strip_prefix('\0') else {
+            return value.into();
+        };
+        let index = index.parse().expect("invalid non-UTF-8 argument index");
+        let entry = self
+            .non_utf8
+            .binary_search_by_key(&index, |&(index, _)| index)
+            .expect("non-UTF-8 argument was not recorded");
+        self.non_utf8[entry].1.to_owned()
     }
 
     fn policy(
