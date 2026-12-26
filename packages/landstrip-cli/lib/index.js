@@ -4,24 +4,19 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const targets = [
-  'darwin-arm64',
-  'darwin-x64',
-  'linux-x64',
-  'linux-arm64',
-  'win32-x64',
-  'win32-arm64',
-];
+const { optionalDependencies } = require('../package.json');
 const packagePrefix = '@landstrip/landstrip';
-const targetPackageName = (target) => `${packagePrefix}-${target}`;
-const officialPackageNames = new Set([packagePrefix, ...targets.map(targetPackageName)]);
+const officialPackageNames = new Set([
+  packagePrefix,
+  ...Object.keys(optionalDependencies).filter((name) => name.startsWith(`${packagePrefix}-`)),
+]);
 
 function packageName(platform = process.platform, arch = process.arch) {
-  const key = `${platform}-${arch}`;
-  if (!targets.includes(key)) {
+  const name = `${packagePrefix}-${platform}-${arch}`;
+  if (!officialPackageNames.has(name)) {
     throw new Error(`Unsupported landstrip platform: ${platform} ${arch}`);
   }
-  return targetPackageName(key);
+  return name;
 }
 
 function binaryPath(platform = process.platform, arch = process.arch) {
