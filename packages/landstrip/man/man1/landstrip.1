@@ -666,6 +666,15 @@ Start the proxy before the program.
 On macOS, Seatbelt's localhost filter can also match addresses assigned
 to other local interfaces.
 .IP
+On macOS, hostname lookups fail as unknown hosts unless
+.B allowNetwork
+is true or
+.B allowUnixSockets
+lists
+.IR /private/var/run/mDNSResponder .
+Listing the socket lets programs send data in DNS queries, bypassing the
+proxy.
+.IP
 .B allowLocalBinding
 permits local TCP and UDP binds and connections.
 .B allowUnixSockets
