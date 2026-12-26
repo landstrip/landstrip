@@ -91,7 +91,6 @@ interface BashSandboxState {
   readonly filesystem: SandboxConfig['filesystem'];
   readonly proxy: ShellProxy | null;
   monitor: ShellMonitor;
-  headlessMonitor: HeadlessMonitor | undefined;
   readonly darwinLogTag?: string | undefined;
   watchdog: { phase: 'preparation' | 'launch'; timer: NodeJS.Timeout } | undefined;
   shell?: { readonly id: string; status: 'running' | 'exited' };
@@ -452,12 +451,14 @@ const plugin: Plugin.Plugin = {
     async function releaseBashResources(
       policyDir: string | undefined,
       proxy: FilterProxyHandle | null,
-      monitor: HeadlessMonitor | undefined,
+      monitor: ShellMonitor,
       drainMonitor: boolean,
     ): Promise<void> {
       const results = await Promise.allSettled([
         Promise.resolve().then(() => proxy?.stop()),
-        Promise.resolve().then(() => monitor?.stop(drainMonitor)),
+        Promise.resolve().then(() => {
+          if (monitor.kind === 'server') return monitor.stop(drainMonitor);
+        }),
       ]);
       const errors = results.flatMap((result) =>
         result.status === 'rejected' ? [result.reason] : [],
@@ -481,12 +482,10 @@ const plugin: Plugin.Plugin = {
       forgetPendingCommand(state, callID);
       if (state.shell) callByShellID.delete(state.shell.id);
 
-      const { policyDir, proxy, headlessMonitor } = state;
-      const cleanup = releaseBashResources(policyDir, proxy, headlessMonitor, drainMonitor).finally(
-        () => {
-          cleaningBash.delete(callID);
-        },
-      );
+      const { policyDir, proxy, monitor } = state;
+      const cleanup = releaseBashResources(policyDir, proxy, monitor, drainMonitor).finally(() => {
+        cleaningBash.delete(callID);
+      });
       cleaningBash.set(callID, cleanup);
       return cleanup;
     }
@@ -564,7 +563,6 @@ const plugin: Plugin.Plugin = {
       ) {
         if (invocation) {
           const { initialCommand, originalCommand, runArgs, filesystem } = existing;
-          let { monitor } = existing;
           // Navigation can replace a TUI listener while the tool waits to launch.
           if (
             existing.watchdog?.phase === 'preparation' &&
@@ -572,27 +570,25 @@ const plugin: Plugin.Plugin = {
             process.platform === 'linux' &&
             normalizedSessionID
           ) {
-            monitor = await selectMonitor(
-              normalizedSessionID,
-              filesystem,
-              existing.headlessMonitor,
-            );
+            const headless = existing.monitor.kind === 'server' ? existing.monitor : undefined;
+            const monitor = await selectMonitor(normalizedSessionID, filesystem, headless);
+            if (activeBash.get(callID) === existing) {
+              existing.monitor = monitor;
+              if (headless && headless !== monitor) await headless.stop(false);
+            } else if (monitor.kind === 'server' && monitor !== headless) {
+              await monitor.stop(false);
+            }
             if (activeBash.get(callID) !== existing) {
-              if (monitor.kind === 'server' && monitor !== existing.headlessMonitor) {
-                await monitor.stop(false);
-              }
               throw new Error('Shell sandbox preparation ended during monitor selection');
             }
-            if (monitor.kind === 'server') existing.headlessMonitor = monitor;
             shellEventsAbort.signal.throwIfAborted();
           }
           const command = buildWrappedCommand(
             runArgs,
             invocation.shell ?? process.env.SHELL ?? '/bin/sh',
             originalCommand,
-            monitor,
+            existing.monitor,
           );
-          existing.monitor = monitor;
           if (command !== existing.wrappedCommand) {
             // Keep the tool's initial wrapper as a lookup key for repeated hooks.
             const pending = pendingByCommand.get(initialCommand);
@@ -715,7 +711,6 @@ const plugin: Plugin.Plugin = {
           filesystem: config.filesystem,
           proxy,
           monitor,
-          headlessMonitor: monitor.kind === 'server' ? monitor : undefined,
           darwinLogTag,
           watchdog: undefined,
           finishOnShellExit: standalone,
@@ -748,12 +743,7 @@ const plugin: Plugin.Plugin = {
         }
       } catch (error) {
         try {
-          await releaseBashResources(
-            policy?.dir,
-            proxy,
-            monitor.kind === 'server' ? monitor : undefined,
-            false,
-          );
+          await releaseBashResources(policy?.dir, proxy, monitor, false);
         } catch (cleanupError) {
           throw new AggregateError([error, cleanupError], 'Shell sandbox setup and cleanup failed');
         }
