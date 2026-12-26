@@ -151,6 +151,8 @@ const MACH_SERVICES: &[&str] = &[
     "com.apple.system.notification_center",
     "com.apple.system.opendirectoryd.libinfo",
     "com.apple.system.opendirectoryd.membership",
+    "com.apple.SystemConfiguration.DNSConfiguration",
+    "com.apple.SystemConfiguration.NetworkInformation",
 ];
 
 const SYSTEM_SOCKET_RULES: &str = concat!(
@@ -275,6 +277,9 @@ impl ProfileBuilder {
             self.mach_service(service)?;
         }
         self.sb.push_str(")\n");
+        self.sb.push_str(
+            "(allow ipc-posix-shm-read-data (ipc-posix-name \"apple.shm.notification_center\"))\n",
+        );
         if macos.allow_apple_events {
             self.sb
                 .push_str("(allow appleevent-send)\n(allow lsopen)\n");
