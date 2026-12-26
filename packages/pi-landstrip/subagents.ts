@@ -2382,10 +2382,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           taskFilter.setValue('');
           taskFilter.focused = false;
         };
-        const unsubscribe = this.onTaskUpdate(() => {
-          refreshTasks();
-          tui.requestRender();
-        });
+        const unsubscribe = this.onTaskUpdate(() => tui.requestRender());
         const finish = (): void => done(undefined);
         let probe: AbortController | undefined;
         let readiness: HostReadiness | undefined;
