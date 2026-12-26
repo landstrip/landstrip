@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { parse as parseShell } from 'shell-quote';
 import { serializeMonitorEvent } from '@landstrip/landstrip-api/shared';
 import { binaryPath } from '@landstrip/landstrip-api';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import { packageRoot, transpile } from './helper.mjs';
 
