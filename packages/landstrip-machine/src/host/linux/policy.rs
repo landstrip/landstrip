@@ -18,7 +18,7 @@ pub(crate) use landstrip_linux::mediation::Mutation;
 use landstrip_linux::mediation::{Refusal, Request, Target};
 /// Resolve flags accepted by the kernel path-resolution syscalls.
 pub use landstrip_linux::path_resolution::ResolveFlags;
-use landstrip_linux::path_resolution::{LinkWalk, Lookup, SymlinkMode};
+use landstrip_linux::path_resolution::{LinkWalk, Lookup, SymlinkMode, components};
 use landstrip_sandbox::monitor::ProcessContext;
 use landstrip_sandbox::paths::PathExt;
 use landstrip_sandbox::policy::exec_state::Rules;
@@ -139,24 +139,19 @@ impl ProbeOpen {
         resolve: ResolveFlags,
         lexical: PathBuf,
     ) -> Resolution {
-        let mut current = path.as_os_str().as_bytes();
+        let bytes = path.as_os_str().as_bytes();
+        let mut current = bytes;
         while current.len() > 1 && current.ends_with(b"/") {
             current = &current[..current.len() - 1];
         }
-        let mut tail: Vec<&[u8]> = Vec::new();
         loop {
-            if let Some(slash) = current.iter().rposition(|&byte| byte == b'/') {
-                let name = &current[slash + 1..];
-                if !name.is_empty() {
-                    tail.push(name);
-                }
-                current = if slash == 0 { b"/" } else { &current[..slash] };
+            let tail = if let Some(slash) = current.iter().rposition(|&byte| byte == b'/') {
+                current = &current[..slash.max(1)];
+                &bytes[slash + 1..]
             } else {
-                if !current.is_empty() {
-                    tail.push(current);
-                }
                 current = b".";
-            }
+                bytes
+            };
             let probe_path = Path::new(OsStr::from_bytes(current));
             let base = match Self::open(dirfd, probe_path, SymlinkMode::Follow, true, resolve) {
                 Ok(opened) => match Self::label_from_fd(opened.as_fd(), root_base) {
@@ -170,7 +165,7 @@ impl ProbeOpen {
                 },
                 Err(_) => return Resolution::Kernel,
             };
-            return match resolve.label_suffix(root_base, base, tail.into_iter().rev()) {
+            return match resolve.label_suffix(root_base, base, components(tail)) {
                 Some(label) => Resolution::Resolved(Resolved {
                     label,
                     lexical,
