@@ -63,41 +63,39 @@ require_command() {
   command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"
 }
 
-# Packages with prepack (bun builds) need local node_modules for lifecycle
-# scripts, so tsc/bun resolve from the package-local .bin.
+# Prepack scripts need the unpublished CLI, API and host binary locally.
 prepare_npm_package_build() {
-  local package_dir="$1"
-  local has_prepack
-  local host_platform
-  local host_pkg
-
-  has_prepack="$($NODE -p "Boolean(require('$package_dir/package.json').scripts && require('$package_dir/package.json').scripts.prepack)")"
-  [[ "$has_prepack" == true ]] || return 0
+  local package_dir="$1" package_name="$2" host_platform="$3" host_pkg
 
   require_command bun
-  printf 'installing build deps for %s\n' \
-    "$($NODE -p "require('$package_dir/package.json').name")"
-  # Install packed CLI, API, and host binary so unpublished versions resolve locally.
-  host_platform="$($NODE -e 'process.stdout.write(process.platform + "-" + process.arch)')"
+  printf 'installing build deps for %s\n' "$package_name"
   host_pkg="$workdir/release/landstrip-landstrip-$host_platform-$version.tgz"
   [[ -f "$host_pkg" ]] || die "missing local platform tarball: $host_pkg"
-  $NPM install --prefix "$package_dir" --workspaces=false --package-lock=false --ignore-scripts --no-save \
+  "$NPM" install --prefix "$package_dir" --workspaces=false --package-lock=false --ignore-scripts --no-save \
     "$host_pkg" "$workdir/release/landstrip-landstrip-$version.tgz" \
     "$workdir/release/landstrip-landstrip-api-$version.tgz"
 }
 
 pack_npm_package() {
   local package_dir="$1"
-  local package_name package_version archive
+  local metadata package_name host_platform archive
 
-  package_name="$($NODE -p "require('$package_dir/package.json').name")"
-  package_version="$($NODE -p "require('$package_dir/package.json').version")"
-  [[ "$($NODE -p "require('$package_dir/package.json').private === true")" != true ]] \
-    || die "$package_name is marked private"
-  [[ "$package_version" == "$version" ]] \
-    || die "$package_name version $package_version does not match $version"
-  prepare_npm_package_build "$package_dir"
-  archive="$(cd "$package_dir" && $NPM pack --pack-destination "$workdir/release" --silent)"
+  metadata="$("$NODE" -e '
+    const pkg = require(process.argv[1]);
+    const expected = process.argv[2];
+    if (pkg.private === true || pkg.version !== expected) {
+      console.error(pkg.name, pkg.private === true ? "is marked private" :
+        "version " + pkg.version + " does not match " + expected);
+      process.exit(1);
+    }
+    const host = pkg.scripts?.prepack ? process.platform + "-" + process.arch : "-";
+    console.log(host, pkg.name);
+  ' "$package_dir/package.json" "$version")"
+  read -r host_platform package_name <<<"$metadata"
+  if [[ "$host_platform" != - ]]; then
+    prepare_npm_package_build "$package_dir" "$package_name" "$host_platform"
+  fi
+  archive="$(cd "$package_dir" && "$NPM" pack --pack-destination "$workdir/release" --silent)"
   archive="${archive##*$'\n'}"
   [[ "$archive" == *.tgz && "$archive" != */* && -f "$workdir/release/$archive" ]] \
     || die "npm pack did not create one tarball for $package_name"
@@ -435,8 +433,6 @@ for platform in "${platforms[@]}"; do
 
   package_dir="$workdir/packages/$platform"
   cp -a "npm/$platform" "$package_dir"
-  mkdir -p "$package_dir/bin"
-  cp "$source_bin" "$package_dir/bin/$binary"
   chmod 755 "$package_dir/bin/$binary"
   cp "$asset_path" "$checksum_path" "$commit_path" "$workdir/release/"
   npm_package_dirs+=("$package_dir")
