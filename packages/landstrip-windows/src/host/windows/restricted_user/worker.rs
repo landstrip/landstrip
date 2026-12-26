@@ -87,15 +87,30 @@ pub(super) fn write_request<'a>(
 }
 
 pub(crate) fn run(path: &Path) -> Result<i32> {
-    let bytes = fs::read(path).context("read restricted-user worker request")?;
-    let request: Request =
-        serde_json::from_slice(&bytes).context("parse restricted-user worker request")?;
-    if request.version != REQUEST_VERSION {
-        bail!("unsupported restricted-user worker request version");
-    }
-    let process_token = open_worker_token()?;
-    verify_current_sid(&process_token, &request.account_sid)?;
+    let request: Request = {
+        let bytes = fs::read(path).context("read restricted-user worker request")?;
+        serde_json::from_slice(&bytes).context("parse restricted-user worker request")?
+    };
+    let process = request.launch()?;
+    let exit_code = SpawnedProcess::wait_exit(&process)?;
+    Ok(exit_code.cast_signed())
+}
 
+impl Request {
+    fn launch(self) -> Result<OwnedHandle> {
+        if self.version != REQUEST_VERSION {
+            bail!("unsupported restricted-user worker request version");
+        }
+        let process_token = open_worker_token()?;
+        verify_current_sid(&process_token, &self.account_sid)?;
+        create_suspended_process(&self, &process_token)?.resume()
+    }
+}
+
+fn create_suspended_process(
+    request: &Request,
+    process_token: &ProcessToken,
+) -> Result<SpawnedProcess> {
     let tool = OsString::from_wide(&request.tool);
     let args = request
         .args
@@ -103,24 +118,13 @@ pub(crate) fn run(path: &Path) -> Result<i32> {
         .map(|arg| OsString::from_wide(arg))
         .collect::<Vec<_>>();
     let cwd = OsString::from_wide(&request.cwd);
-    let exit_code = launch(&process_token, &tool, &args, &cwd, &request.environment)?;
-    Ok(exit_code.cast_signed())
-}
-
-fn launch(
-    process_token: &ProcessToken,
-    tool: &OsStr,
-    args: &[OsString],
-    cwd: &OsStr,
-    environment: &[u16],
-) -> Result<u32> {
     harden_worker_objects()?;
     let restricted_token = create_restricted_token(process_token)?;
 
-    let mut command_line = CommandLine::for_program(tool, args)
-        .map_err(|message| LandstripError::launch(tool, message))?;
+    let mut command_line = CommandLine::for_program(&tool, &args)
+        .map_err(|message| LandstripError::launch(&tool, message))?;
     let cwd = cwd.to_wide_nul();
-    let environment = merge_profile_environment(environment, &worker_profile_vars())?;
+    let environment = merge_profile_environment(&request.environment, &worker_profile_vars())?;
     let startup = SpawnedProcess::std_startup_info()?;
     let mut process_info = unsafe { mem::zeroed::<PROCESS_INFORMATION>() };
     let ok = unsafe {
@@ -141,8 +145,7 @@ fn launch(
     if ok == 0 {
         return Err(LandstripError::launch(tool, io::Error::last_os_error()).into());
     }
-    let spawned = unsafe { SpawnedProcess::from_raw(process_info) };
-    SpawnedProcess::wait_exit(&spawned.resume()?)
+    Ok(unsafe { SpawnedProcess::from_raw(process_info) })
 }
 
 fn create_restricted_token(process_token: &ProcessToken) -> Result<OwnedHandle> {
