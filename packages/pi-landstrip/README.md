@@ -15,12 +15,12 @@ Use Pi 0.82.0 or later and Node.js 22.19.0 or later.
 pi install npm:pi-landstrip
 ```
 
-Pi starts the command only after Landstrip setup succeeds.
+Pi starts commands only after Landstrip setup succeeds. Landstrip enforces shell
+timeouts and stops jobs when Pi exits. Background tasks stay attached to Pi to
+stream output and request permissions.
 
-Landstrip enforces shell timeouts and stops jobs when Pi exits. Background tasks
-stay attached to Pi to stream output and request permissions. When you cancel a
-subagent, Pi sends an RPC abort and closes its input. Landstrip stops the job if
-the worker does not exit.
+To cancel a subagent, Pi sends an RPC abort and closes its input. Landstrip
+stops the job if the worker does not exit.
 
 On Linux, native and `container` RPC workers receive their environment through a
 separate descriptor. The Landstrip launcher and job-control commands do not
@@ -33,10 +33,9 @@ Press **R** to refresh. Select shields with Left or Right and press Enter to
 apply.
 
 On Linux, `/sandbox shields machine container` selects both shields in that
-order. Use `/sandbox shields none` to disable shields or
-`/sandbox shields inherit` to remove the override in the current scope. New
-commands and workers use the updated selection. Restart running tasks to change
-their shields.
+order. `/sandbox shields none` disables shields; `/sandbox shields inherit`
+clears the current scope's override. Changes apply to new commands and workers.
+Restart running tasks to switch shields.
 
 In `@build:0D:2W`, `build` is the primary agent. The sandbox has no configured
 domains (`0D`) and two writable paths (`2W`). Session grants apply separately.
@@ -56,13 +55,13 @@ lists:
 2. User file: `~/.pi/agent/sandbox.json`
 3. Trusted project file: `.pi/sandbox.json`
 
-Unknown fields are ignored. Run `/sandbox doctor` to see their names and source
-files. Invalid values for recognized fields still stop execution.
+Pi ignores unknown fields but lists them and their source files in
+`/sandbox doctor`. Invalid values for recognized fields stop execution.
 
-Open `/sandbox policy` to trace a rule to its source. Select a group with Up or
-Down and press Enter. Press `/` to filter by type, value, or source, then Enter
-to apply. Page Up and Page Down scroll. Esc clears the filter or returns to the
-group list.
+In `/sandbox policy`, select a group with Up or Down and press Enter to trace
+rules to their sources. Press `/` to filter by type, value, or source, then
+Enter to apply. Page Up and Page Down scroll. Esc clears the filter or returns
+to the group list.
 
 ### Choose shields
 
@@ -78,9 +77,9 @@ accept that grants add to the account's existing rights.
 
 ### Configure launches
 
-Open `/sandbox` and scroll to **Launch** in **Overview**. Each configured limit
-shows its source: Global, Project, or both. **R** reloads the limits. The view
-flags unsupported limits and reports invalid files.
+In `/sandbox`, scroll to **Launch** in **Overview**. It shows each limit's
+source (Global, Project, or both) and flags unsupported limits and invalid
+files. Press **R** to reload.
 
 Set limits for shell commands and subagents in `~/.pi/agent/launch.json` or a
 trusted project's `.pi/launch.json`. Move any `resources` section out of
@@ -100,9 +99,9 @@ settings] for field values and [resource limits] for host support.
 
 ### Set filesystem access
 
-On Linux and macOS, `shell.readAccess` defaults to `host`. Shell commands and
-primary file tools use host read access subject to `denyReadAlways`. To apply
-`denyRead` as well, set:
+On Linux and macOS, `shell.readAccess` defaults to `host` for shell commands and
+primary file tools. `denyReadAlways` still applies. To enforce `denyRead` too,
+set:
 
 ```json
 { "shell": { "readAccess": "policy" } }
@@ -136,9 +135,9 @@ project's `.pi/sandbox.json`:
 }
 ```
 
-The exception lets `xcrun` create an eight-character temporary suffix and
-replace the cache. This grants writes to a cache shared with other builds, not
-to the whole temporary directory.
+This lets `xcrun` create a temporary file with an eight-character suffix and
+replace the shared build cache without granting writes to the whole temporary
+directory.
 
 ### Allow network access
 
@@ -167,25 +166,24 @@ See [landstrip(1)] for policy rules.
 ## Approve requests
 
 On Linux, the monitor can pause a command for approval and resume it in place.
-On macOS and Windows, Pi can offer a retry when a command needs additional
-filesystem access. **A retry repeats the entire command**, including completed
-steps. Check for side effects before approving foreground or background retries.
-Pi checks primary file tools and proxy requests separately.
+On macOS and Windows, Pi may offer to retry with more filesystem access. **A
+retry repeats the entire command**, including completed steps. Check for side
+effects before approving foreground or background retries. Pi checks primary
+file tools and proxy requests separately.
 
-Use the arrow keys to preview choices in the centered dialog. Check **Grants**
+In the centered dialog, preview choices with the arrow keys. Check **Grants**
 for a broader directory or pattern. Page Up and Page Down scroll. Press Enter on
-the last page to confirm or Esc to deny. Saving a permission requires a second
-confirmation.
+the last page to confirm or Esc to deny.
 
 - **Allow once** covers one primary tool call or the current sandbox run.
 - **Allow for session** lasts until the session ends.
-- Confirm a persistent grant to save it in the trusted project or user
+- Confirm again to save a persistent grant in the trusted project or user
   `sandbox.json`.
 
 ## Enable subagents
 
-Open **Settings** in `/agents` or run `/agents settings`. Set `maxSubagents` to
-an integer from `1` to `16` to enable `task` and limit concurrent workers. The
+In `/agents` → **Settings** (or `/agents settings`), set `maxSubagents` to an
+integer from `1` to `16` to enable `task` and cap concurrent workers. The
 default is `0` (primary agent only).
 
 Edit `~/.pi/agent/landstrip.json` for user settings or `.pi/landstrip.json` for
@@ -199,16 +197,15 @@ trusted project overrides. To allow two concurrent `scout` workers only:
 ```
 
 Agent definitions can override model, prompt, mode, options, and permissions. Pi
-applies catalog rules first, then agent rules. The last match wins. Pi prompts
-by default.
+checks catalog rules before agent rules. The last match wins; otherwise Pi asks.
 
-Use `/agents primary` to choose a primary agent or `/agents subagent` to inspect
-and manage subagents. Each opens a separate dialog. Press `D` to inspect the
-model, source, full prompt, and permission order. Esc returns to the list with
-the selection and filter intact.
+Choose a primary agent in `/agents primary` or manage subagents in
+`/agents subagent`. In either dialog, press `D` to inspect the model, source,
+full prompt, and permission order. Esc returns to the list with the selection
+and filter intact.
 
-Run `/agents primary @name` to switch the primary agent. Press Ctrl+Shift+A
-while idle to cycle through primary agents.
+Switch directly with `/agents primary @name` or press Ctrl+Shift+A while idle to
+cycle through primary agents.
 
 ### Prepare workers
 
@@ -229,16 +226,17 @@ the parent first. Grant network access to the model provider's endpoint.
 ### Configure worker authentication
 
 Workers inherit runtime paths, locale, certificate paths, and supported Pi
-settings. Configure tool logins separately. Workers that require private
-authentication run on Linux and macOS. The parent refreshes provider credentials
-and sends them with selected Bedrock, Vertex, or Azure settings over a private
-Unix pipe. Pi protects the parent's authentication file and lock directory with
-`denyReadAlways`, `denyWrite`, and `denyWriteAlways`.
+settings. Configure tool logins separately.
 
-For Bedrock with an ambient AWS profile, use the default AWS configuration and
-credential file paths. Clear `AWS_CONFIG_FILE` and
-`AWS_SHARED_CREDENTIALS_FILE`. Grant read access to required credential files.
-Supply the region through the model ARN, `AWS_REGION`, or `AWS_DEFAULT_REGION`.
+Private worker authentication requires Linux or macOS. The parent refreshes
+provider credentials and sends them with selected Bedrock, Vertex, or Azure
+settings over a private Unix pipe. Pi protects the parent's authentication file
+and lock directory with `denyReadAlways`, `denyWrite`, and `denyWriteAlways`.
+
+For Bedrock with an ambient AWS profile, clear `AWS_CONFIG_FILE` and
+`AWS_SHARED_CREDENTIALS_FILE` to use the default AWS paths. Grant read access to
+required credential files. Set the region via the model ARN, `AWS_REGION`, or
+`AWS_DEFAULT_REGION`.
 
 ### Start or resume a task
 
@@ -262,18 +260,18 @@ Thinking levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, and
 
 ### Manage tasks and search logs
 
-Open `/agents` or press Ctrl+Shift+T to see **Tasks**. Use `/agents <id>` to
-open a task log. A unique ID prefix also works. The `tasks` tool supports
-`list`, `inspect`, `steer`, and `cancel`.
+Open **Tasks** with `/agents` or Ctrl+Shift+T. `/agents <id>` opens a task log
+by full ID or unique prefix. The `tasks` tool supports `list`, `inspect`,
+`steer`, and `cancel`.
 
-`tasks` inspection returns up to `lines` newline-delimited transcript lines
-(default 100, maximum 500), with up to 64 KiB of UTF-8 output per page. Use
-`offset` to start at a zero-based line from the beginning. Omit `offset` for the
-last lines. Continuation lines in a message count toward both parameters.
+`inspect` returns up to `lines` transcript lines (default 100, maximum 500),
+capped at 64 KiB of UTF-8 per page. Set `offset` to the zero-based starting line
+or omit it for the last lines. Both parameters count newline-delimited lines,
+including continuations within a message.
 
-- Press `/` to filter by description, agent, state, or ID. Enter applies the
-  filter. Enter again opens the selected log. Press Esc to return to the list
-  and again to clear the filter.
+- Press `/` to filter by description, agent, state, or ID. Press Enter to apply
+  and again to open the selected log. Press Esc to return to the list and again
+  to clear the filter.
 - Navigate with Up, Down, Page Up, Page Down, Home, and End. Space toggles
   selection. Filtering keeps only visible selections.
 - Press `S` in **Tasks** or Enter in an active subagent log to send a message.
@@ -284,10 +282,10 @@ last lines. Continuation lines in a message count toward both parameters.
 
 Landstrip keeps task artifacts when their parent session is missing.
 
-In **Log**, press `/` to search the full transcript, including tool output
-beyond the preview. Search pauses scrolling. Press Enter, then `n` for the next
-match or Shift+N for the previous one. Esc restores the previous view and follow
-setting. Press `F` to follow new output.
+In **Log**, `/` pauses scrolling and searches the full transcript, including
+output beyond tool previews. Press Enter, then `n` or Shift+N for the next or
+previous match. Esc restores the previous view and follow setting. Press `F` to
+follow new output.
 
 ## Launch a process from another extension
 
