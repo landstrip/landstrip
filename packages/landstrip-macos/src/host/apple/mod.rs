@@ -14,7 +14,6 @@ use landstrip_sandbox::policy::settings::SandboxDarwin;
 use landstrip_sandbox::policy::{
     AccessPolicy, Carveouts, DenialScope, NetworkAccess, ReadAccess, UnixSocketAccess,
 };
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
 use std::fmt::{self, Write};
@@ -159,6 +158,35 @@ const SYSTEM_SOCKET_RULES: &str = concat!(
     "(allow system-socket (socket-domain AF_ROUTE))\n",
 );
 
+enum SbplString<'a> {
+    Literal(&'a str),
+    Regex(&'a str),
+}
+
+impl fmt::Display for SbplString<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (prefix, value) = match self {
+            Self::Literal(value) => ("\"", value),
+            Self::Regex(value) => ("#\"", value),
+        };
+        f.write_str(prefix)?;
+        let mut start = 0;
+        for (index, ch) in value.char_indices() {
+            let escape = match ch {
+                '"' => "\\\"",
+                '\n' => "\\n",
+                '\\' if matches!(self, Self::Literal(_)) => "\\\\",
+                _ => continue,
+            };
+            f.write_str(&value[start..index])?;
+            f.write_str(escape)?;
+            start = index + ch.len_utf8();
+        }
+        f.write_str(&value[start..])?;
+        f.write_char('"')
+    }
+}
+
 #[derive(Clone, Copy)]
 enum PathFilter<'a> {
     Literal(&'a Path),
@@ -168,23 +196,18 @@ enum PathFilter<'a> {
 
 impl fmt::Display for PathFilter<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Literal(path) => write!(
-                f,
-                "(literal \"{}\")",
-                escape_sbpl_literal(Cow::Borrowed(path.to_str().ok_or(fmt::Error)?))
+        let (kind, value) = match self {
+            Self::Literal(path) => (
+                "literal",
+                SbplString::Literal(path.to_str().ok_or(fmt::Error)?),
             ),
-            Self::Subpath(path) => write!(
-                f,
-                "(subpath \"{}\")",
-                escape_sbpl_literal(Cow::Borrowed(path.to_str().ok_or(fmt::Error)?))
+            Self::Subpath(path) => (
+                "subpath",
+                SbplString::Literal(path.to_str().ok_or(fmt::Error)?),
             ),
-            Self::Regex(pattern) => write!(
-                f,
-                "(regex #\"{}\")",
-                escape_sbpl_regex_literal(pattern.sbpl_regex())
-            ),
-        }
+            Self::Regex(pattern) => ("regex", SbplString::Regex(pattern.sbpl_regex())),
+        };
+        write!(f, "({kind} {value})")
     }
 }
 
@@ -206,10 +229,7 @@ impl ProfileBuilder {
             .log_tag
             .as_deref()
             .map_or_else(String::new, |tag| {
-                format!(
-                    " (with message \"{}\")",
-                    escape_sbpl_literal(Cow::Borrowed(tag))
-                )
+                format!(" (with message {})", SbplString::Literal(tag))
             });
         let mut builder = Self {
             sb: String::new(),
@@ -231,8 +251,7 @@ impl ProfileBuilder {
             Some(prefix) => ("global-name-prefix", prefix),
             None => ("global-name", service),
         };
-        let escaped = escape_sbpl_literal(Cow::Borrowed(name));
-        writeln!(self.sb, "  ({kind} \"{escaped}\")")
+        writeln!(self.sb, "  ({kind} {})", SbplString::Literal(name))
     }
 
     fn mach_rules(&mut self, macos: &SandboxDarwin) -> fmt::Result {
@@ -532,39 +551,6 @@ impl ProfileBuilder {
         }
         Ok(())
     }
-}
-
-fn escape_sbpl_literal(path: Cow<'_, str>) -> Cow<'_, str> {
-    let extra_bytes = path.matches(['"', '\\', '\n']).count();
-    if extra_bytes == 0 {
-        return path;
-    }
-    let mut escaped = String::with_capacity(path.len() + extra_bytes);
-    for ch in path.chars() {
-        match ch {
-            '"' => escaped.push_str("\\\""),
-            '\\' => escaped.push_str("\\\\"),
-            '\n' => escaped.push_str("\\n"),
-            _ => escaped.push(ch),
-        }
-    }
-    Cow::Owned(escaped)
-}
-
-fn escape_sbpl_regex_literal(regex: &str) -> Cow<'_, str> {
-    let extra_bytes = regex.matches(['"', '\n']).count();
-    if extra_bytes == 0 {
-        return Cow::Borrowed(regex);
-    }
-    let mut escaped = String::with_capacity(regex.len() + extra_bytes);
-    for ch in regex.chars() {
-        match ch {
-            '"' => escaped.push_str("\\\""),
-            '\n' => escaped.push_str("\\n"),
-            _ => escaped.push(ch),
-        }
-    }
-    Cow::Owned(escaped)
 }
 
 mod ffi {
