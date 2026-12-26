@@ -116,6 +116,19 @@ By default, network access goes through the HTTP proxy. Add hosts to
 `network.allowedDomains`; `network.deniedDomains` takes precedence. Pi can
 prompt for new domains.
 
+For local HTTP or SSH fixtures on Linux or macOS, add this to the trusted
+project's `.pi/sandbox.json`:
+
+```json
+{ "network": { "allowLocalBinding": true } }
+```
+
+This permits local TCP and UDP binds and connections, including access to other
+local services. On macOS, Seatbelt may also match other local interfaces. The
+proxy accepts `127.0.0.1` and `::1` unless `deniedDomains` blocks them. DNS
+names still need approval. For example, add `raw.githubusercontent.com` to
+`allowedDomains` for noninteractive downloads from that host.
+
 For Windows AppContainer, set `windows.allowLoopback` to `true` to reach the
 proxy. **This also grants access to other local loopback services.**
 

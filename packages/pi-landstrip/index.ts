@@ -255,6 +255,13 @@ export function formatSandboxPromptGuidelines(
     networkLine = 'Sandbox network: blocked by default (no allowed domains configured).';
   }
 
+  if (
+    process.platform !== 'win32' &&
+    !config.network.allowNetwork &&
+    config.network.allowLocalBinding
+  ) {
+    networkLine += ' Local TCP and UDP binds and connections are allowed.';
+  }
   return [writeLine, readLine, networkLine];
 }
 
@@ -1403,6 +1410,12 @@ function createLandstripIntegrationWithPrompts(
       });
       if (decision === 'deny') return false;
       if (decision === 'allow') return true;
+      if (
+        process.platform !== 'win32' &&
+        network.allowLocalBinding &&
+        (domain === '127.0.0.1' || domain === '::1')
+      )
+        return true;
       return undefined;
     };
     if (!ctx.hasUI) return current() ?? false;
