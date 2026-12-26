@@ -3,7 +3,7 @@
 
 //! The parameters of a received call.
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// Untyped parameters whose errors name the parameter at fault.
 #[derive(Clone, Copy, Debug)]
@@ -21,13 +21,22 @@ impl<'a> Parameters<'a> {
     ///
     /// Returns the name of any other parameter.
     pub fn only(self, known: Option<&str>) -> Result<Option<&'a Value>, &'a str> {
-        let Some(parameters) = self.0 else {
+        if self.0.is_none() {
             return Ok(None);
-        };
-        let object = parameters.as_object().ok_or("parameters")?;
-        if let Some(name) = object.keys().find(|name| Some(name.as_str()) != known) {
-            return Err(name);
         }
+        let object = self.object(known.as_slice(), "parameters")?;
         Ok(known.and_then(|name| object.get(name)))
+    }
+
+    pub(crate) fn object(
+        self,
+        known: &[&str],
+        label: &'static str,
+    ) -> Result<&'a Map<String, Value>, &'a str> {
+        let object = self.0.and_then(Value::as_object).ok_or(label)?;
+        match object.keys().find(|name| !known.contains(&name.as_str())) {
+            Some(name) => Err(name),
+            None => Ok(object),
+        }
     }
 }

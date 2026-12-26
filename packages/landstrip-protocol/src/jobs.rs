@@ -228,13 +228,14 @@ impl Request {
     ///
     /// Returns the name of the invalid parameter.
     pub fn bind<'a>(method: &str, parameters: Option<&'a Value>) -> Result<Option<Self>, &'a str> {
-        let id = || {
-            parameters
-                .and_then(|p| p.get("id"))
+        let fields = Parameters::new(parameters);
+        let parse_id = |value: Option<&Value>| {
+            value
                 .and_then(Value::as_str)
                 .and_then(|id| id.parse::<JobId>().ok())
                 .ok_or("id")
         };
+        let only_id = || fields.only(Some("id")).and_then(parse_id);
         Ok(Some(match method {
             ".Start" => {
                 let params = parameters.filter(|p| p.is_object()).ok_or("parameters")?;
@@ -249,25 +250,13 @@ impl Request {
                 Self::Start(Box::new(request))
             }
             ".List" => {
-                Parameters::new(parameters).only(None)?;
+                fields.only(None)?;
                 Self::List
             }
-            ".Get" => {
-                Parameters::new(parameters).only(Some("id"))?;
-                Self::Get { id: id()? }
-            }
-            ".Stop" => {
-                Parameters::new(parameters).only(Some("id"))?;
-                Self::Stop { id: id()? }
-            }
+            ".Get" => Self::Get { id: only_id()? },
+            ".Stop" => Self::Stop { id: only_id()? },
             ".Wait" => {
-                let params = parameters.and_then(Value::as_object).ok_or("id")?;
-                if let Some(key) = params
-                    .keys()
-                    .find(|k| !matches!(k.as_str(), "id" | "timeoutMs"))
-                {
-                    return Err(key);
-                }
+                let params = fields.object(&["id", "timeoutMs"], "id")?;
                 let timeout_ms = params
                     .get("timeoutMs")
                     .map(|v| {
@@ -277,7 +266,7 @@ impl Request {
                     })
                     .transpose()?;
                 Self::Wait {
-                    id: id()?,
+                    id: parse_id(params.get("id"))?,
                     timeout_ms,
                 }
             }

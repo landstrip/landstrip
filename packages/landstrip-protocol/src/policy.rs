@@ -8,6 +8,7 @@ use crate::client::{Client, Reply};
 use crate::failure::Diagnostic;
 use crate::frame::{Empty, Frame, MAX_REPLY_BYTES};
 use crate::outcome::CommandOutcome;
+use crate::parameters::Parameters;
 use anyhow::Result;
 use landstrip_sandbox::error::{Error, PolicyViolation};
 use landstrip_sandbox::policy::settings::{PolicyFormat, Settings, Source};
@@ -106,12 +107,11 @@ impl Request {
         method: &str,
         parameters: Option<&'a Value>,
     ) -> std::result::Result<Self, &'a str> {
-        let params = parameters.and_then(Value::as_object).ok_or("input")?;
-        if let Some(key) = params.keys().find(|key| {
-            key.as_str() != "input" && !(method == ".Check" && key.as_str() == "shields")
-        }) {
-            return Err(key);
-        }
+        let known: &[_] = match method {
+            ".Check" => &["input", "shields"],
+            _ => &["input"],
+        };
+        let params = Parameters::new(parameters).object(known, "input")?;
         let input = Input::deserialize(params.get("input").ok_or("input")?).map_err(|_| "input")?;
         if !input.valid() {
             return Err("input");
