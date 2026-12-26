@@ -5,7 +5,7 @@
 
 use super::state::StateStore;
 use crate::host::windows::process::{CommandLine, SpawnedProcess};
-use crate::host::windows::win32::{OwnedSecurityDescriptor, ProcessToken, ToWideNul};
+use crate::host::windows::win32::{OwnedSecurityDescriptor, ProcessToken};
 use anyhow::{Context, Result, bail};
 use landstrip_sandbox::error::Error as LandstripError;
 use serde::{Deserialize, Serialize};
@@ -103,60 +103,52 @@ impl Request {
         }
         let process_token = open_worker_token()?;
         verify_current_sid(&process_token, &self.account_sid)?;
-        create_suspended_process(&self, &process_token)?.resume()
+        SpawnedProcess::for_worker(self, &process_token)?.resume()
     }
 }
 
-fn create_suspended_process(
-    request: &Request,
-    process_token: &ProcessToken,
-) -> Result<SpawnedProcess> {
-    let tool = OsString::from_wide(&request.tool);
-    let args = request
-        .args
-        .iter()
-        .map(|arg| OsString::from_wide(arg))
-        .collect::<Vec<_>>();
-    let cwd = OsString::from_wide(&request.cwd);
-    harden_worker_objects()?;
-    let restricted_token = create_restricted_token(process_token)?;
+impl SpawnedProcess {
+    fn for_worker(mut request: Request, process_token: &ProcessToken) -> Result<Self> {
+        let tool = OsString::from_wide(&request.tool);
+        let args = request
+            .args
+            .iter()
+            .map(|arg| OsString::from_wide(arg))
+            .collect::<Vec<_>>();
+        harden_worker_objects()?;
+        let restricted_token = create_restricted_token(process_token)?;
 
-    let mut command_line = CommandLine::for_program(&tool, &args)
-        .map_err(|message| LandstripError::launch(&tool, message))?;
-    let cwd = cwd.to_wide_nul();
-    let environment = merge_profile_environment(&request.environment, &worker_profile_vars())?;
-    let startup = SpawnedProcess::std_startup_info()?;
-    let mut process_info = unsafe { mem::zeroed::<PROCESS_INFORMATION>() };
-    let ok = unsafe {
-        CreateProcessAsUserW(
-            restricted_token.as_raw_handle(),
-            ptr::null(),
-            command_line.as_mut_ptr(),
-            ptr::null(),
-            ptr::null(),
-            1,
-            CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
-            environment.as_ptr().cast(),
-            cwd.as_ptr(),
-            &raw const startup,
-            &raw mut process_info,
-        )
-    };
-    if ok == 0 {
-        return Err(LandstripError::launch(tool, io::Error::last_os_error()).into());
+        let mut command_line = CommandLine::for_program(&tool, &args)
+            .map_err(|message| LandstripError::launch(&tool, message))?;
+        request.cwd.push(0);
+        let environment = merge_profile_environment(&request.environment, &worker_profile_vars())?;
+        let startup = Self::std_startup_info()?;
+        let mut process_info = unsafe { mem::zeroed::<PROCESS_INFORMATION>() };
+        let ok = unsafe {
+            CreateProcessAsUserW(
+                restricted_token.as_raw_handle(),
+                ptr::null(),
+                command_line.as_mut_ptr(),
+                ptr::null(),
+                ptr::null(),
+                1,
+                CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+                environment.as_ptr().cast(),
+                request.cwd.as_ptr(),
+                &raw const startup,
+                &raw mut process_info,
+            )
+        };
+        if ok == 0 {
+            return Err(LandstripError::launch(tool, io::Error::last_os_error()).into());
+        }
+        Ok(unsafe { Self::from_raw(process_info) })
     }
-    Ok(unsafe { SpawnedProcess::from_raw(process_info) })
 }
 
 fn create_restricted_token(process_token: &ProcessToken) -> Result<OwnedHandle> {
-    // Strip all privileges from the worker's own primary token. landstrip's
-    // filesystem write boundary is the dedicated SAM user's DACL (apply() in
-    // access.rs), not the token's restricting-SID list: the DACL grants the
-    // user, so restricting SIDs would deny the worker its own workspace under
-    // DISABLE_MAX_PRIVILEGE (which gates reads as well as writes). Keep only
-    // the privilege-stripping, which defends the DACL against
-    // SeBackupPrivilege / SeRestorePrivilege bypass. An empty restricting-SID
-    // list (count 0, pointer NULL) is the textbook-valid minimal call.
+    // Strip privileges that could bypass the dedicated account's DACL. A
+    // restricting SID list would also deny the worker its own workspace.
     let mut restricted_token = ptr::null_mut();
     let ok = unsafe {
         CreateRestrictedToken(
