@@ -292,13 +292,8 @@ accepts one JSON policy file with
 Read launch settings for
 .B run
 or
-.B start
-from a regular file.
+.BR start .
 Specify this option at most once.
-Callers can pass an inline JSON object prefixed with
-.B json:
-instead of a file name.
-Both forms require strict JSON and accept at most 64 KiB.
 See
 .BR LAUNCH .
 .TP
@@ -726,8 +721,10 @@ or the monitor opens a proxy connection limited to
 .SH LAUNCH
 The
 .B \-\-launch
-option takes a JSON object in a regular file or inline.
-Omitted fields use their defaults.
+option takes a regular file path or inline JSON prefixed with
+.BR json: .
+Both forms require a strict JSON object of at most 64 KiB.
+Omit the option or individual fields to use defaults.
 For example, save this as
 .I build.json
 to capture a background job's output and set a one-minute time limit:

@@ -24,39 +24,25 @@ On Windows, use `../../target/debug/landstrip.exe`.
 
 Rust and JavaScript packages share `packages/`. The Rust workspace contains:
 
-- `packages/landstrip-sandbox/`: policy documents, access rules, and the traits
-  every sandbox backend implements.
-- `packages/landstrip-protocol/`: Varlink interfaces, wire types, the launch
-  document, and the monitor encoding.
-- `packages/landstrip-linux/`: shared Linux kernel interfaces for path
-  resolution, mediation, namespaces, supervision, and placement.
-- `packages/landstrip-container/`: Landlock and seccomp mediation for the
-  container shield.
-- `packages/landstrip-machine/`: the KVM machine shield, guest memory, syscall
-  broker, and payload loader.
-- `packages/landstrip-macos/`: the Seatbelt profile and native process
-  supervision.
-- `packages/landstrip-windows/`: `AppContainer` and restricted-user backends.
-- `packages/landstrip/`: the CLI, jobs, Varlink service, selftest, and host
-  dispatcher.
-
-In `landstrip-linux`, `src/host/linux/` holds the shared kernel interfaces.
-`mutations.rs` declares the filesystem operations common to both CPUs.
-`src/host/linux/arch/x64/` adds the x86-64 calls to the same table. Both brokers
-use that table through `landstrip_linux::mutations`.
-
-`landstrip-container` keeps Landlock and seccomp mediation in `src/host/linux/`.
-The `arch/arm64/` and `arch/x64/` modules there select the syscall ABI, seccomp
-rules, and native ELF machine ID at compile time.
-
-`landstrip-machine` keeps the broker and guest memory in `src/host/linux/`.
-`src/host/linux/arch/<cpu>/` holds the KVM, ptrace, and syscall ABI code. The
-host-independent ELF machine IDs stay in `src/arch/<cpu>/elf.rs` for `arm64`
-(AArch64) and `x64` (x86-64).
-
-`landstrip-macos` keeps Seatbelt and native supervision in `src/host/apple/`.
-`landstrip-windows` keeps both sandbox backends and Win32 support in
-`src/host/windows/`. Each package uses the same implementation on both CPUs.
+- `landstrip-sandbox/`: policies, access rules, and common backend traits.
+- `landstrip-protocol/`: Varlink interfaces, wire types, launch document, and
+  monitor encoding.
+- `landstrip-linux/`: shared kernel interfaces for path resolution, mediation,
+  namespaces, supervision, and placement in `src/host/linux/`. Both brokers use
+  `landstrip_linux::mutations`: `mutations.rs` declares the common filesystem
+  operations; `src/host/linux/arch/x64/` adds x86-64 calls to the same table.
+- `landstrip-container/`: Landlock and seccomp mediation in `src/host/linux/`.
+  Its `arch/arm64/` and `arch/x64/` modules select the syscall ABI, seccomp
+  rules, and native ELF machine ID at compile time.
+- `landstrip-machine/`: KVM shield with a syscall broker and guest memory in
+  `src/host/linux/`, plus a payload loader. `src/host/linux/arch/<cpu>/` holds
+  KVM, ptrace, and syscall ABI code. Host-independent ELF machine IDs live in
+  `src/arch/<cpu>/elf.rs` for `arm64` (AArch64) and `x64` (x86-64).
+- `landstrip-macos/`: Seatbelt profiles and native process supervision in
+  `src/host/apple/`, shared across both CPUs.
+- `landstrip-windows/`: `AppContainer` and restricted-user backends, plus Win32
+  support, in `src/host/windows/`, shared across both CPUs.
+- `landstrip/`: CLI, jobs, Varlink service, selftest, and host dispatcher.
 
 ## Install on Unix
 

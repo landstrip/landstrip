@@ -143,11 +143,9 @@ See the manual for [path matching], [policy merging], and [exit codes].
 
 ### Windows
 
-See the [Windows walkthrough](packages/landstrip-cli/README.md#windows) and
-[Windows file access] for policy requirements. For `restricted-user`, run
-`npx landstrip windows install` and approve elevation as the requesting user.
-Set `windows.allowAdditiveGrants` to `true` only if you accept that policy
-grants add to the account's existing rights.
+For `appcontainer` and `restricted-user`, see the
+[Windows walkthrough](packages/landstrip-cli/README.md#windows) and the manual's
+[Windows file access] rules.
 
 ## Resource limits
 
