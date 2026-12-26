@@ -170,10 +170,8 @@ shields support the resulting policy.
 Print the merged policy with paths resolved.
 .TP
 .B doctor
-Check whether the host can run commands with the selected shields or,
-by default, without shields.
-On Linux, either report includes the detected resource tier and available
-cgroup controllers.
+Check host support for the selected shields or, by default, unshielded runs.
+Linux reports always include the resource tier and available cgroup controllers.
 .TP
 .B serve
 Handle Varlink requests in the foreground over standard input and output,
@@ -253,12 +251,12 @@ Parse all policy inputs as
 .BR yaml .
 .TP
 .BI "\-\-policy\-root " dir
-Set the base for relative filesystem selectors in the merged policy,
-including any policy attached to the executable.
+Set the base for relative filesystem selectors, including those in the
+executable's policy.
 The default is the program's working directory.
-A relative
+Resolve a relative
 .I dir
-is relative to the caller's working directory.
+from the caller's working directory.
 .TP
 .BI "\-\-cwd " dir
 For
@@ -315,16 +313,14 @@ See
 .BR "Monitor protocol" .
 .TP
 .BI "\-\-inherit " fd
-On Linux and macOS, pass an open descriptor to the program at its
-original number.
-Specify distinct descriptor numbers of 3 or greater.
-Repeat the option to pass more than one descriptor in a host-root run.
+On Linux and macOS, pass an open descriptor at its original number
+(3 or greater) in addition to the three standard streams.
+For host-root runs, repeat the option with distinct descriptor numbers.
 Reserve a separate descriptor for the monitor.
 .IP
 Inherited descriptors grant access to open resources independently of
 path and network rules.
-The program inherits the three standard streams and the listed descriptors.
-The npm launcher forwards the standard streams only.
+The npm launcher forwards only the standard streams.
 Invoke the native executable for
 .B \-\-inherit
 or
@@ -342,8 +338,7 @@ or greater, distinct from
 .B \-\-inherit
 and
 .BR \-\-monitor .
-Write a UTF-8 JSON array of pairs, each containing a name and a value as
-strings, such as
+Write a UTF-8 JSON array of name and value string pairs, such as
 .BR '[["NAME","value"]]' .
 Use
 .B []
@@ -378,11 +373,14 @@ Pass after
 .BR "windows status" ,
 or a job command to connect to a running
 .B landstrip serve \-\-listen
-service instead of starting
+service.
+Only clients without this option start
 .B landstrip serve \-\-stdio
-with the client's environment and working directory. If the connection fails,
-no local service starts. Jobs inherit the service's environment, and the
-service resolves relative launch paths from its working directory. See
+with their own environment and working directory.
+There is no fallback on connection failure.
+Jobs inherit the service's environment.
+The service resolves relative launch paths from its working directory.
+See
 .BR "Endpoint syntax" .
 .TP
 .B \-\-stdio
@@ -540,26 +538,26 @@ to true to accept this behavior.
 .SH POLICY
 An access policy is a JSON or YAML object.
 .B landstrip
-rejects the
-.B resources
-field in all policies, including policies attached to executables.
-Set resource limits in the launch file instead.
-.B landstrip
-merges nested objects, appends unique list entries, and takes scalar values
-from the last input that sets them.
-The policy attached to the executable comes last.
+merges nested objects, appends unique list entries, and uses the last
+value of each scalar.
+The executable's policy comes last.
 Linux and macOS store it in the
 .B user.landstrip.policy
 extended attribute; Windows uses the
 .B landstrip.policy
 alternate data stream.
 .P
-The following policy grants writes in the working directory, protects
-files named
+Set resource limits in the launch file.
+.B landstrip
+rejects
+.B resources
+in any policy, including one attached to an executable.
+.P
+This policy permits writes in the working directory except to files named
 .I .env
 or ending in
-.I .pem
-from writes, and limits reads under
+.IR .pem .
+It limits reads under
 .I \[ti]/.ssh
 to
 .IR \[ti]/.ssh/config :
@@ -627,8 +625,7 @@ Use
 to restrict a tree and
 .B allowRead
 to grant exceptions within it.
-Read and write permissions are independent.
-A read denial leaves write grants in effect.
+Reads and writes are independent: denying reads preserves write grants.
 .TP
 .BR denyReadAlways ", " denyWriteAlways
 On Linux and macOS these rules take precedence over grants and monitor
@@ -683,16 +680,14 @@ Set
 to true to allow connections to every loopback port.
 .TP
 .B Windows: restricted\-user
-Choose a proxy port from the range reserved by
-.B landstrip windows install
-(default 60080\-60111).
 Set
 .B httpProxyPort
 or
 .B \%socksProxyPort
-to that port.
-For example, the following policy allows loopback TCP connections only
-to port 60080:
+to a port reserved by
+.B landstrip windows install
+(default 60080\-60111).
+For example, to allow loopback TCP connections only to port 60080:
 .IP
 .EX
 {"network":{"httpProxyPort":60080}}
@@ -721,13 +716,12 @@ installed, granting the user session bus through
 or the monitor opens a proxy connection limited to
 .BR org.freedesktop.secrets .
 .SH LAUNCH
-The
 .B \-\-launch
-option takes a regular file path or inline JSON prefixed with
+accepts a regular file path or inline JSON prefixed with
 .BR json: .
-Both forms require a strict JSON object of at most 64 KiB.
+Both require a strict JSON object of at most 64 KiB.
 Omit the option or individual fields to use defaults.
-For example, save this as
+Save this example as
 .I build.json
 to capture a background job's output and set a one-minute time limit:
 .P
@@ -751,11 +745,10 @@ $ \fBlandstrip start \-l build.json \-\- make\fR
 resolves relative execution paths from the launcher's working directory;
 .B start
 uses the service's working directory.
-In the example above, the service creates
+In the example, the service creates
 .I build.log
-alongside the
-.I src
-directory.
+alongside
+.IR src .
 .TP
 .B execution.cwd
 Set the program's working directory.
@@ -768,11 +761,10 @@ For a private application tree, see
 .BR "Private application tree" .
 .TP
 .B execution.output
-Capture standard output and standard error in one new file.
+Capture standard output and error in one new file
+.RB ( start
+only).
 An existing file is an error.
-Only
-.B start
-accepts this field.
 .SS Job ownership and timeouts
 .TP
 .B supervision.owner
@@ -800,9 +792,9 @@ Allow this many milliseconds after a termination request before forcing exit
 on Unix (a nonnegative integer, default: 1000).
 Windows terminates the job directly.
 .SS Resource limits
-For jobs that use the host root, resource limits apply with or without shields.
-The host applies each supported limit and starts the command even if some
-limits are unavailable.
+For host-root jobs, the host enforces each supported limit with or
+without shields.
+Unavailable limits do not prevent launch.
 .TP
 .B resources.memory
 Specify bytes, or a string ending in
@@ -923,7 +915,7 @@ reports startup failures over a separate connection.
 and Windows management commands write one Varlink reply to standard output.
 Each reply consists of UTF-8 JSON followed by a NUL byte.
 .TP
-.B check
+.BR check ", " stop
 Success returns an empty
 .B parameters
 object.
@@ -956,19 +948,14 @@ for record fields and states.
 Return an array of job records in
 .BR parameters.jobs .
 .TP
-.B stop
-Return an empty
-.B parameters
-object.
-.TP
 .B windows
-Return the current status after the requested operation. Exactly one of
+Return the status after the operation in exactly one of
 .B parameters.appContainer
 or
-.B parameters.restrictedUser
-is present. An unhealthy result includes an
+.BR parameters.restrictedUser .
+An unhealthy status includes an
 .B error
-string in that object and the command exits with status 1.
+string in that object and causes exit status 1.
 .P
 A Varlink error reply contains an
 .B error
@@ -1031,15 +1018,16 @@ nonzero status.
 provides Jobs, Policy and Diagnostics over standard I/O and local listeners.
 Windows also provides Windows.Status on both transports.
 Linux provides Attestation only on Unix socket listeners.
-The listener serves multiple clients concurrently.
-Allow only one outstanding call per connection.
+Listeners serve concurrent clients, but each connection allows only one
+outstanding call.
 For example, use a second connection to stop a job while waiting for it.
 .P
-Each request and reply consists of UTF-8 JSON followed by a NUL byte.
-Requests are limited to 64 KiB including the NUL byte.
-A listener closes the connection if the next complete request takes more
-than 5 seconds to arrive. This limit does not apply to method execution.
+Requests and replies use NUL-terminated UTF-8 JSON.
+Requests are limited to 64 KiB including the NUL.
 Job and policy replies are limited to 16 MiB.
+Listeners close the connection unless the next complete request arrives
+within 5 seconds.
+This deadline does not apply to method execution.
 Requests with
 .B \[dq]oneway\[dq]: true
 receive no reply.
@@ -1063,16 +1051,13 @@ to retrieve an interface definition.
 .B io.github.landstrip.Diagnostics.Probe
 requires a
 .B shields
-array in activation order.
-Pass an empty array to check the host without shields.
-Each call returns the same report as
+array in activation order (empty for an unshielded check).
+It returns the same report as
 .B doctor
-with the requested shields.
-A failed host check returns
+for that selection, including
 .B ok=false
-and an error message.
-A probe that times out after 5 seconds or otherwise fails to produce a report
-returns
+and an error message if the host fails the check.
+A 5-second timeout or other failure to produce a report returns
 .BR \%io.github.landstrip.Diagnostics.ProbeFailed .
 .SS Windows status
 .B io.github.landstrip.Windows.Status
@@ -1151,10 +1136,8 @@ A job record contains
 appear only when set.
 .TP
 .B Start
-Supply the required string
-.B program
-directly in
-.BR parameters .
+.B parameters.program
+is a required string.
 Optional fields are
 .BR args ", " shields ", " policy
 (a JSON policy file path), and
@@ -1199,7 +1182,7 @@ A job becomes
 when it exceeds its own
 .BR supervision.timeoutMs .
 .P
-Each of the following errors carries a string in
+These errors include a string in
 .BR parameters.message :
 .TP
 .B io.github.landstrip.Jobs.NotFound
