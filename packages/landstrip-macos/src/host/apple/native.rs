@@ -76,7 +76,7 @@ impl Native {
         Self::supervise(launch, None)
     }
 
-    pub(crate) fn supervise(
+    pub(super) fn supervise(
         launch: LaunchRequest<'_>,
         profile: Option<&SeatbeltProfile>,
     ) -> Result<i32> {
