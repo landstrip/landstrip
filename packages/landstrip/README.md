@@ -22,27 +22,41 @@ On Windows, use `../../target/debug/landstrip.exe`.
 
 ## Source layout
 
-- `packages/landstrip-sandbox/`: policy documents, their lowering to access rules,
-  and the traits every sandbox backend implements.
-- `packages/landstrip-protocol/`: Varlink interfaces, their wire types, the launch
+Rust and JavaScript packages share `packages/`. The Rust workspace contains:
+
+- `packages/landstrip-sandbox/`: policy documents, access rules, and the traits
+  every sandbox backend implements.
+- `packages/landstrip-protocol/`: Varlink interfaces, wire types, the launch
   document, and the monitor encoding.
-- `packages/landstrip-linux/`: shared Linux kernel interfaces for path resolution,
-  mediation, namespaces, supervision, and placement.
+- `packages/landstrip-linux/`: shared Linux kernel interfaces for path
+  resolution, mediation, namespaces, supervision, and placement.
 - `packages/landstrip-container/`: Landlock and seccomp mediation for the
   container shield.
 - `packages/landstrip-machine/`: the KVM machine shield, guest memory, syscall
-  broker, and per-architecture code under `src/arch/`.
+  broker, and payload loader.
 - `packages/landstrip-macos/`: the Seatbelt profile and native process
   supervision.
-- `packages/landstrip-windows/`: the `AppContainer` and restricted-user backends.
+- `packages/landstrip-windows/`: `AppContainer` and restricted-user backends.
 - `packages/landstrip/`: the CLI, jobs, Varlink service, selftest, and host
   dispatcher.
 
-Backend crates keep their platform code in `src/`, with architecture-specific
-machine code under `packages/landstrip-machine/src/arch/<cpu>/`. The machine
-crate's `vm.rs` defines the common KVM interface and selects `arch/<cpu>/vm.rs`
-for `arm64` (AArch64) or `x64` (x86-64). `src/lib.rs` selects the matching
-`syscall.rs`, and ELF machine IDs live in `src/arch/<cpu>/elf.rs`.
+In `landstrip-linux`, `src/host/linux/` holds the shared kernel interfaces.
+`mutations.rs` declares the filesystem operations common to both CPUs.
+`src/host/linux/arch/x64/` adds the x86-64 calls to the same table. Both brokers
+use that table through `landstrip_linux::mutations`.
+
+`landstrip-container` keeps Landlock and seccomp mediation in `src/host/linux/`.
+The `arch/arm64/` and `arch/x64/` modules there select the syscall ABI, seccomp
+rules, and native ELF machine ID at compile time.
+
+`landstrip-machine` keeps the broker and guest memory in `src/host/linux/`.
+`src/host/linux/arch/<cpu>/` holds the KVM, ptrace, and syscall ABI code. The
+host-independent ELF machine IDs stay in `src/arch/<cpu>/elf.rs` for `arm64`
+(AArch64) and `x64` (x86-64).
+
+`landstrip-macos` keeps Seatbelt and native supervision in `src/host/apple/`.
+`landstrip-windows` keeps both sandbox backends and Win32 support in
+`src/host/windows/`. Each package uses the same implementation on both CPUs.
 
 ## Install on Unix
 
@@ -80,8 +94,10 @@ Change `Sandbox` errors in `packages/landstrip-protocol/src/failure/schema.rs`,
 then regenerate the interface from the repository root:
 
 ```sh
-interface=packages/landstrip-protocol/varlink/io.github.landstrip.Sandbox.varlink
-cargo run -p landstrip-protocol --example sandbox_interface > "$interface.tmp" &&
+varlink=packages/landstrip-protocol/varlink
+interface=$varlink/io.github.landstrip.Sandbox.varlink
+cargo run -p landstrip-protocol --example sandbox_interface \
+  > "$interface.tmp" &&
   mv "$interface.tmp" "$interface"
 ```
 
