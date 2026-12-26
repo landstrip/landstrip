@@ -466,25 +466,6 @@ impl FsBroker {
         )
     }
 
-    fn open_flag_names(flags: i32) -> Vec<&'static str> {
-        let mut names = Vec::new();
-        match flags & libc::O_ACCMODE {
-            libc::O_WRONLY => names.push("O_WRONLY"),
-            libc::O_RDWR => names.push("O_RDWR"),
-            _ => names.push("O_RDONLY"),
-        }
-        if flags & libc::O_CREAT != 0 {
-            names.push("O_CREAT");
-        }
-        if flags & libc::O_TRUNC != 0 {
-            names.push("O_TRUNC");
-        }
-        if flags & libc::O_APPEND != 0 {
-            names.push("O_APPEND");
-        }
-        names
-    }
-
     pub(super) fn handle_access(
         policy: &AccessPolicy,
         request: &libc::seccomp_notif,
@@ -617,7 +598,9 @@ impl FsBroker {
                 resolved.clone(),
                 path.clone(),
                 syscall,
-                Self::open_flag_names(flags),
+                Denial::open_flag_names(
+                    flags & (libc::O_ACCMODE | libc::O_CREAT | libc::O_TRUNC | libc::O_APPEND),
+                ),
                 process.context(),
             );
             (denial, refusal.query)

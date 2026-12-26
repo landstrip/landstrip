@@ -699,28 +699,6 @@ impl<'a> Request<'a> {
         )
     }
 
-    fn open_flag_names(flags: i32) -> Vec<&'static str> {
-        let mut names = vec![match flags & libc::O_ACCMODE {
-            libc::O_WRONLY => "O_WRONLY",
-            libc::O_RDWR => "O_RDWR",
-            _ => "O_RDONLY",
-        }];
-        for (flag, name) in [
-            (libc::O_CREAT, "O_CREAT"),
-            (libc::O_EXCL, "O_EXCL"),
-            (libc::O_TRUNC, "O_TRUNC"),
-            (libc::O_APPEND, "O_APPEND"),
-            (libc::O_DIRECTORY, "O_DIRECTORY"),
-            (libc::O_NOFOLLOW, "O_NOFOLLOW"),
-            (libc::O_PATH, "O_PATH"),
-        ] {
-            if flags & flag != 0 {
-                names.push(name);
-            }
-        }
-        names
-    }
-
     pub(super) fn xattr_access(syscall: Sysno) -> Access {
         if matches!(
             syscall,
@@ -898,7 +876,7 @@ impl Denials {
                     .open_denials_at(dir, path.as_path(), flags, follow, resolve, missing)
                     .into_iter()
                     .find_map(|denial| {
-                        self.refuse(policy, syscall, denial, Request::open_flag_names(flags))
+                        self.refuse(policy, syscall, denial, Denial::open_flag_names(flags))
                     })
             }
         }

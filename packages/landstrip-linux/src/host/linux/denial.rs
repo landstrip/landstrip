@@ -48,6 +48,31 @@ pub enum Denial {
 }
 
 impl Denial {
+    /// Names the access mode and selected open flags in monitor wire order.
+    #[must_use]
+    pub fn open_flag_names(flags: i32) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        names.push(match flags & libc::O_ACCMODE {
+            libc::O_WRONLY => "O_WRONLY",
+            libc::O_RDWR => "O_RDWR",
+            _ => "O_RDONLY",
+        });
+        for (flag, name) in [
+            (libc::O_CREAT, "O_CREAT"),
+            (libc::O_EXCL, "O_EXCL"),
+            (libc::O_TRUNC, "O_TRUNC"),
+            (libc::O_APPEND, "O_APPEND"),
+            (libc::O_DIRECTORY, "O_DIRECTORY"),
+            (libc::O_NOFOLLOW, "O_NOFOLLOW"),
+            (libc::O_PATH, "O_PATH"),
+        ] {
+            if flags & flag != 0 {
+                names.push(name);
+            }
+        }
+        names
+    }
+
     /// Creates a filesystem denial.
     #[must_use]
     pub fn filesystem(
