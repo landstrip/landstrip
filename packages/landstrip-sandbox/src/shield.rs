@@ -4,7 +4,7 @@
 //! The shields a platform offers and the order in which they stack.
 
 use crate::error::{Error, Result};
-use serde::de::{Error as _, IgnoredAny, SeqAccess, Visitor};
+use serde::de::{DeserializeSeed, Error as DeError, IgnoredAny, SeqAccess, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 use strum::VariantArray;
@@ -127,6 +127,38 @@ impl Serialize for ShieldOrder {
     }
 }
 
+struct Layer;
+
+impl<'de> DeserializeSeed<'de> for Layer {
+    type Value = <Self as Visitor<'de>>::Value;
+
+    fn deserialize<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Self::Value, D::Error> {
+        deserializer.deserialize_string(self)
+    }
+}
+
+impl Visitor<'_> for Layer {
+    // Report invalid names at the sequence level to preserve error locations.
+    type Value = std::result::Result<Shield, String>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a string")
+    }
+
+    fn visit_str<E: DeError>(self, name: &str) -> std::result::Result<Self::Value, E> {
+        Ok(Shield::parse_layer(name))
+    }
+
+    fn visit_bytes<E: DeError>(self, bytes: &[u8]) -> std::result::Result<Self::Value, E> {
+        let name = std::str::from_utf8(bytes)
+            .map_err(|_| E::invalid_value(Unexpected::Bytes(bytes), &self))?;
+        self.visit_str(name)
+    }
+}
+
 impl<'de> Deserialize<'de> for ShieldOrder {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         struct Order;
@@ -142,17 +174,23 @@ impl<'de> Deserialize<'de> for ShieldOrder {
                 self,
                 mut seq: A,
             ) -> std::result::Result<Self::Value, A::Error> {
-                let mut layers = Vec::with_capacity(2);
-                while layers.len() < 2
-                    && let Some(name) = seq.next_element::<String>()?
-                {
-                    layers.push(Shield::parse_layer(&name).map_err(A::Error::custom)?);
-                }
-                if layers.len() == 2 && seq.next_element::<IgnoredAny>()?.is_some() {
-                    return Err(A::Error::invalid_length(3, &self));
-                }
-                ShieldOrder::from_layers(&layers)
-                    .map_err(|_| A::Error::custom("invalid shield order"))
+                let mut next_layer = || {
+                    seq.next_element_seed(Layer)?
+                        .transpose()
+                        .map_err(A::Error::custom)
+                };
+                let Some(first) = next_layer()? else {
+                    return Ok(ShieldOrder::NATIVE);
+                };
+                let order = if let Some(second) = next_layer()? {
+                    if seq.next_element::<IgnoredAny>()?.is_some() {
+                        return Err(A::Error::invalid_length(3, &self));
+                    }
+                    ShieldOrder::from_layers(&[first, second])
+                } else {
+                    ShieldOrder::from_layers(&[first])
+                };
+                order.map_err(|_| A::Error::custom("invalid shield order"))
             }
         }
 
