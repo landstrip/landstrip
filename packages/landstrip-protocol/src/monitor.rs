@@ -4,6 +4,7 @@
 //! Calls to the host's Varlink monitor, separate from sandbox domain failures.
 
 use crate::failure::Failure;
+use crate::frame::Frame;
 #[cfg(unix)]
 use crate::socket::Socket;
 use landstrip_sandbox::monitor::{
@@ -14,7 +15,7 @@ use landstrip_sandbox::policy::DenialReason;
 use serde::{Deserialize, Serialize, Serializer};
 use std::borrow::Cow;
 use std::ffi::OsStr;
-use std::io::{self, Write};
+use std::io;
 #[cfg(unix)]
 use std::os::fd::BorrowedFd;
 use std::str::FromStr;
@@ -166,22 +167,19 @@ struct Call<T> {
     oneway: bool,
 }
 
-#[derive(Default)]
-struct Record(Vec<u8>);
-
-impl Write for Record {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > MAX_RECORD_BYTES - 1 - self.0.len() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "monitor call exceeds the frame limit",
-            ));
-        }
-        self.0.write(bytes)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+impl<T: Serialize> Call<T> {
+    fn encode(self) -> io::Result<String> {
+        let bytes = Frame::bounded(self, MAX_RECORD_BYTES).map_err(|error| {
+            if error.io_error_kind() == Some(io::ErrorKind::FileTooLarge) {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "monitor call exceeds the frame limit",
+                )
+            } else {
+                error.into()
+            }
+        })?;
+        String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
     }
 }
 
@@ -222,44 +220,34 @@ impl Varlink {
 
 impl Monitor for Varlink {
     fn encode(&self, event: &Event<'_>) -> io::Result<String> {
-        let mut record = Record::default();
         match *event {
-            Event::Filesystem(denial, id) => serde_json::to_writer(
-                &mut record,
-                &Call {
-                    method: if id.is_some() {
-                        Self::ASK_FILESYSTEM
-                    } else {
-                        Self::REPORT_FILESYSTEM
-                    },
-                    parameters: FilesystemParameters::new(denial, id),
-                    oneway: id.is_none(),
+            Event::Filesystem(denial, id) => Call {
+                method: if id.is_some() {
+                    Self::ASK_FILESYSTEM
+                } else {
+                    Self::REPORT_FILESYSTEM
                 },
-            ),
-            Event::Network(denial, id) => serde_json::to_writer(
-                &mut record,
-                &Call {
-                    method: if id.is_some() {
-                        Self::ASK_NETWORK
-                    } else {
-                        Self::REPORT_NETWORK
-                    },
-                    parameters: NetworkParameters::new(denial, id),
-                    oneway: id.is_none(),
+                parameters: FilesystemParameters::new(denial, id),
+                oneway: id.is_none(),
+            }
+            .encode(),
+            Event::Network(denial, id) => Call {
+                method: if id.is_some() {
+                    Self::ASK_NETWORK
+                } else {
+                    Self::REPORT_NETWORK
                 },
-            ),
-            Event::Failure(error) => serde_json::to_writer(
-                &mut record,
-                &Call {
-                    method: Self::FAIL,
-                    parameters: Failure::from(error).body(),
-                    oneway: true,
-                },
-            ),
-        }?;
-        record.0.push(0);
-        String::from_utf8(record.0)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+                parameters: NetworkParameters::new(denial, id),
+                oneway: id.is_none(),
+            }
+            .encode(),
+            Event::Failure(error) => Call {
+                method: Self::FAIL,
+                parameters: Failure::from(error).body(),
+                oneway: true,
+            }
+            .encode(),
+        }
     }
 
     fn decode_query(&self, record: &str) -> io::Result<Option<Query>> {

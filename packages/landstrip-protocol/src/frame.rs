@@ -38,8 +38,7 @@ impl Frame {
         Ok(frame)
     }
 
-    /// Encodes typed reply parameters directly, without building a JSON value
-    /// tree.
+    /// Encodes typed reply parameters without building a JSON value tree.
     ///
     /// # Errors
     ///
@@ -48,8 +47,7 @@ impl Frame {
         Self::encode(Success { parameters })
     }
 
-    /// Encodes reply parameters without ever allocating more than `limit`
-    /// bytes.
+    /// Encodes a reply in at most `limit` bytes, including the NUL.
     ///
     /// # Errors
     ///
@@ -60,6 +58,10 @@ impl Frame {
         parameters: impl Serialize,
         limit: usize,
     ) -> serde_json::Result<Vec<u8>> {
+        Self::bounded(Success { parameters }, limit)
+    }
+
+    pub(crate) fn bounded(message: impl Serialize, limit: usize) -> serde_json::Result<Vec<u8>> {
         struct Bounded {
             bytes: Vec<u8>,
             limit: usize,
@@ -91,7 +93,7 @@ impl Frame {
             bytes: Vec::with_capacity(128.min(limit)),
             limit,
         };
-        serde_json::to_writer(&mut frame, &Success { parameters })?;
+        serde_json::to_writer(&mut frame, &message)?;
         frame.bytes.push(0);
         Ok(frame.bytes)
     }
