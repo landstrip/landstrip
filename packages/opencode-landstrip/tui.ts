@@ -437,7 +437,7 @@ const tui: TuiPlugin.Definition = {
 
     function renderSessionPrompt(props: { sessionID: string }) {
       return jsx(Fragment, {
-        get children() {
+        children: () => {
           permissionRevision();
           queueMicrotask(pump);
           const entry = activeEntry();
