@@ -112,6 +112,34 @@ Workers and Windows commands use policy-based reads. Pi enforces
 `denyReadAlways` and `denyWriteAlways` automatically. Policy rules take
 precedence over tool approvals.
 
+For Cargo builds that need to download dependencies, use a project cache:
+
+```sh
+CARGO_HOME="$PWD/target/cargo-home" cargo build --locked
+```
+
+For crates.io, allow `index.crates.io` and `static.crates.io`. The shared
+registry and Cargo credentials stay outside the worker's write grants.
+
+If Apple's `make`, `cc`, or `otool` reports `xcrun_db-*` errors, prefer the
+corresponding tool from the selected developer directory. If a trusted build
+requires the wrappers, replace `/TEMP` below with the absolute path printed by
+`realpath "$(getconf DARWIN_USER_TEMP_DIR)"` and merge these rules into the
+project's `.pi/sandbox.json`:
+
+```json
+{
+  "filesystem": {
+    "denyWrite": ["/TEMP/xcrun_db-*"],
+    "allowWrite": ["/TEMP/xcrun_db-????????", "/TEMP/xcrun_db"]
+  }
+}
+```
+
+The exception lets `xcrun` create an eight-character temporary suffix and
+replace the cache. This grants writes to a cache shared with other builds, not
+to the whole temporary directory.
+
 ### Allow network access
 
 By default, network access goes through the HTTP proxy. Add hosts to
