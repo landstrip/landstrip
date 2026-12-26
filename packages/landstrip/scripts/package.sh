@@ -296,9 +296,18 @@ build_appimage() {
     *) die "unsupported Linux target: $target" ;;
   esac
 
+  local manifest path_list="$context.manifests"
+  local archive_paths=(Cargo.toml Cargo.lock)
   mkdir -p "$context" || return 1
-  local manifests=(packages/*/Cargo.toml)
-  git archive "$head_commit" Cargo.toml Cargo.lock "${manifests[@]%/Cargo.toml}" \
+  git ls-tree -rz --name-only "$head_commit" -- packages/ >"$path_list" || return 1
+  while IFS= read -r -d '' manifest; do
+    case "$manifest" in
+      packages/.*|packages/*/*/*) continue ;;
+      packages/*/Cargo.toml) archive_paths+=("${manifest%/Cargo.toml}") ;;
+    esac
+  done <"$path_list" || return 1
+  rm -f -- "$path_list" || return 1
+  git --literal-pathspecs archive "$head_commit" -- "${archive_paths[@]}" \
     | "$TAR" -xf - -C "$context" || return 1
   if [[ -z "$runtime" && -f "$cache/runtime-20251108-$arch" ]]; then
     runtime="$cache/runtime-20251108-$arch"
