@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::arch;
 use super::supervise::SyscallClass;
 use anyhow::Result;
 use landstrip_linux::sockaddr;
 use landstrip_sandbox::error::Error as LandstripError;
 use landstrip_sandbox::policy::AccessPolicy;
-use linux_raw_sys::ptrace::{AUDIT_ARCH_AARCH64, AUDIT_ARCH_X86_64};
 use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
-    SeccompRule, TargetArch,
+    SeccompRule,
 };
 use socket2::{Domain, Protocol, Type};
 use std::collections::BTreeMap;
@@ -27,29 +27,6 @@ const SECCOMP_DATA_ARGS_OFFSET: u32 = 16;
 struct SockFilterProg {
     len: libc::c_ushort,
     filter: *const seccompiler::sock_filter,
-}
-
-struct Architecture {
-    target: TargetArch,
-    audit: u32,
-}
-
-impl Architecture {
-    fn current() -> Result<Self> {
-        match std::env::consts::ARCH {
-            "x86_64" => Ok(Self {
-                target: TargetArch::x86_64,
-                audit: AUDIT_ARCH_X86_64,
-            }),
-            "aarch64" => Ok(Self {
-                target: TargetArch::aarch64,
-                audit: AUDIT_ARCH_AARCH64,
-            }),
-            arch => Err(
-                LandstripError::sandbox_setup(format!("unsupported target arch: {arch}")).into(),
-            ),
-        }
-    }
 }
 
 pub(super) type RuleMap = BTreeMap<i64, Vec<SeccompRule>>;
@@ -90,9 +67,9 @@ impl FilterBuilder {
     }
 
     pub(super) fn build(self, match_action: SeccompAction) -> Result<BpfProgram> {
-        let arch = Architecture::current()?.target;
-        let filter = SeccompFilter::new(self.rules, SeccompAction::Allow, match_action, arch)
-            .map_err(LandstripError::sandbox_setup)?;
+        let filter =
+            SeccompFilter::new(self.rules, SeccompAction::Allow, match_action, arch::TARGET)
+                .map_err(LandstripError::sandbox_setup)?;
         <BpfProgram as TryFrom<SeccompFilter>>::try_from(filter)
             .map_err(|source| LandstripError::sandbox_setup(source).into())
     }
@@ -224,10 +201,6 @@ impl FilterSet {
         Sysno::delete_module,
         Sysno::kexec_load,
         Sysno::kexec_file_load,
-        #[cfg(target_arch = "x86_64")]
-        Sysno::ioperm,
-        #[cfg(target_arch = "x86_64")]
-        Sysno::iopl,
         Sysno::bpf,
         Sysno::perf_event_open,
         Sysno::userfaultfd,
@@ -264,12 +237,6 @@ impl FilterSet {
         Sysno::fremovexattr,
         Sysno::removexattrat,
         Sysno::file_setattr,
-        #[cfg(target_arch = "x86_64")]
-        Sysno::chmod,
-        #[cfg(target_arch = "x86_64")]
-        Sysno::chown,
-        #[cfg(target_arch = "x86_64")]
-        Sysno::lchown,
     ];
 
     pub(super) fn new(
@@ -349,7 +316,7 @@ impl FilterSet {
 
     fn build_eperm_filter(mode: EpermMode) -> Result<BpfProgram> {
         let mut builder = FilterBuilder::new();
-        for &syscall in Self::EPERM_SYSCALLS {
+        for &syscall in Self::EPERM_SYSCALLS.iter().chain(arch::EPERM_SYSCALLS) {
             builder.add_unconditional(i64::from(syscall.id()));
         }
         if !matches!(mode, EpermMode::Machine) {
@@ -358,7 +325,10 @@ impl FilterSet {
             }
         }
         if let EpermMode::Private { inherited_stream } = mode {
-            for &syscall in Self::STATIC_EPERM_SYSCALLS {
+            for &syscall in Self::STATIC_EPERM_SYSCALLS
+                .iter()
+                .chain(arch::STATIC_EPERM_SYSCALLS)
+            {
                 builder.add_unconditional(i64::from(syscall.id()));
             }
             let terminal_queries = [libc::TCGETS, libc::TIOCGWINSZ, libc::FIONREAD]
@@ -418,12 +388,6 @@ impl FilterSet {
                 )?],
             )?;
         }
-        #[cfg(target_arch = "x86_64")]
-        {
-            builder.add_unconditional(libc::SYS_utime);
-            builder.add_unconditional(libc::SYS_utimes);
-            builder.add_unconditional(libc::SYS_futimesat);
-        }
         let eperm = u32::try_from(libc::EPERM).map_err(|_| LandstripError::IntegerTooLarge)?;
         builder.build(SeccompAction::Errno(eperm))
     }
@@ -435,29 +399,20 @@ impl FilterSet {
             .map_err(|_| LandstripError::IntegerTooLarge)?;
         let jump_eq = u16::try_from(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K)
             .map_err(|_| LandstripError::IntegerTooLarge)?;
-        #[cfg(target_arch = "x86_64")]
-        let jump_ge = u16::try_from(libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K)
-            .map_err(|_| LandstripError::IntegerTooLarge)?;
         let jump_set = u16::try_from(libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K)
             .map_err(|_| LandstripError::IntegerTooLarge)?;
         let ret = u16::try_from(libc::BPF_RET | libc::BPF_K)
             .map_err(|_| LandstripError::IntegerTooLarge)?;
 
-        let arch = Architecture::current()?.audit;
-
         program.push(Self::bpf_stmt(load, SECCOMP_DATA_ARCH_OFFSET));
-        program.push(Self::bpf_jump(jump_eq, arch, 1, 0));
+        program.push(Self::bpf_jump(jump_eq, arch::AUDIT_ARCH, 1, 0));
         program.push(Self::bpf_stmt(ret, libc::SECCOMP_RET_KILL_PROCESS));
 
         program.push(Self::bpf_stmt(load, SECCOMP_DATA_NR_OFFSET));
-        #[cfg(target_arch = "x86_64")]
-        {
-            program.push(Self::bpf_jump(
-                jump_ge,
-                linux_raw_sys::general::__X32_SYSCALL_BIT,
-                0,
-                1,
-            ));
+        if let Some(limit) = arch::SYSCALL_LIMIT {
+            let jump_ge = u16::try_from(libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K)
+                .map_err(|_| LandstripError::IntegerTooLarge)?;
+            program.push(Self::bpf_jump(jump_ge, limit, 0, 1));
             program.push(Self::bpf_stmt(ret, libc::SECCOMP_RET_KILL_PROCESS));
         }
         let sendto_nr =

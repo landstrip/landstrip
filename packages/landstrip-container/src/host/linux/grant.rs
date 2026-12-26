@@ -22,9 +22,7 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::thread;
 use std::time::Duration;
-use syscalls::Errno;
-
-pub(super) const SYS_FCHMODAT2: i64 = 452;
+use syscalls::{Errno, Sysno};
 
 /// The socket call that applies a saved address.
 #[derive(Clone, Copy)]
@@ -705,7 +703,7 @@ impl MetadataOp {
                 MetadataTarget::Entry(at) => {
                     NixErrno::result(unsafe {
                         libc::syscall(
-                            SYS_FCHMODAT2,
+                            i64::from(Sysno::fchmodat2.id()),
                             at.dir.as_raw_fd(),
                             at.name.as_ptr(),
                             *mode,
@@ -725,7 +723,7 @@ impl MetadataOp {
                 let (dir, name, target_flags) = target.at_args(*flags);
                 NixErrno::result(unsafe {
                     libc::syscall(
-                        SYS_FCHMODAT2,
+                        i64::from(Sysno::fchmodat2.id()),
                         dir.as_raw_fd(),
                         name.as_ptr(),
                         *mode,

@@ -6,7 +6,7 @@ use super::grant::{Grant, MetadataOp, MetadataTarget, MutationGrant, OpenGrant};
 use super::notify::NotificationResult;
 use super::process::{MissingTarget, ResolvedPath, TargetProcess};
 use super::procfs::OpenHow;
-use super::supervise::Denials;
+use super::supervise::{Denials, SyscallClass};
 use landstrip_linux::denial::Denial;
 use landstrip_linux::mediation::{Access, Mutation, Refusal, Request, Target};
 use landstrip_linux::mutations::MutationSpec;
@@ -19,20 +19,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use syscalls::{Errno, Sysno};
 
-macro_rules! x86_64_syscall {
-    ($nr:ident) => {{
-        #[cfg(target_arch = "x86_64")]
-        {
-            Some(libc::$nr)
-        }
-        #[cfg(not(target_arch = "x86_64"))]
-        {
-            None::<i64>
-        }
-    }};
-}
-
-trait SyscallArg {
+pub(super) trait SyscallArg {
     fn to_u32(self) -> u32;
     fn to_i32(self) -> i32;
 }
@@ -76,12 +63,10 @@ impl MutationSpecExt for MutationSpec {
     /// What the path at `index` may name when it does not exist yet, where
     /// `source_is_directory` tells whether the first path names a directory.
     fn missing_target(&self, index: usize, source_is_directory: bool) -> MissingTarget {
-        let renames = match self.syscall {
-            #[cfg(target_arch = "x86_64")]
-            Sysno::rename => true,
-            Sysno::renameat | Sysno::renameat2 => true,
-            _ => false,
-        };
+        let renames = matches!(
+            self.syscall.grant_syscall(),
+            Sysno::renameat | Sysno::renameat2
+        );
         if self.mutation == Mutation::Mkdir || (index == 1 && renames && source_is_directory) {
             MissingTarget::Directory
         } else {
@@ -98,62 +83,29 @@ impl MutationSpecExt for MutationSpec {
         let mut paths = paths.into_iter();
         let (mut resolved, _) = paths.next().ok_or(BrokerError::InvalidAddress)?;
         let args = &request.data.args;
-        #[cfg(target_arch = "x86_64")]
-        if self.syscall == Sysno::creat {
-            return OpenGrant::new(
-                resolved,
-                libc::O_CREAT | libc::O_WRONLY | libc::O_TRUNC,
-                args[1].to_u32(),
-                0,
-            )
-            .map(Grant::Open);
+        if let Some(open) = self.syscall.open_mutation(args) {
+            return OpenGrant::new(resolved, open.flags, open.mode, open.resolve).map(Grant::Open);
         }
         let at = resolved
             .anchor
             .take()
             .ok_or_else(|| BrokerError::syscall(Errno::ENOENT))?;
         let to = paths.next().and_then(|(target, _)| target.anchor);
-        let follow = self.paths[0].follow.mode(args);
-        let syscall = match self.syscall {
-            #[cfg(target_arch = "x86_64")]
-            Sysno::rename => Sysno::renameat,
-            #[cfg(target_arch = "x86_64")]
-            Sysno::link => Sysno::linkat,
-            #[cfg(target_arch = "x86_64")]
-            Sysno::symlink => Sysno::symlinkat,
-            syscall => syscall,
-        };
-        let operation = match syscall {
+        let path_spec = &self.paths[0];
+        let follow = path_spec.follow.mode(args);
+        let operation = match self.syscall.grant_syscall() {
             Sysno::mkdirat => Ok(MutationGrant::Mkdir {
                 at,
-                mode: args[2].to_u32(),
-            }),
-            #[cfg(target_arch = "x86_64")]
-            Sysno::mkdir => Ok(MutationGrant::Mkdir {
-                at,
-                mode: args[1].to_u32(),
+                mode: args[path_spec.path + 1].to_u32(),
             }),
             Sysno::mknodat => Ok(MutationGrant::Mknod {
                 at,
-                mode: args[2].to_u32(),
-                dev: args[3],
-            }),
-            #[cfg(target_arch = "x86_64")]
-            Sysno::mknod => Ok(MutationGrant::Mknod {
-                at,
-                mode: args[1].to_u32(),
-                dev: args[2],
+                mode: args[path_spec.path + 1].to_u32(),
+                dev: args[path_spec.path + 2],
             }),
             Sysno::unlinkat => Ok(MutationGrant::Unlink {
                 at,
-                flags: args[2].to_i32(),
-            }),
-            #[cfg(target_arch = "x86_64")]
-            Sysno::unlink => Ok(MutationGrant::Unlink { at, flags: 0 }),
-            #[cfg(target_arch = "x86_64")]
-            Sysno::rmdir => Ok(MutationGrant::Unlink {
-                at,
-                flags: libc::AT_REMOVEDIR,
+                flags: self.syscall.unlink_flags(args),
             }),
             Sysno::renameat2 => Ok(MutationGrant::Rename {
                 from: at,
@@ -197,14 +149,7 @@ impl MutationSpecExt for MutationSpec {
     }
 
     fn metadata_op(&self, process: &TargetProcess, args: &[u64; 6]) -> SysResult<MetadataOp> {
-        let syscall = match self.syscall {
-            #[cfg(target_arch = "x86_64")]
-            Sysno::chmod => Sysno::fchmod,
-            #[cfg(target_arch = "x86_64")]
-            Sysno::chown | Sysno::lchown => Sysno::fchown,
-            syscall => syscall,
-        };
-        Ok(match syscall {
+        Ok(match self.syscall.grant_syscall() {
             Sysno::fchmod => MetadataOp::Chmod {
                 mode: args[1].to_u32(),
             },
@@ -270,21 +215,24 @@ impl MutationSpecExt for MutationSpec {
     }
 }
 
-struct Open {
-    flags: i32,
-    mode: u32,
-    resolve: u64,
+pub(super) trait FilesystemAbi: Sized {
+    fn path_args(self, args: &[u64; 6]) -> (RawFd, usize);
+    fn grant_syscall(self) -> Self;
+    fn open_mutation(self, args: &[u64; 6]) -> Option<Open>;
+    fn unlink_flags(self, args: &[u64; 6]) -> i32;
+}
+
+pub(super) struct Open {
+    pub(super) flags: i32,
+    pub(super) mode: u32,
+    pub(super) resolve: u64,
 }
 
 impl Open {
-    fn from_args(request: &libc::seccomp_notif, legacy_open: bool) -> SysResult<Self> {
-        let args = &request.data.args;
-        let flags_arg = if legacy_open { 1 } else { 2 };
-        let mode_arg = if legacy_open { 2 } else { 3 };
-        let flags = i32::try_from(args[flags_arg]).map_err(|_| BrokerError::InvalidAddress)?;
+    fn from_args(flags: u64, mode: u64) -> SysResult<Self> {
         Ok(Self {
-            flags,
-            mode: args[mode_arg].to_u32(),
+            flags: i32::try_from(flags).map_err(|_| BrokerError::InvalidAddress)?,
+            mode: mode.to_u32(),
             resolve: 0,
         })
     }
@@ -323,35 +271,21 @@ impl TryFrom<&libc::seccomp_notif> for OpenRequest {
     type Error = BrokerError;
 
     fn try_from(request: &libc::seccomp_notif) -> SysResult<Self> {
-        let nr = i64::from(request.data.nr);
-        let openat2 = nr == libc::SYS_openat2;
-        let legacy_open = x86_64_syscall!(SYS_open) == Some(nr);
-        let dirfd = if legacy_open {
-            libc::AT_FDCWD
-        } else {
-            request.data.args[0].to_i32()
-        };
-        let path_arg = usize::from(!legacy_open);
-        let path_ptr =
-            usize::try_from(request.data.args[path_arg]).map_err(|_| BrokerError::BadAddress)?;
+        let syscall = FsBroker::path_syscall(request)?;
+        let args = &request.data.args;
+        let (dirfd, path_arg) = syscall.path_args(args);
+        let path_ptr = usize::try_from(args[path_arg]).map_err(|_| BrokerError::BadAddress)?;
         let process = TargetProcess::from_raw(request.pid);
-        let open = if openat2 {
+        let open = if syscall == Sysno::openat2 {
             Open::from_how(request, &process)?
         } else {
-            Open::from_args(request, legacy_open)?
-        };
-        let syscall = if openat2 {
-            "openat2"
-        } else if legacy_open {
-            "open"
-        } else {
-            "openat"
+            Open::from_args(args[path_arg + 1], args[path_arg + 2])?
         };
         Ok(Self {
             dirfd,
             path: process.read_nonempty_path(path_ptr)?,
             open,
-            syscall,
+            syscall: syscall.name(),
             process,
         })
     }
@@ -416,66 +350,31 @@ impl AccessFlags {
     }
 }
 
-#[derive(Clone, Copy)]
-enum AccessSyscall {
-    Access,
-    Faccessat,
-    Faccessat2,
-}
-
-impl AccessSyscall {
-    fn from_nr(nr: i64) -> Option<Self> {
-        if x86_64_syscall!(SYS_access) == Some(nr) {
-            Some(Self::Access)
-        } else if nr == libc::SYS_faccessat {
-            Some(Self::Faccessat)
-        } else if nr == libc::SYS_faccessat2 {
-            Some(Self::Faccessat2)
-        } else {
-            None
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Access => "access",
-            Self::Faccessat => "faccessat",
-            Self::Faccessat2 => "faccessat2",
-        }
-    }
-
-    fn takes_dirfd(self) -> bool {
-        !matches!(self, Self::Access)
-    }
-
-    fn flags(self, args: &[u64; 6]) -> Option<AccessFlags> {
-        let flags = match self {
-            Self::Faccessat2 => args[3].to_i32(),
-            Self::Access | Self::Faccessat => 0,
-        };
-        AccessFlags::parse(flags)
-    }
-}
-
 struct AccessRequest {
     process: TargetProcess,
     dirfd: RawFd,
     path: PathBuf,
     mode: AccessMode,
     flags: AccessFlags,
-    syscall: AccessSyscall,
+    syscall: Sysno,
 }
 
 impl AccessRequest {
     fn from_notification(request: &libc::seccomp_notif) -> SysResult<Option<Self>> {
-        let Some(syscall) = AccessSyscall::from_nr(i64::from(request.data.nr)) else {
+        if !SyscallClass::ACCESS.contains(&i64::from(request.data.nr)) {
             return Ok(None);
-        };
+        }
+        let syscall = FsBroker::path_syscall(request)?;
         let args = &request.data.args;
-        let Some(flags) = syscall.flags(args) else {
+        let flags = if syscall == Sysno::faccessat2 {
+            args[3].to_i32()
+        } else {
+            0
+        };
+        let Some(flags) = AccessFlags::parse(flags) else {
             return Ok(None);
         };
-        let path_arg = usize::from(syscall.takes_dirfd());
+        let (dirfd, path_arg) = syscall.path_args(args);
         let path_ptr = usize::try_from(args[path_arg]).map_err(|_| BrokerError::BadAddress)?;
         let process = TargetProcess::from_raw(request.pid);
         let path = if flags.empty_path() {
@@ -485,11 +384,7 @@ impl AccessRequest {
         };
         Ok(Some(Self {
             mode: AccessMode::from(args[path_arg + 1]),
-            dirfd: if syscall.takes_dirfd() {
-                args[0].to_i32()
-            } else {
-                libc::AT_FDCWD
-            },
+            dirfd,
             path,
             flags,
             syscall,
@@ -544,6 +439,13 @@ impl AccessTarget {
 pub(super) struct FsBroker;
 
 impl FsBroker {
+    fn path_syscall(request: &libc::seccomp_notif) -> SysResult<Sysno> {
+        usize::try_from(request.data.nr)
+            .ok()
+            .and_then(Sysno::new)
+            .ok_or(BrokerError::InvalidAddress)
+    }
+
     /// Records a refused filesystem access, reporting the payload's path.
     fn denied(
         refusal: Refusal,

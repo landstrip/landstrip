@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::arch::NATIVE_MACHINE;
 use super::filter::FilterSet;
 use super::landlock::{Grant, LandlockRuleset};
 use super::mounts;
 use anyhow::{Context, Result, ensure};
-#[cfg(target_arch = "aarch64")]
-use goblin::elf::header::EM_AARCH64 as NATIVE_MACHINE;
-#[cfg(target_arch = "x86_64")]
-use goblin::elf::header::EM_X86_64 as NATIVE_MACHINE;
 use goblin::elf::header::{EI_CLASS, EI_DATA, ELFCLASS64, ELFDATA2LSB, ET_DYN, ET_EXEC, header64};
 use landstrip_linux::instance::{Instance, LaunchMode};
 use landstrip_linux::namespace::{ForkResult, Launch, NamespaceChild};

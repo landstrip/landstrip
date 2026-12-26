@@ -240,55 +240,56 @@ pub enum SyscallClass {
 }
 
 macro_rules! notification_groups {
-    ($($group:ident { $($(#[cfg($guard:meta)])? $nr:ident => $class:ident,)+ })+) => {
-        impl SyscallClass {
-            $(pub(super) const $group: &[i64] = &[
-                $($(#[cfg($guard)])? libc::$nr,)+
-            ];)+
+    (@groups $($group:ident { $($nr:ident => $class:ident,)+ })+) => {
+        impl crate::supervise::SyscallClass {
+            $(pub(in crate::host::linux) const $group: &[i64] = &[$(libc::$nr,)+];)+
 
             #[deny(unreachable_patterns)]
             /// Classifies a syscall number for mediation.
             pub fn classify(syscall: i64) -> Option<Self> {
                 match syscall {
-                    $($($(#[cfg($guard)])? libc::$nr => Some(Self::$class),)+)+
-                    _ => MutationSpec::for_container(syscall).map(Self::Mutation),
+                    $($(libc::$nr => Some(Self::$class),)+)+
+                    _ => landstrip_linux::mutations::MutationSpec::for_container(syscall)
+                        .map(Self::Mutation),
                 }
+            }
+        }
+    };
+    (ACCESS { $($access:tt)* } FILESYSTEM { $($filesystem:tt)* }) => {
+        crate::supervise::notification_groups! {
+            @groups
+            ENDPOINTS {
+                SYS_bind => Bind,
+                SYS_connect => Connect,
+            }
+            RESTRICTED_NETWORK {
+                SYS_listen => Listen,
+            }
+            ACCESS {
+                SYS_faccessat => Access,
+                SYS_faccessat2 => Access,
+                $($access)*
+            }
+            DATAGRAM_SEND {
+                SYS_sendto => Sendto,
+                SYS_sendmsg => Sendmsg,
+                SYS_sendmmsg => Sendmmsg,
+            }
+            FILESYSTEM {
+                SYS_openat => Open,
+                SYS_openat2 => Open,
+                SYS_inotify_add_watch => InotifyAddWatch,
+                $($filesystem)*
+            }
+            BROKER_MEMORY {
+                SYS_process_vm_readv => BrokerMemory,
+                SYS_process_vm_writev => BrokerMemory,
             }
         }
     };
 }
 
-notification_groups! {
-    ENDPOINTS {
-        SYS_bind => Bind,
-        SYS_connect => Connect,
-    }
-    RESTRICTED_NETWORK {
-        SYS_listen => Listen,
-    }
-    ACCESS {
-        SYS_faccessat => Access,
-        SYS_faccessat2 => Access,
-        #[cfg(target_arch = "x86_64")]
-        SYS_access => Access,
-    }
-    DATAGRAM_SEND {
-        SYS_sendto => Sendto,
-        SYS_sendmsg => Sendmsg,
-        SYS_sendmmsg => Sendmmsg,
-    }
-    FILESYSTEM {
-        SYS_openat => Open,
-        SYS_openat2 => Open,
-        SYS_inotify_add_watch => InotifyAddWatch,
-        #[cfg(target_arch = "x86_64")]
-        SYS_open => Open,
-    }
-    BROKER_MEMORY {
-        SYS_process_vm_readv => BrokerMemory,
-        SYS_process_vm_writev => BrokerMemory,
-    }
-}
+pub(super) use notification_groups;
 
 impl SyscallClass {
     /// Returns notified syscall numbers for the given policy and mediation mode.
