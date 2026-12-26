@@ -158,6 +158,9 @@ const SYSTEM_SOCKET_RULES: &str = concat!(
     "(allow system-socket (socket-domain AF_ROUTE))\n",
 );
 
+// The system resolver sends every hostname lookup through this socket.
+const RESOLVER_SOCKET: &str = "/private/var/run/mDNSResponder";
+
 enum SbplString<'a> {
     Literal(&'a str),
     Regex(&'a str),
@@ -481,6 +484,11 @@ impl ProfileBuilder {
                     self.sb,
                     "(deny network-bind (local unix-socket){})",
                     self.message
+                )?;
+                writeln!(
+                    self.sb,
+                    "(allow network-outbound (remote unix-socket {}))",
+                    PathFilter::Literal(Path::new(RESOLVER_SOCKET))
                 )?;
             }
             if let UnixSocketAccess::AllowPaths(paths) = network.unix_socket_access() {
