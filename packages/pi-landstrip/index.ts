@@ -192,12 +192,31 @@ export function resolveProcessReadPolicy(
   return { denyRead, allowRead };
 }
 
+const RESOLVER_SOCKET = '/private/var/run/mDNSResponder';
+const RESOLVER_NOTICE =
+  'Seatbelt blocks native hostname lookups, including .local. Even hosts approved for the proxy can appear unknown.';
+
+function blocksNativeLookups(
+  network: SandboxNetworkConfig,
+  sockets: readonly string[],
+  cwd: string,
+): boolean {
+  return (
+    process.platform === 'darwin' &&
+    !network.allowNetwork &&
+    !network.allowAllUnixSockets &&
+    !matchesPathPattern(RESOLVER_SOCKET, sockets, cwd)
+  );
+}
+
 export function formatSandboxPromptGuidelines(
   config: SandboxConfig,
   session?: {
     allowWrite?: readonly string[];
     allowRead?: readonly string[];
     domains?: readonly string[];
+    effectiveUnixSockets?: readonly string[];
+    cwd?: string;
     interactive?: boolean;
   },
 ): string[] {
@@ -262,6 +281,15 @@ export function formatSandboxPromptGuidelines(
     config.network.allowLocalBinding
   ) {
     networkLine += ' Local TCP and UDP binds and connections are allowed.';
+  }
+  if (
+    blocksNativeLookups(
+      config.network,
+      session?.effectiveUnixSockets ?? config.network.allowUnixSockets,
+      session?.cwd ?? process.cwd(),
+    )
+  ) {
+    networkLine += ` ${RESOLVER_NOTICE}`;
   }
   return [writeLine, readLine, networkLine];
 }
@@ -2643,6 +2671,15 @@ function createLandstripIntegrationWithPrompts(
         if (state === 'shielded') {
           warnIfAllDomainsAllowed(ctx, config);
           warnIfWindowsSecurityDowngraded(ctx, config);
+          if (
+            blocksNativeLookups(
+              config.network,
+              sessionGrants.effectiveUnixSockets(config.network.allowUnixSockets),
+              ctx.cwd,
+            )
+          ) {
+            notify(ctx, RESOLVER_NOTICE, 'info');
+          }
           enableStatus(ctx, config);
         } else if (hasTuiStatus(ctx)) {
           setSandboxStatus(ctx, ctx.ui.theme.fg('warning', 'OFF'));
@@ -2744,6 +2781,8 @@ function createLandstripIntegrationWithPrompts(
         allowWrite: session.sessionWritePaths,
         allowRead: session.sessionReadPaths,
         domains: session.sessionDomains,
+        effectiveUnixSockets: sessionGrants.effectiveUnixSockets(config.network.allowUnixSockets),
+        cwd: ctx.cwd,
         interactive: ctx.hasUI,
       });
       if (lines.length === 0) return;

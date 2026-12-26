@@ -145,11 +145,12 @@ By default, network access goes through the HTTP proxy. Add hosts to
 `network.allowedDomains`; `network.deniedDomains` takes precedence. Pi can
 prompt for new domains.
 
-On macOS, the proxy resolves hostnames, but native lookups (including `.local`)
-fail as unknown hosts. To allow them, add `/private/var/run/mDNSResponder` to
-`network.allowUnixSockets`. **This lets commands send data in DNS queries,
-bypassing `allowedDomains`.** Direct connections to the resolved addresses
-remain blocked.
+On macOS, the proxy resolves hostnames. Pi tells you and the agent when Seatbelt
+blocks native lookups, including `.local`. Programs may report an unknown host
+even for an approved domain. To allow native lookups, add
+`/private/var/run/mDNSResponder` to `network.allowUnixSockets`. **This lets
+commands send data in DNS queries, bypassing `allowedDomains`.** It does not
+permit direct connections to the resolved addresses.
 
 For local HTTP or SSH fixtures on Linux or macOS, add this to the trusted
 project's `.pi/sandbox.json`:
