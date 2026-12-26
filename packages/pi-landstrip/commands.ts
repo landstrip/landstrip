@@ -342,54 +342,69 @@ const logsSubcommand: Subcommand = {
   },
 };
 
-const SANDBOX_SUBCOMMANDS: readonly Subcommand[] = [
-  statusSubcommand,
-  {
-    name: 'doctor',
-    summary: 'Check host readiness and report ignored sandbox settings',
-    run: statusSubcommand.run,
-  },
-  policySubcommand,
-  shieldsSubcommand,
-  {
-    name: 'help',
-    summary: 'Show sandbox commands and shortcuts',
-    pane: () => 'help',
-    run: (_argv, { ctx }) => {
-      ctx.ui.notify(
-        `Commands: /sandbox [${SANDBOX_SUBCOMMANDS.map((command) => command.name).join('|')}]`,
-        'info',
-      );
-    },
-  },
-];
+interface SlashCommand {
+  readonly name: 'sandbox' | 'agents';
+  readonly description: string;
+  readonly defaultName: string;
+  readonly subcommands: readonly Subcommand[];
+  readonly includeRootTasks?: boolean;
+  readonly openUnknownInTui?: boolean;
+}
 
-const AGENTS_SUBCOMMANDS: readonly Subcommand[] = [
-  tasksSubcommand,
-  logsSubcommand,
-  subagentSubcommand,
-  primarySubcommand,
-  settingsSubcommand,
-  {
+function helpSubcommand(summary: string, getCommand: () => SlashCommand): Subcommand {
+  return {
     name: 'help',
-    summary: 'Show agent commands and shortcuts',
+    summary,
     pane: () => 'help',
     run: (_argv, { ctx }) => {
+      const { name, subcommands } = getCommand();
       ctx.ui.notify(
-        `Commands: /agents [${AGENTS_SUBCOMMANDS.map((command) => command.name).join('|')}]`,
+        `Commands: /${name} [${subcommands.map((command) => command.name).join('|')}]`,
         'info',
       );
     },
-  },
-];
+  };
+}
+
+const sandboxCommand: SlashCommand = {
+  name: 'sandbox',
+  description: 'Check host support, select shields, and inspect sandbox policy',
+  defaultName: 'status',
+  subcommands: [
+    statusSubcommand,
+    {
+      name: 'doctor',
+      summary: 'Check host readiness and report ignored sandbox settings',
+      run: statusSubcommand.run,
+    },
+    policySubcommand,
+    shieldsSubcommand,
+    helpSubcommand('Show sandbox commands and shortcuts', () => sandboxCommand),
+  ],
+};
+
+const agentsCommand: SlashCommand = {
+  name: 'agents',
+  description: 'Manage primary agents, subagents, tasks, logs, and settings',
+  defaultName: 'tasks',
+  includeRootTasks: true,
+  openUnknownInTui: true,
+  subcommands: [
+    tasksSubcommand,
+    logsSubcommand,
+    subagentSubcommand,
+    primarySubcommand,
+    settingsSubcommand,
+    helpSubcommand('Show agent commands and shortcuts', () => agentsCommand),
+  ],
+};
 
 function itemText(item: Completion): string {
   return item.search ?? item.label;
 }
 
-function getCompletionsForTable(
-  commands: readonly Subcommand[],
-  includeRootTasks: boolean,
+function getArgumentCompletions(
+  { subcommands, includeRootTasks }: SlashCommand,
   argumentPrefix: string,
   runtime?: CommandSubagentRuntime,
   contextProvider?: () => ExtensionContext | undefined,
@@ -399,7 +414,7 @@ function getCompletionsForTable(
 
   if (argv.words.length === 0 && !argv.trailing) {
     const roots: Completion[] = [
-      ...commands.map((command) => ({
+      ...subcommands.map((command) => ({
         value: command.name,
         label: command.name,
         description: command.summary,
@@ -409,7 +424,7 @@ function getCompletionsForTable(
     return fuzzyFilter(roots, argv.name, itemText);
   }
 
-  const command = commands.find((candidate) => candidate.name === argv.name);
+  const command = subcommands.find((candidate) => candidate.name === argv.name);
   const items = command?.complete?.(argv, deps) ?? [];
   return fuzzyFilter(items, argv.trailing ? '' : (argv.words.at(-1) ?? ''), itemText);
 }
@@ -419,13 +434,7 @@ export function getLandstripSandboxArgumentCompletions(
   runtime?: CommandSubagentRuntime,
   contextProvider?: () => ExtensionContext | undefined,
 ): AutocompleteItem[] {
-  return getCompletionsForTable(
-    SANDBOX_SUBCOMMANDS,
-    false,
-    argumentPrefix,
-    runtime,
-    contextProvider,
-  );
+  return getArgumentCompletions(sandboxCommand, argumentPrefix, runtime, contextProvider);
 }
 
 export function getLandstripAgentsArgumentCompletions(
@@ -433,35 +442,31 @@ export function getLandstripAgentsArgumentCompletions(
   runtime?: CommandSubagentRuntime,
   contextProvider?: () => ExtensionContext | undefined,
 ): AutocompleteItem[] {
-  return getCompletionsForTable(AGENTS_SUBCOMMANDS, true, argumentPrefix, runtime, contextProvider);
+  return getArgumentCompletions(agentsCommand, argumentPrefix, runtime, contextProvider);
 }
 
-async function dispatchCommandTable(
-  commands: readonly Subcommand[],
-  defaultName: string,
-  scope: 'sandbox' | 'agents',
+async function dispatchCommand(
+  { name, defaultName, subcommands, openUnknownInTui }: SlashCommand,
   args: string,
-  ctx: CommandContext,
-  runtime: CommandSubagentRuntime,
-  integration: LandstripIntegration,
+  deps: CommandDeps,
 ): Promise<void> {
   const argv = parseArgv(args);
-  const deps: CommandDeps = { ctx, runtime, integration };
-  const command = commands.find((candidate) => candidate.name === (argv.name || defaultName));
+  const { ctx, runtime } = deps;
+  const command = subcommands.find((candidate) => candidate.name === (argv.name || defaultName));
 
   if (!command) {
-    if (ctx.mode === 'tui' && scope !== 'sandbox') {
-      await runtime.openLandstrip(argv.raw, ctx, scope);
+    if (ctx.mode === 'tui' && openUnknownInTui) {
+      await runtime.openLandstrip(argv.raw, ctx, name);
       return;
     }
-    ctx.ui.notify(`Unknown /${scope} command: ${argv.raw}. Type /${scope} help.`, 'error');
+    ctx.ui.notify(`Unknown /${name} command: ${argv.raw}. Type /${name} help.`, 'error');
     return;
   }
 
   if (ctx.mode === 'tui') {
     const pane = command.pane?.(argv, deps);
     if (pane !== undefined) {
-      await runtime.openLandstrip(pane, ctx, scope);
+      await runtime.openLandstrip(pane, ctx, name);
       return;
     }
   }
@@ -469,59 +474,17 @@ async function dispatchCommandTable(
   await command.run(argv, deps);
 }
 
-export async function handleLandstripSandboxCommand(
-  args: string,
-  ctx: CommandContext,
-  runtime: CommandSubagentRuntime,
-  integration: LandstripIntegration,
-): Promise<void> {
-  await dispatchCommandTable(
-    SANDBOX_SUBCOMMANDS,
-    'status',
-    'sandbox',
-    args,
-    ctx,
-    runtime,
-    integration,
-  );
-}
-
-export async function handleLandstripAgentsCommand(
-  args: string,
-  ctx: CommandContext,
-  runtime: CommandSubagentRuntime,
-  integration: LandstripIntegration,
-): Promise<void> {
-  await dispatchCommandTable(
-    AGENTS_SUBCOMMANDS,
-    'tasks',
-    'agents',
-    args,
-    ctx,
-    runtime,
-    integration,
-  );
-}
-
 export function registerLandstripCommands(
   pi: ExtensionAPI,
   runtime: CommandSubagentRuntime,
   integration: LandstripIntegration,
 ): void {
-  pi.registerCommand('sandbox', {
-    description: 'Check host support, select shields, and inspect sandbox policy',
-    getArgumentCompletions: (prefix) =>
-      getLandstripSandboxArgumentCompletions(prefix, runtime, () =>
-        integration.getExtensionContext(),
-      ),
-    handler: async (args, ctx) => handleLandstripSandboxCommand(args, ctx, runtime, integration),
-  });
-  pi.registerCommand('agents', {
-    description: 'Manage primary agents, subagents, tasks, logs, and settings',
-    getArgumentCompletions: (prefix) =>
-      getLandstripAgentsArgumentCompletions(prefix, runtime, () =>
-        integration.getExtensionContext(),
-      ),
-    handler: async (args, ctx) => handleLandstripAgentsCommand(args, ctx, runtime, integration),
-  });
+  for (const command of [sandboxCommand, agentsCommand]) {
+    pi.registerCommand(command.name, {
+      description: command.description,
+      getArgumentCompletions: (prefix) =>
+        getArgumentCompletions(command, prefix, runtime, () => integration.getExtensionContext()),
+      handler: (args, ctx) => dispatchCommand(command, args, { ctx, runtime, integration }),
+    });
+  }
 }
