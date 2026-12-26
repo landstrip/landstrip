@@ -16,6 +16,16 @@ const ENV_READ_RULES = {
   '**/*.env.example': 'allow',
 } as const;
 
+function readOnlyPermissions() {
+  return {
+    '*': 'deny',
+    read: { '*': 'allow', ...ENV_READ_RULES },
+    glob: 'allow',
+    grep: 'allow',
+    list: 'allow',
+  };
+}
+
 const BUILT_IN_LANDSTRIP_CONFIG = {
   maxSubagents: 0,
   agent: {
@@ -43,16 +53,7 @@ const BUILT_IN_LANDSTRIP_CONFIG = {
       mode: 'subagent',
       prompt:
         'Inspect the codebase without editing. Return concise findings with exact file references and a recommended starting point.',
-      permission: {
-        '*': 'deny',
-        read: {
-          '*': 'allow',
-          ...ENV_READ_RULES,
-        },
-        glob: 'allow',
-        grep: 'allow',
-        list: 'allow',
-      },
+      permission: readOnlyPermissions(),
     },
     explore: {
       description: 'Codebase research with shell and web access',
@@ -60,14 +61,7 @@ const BUILT_IN_LANDSTRIP_CONFIG = {
       prompt:
         'Explore without editing. Use shell or web tools when needed, then return concise findings with file references.',
       permission: {
-        '*': 'deny',
-        read: {
-          '*': 'allow',
-          ...ENV_READ_RULES,
-        },
-        glob: 'allow',
-        grep: 'allow',
-        list: 'allow',
+        ...readOnlyPermissions(),
         bash: 'allow',
         webfetch: 'allow',
         websearch: 'allow',
