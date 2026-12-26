@@ -13,8 +13,8 @@ The package installs the [launcher] and the native executable for your host.
 
 ## Run a command
 
-This example runs `cksum` with the shield that `sandboxShields({})` selects for
-Linux or macOS. The CLI runs without shields by default.
+On Linux or macOS, `sandboxShields({})` selects a shield for `cksum`. The CLI
+runs without shields by default.
 
 ```js
 const { execFileSync } = require('node:child_process');
@@ -55,10 +55,10 @@ the launch object.
 
 ## Manage jobs
 
-Use [`/jobs`](lib/jobs.d.ts) to run a foreground process with `runJob()` or
-start a background job with `startJob()`. Both accept a `Launch` object with
-[execution, supervision and resource settings][launch settings]. The client
-converts memory sizes such as `'2G'` to a safe integer byte count.
+[`/jobs`](lib/jobs.d.ts) provides `runJob()` for foreground commands and
+`startJob()` for background jobs. Both accept a `Launch` object with [execution,
+supervision and resource settings][launch settings]. The client converts memory
+sizes such as `'2G'` to a safe integer byte count.
 
 ```js
 import { once } from 'node:events';
@@ -84,57 +84,56 @@ const job = await startJob({
 console.log(await waitJob(job.id));
 ```
 
-`runJob()` takes the CLI argument list starting with `run` and returns a handle
-with `id` and `child` for streams and events. `run.get()` reads the current
-record; `await run.stop()` stops the job and is safe to repeat or call after
-exit. These calls use the launcher environment. The default owner is
-`{ mode: 'parent' }`, so the job stops when Node exits. Set
-`{ mode: 'detached' }` to let it continue or `{ mode: 'pid', pid }` to track
-another process.
+`runJob()` takes CLI arguments starting with `run` and returns a handle with
+`id` and `child` (for streams and events). `run.get()` reads the current record.
+`await run.stop()` stops the job and is safe to repeat or call after exit. Both
+use the launcher environment.
 
-On Linux, set `payloadEnv` to replace the environment of the command in a native
-or `container` job. Use an absolute command path. `env` still sets the launcher
-and job-control environment. Pass `payloadEnv: {}` for an empty command
-environment. Landstrip reads the values from a separate descriptor and closes it
-before starting the command.
+With the default `{ mode: 'parent' }`, the job stops when Node exits. Set the
+owner to `{ mode: 'detached' }` to keep it running or `{ mode: 'pid', pid }` to
+track another process.
 
-`startJob(request, context)` returns a promise for the job record. It accepts a
-[Jobs.Start request][Jobs]. Only `startJob()` accepts `launch.execution.output`.
+On Linux, set `payloadEnv` in `runJob()` to replace a native or `container`
+command's environment. Use an absolute command path and pass `payloadEnv: {}`
+for an empty environment. Landstrip reads the values from a separate descriptor
+and closes it before launch. `env` still sets the launcher and job-control
+environment.
+
+`startJob(request, context)` accepts a [Jobs.Start request][Jobs] and returns a
+promise for the job record. Only `startJob()` accepts `launch.execution.output`.
 Background jobs are detached by default. To attach one to Node, set
 `launch.supervision.owner` to `{ mode: 'pid', pid: process.pid }`.
 
-Use `getJob(id)`, `waitJob(id, timeoutMs)` and `stopJob(id)` to manage jobs by
-ID. `listJobs()` returns running jobs only, oldest first. `waitJob()` and
-`run.wait()` return a terminal record. Omit the wait limit to wait indefinitely
-or pass a nonnegative integer in milliseconds. Zero checks immediately. A wait
-timeout rejects the promise without stopping the job.
+Manage jobs by ID with `getJob(id)`, `waitJob(id, timeoutMs)` and `stopJob(id)`.
+`listJobs()` returns running jobs only, oldest first.
 
-A `running` record has no `exitCode`. An `exited`, `stopped` or `timedOut`
-record always has one. A `failed` record may have one. Check `state` to tell a
-stop (143) or timeout (124) from a program that returned the same code.
+`waitJob()` and `run.wait()` return a terminal record. Omit the limit to wait
+indefinitely or pass a nonnegative integer in milliseconds (zero to check now).
+A wait timeout rejects the promise without stopping the job.
+
+`exitCode` is absent for `running`, optional for `failed` and required for
+`exited`, `stopped` and `timedOut`. Check `state` to distinguish a stop (143) or
+timeout (124) from a program returning the same code.
 
 ### Jobs transport
 
-By default, each Jobs request starts `landstrip serve --stdio`. The final
-`context` argument sets `cwd`, `env`, `uid` and `gid` for that process. Use the
-same context for subsequent calls so they find the same registry.
+Each Jobs request starts `landstrip serve --stdio` by default. In the final
+`context` argument, set `cwd`, `env`, `uid` and `gid` for that process or use
+`endpoint` alone to connect to a running service (`'unix:/absolute/path'` on
+Unix, `'pipe:NAME'` on Windows). The client never falls back to a subprocess.
+See [service options] for launch path resolution.
 
-To use a running service, set `endpoint` to `'unix:/absolute/path'` on Unix or
-`'pipe:NAME'` on Windows. Do not combine `endpoint` with `cwd`, `env`, `uid` or
-`gid`. The client does not fall back to a subprocess. See [service options] for
-how the service resolves launch paths.
-
-Pass the same `context` to `startJob(request, context)` and
-`waitJob(job.id, undefined, context)`. For example, use
-`{ endpoint: 'unix:/run/user/1000/landstrip.sock' }` for both calls.
+Reuse `context` to reach the same registry. For example, pass
+`{ endpoint: 'unix:/run/user/1000/landstrip.sock' }` to both
+`startJob(request, context)` and `waitJob(job.id, undefined, context)`.
 
 Named errors reject with `VarlinkError` from [`/shared`]. Check `error.error`
 for the [Varlink error name][Jobs] and `error.parameters.message` for details.
 
 ## Check host readiness
 
-Use `probeHostReadiness(shields, options)` from [`/shared`] to check the host.
-Pass shield names in activation order or `[]` to check the host without shields.
+Call `probeHostReadiness(shields, options)` from [`/shared`] with shield names
+in activation order or `[]` for an unshielded check.
 
 ```js
 import {
@@ -146,16 +145,15 @@ const result = await probeHostReadiness(sandboxShields({}));
 if (result.status !== 'ready') console.error(result.status, result.reason);
 ```
 
-The default stdio probe includes `binary` once it resolves the executable. Pass
-`{ endpoint }` to use a running service as for [Jobs](#jobs-transport), without
-binary lookup. Pass `signal` to cancel. Both transports allow 10 seconds and a
-64 KiB reply, including the final NUL.
+The default stdio probe includes `binary` once it resolves the executable. As
+with [Jobs](#jobs-transport), `{ endpoint }` uses a running service without
+binary lookup. Pass `signal` to cancel. Both transports limit probes to 10
+seconds and replies to 64 KiB including the final NUL.
 
 - `ready`: the host can run the selection.
-- `unavailable`: the probe completed with `ok: false`. `reason` gives the
-  reported error.
-- `probe-failed`: the client could not obtain a valid report for the selection.
-  `reason` describes the failure, including cancellation or timeout.
+- `unavailable`: the probe completed with `ok: false`. `reason` gives the error.
+- `probe-failed`: no valid report for the selection. `reason` explains why,
+  including cancellation or timeout.
 
 ## Read a command reply
 
@@ -163,11 +161,11 @@ Pass the raw [command reply][output] bytes (including the NUL) to
 `parseCommandReply()` from [`/shared`]. It returns the `parameters` object or
 throws `VarlinkError` for a named error.
 
-Use `parseProbeReply()` for a `doctor` or `Diagnostics.Probe` reply. It returns
-the flat [`ProbeReport`] with `ok`, `platform` and the ordered `shields` list.
-`supported` describes platform capabilities and `available` reports the host's
-capabilities. Only Linux includes `placement`, with the resource tier and cgroup
-controllers. Only `ok: false` includes `error`.
+For `doctor` or `Diagnostics.Probe`, `parseProbeReply()` returns a flat
+[`ProbeReport`] with `ok`, `platform`, the ordered `shields` list, and platform
+(`supported`) and host (`available`) capabilities. Only Linux includes
+`placement` (resource tier and cgroup controllers). Only `ok: false` includes
+`error`.
 
 On Windows, `await restrictedUserProxyPortRange(signal)` from [`/shared`] calls
 `Windows.Status` over standard I/O. It returns `{ low, high }` for a healthy
@@ -176,33 +174,34 @@ the installation is unhealthy.
 
 ## Monitor a run
 
-Create a listener before launching `run --shield NAME --monitor ENDPOINT`. The
-[`/monitor`] module provides these transports:
+Set up a [`/monitor`] transport before launching
+`run --shield NAME --monitor ENDPOINT`:
 
 - **Linux and macOS:** Pass `unix:/absolute/path` for a listening Unix socket.
-  Alternatively, call `await createMonitorPair()`, pass one socket as child
-  descriptor 3 and use `fd:3`. Close the parent's copy of that socket after
-  spawning. Close the other socket when the run ends.
+  Or call `await createMonitorPair()`, pass one socket as child descriptor 3 and
+  use `fd:3`. Close the parent's copy after spawning and the other socket when
+  the run ends.
 - **Windows:** Set `const pipe = await MonitorPipe.listen()` and pass
   `pipe.endpoint` to `--monitor`. `await pipe.accepted()` returns the first
   connected socket or `undefined` if the listener closed first. Close the
   listener with `pipe.close()` and destroy the accepted socket separately.
 
-Call `attachMonitor(socket, handlers)` on the connected socket before reading or
-writing. It handles the [monitor protocol]. `onReport` receives reports and
-sandbox failures as they arrive, even while a question is pending.
+Call `attachMonitor(socket, handlers)` on the connected socket before any I/O.
+It handles the [monitor protocol]. `onReport` receives reports and sandbox
+failures as they arrive, even while a question is pending.
 
-Return `'allow'` or `'deny'` from `onQuestion(question, signal)`; without a
-handler, the session denies all questions. Landstrip reuses the decision for the
-same operation and target until the run ends. When `pathBytes` or `targetBytes`
-is present, match policy against the exact bytes, not the display text in `path`
-or `target`. Deny the question if you cannot match the bytes.
+Return `'allow'` or `'deny'` from `onQuestion(question, signal)`. Without a
+handler, the session denies all questions. Landstrip reuses each decision for
+the same operation and target until the run ends.
 
-The session answers in call order, with at most 1,024 unanswered questions and 4
-MiB of pending question frames. Implement `onError` to handle protocol, socket
+If `pathBytes` or `targetBytes` is present, match policy against those exact
+bytes, not the display text in `path` or `target`. Deny the request if you
+cannot match the bytes.
+
+The session answers in call order and allows up to 1,024 unanswered questions
+and 4 MiB of pending question frames. Implement `onError` for protocol, socket
 or decision-handler errors. `onClose` runs once after the question's signal is
-aborted. Destroy the socket to cancel a session explicitly; do not write to it
-directly.
+aborted. Destroy the socket to cancel; never write to it directly.
 
 Use matching releases of the native binary and the API.
 
