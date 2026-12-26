@@ -366,7 +366,10 @@ failed=()
 stage_root="$(mktemp -d "$repo_root/.package-stage.XXXXXX")"
 publication_started=0
 publication_committed=0
+# Each destination has a staged source, or an empty source for removal.
 publish_paths=()
+publish_sources=()
+reports=()
 backup_root="$stage_root/backup"
 cleanup() {
   local status=$? path backup rollback_failed=0
@@ -377,7 +380,7 @@ cleanup() {
     for path in "${publish_paths[@]}"; do
       backup="$backup_root/$path"
       if [[ -f "$backup" ]]; then
-        mkdir -p "$(dirname "$path")" || rollback_failed=1
+        mkdir -p "${path%/*}" || rollback_failed=1
         mv -f "$backup" "$path" || rollback_failed=1
       else
         rm -f "$path" || rollback_failed=1
@@ -506,19 +509,26 @@ for platform in "${built[@]}"; do
   IFS='|' read -r _ _ binary <<<"$entry"
   set_artifact_names "$platform"
 
-  [[ -f "$stage_root/npm/$platform/bin/$binary" ]] \
-    || die "staged binary is missing for $platform"
-  publish_paths+=("npm/$platform/bin/$binary")
+  binary_path="npm/$platform/bin/$binary"
+  staged_path="$stage_root/$binary_path"
+  [[ -f "$staged_path" ]] || die "staged binary is missing for $platform"
+  publish_paths+=("$binary_path")
+  publish_sources+=("$staged_path")
+
+  artifact_path="artifacts/$artifact"
   for suffix in '' .sha256 .commit; do
-    [[ -f "$stage_root/artifacts/$artifact$suffix" ]] \
-      || die "staged artifact is missing: $artifact$suffix"
-    publish_paths+=("artifacts/$artifact$suffix" "$stale_artifact$suffix")
+    path="$artifact_path$suffix"
+    staged_path="$stage_root/$path"
+    [[ -f "$staged_path" ]] || die "staged artifact is missing: $artifact$suffix"
+    publish_paths+=("$path" "$stale_artifact$suffix")
+    publish_sources+=("$staged_path" '')
   done
+  reports+=("packaged $platform -> $binary_path and $artifact_path{,.sha256,.commit}")
 done
 
 for path in "${publish_paths[@]}"; do
   if [[ -f "$path" ]]; then
-    mkdir -p "$backup_root/$(dirname "$path")"
+    mkdir -p "$backup_root/${path%/*}"
     cp -p "$path" "$backup_root/$path" \
       || die "cannot back up release output: $path"
   elif [[ -e "$path" ]]; then
@@ -527,33 +537,21 @@ for path in "${publish_paths[@]}"; do
 done
 
 publication_started=1
-for platform in "${built[@]}"; do
-  entry="$(platform_entry "$platform")"
-  IFS='|' read -r _ _ binary <<<"$entry"
-  package_dir="npm/$platform"
-  set_artifact_names "$platform"
-
-  mkdir -p "$package_dir/bin" artifacts \
-    || die "cannot prepare release output for $platform"
-  mv -f "$stage_root/$package_dir/bin/$binary" "$package_dir/bin/$binary" \
-    || die "cannot publish binary for $platform"
-  for suffix in '' .sha256 .commit; do
-    mv -f "$stage_root/artifacts/$artifact$suffix" \
-      "artifacts/$artifact$suffix" \
-      || die "cannot publish artifact: $artifact$suffix"
-    rm -f "$stale_artifact$suffix" \
-      || die "cannot remove stale artifact: $stale_artifact$suffix"
-  done
+for i in "${!publish_paths[@]}"; do
+  path="${publish_paths[i]}"
+  staged_path="${publish_sources[i]}"
+  if [[ -z "$staged_path" ]]; then
+    rm -f "$path" || die "cannot remove stale artifact: $path"
+  else
+    if [[ "$path" == npm/* ]]; then
+      mkdir -p "${path%/*}" artifacts || die "cannot prepare release output: $path"
+    fi
+    mv -f "$staged_path" "$path" || die "cannot publish release output: $path"
+  fi
 done
 publication_committed=1
 
-for platform in "${built[@]}"; do
-  entry="$(platform_entry "$platform")"
-  IFS='|' read -r _ _ binary <<<"$entry"
-  set_artifact_names "$platform"
-  printf 'packaged %s -> npm/%s/bin/%s and artifacts/%s{,.sha256,.commit}\n' \
-    "$platform" "$platform" "$binary" "$artifact"
-done
+printf '%s\n' "${reports[@]}"
 if ((${#failed[@]} > 0)); then
   exit 2
 fi
