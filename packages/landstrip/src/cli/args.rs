@@ -157,7 +157,7 @@ enum CliCommand {
 #[argh(
     subcommand,
     name = "start",
-    description = "start a background job and return its id"
+    description = "register a background job and return its record"
 )]
 struct StartArgs {
     #[argh(option, description = "connect to a running Varlink service")]
