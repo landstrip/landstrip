@@ -3,9 +3,9 @@
 
 use super::CallExt;
 use crate::jobs::{Launcher, Store, WaitSlots};
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail};
 use landstrip_protocol::failure::ServiceFailure;
-use landstrip_protocol::frame::{Empty, Frame, MAX_REPLY_BYTES};
+use landstrip_protocol::frame::{Empty, Frame, MAX_REPLY_BYTES, MAX_REPLY_CAPACITY};
 use landstrip_protocol::jobs::{JobReply, ListReply, Request};
 use std::io;
 use std::sync::Arc;
@@ -23,14 +23,15 @@ impl Jobs {
         let job = match request {
             Request::Start(request) => self.launcher.start(*request)?,
             Request::List => {
-                let frame = Frame::success(ListReply {
+                let reply = ListReply {
                     jobs: Store::list(MAX_REPLY_BYTES)?,
-                })?;
-                ensure!(
-                    frame.len() as u64 <= MAX_REPLY_BYTES,
-                    "job list exceeds the frame limit"
-                );
-                return Ok(frame);
+                };
+                return match Frame::bounded_success(reply, MAX_REPLY_CAPACITY) {
+                    Err(error) if error.io_error_kind() == Some(io::ErrorKind::FileTooLarge) => {
+                        bail!("job list exceeds the frame limit")
+                    }
+                    frame => Ok(frame?),
+                };
             }
             Request::Get { id } => Store::info(&id)?,
             Request::Stop { id } => {
