@@ -59,6 +59,29 @@ impl SignalSlot {
             info: UnsafeCell::new([0u8; 128]),
         }
     }
+
+    fn ready_for(&self, tid: u64) -> Option<u32> {
+        if self.state.load(Ordering::Acquire) != SLOT_READY {
+            return None;
+        }
+        let owner = self.owner_tid.load(Ordering::Acquire);
+        if owner != tid && owner != 0 {
+            return None;
+        }
+        let signo = self.signo.load(Ordering::Relaxed);
+        (1..=64).contains(&signo).then_some(signo)
+    }
+
+    fn try_claim(&self) -> bool {
+        self.state
+            .compare_exchange(
+                SLOT_READY,
+                SLOT_CLAIMING,
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            )
+            .is_ok()
+    }
 }
 
 pub(super) struct SignalQueue {
@@ -135,39 +158,16 @@ impl SignalQueue {
             if !self.has_any() {
                 return None;
             }
-            let mut best: Option<(usize, u32, u64)> = None;
-            for (idx, slot) in self.slots.iter().enumerate() {
-                if slot.state.load(Ordering::Acquire) != SLOT_READY {
-                    continue;
-                }
-                let owner = slot.owner_tid.load(Ordering::Acquire);
-                if owner != tid && owner != 0 {
-                    continue;
-                }
-                let signo = slot.signo.load(Ordering::Relaxed);
-                if !(1..=64).contains(&signo) {
-                    continue;
-                }
-                if allowed_mask & (1u64 << (signo - 1)) == 0 {
-                    continue;
-                }
-                let seq = slot.seq.load(Ordering::Relaxed);
-                if best.is_none_or(|(_, b_sig, b_seq)| (signo, seq) < (b_sig, b_seq)) {
-                    best = Some((idx, signo, seq));
-                }
-            }
-            let (idx, _, expected_seq) = best?;
-            let slot = &self.slots[idx];
-            if slot
-                .state
-                .compare_exchange(
-                    SLOT_READY,
-                    SLOT_CLAIMING,
-                    Ordering::Acquire,
-                    Ordering::Relaxed,
-                )
-                .is_err()
-            {
+            let (slot, _, expected_seq) = self
+                .slots
+                .iter()
+                .filter_map(|slot| {
+                    let signo = slot.ready_for(tid)?;
+                    (allowed_mask & (1u64 << (signo - 1)) != 0)
+                        .then(|| (slot, signo, slot.seq.load(Ordering::Relaxed)))
+                })
+                .min_by_key(|&(_, signo, seq)| (signo, seq))?;
+            if !slot.try_claim() {
                 continue;
             }
             if slot.seq.load(Ordering::Relaxed) != expected_seq {
@@ -188,15 +188,8 @@ impl SignalQueue {
         }
         let mut mask = 0u64;
         for slot in &self.slots {
-            if slot.state.load(Ordering::Acquire) != SLOT_READY {
-                continue;
-            }
-            let owner = slot.owner_tid.load(Ordering::Acquire);
-            if owner == tid || owner == 0 {
-                let signo = slot.signo.load(Ordering::Relaxed);
-                if (1..=64).contains(&signo) {
-                    mask |= 1u64 << (signo - 1);
-                }
+            if let Some(signo) = slot.ready_for(tid) {
+                mask |= 1u64 << (signo - 1);
             }
         }
         mask
@@ -213,16 +206,7 @@ impl SignalQueue {
                 continue;
             }
             if slot.thread_only.load(Ordering::Relaxed) {
-                if slot
-                    .state
-                    .compare_exchange(
-                        SLOT_READY,
-                        SLOT_CLAIMING,
-                        Ordering::Acquire,
-                        Ordering::Relaxed,
-                    )
-                    .is_ok()
-                {
+                if slot.try_claim() {
                     self.ready_count.fetch_sub(1, Ordering::Release);
                     slot.state.store(SLOT_FREE, Ordering::Release);
                 }
