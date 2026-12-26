@@ -13,7 +13,7 @@
   "filesystem": {
     "denyRead": ["/Users", "/home"],
     "denyReadAlways": [],
-    "allowRead": [".", "~/.gitconfig", "~/.config/git/config", "/dev/null"],
+    "allowRead": [".", "~/.gitconfig", "~/.config/git/config", "~/.config/git/ignore", "/dev/null"],
     "allowWrite": [".", "/dev/null"],
     "denyWrite": [
       "**/.env",

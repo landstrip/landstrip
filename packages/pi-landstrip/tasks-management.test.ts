@@ -468,7 +468,7 @@ describe('Sandbox and Agents views', () => {
       expect(initialFrame).toMatch(/^┃ Sandbox +Landstrip /);
       expect(initialFrame).toContain(' Overview   Policy  Help');
       expect(initialFrame).not.toContain('Subagent');
-      expect(initialFrame).toContain('Read rules           8 · Workers only');
+      expect(initialFrame).toContain('Read rules           9 · Workers only');
       expect(initialFrame).toContain('Write rules          13');
       expect(initialFrame).toContain('Enter apply in global');
 
