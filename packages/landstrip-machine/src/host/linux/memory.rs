@@ -792,24 +792,23 @@ impl GuestMemory {
         })
     }
 
+    fn string_range(&self, offset: u64) -> Result<Range<usize>, Errno> {
+        let available = self.size().checked_sub(offset).ok_or(Errno::EFAULT)?;
+        if available == 0 {
+            return Err(Errno::EFAULT);
+        }
+        self.range(offset, available).map_err(|_| Errno::EFAULT)
+    }
+
     fn scan_cstring(
         &self,
         offset: u64,
         limit: usize,
         include_nul: bool,
     ) -> std::result::Result<Vec<u8>, Errno> {
-        if offset < super::vm::RESERVED_END || offset >= self.size() {
-            return Err(Errno::EFAULT);
-        }
-        let (Ok(start), Ok(available)) = (
-            usize::try_from(offset),
-            usize::try_from(self.size() - offset),
-        ) else {
-            return Err(Errno::EFAULT);
-        };
-        let max = available.min(limit);
-        let end = start + max;
-        let mut cursor = start;
+        let range = self.string_range(offset)?;
+        let end = range.start + range.len().min(limit);
+        let mut cursor = range.start;
         let mut page = [0u8; 4096];
         let mut bytes = Vec::new();
         let extra = usize::from(include_nul);
@@ -829,36 +828,27 @@ impl GuestMemory {
             bytes.extend_from_slice(chunk);
             cursor = page_end;
         }
-        if available < limit {
+        if range.len() < limit {
             Err(Errno::EFAULT)
         } else {
             Err(Errno::ENAMETOOLONG)
         }
     }
 
-    /// Reads a 16-byte `comm` buffer from payload memory at `offset`.
+    /// Reads up to 15 bytes of `comm` and pads the buffer with NULs.
     ///
     /// # Errors
     ///
-    /// Returns `EFAULT` for an invalid range or when the buffer is not terminated.
+    /// Returns `EFAULT` if memory ends before a NUL or the 15-byte limit.
     pub fn read_comm(&self, offset: u64) -> std::result::Result<[u8; 16], Errno> {
-        if offset < super::vm::RESERVED_END || offset >= self.size() {
-            return Err(Errno::EFAULT);
-        }
-        let (Ok(start), Ok(available)) = (
-            usize::try_from(offset),
-            usize::try_from(self.size() - offset),
-        ) else {
-            return Err(Errno::EFAULT);
-        };
+        let range = self.string_range(offset)?;
         let mut comm = [0u8; 16];
-        let max = available.min(15);
-        let end = start + max;
-        let mut cursor = start;
-        let mut written = 0;
+        let end = range.start + range.len().min(15);
+        let mut cursor = range.start;
         while cursor < end {
             let page_end = ((cursor + 4096) & !4095).min(end);
             let step = page_end - cursor;
+            let written = cursor - range.start;
             let chunk = &mut comm[written..written + step];
             self.try_copy_into(cursor..page_end, chunk)
                 .map_err(|_| Errno::EFAULT)?;
@@ -866,10 +856,9 @@ impl GuestMemory {
                 chunk[pos..].fill(0);
                 return Ok(comm);
             }
-            written += step;
             cursor = page_end;
         }
-        if available >= 15 {
+        if range.len() >= 15 {
             Ok(comm)
         } else {
             Err(Errno::EFAULT)
