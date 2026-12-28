@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import {
+  constants,
+  copyFileSync,
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -9,190 +13,184 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import test from 'node:test';
-import { pathToFileURL } from 'node:url';
+import test, { describe } from 'node:test';
 
-import { packageRoot, transpile } from './helper.mjs';
-
-const require = createRequire(import.meta.url);
-const apiSource = new URL('../../landstrip-api/', import.meta.url);
-const apiManifest = JSON.parse(readFileSync(new URL('package.json', apiSource), 'utf8'));
 const cliSource = new URL('../../landstrip-cli/', import.meta.url);
-const cliManifest = JSON.parse(readFileSync(new URL('package.json', cliSource), 'utf8'));
+const cliManifestPath = new URL('package.json', cliSource);
+const cliManifest = JSON.parse(readFileSync(cliManifestPath, 'utf8'));
+const platformTarget = `${process.platform}-${process.arch}`;
+const platformName = `${cliManifest.name}-${platformTarget}`;
+const platformManifestPath = new URL(
+  `../../../npm/${platformTarget}/package.json`,
+  import.meta.url,
+);
+const platformSkip = existsSync(platformManifestPath)
+  ? false
+  : `No platform package for ${platformTarget}`;
+const binaryName = process.platform === 'win32' ? 'landstrip.exe' : 'landstrip';
 
-function apiFixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'landstrip-binary-test-'));
+function cliFixture(t) {
+  const root = mkdtempSync(join(realpathSync.native(tmpdir()), 'landstrip-cli-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const apiDir = join(root, 'node_modules', '@landstrip', 'landstrip-api');
-  mkdirSync(apiDir, { recursive: true });
-  writeFileSync(join(apiDir, 'package.json'), JSON.stringify(apiManifest));
-  cpSync(new URL('lib/', apiSource), join(apiDir, 'lib'), { recursive: true });
-  const cliDir = join(root, 'node_modules', '@landstrip', 'landstrip');
+  const cliDir = join(root, 'node_modules', cliManifest.name);
   mkdirSync(cliDir, { recursive: true });
-  writeFileSync(join(cliDir, 'package.json'), JSON.stringify(cliManifest));
+  copyFileSync(cliManifestPath, join(cliDir, 'package.json'));
+  cpSync(new URL('bin/', cliSource), join(cliDir, 'bin'), { recursive: true });
   cpSync(new URL('lib/', cliSource), join(cliDir, 'lib'), { recursive: true });
-  const api = require(join(apiDir, 'lib', 'index.js'));
-  return { root, cliDir, api };
+  return {
+    root,
+    entry: join(cliDir, cliManifest.bin.landstrip),
+    platformDir: join(cliDir, 'node_modules', platformName),
+  };
 }
 
-function binaryPackage(directory, name, platform = process.platform) {
+function installPackage(directory, manifest = platformManifestPath) {
   mkdirSync(join(directory, 'bin'), { recursive: true });
-  writeFileSync(join(directory, 'package.json'), JSON.stringify({ name }));
-  const binary = join(directory, 'bin', platform === 'win32' ? 'landstrip.exe' : 'landstrip');
-  writeFileSync(binary, 'fixture binary');
+  copyFileSync(manifest, join(directory, 'package.json'));
+  return join(directory, 'bin', binaryName);
+}
+
+function copyNode(binary) {
+  copyFileSync(process.execPath, binary, constants.COPYFILE_FICLONE);
+  // Shared macOS Node builds can load libnode relative to the executable.
+  if (process.platform === 'darwin') {
+    const nodeLib = join(dirname(process.execPath), '..', 'lib');
+    if (existsSync(nodeLib)) symlinkSync(nodeLib, join(dirname(binary), '..', 'lib'), 'dir');
+  }
   return binary;
 }
 
-function installBinary(fixture, platform = process.platform, arch = process.arch) {
-  const name = fixture.api.packageName(platform, arch);
-  const directory = join(fixture.cliDir, 'node_modules', name);
-  return binaryPackage(directory, name, platform);
-}
-
-function linkPackage(fixture, directory) {
-  const link = join(fixture.cliDir, 'node_modules', fixture.api.packageName());
-  mkdirSync(dirname(link), { recursive: true });
-  symlinkSync(directory, link, 'junction');
-}
-
-for (const name of Object.keys(cliManifest.optionalDependencies)) {
-  const [platform, arch] = name.slice('@landstrip/landstrip-'.length).split('-');
-  test(`binaryPath resolves the official ${platform}-${arch} package`, (t) => {
-    const fixture = apiFixture(t);
-    assert.equal(fixture.api.packageName(platform, arch), name);
-    const binary = installBinary(fixture, platform, arch);
-    assert.equal(fixture.api.binaryPath(platform, arch), realpathSync.native(binary));
-  });
-}
-
-test('binaryPath resolves a symlinked official package', (t) => {
-  const fixture = apiFixture(t);
-  const directory = join(fixture.root, 'store', 'platform');
-  const binary = binaryPackage(directory, fixture.api.packageName());
-  linkPackage(fixture, directory);
-  assert.equal(fixture.api.binaryPath(), realpathSync.native(binary));
-});
-
-test('binaryPath resolves a binary symlink to another official package', (t) => {
-  const fixture = apiFixture(t);
-  const binary = installBinary(fixture);
-  const target = binaryPackage(join(fixture.root, 'store', 'cli'), cliManifest.name);
-  rmSync(binary);
-  symlinkSync(target, binary, 'file');
-  assert.equal(fixture.api.binaryPath(), realpathSync.native(target));
-});
-
-for (const manifest of [{ name: apiManifest.name }, null, '{invalid JSON']) {
-  test(`binaryPath rejects foreign ownership with manifest ${JSON.stringify(manifest)}`, (t) => {
-    const fixture = apiFixture(t);
-    const binary = installBinary(fixture);
-    const directory = join(fixture.root, 'foreign');
-    const target = binaryPackage(directory, 'foreign-binary');
-    writeFileSync(
-      join(directory, 'package.json'),
-      typeof manifest === 'string' ? manifest : JSON.stringify(manifest),
-    );
-    rmSync(binary);
+function linkBinary(t, target, binary) {
+  try {
     symlinkSync(target, binary, 'file');
-    assert.throws(
-      () => fixture.api.binaryPath(),
-      /Refusing to use landstrip binary outside official @landstrip\/landstrip packages/,
-    );
-  });
-}
-
-test('binaryPath skips a malformed nested manifest before the official owner', (t) => {
-  const fixture = apiFixture(t);
-  const binary = installBinary(fixture);
-  writeFileSync(join(dirname(binary), 'package.json'), '{invalid JSON');
-  assert.equal(fixture.api.binaryPath(), realpathSync.native(binary));
-});
-
-test('binaryPath preserves ownership read errors', (t) => {
-  const fixture = apiFixture(t);
-  const binary = installBinary(fixture);
-  const manifest = join(dirname(realpathSync.native(binary)), 'package.json');
-  const error = Object.assign(new Error('ownership read denied'), { code: 'EACCES' });
-  const fs = require('node:fs');
-  const read = fs.readFileSync;
-  t.mock.method(fs, 'readFileSync', (path, ...args) => {
-    if (path === manifest) throw error;
-    return read(path, ...args);
-  });
-  assert.throws(
-    () => fixture.api.binaryPath(),
-    (failure) => failure === error,
-  );
-});
-
-test('binaryPath rejects a missing platform package', (t) => {
-  const fixture = apiFixture(t);
-  assert.throws(() => fixture.api.binaryPath(), /binary package .* is not installed/);
-});
-
-test('binaryPath rejects a missing binary', (t) => {
-  const fixture = apiFixture(t);
-  rmSync(installBinary(fixture));
-  assert.throws(() => fixture.api.binaryPath(), { code: 'ENOENT' });
-});
-
-test('binaryPath rejects a directory in place of the binary', (t) => {
-  const fixture = apiFixture(t);
-  const binary = installBinary(fixture);
-  rmSync(binary);
-  mkdirSync(binary);
-  assert.throws(() => fixture.api.binaryPath(), /landstrip binary not found/);
-});
-
-test('binaryPath rejects unsupported targets', (t) => {
-  const fixture = apiFixture(t);
-  assert.throws(
-    () => fixture.api.binaryPath('unsupported', 'x64'),
-    /Unsupported landstrip platform/,
-  );
-});
-
-async function importShared(fixture) {
-  for (const dependency of ['ipaddr.js', 'picomatch', 'semver']) {
-    symlinkSync(
-      dirname(require.resolve(`${dependency}/package.json`)),
-      join(fixture.root, 'node_modules', dependency),
-      'junction',
-    );
+    return true;
+  } catch (error) {
+    if (process.platform !== 'win32' || !['EACCES', 'EPERM'].includes(error.code)) throw error;
+    t.skip(`Cannot create a file symlink: ${error.code}`);
+    return false;
   }
-  const modulePath = join(fixture.root, 'shared.mjs');
-  writeFileSync(modulePath, transpile(readFileSync(join(packageRoot, 'shared.ts'), 'utf8')));
-  return import(pathToFileURL(modulePath).href);
 }
 
-test('OpenCode caches the shared binary resolver result', async (t) => {
-  const fixture = apiFixture(t);
-  const binary = installBinary(fixture);
-  const resolve = fixture.api.binaryPath;
-  const resolver = t.mock.method(fixture.api, 'binaryPath', resolve);
-  const shared = await importShared(fixture);
-  assert.equal(shared.landstripBinaryPath(), realpathSync.native(binary));
-  assert.equal(shared.landstripBinaryPath(), realpathSync.native(binary));
-  assert.equal(resolver.mock.callCount(), 1);
-});
+function runCli({ root, entry }) {
+  const result = spawnSync(
+    process.execPath,
+    ['--no-global-search-paths', entry, '-p', 'process.execPath'],
+    {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, NODE_OPTIONS: '', NODE_PATH: '' },
+      timeout: 10_000,
+    },
+  );
+  assert.ifError(result.error);
+  assert.equal(result.signal, null, result.stderr);
+  return result;
+}
 
-test('OpenCode caches the shared binary resolver error', async (t) => {
-  const fixture = apiFixture(t);
-  const error = new Error('broken binary installation');
-  const resolver = t.mock.method(fixture.api, 'binaryPath', () => {
-    throw error;
+function assertLaunch(fixture, binary) {
+  const { status, stdout, stderr } = runCli(fixture);
+  assert.equal(status, 0, stderr);
+  assert.equal(stderr, '');
+  assert.equal(stdout.trimEnd(), realpathSync.native(binary));
+}
+
+function failureDiagnostic(fixture) {
+  const { status, stdout, stderr } = runCli(fixture);
+  assert.equal(status, 1, stderr);
+  assert.equal(stdout, '');
+  return stderr.trimEnd();
+}
+
+describe('npm CLI binary resolution', { skip: platformSkip }, () => {
+  test(`launches the official ${platformTarget} package`, (t) => {
+    const fixture = cliFixture(t);
+    const binary = copyNode(installPackage(fixture.platformDir));
+    assertLaunch(fixture, binary);
   });
-  const shared = await importShared(fixture);
-  assert.throws(
-    () => shared.landstripBinaryPath(),
-    (failure) => failure === error,
+
+  test('launches from a symlinked official package', (t) => {
+    const fixture = cliFixture(t);
+    const directory = join(fixture.root, 'store', 'platform');
+    const binary = copyNode(installPackage(directory));
+    mkdirSync(dirname(fixture.platformDir), { recursive: true });
+    symlinkSync(directory, fixture.platformDir, 'junction');
+    assertLaunch(fixture, binary);
+  });
+
+  test('launches a binary symlink to another official package', (t) => {
+    const fixture = cliFixture(t);
+    const binary = installPackage(fixture.platformDir);
+    const target = copyNode(installPackage(join(fixture.root, 'store', 'cli'), cliManifestPath));
+    if (!linkBinary(t, target, binary)) return;
+    assertLaunch(fixture, target);
+  });
+
+  for (const manifest of ['{"name":"@landstrip/landstrip-api"}', 'null', '{invalid JSON']) {
+    test(`rejects foreign ownership with manifest ${manifest}`, (t) => {
+      const fixture = cliFixture(t);
+      const binary = installPackage(fixture.platformDir);
+      const directory = join(fixture.root, 'foreign');
+      const target = join(directory, 'bin', binaryName);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, 'fixture binary');
+      writeFileSync(join(directory, 'package.json'), manifest);
+      if (!linkBinary(t, target, binary)) return;
+      assert.equal(
+        failureDiagnostic(fixture),
+        `Refusing to use landstrip binary outside official @landstrip/landstrip packages: ${realpathSync.native(target)}`,
+      );
+    });
+  }
+
+  test('skips a malformed nested manifest before the official owner', (t) => {
+    const fixture = cliFixture(t);
+    const binary = copyNode(installPackage(fixture.platformDir));
+    writeFileSync(join(dirname(binary), 'package.json'), '{invalid JSON');
+    assertLaunch(fixture, binary);
+  });
+
+  test(
+    'reports an ownership read error',
+    { skip: process.platform === 'win32' && 'Requires POSIX file permissions' },
+    (t) => {
+      const fixture = cliFixture(t);
+      const binary = installPackage(fixture.platformDir);
+      writeFileSync(binary, 'fixture binary');
+      const manifest = join(dirname(binary), 'package.json');
+      writeFileSync(manifest, '{}', { mode: 0o000 });
+      try {
+        readFileSync(manifest);
+        t.skip('Cannot make a fixture manifest unreadable for the current process');
+        return;
+      } catch (error) {
+        assert.equal(error.code, 'EACCES');
+      }
+      const stderr = failureDiagnostic(fixture);
+      assert.match(stderr, /^EACCES:.*\bopen\b/);
+      assert.ok(stderr.includes(manifest), stderr);
+    },
   );
-  assert.throws(
-    () => shared.landstripBinaryPath(),
-    (failure) => failure === error,
-  );
-  assert.equal(resolver.mock.callCount(), 1);
+
+  test('reports a missing platform package', (t) => {
+    const fixture = cliFixture(t);
+    assert.equal(
+      failureDiagnostic(fixture),
+      `The landstrip binary package ${platformName} is not installed. Reinstall @landstrip/landstrip with its platform package.`,
+    );
+  });
+
+  test('reports a missing binary', (t) => {
+    const fixture = cliFixture(t);
+    const binary = installPackage(fixture.platformDir);
+    assert.equal(failureDiagnostic(fixture), `landstrip binary not found at ${binary}`);
+  });
+
+  test('reports a directory in place of the binary', (t) => {
+    const fixture = cliFixture(t);
+    const binary = installPackage(fixture.platformDir);
+    mkdirSync(binary);
+    assert.equal(failureDiagnostic(fixture), `landstrip binary not found at ${binary}`);
+  });
 });

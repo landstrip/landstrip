@@ -1,120 +1,59 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
-import {
-  buildLandstripPolicy,
-  resolveFilesystemPatterns,
-  resolveFilesystemPolicy,
-  serializeLandstripPolicy,
-} from '@landstrip/landstrip-api/shared';
 
-test('resolveFilesystemPatterns canonicalizes paths and glob patterns', () => {
-  const baseDir = '/test/base';
-  const patterns = [
-    'relative/file.txt',
-    'glob/*.js',
-    '/absolute/path',
-    { literal: 'dir/[bracket]/file.txt' },
-    { glob: 'nested/**/*.ts' },
-  ];
-  const resolved = resolveFilesystemPatterns(patterns, baseDir);
-  assert.deepEqual(resolved, [
-    '/test/base/relative/file.txt',
-    '/test/base/glob/*.js',
-    '/absolute/path',
-    { literal: '/test/base/dir/[bracket]/file.txt' },
-    { glob: '/test/base/nested/**/*.ts' },
-  ]);
-});
+test(
+  'Landstrip resolves literal and glob selectors and anchors denies under write roots',
+  { skip: process.platform === 'win32' && 'Requires the Unix Landstrip npm executable' },
+  async (t) => {
+    const root = await mkdtemp(join(await realpath(tmpdir()), 'landstrip-policy-test-'));
+    t.after(() => rm(root, { force: true, recursive: true }));
+    const cwd = join(root, 'project');
+    await mkdir(join(cwd, 'dist'), { recursive: true });
+    const absolute = join(root, 'absolute.txt');
+    const input = {
+      filesystem: {
+        denyRead: [
+          'relative/file.txt',
+          'glob/*.js',
+          absolute,
+          { literal: 'dir/[bracket]/file.txt' },
+          { glob: 'nested/**/*.ts' },
+        ],
+        denyReadAlways: ['archive'],
+        allowWrite: ['dist'],
+        denyWrite: ['drafts'],
+        denyWriteAlways: ['archive'],
+      },
+      network: { allowNetwork: false, httpProxyPort: 8080, socksProxyPort: 1080 },
+    };
+    const output = execFileSync(
+      'landstrip',
+      ['resolve', '--policy-root', cwd, '--policy-format', 'json', '-p', '-'],
+      { cwd, encoding: 'utf8', input: JSON.stringify(input), timeout: 10_000 },
+    );
+    const { policy } = JSON.parse(output.replace(/\0$/, '')).parameters;
+    const { readDenials, writeDenials } = policy;
 
-test('resolveFilesystemPatterns handles undefined or empty inputs', () => {
-  assert.deepEqual(resolveFilesystemPatterns(undefined, '/test/base'), []);
-  assert.deepEqual(resolveFilesystemPatterns([], '/test/base'), []);
-  assert.deepEqual(resolveFilesystemPatterns(['a'], undefined), ['a']);
-});
-
-test('resolveFilesystemPolicy resolves all tiers including non-overridable tiers', () => {
-  const baseDir = '/workspace';
-  const filesystem = {
-    denyRead: ['secrets'],
-    denyReadAlways: ['root-only'],
-    allowRead: ['.'],
-    allowWrite: ['dist'],
-    denyWrite: ['src'],
-    denyWriteAlways: ['.git'],
-  };
-  const resolved = resolveFilesystemPolicy(filesystem, baseDir);
-  assert.deepEqual(resolved, {
-    denyRead: ['/workspace/secrets'],
-    denyReadAlways: ['/workspace/root-only'],
-    allowRead: ['/workspace'],
-    allowWrite: ['/workspace/dist'],
-    denyWrite: ['/workspace/src', '/workspace/dist/src'],
-    denyWriteAlways: ['/workspace/.git', '/workspace/dist/.git'],
-  });
-});
-
-test('buildLandstripPolicy constructs complete policy with proxy ports and windows', () => {
-  const policy = buildLandstripPolicy({
-    filesystem: {
-      denyRead: ['secrets'],
-      denyReadAlways: ['never-read'],
-      allowRead: ['.'],
-      allowWrite: ['.'],
-      denyWrite: ['locked'],
-      denyWriteAlways: ['never-write'],
-    },
-    network: {
-      allowNetwork: false,
-      allowLocalBinding: true,
-      allowAllUnixSockets: false,
-      allowUnixSockets: ['/tmp/sock'],
-    },
-    macos: {
-      allowTrustd: true,
-      allowMachLookup: ['com.example.service'],
-      allowAppleEvents: true,
-      allowPty: false,
-    },
-    windows: {
-      appContainerMode: 'standard',
-      allowLoopback: true,
-    },
-    baseDirectory: '/app',
-    httpProxyPort: 8080,
-    socksProxyPort: 1080,
-  });
-
-  assert.deepEqual(policy, {
-    network: {
-      allowNetwork: false,
-      allowLocalBinding: true,
-      allowAllUnixSockets: false,
-      allowUnixSockets: ['/tmp/sock'],
-      httpProxyPort: 8080,
-      socksProxyPort: 1080,
-    },
-    filesystem: {
-      denyRead: ['/app/secrets'],
-      denyReadAlways: ['/app/never-read'],
-      allowRead: ['/app'],
-      allowWrite: ['/app'],
-      denyWrite: ['/app/locked'],
-      denyWriteAlways: ['/app/never-write'],
-    },
-    macos: {
-      allowTrustd: true,
-      allowMachLookup: ['com.example.service'],
-      allowAppleEvents: true,
-      allowPty: false,
-    },
-    windows: {
-      appContainerMode: 'standard',
-      allowLoopback: true,
-    },
-  });
-
-  const serialized = serializeLandstripPolicy(policy);
-  assert.equal(typeof serialized, 'string');
-  assert.equal(serialized.endsWith('\n'), true);
-  assert.deepEqual(JSON.parse(serialized), policy);
-});
+    for (const path of [
+      absolute,
+      join(cwd, 'relative/file.txt'),
+      join(cwd, 'dir/[bracket]/file.txt'),
+    ]) {
+      assert.ok(readDenials.roots.includes(path), path);
+    }
+    for (const pattern of ['glob/*.js', 'nested/**/*.ts']) {
+      assert.ok(readDenials.patterns.includes(join(cwd, pattern)), pattern);
+    }
+    assert.ok(readDenials.alwaysRoots.includes(join(cwd, 'archive')));
+    assert.ok(policy.writeRoots.includes(join(cwd, 'dist')));
+    for (const base of [cwd, join(cwd, 'dist')]) {
+      assert.ok(writeDenials.roots.includes(join(base, 'drafts')), base);
+      assert.ok(writeDenials.alwaysRoots.includes(join(base, 'archive')), base);
+    }
+    assert.deepEqual(policy.networkAccess.connect_tcp_ports, [1080, 8080]);
+  },
+);
