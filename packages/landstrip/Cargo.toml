@@ -22,7 +22,6 @@ appimage = ["landstrip-machine/appimage"]
 selftest = [
     "dep:fastrand",
     "dep:goblin",
-    "dep:linux-raw-sys",
     "dep:socket2",
     "dep:syscalls",
 ]
@@ -66,14 +65,6 @@ goblin = { version = "0.10", optional = true, default-features = false, features
     "elf32",
     "endian_fd",
     "std",
-] }
-linux-raw-sys = { version = "0.12", optional = true, default-features = false, features = [
-    "elf_uapi",
-    "general",
-    "ioctl",
-    "mempolicy",
-    "prctl",
-    "ptrace",
 ] }
 rustix = { version = "1.1.6", features = ["net", "param", "process"] }
 socket2 = { version = "0.6", optional = true, features = ["all"] }

@@ -347,13 +347,9 @@ impl FsProbe {
 
     #[cfg(target_os = "linux")]
     fn openat2(root: &Path) -> ProbeResult {
-        use landstrip_linux::path_resolution::openat2;
-        use linux_raw_sys::general::{
-            RESOLVE_BENEATH, RESOLVE_IN_ROOT, RESOLVE_NO_SYMLINKS, open_how,
-        };
-        use nix::fcntl::{OFlag, open};
+        use nix::errno::Errno;
+        use nix::fcntl::{OFlag, OpenHow, ResolveFlag, open, openat2};
         use nix::sys::stat::Mode;
-        use std::os::fd::AsRawFd;
 
         let link = root.join("oa2_link");
         fs::write(root.join("oa2_target.txt"), b"openat2-ok")?;
@@ -361,32 +357,22 @@ impl FsProbe {
         std::os::unix::fs::symlink("oa2_target.txt", &link)?;
         let dir = File::open(root)?;
 
-        let probe = |path, resolve: u32| {
-            let how = open_how {
-                flags: 0,
-                mode: 0,
-                resolve: u64::from(resolve),
-            };
-            openat2(dir.as_raw_fd(), path, &how)
-        };
-        let expect_errno = |result, errno: i32, what: &str| match result {
-            Err(error) if error == syscalls::Errno::new(errno) => Ok(()),
+        let probe = |path, resolve| openat2(&dir, path, OpenHow::new().resolve(resolve));
+        let expect_errno = |result, errno, what: &str| match result {
+            Err(error) if error == errno => Ok(()),
             _ => Err(ProbeError::broken(what)),
         };
         expect_errno(
-            probe(c"oa2_link", RESOLVE_NO_SYMLINKS),
-            libc::ELOOP,
+            probe(c"oa2_link", ResolveFlag::RESOLVE_NO_SYMLINKS),
+            Errno::ELOOP,
             "RESOLVE_NO_SYMLINKS did not fail with ELOOP",
         )?;
         expect_errno(
-            probe(c"../open/readme.txt", RESOLVE_BENEATH),
-            libc::EXDEV,
+            probe(c"../open/readme.txt", ResolveFlag::RESOLVE_BENEATH),
+            Errno::EXDEV,
             "RESOLVE_BENEATH did not fail with EXDEV",
         )?;
-        drop(
-            probe(c"/oa2_target.txt", RESOLVE_IN_ROOT)
-                .map_err(|errno| io::Error::from_raw_os_error(errno.into_raw()))?,
-        );
+        drop(probe(c"/oa2_target.txt", ResolveFlag::RESOLVE_IN_ROOT).map_err(io::Error::from)?);
         open(&link, OFlag::O_PATH | OFlag::O_NOFOLLOW, Mode::empty()).map_err(io::Error::from)?;
         Ok(())
     }

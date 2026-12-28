@@ -359,7 +359,6 @@ dependencies = [
  "landstrip-sandbox",
  "landstrip-windows",
  "libc",
- "linux-raw-sys",
  "nix",
  "rustix",
  "serde",
