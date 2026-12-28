@@ -586,8 +586,7 @@ const tui: TuiPlugin.Definition = {
     const sockets = new Map<NetSocket, MonitorSession>();
 
     function startMonitor(sourceSessionID: string): () => void {
-      const endpoint = new SessionMonitor(directory, sourceSessionID).socketPath();
-      const server = createServer((socket) => {
+      const accept = (socket: NetSocket) => {
         const source = context.data.session.get(sourceSessionID);
         if (!source) {
           socket.destroy();
@@ -645,14 +644,49 @@ const tui: TuiPlugin.Definition = {
             console.error('opencode-landstrip: Monitor connection failed:', error),
           onClose: () => sockets.delete(socket),
         });
-      });
+      };
 
-      server.on('error', (error) => {
-        console.error('opencode-landstrip: Monitor server failed:', error);
-      });
-      server.listen(endpoint);
-      // Closing the listener unlinks the socket but preserves ongoing runs.
-      return () => server.close();
+      const initialRetryDelay = 250;
+      let retryDelay = initialRetryDelay;
+      let retryTimer: ReturnType<typeof setTimeout> | undefined;
+      let server: ReturnType<typeof createServer> | undefined;
+
+      function closeListener() {
+        const listener = server;
+        server = undefined;
+        // Closing the listener unlinks its socket but preserves ongoing runs.
+        listener?.close();
+      }
+
+      function listen() {
+        retryTimer = undefined;
+        const listener = createServer(accept);
+        server = listener;
+
+        const fail = (error: unknown) => {
+          if (server !== listener) return;
+          closeListener();
+          console.error('opencode-landstrip: Monitor server failed:', error);
+          retryTimer = setTimeout(listen, retryDelay).unref();
+          retryDelay = Math.min(retryDelay * 2, 4_000);
+        };
+        listener.on('error', fail);
+        listener.once('listening', () => {
+          if (server === listener) retryDelay = initialRetryDelay;
+        });
+
+        try {
+          listener.listen(new SessionMonitor(directory, sourceSessionID).socketPath());
+        } catch (error) {
+          fail(error);
+        }
+      }
+
+      listen();
+      return () => {
+        clearTimeout(retryTimer);
+        closeListener();
+      };
     }
 
     const refreshPermissionPresentation = (): void => {
