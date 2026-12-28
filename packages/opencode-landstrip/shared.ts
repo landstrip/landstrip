@@ -47,6 +47,13 @@ export function normalizeOptions(
   return parseSandboxConfig(options.config, onUnknownField);
 }
 
+// OpenCode passes the options in opencode.json only to the server plugin.
+export const InteractiveRpc = {
+  id: 'opencode-landstrip',
+  methods: { interactive: { input: {}, output: { type: 'boolean' } } },
+  events: {},
+} as const;
+
 export class SandboxConfigStore {
   private static template?: string;
   constructor(

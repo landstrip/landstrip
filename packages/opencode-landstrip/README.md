@@ -102,6 +102,17 @@ For headless Linux runs, configure access in advance. The monitor grants only
 filesystem requests that match policy. On macOS and Windows, permissions stay
 fixed from launch.
 
+Set `interactive` to `false` in `opencode.json` to let policy decide every
+request:
+
+```json
+{
+  "plugins": [
+    { "package": "opencode-landstrip", "options": { "interactive": false } }
+  ]
+}
+```
+
 See [landstrip(1)] for policy rules.
 
 ## Check the package
