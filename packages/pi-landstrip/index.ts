@@ -740,7 +740,7 @@ function extractDeniedPathMention(
     for (const match of line.matchAll(start)) {
       const raw = line.slice(match.index);
       const quoted = raw.match(/^([^'"`]+)['"`]/);
-      const words = (quoted ? quoted[1] : raw).replace(/[.,:;)\]]+$/, '').split(' ');
+      const words = (quoted ? quoted[1]! : raw).replace(/[.,:;)\]]+$/, '').split(' ');
       for (let count = words.length; count > 0; count -= 1) {
         const candidate = words.slice(0, count).join(' ');
         if (!existsSync(candidate)) continue;

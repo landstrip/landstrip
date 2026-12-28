@@ -52,7 +52,7 @@ export class LogSearch {
       this.key = undefined;
       this.text = '';
       const lines = stripTerminalSequences(load()).split(/\r\n?|\n/);
-      for (let i = 0; i < lines.length; i++) lines[i] = replaceControlCharacters(lines[i]);
+      for (let i = 0; i < lines.length; i++) lines[i] = replaceControlCharacters(lines[i]!);
       this.text = lines.join('\n');
       this.key = key;
     }
@@ -91,7 +91,7 @@ export class LogSearch {
     let high = offsets.length;
     while (low < high) {
       const mid = Math.floor((low + high) / 2);
-      if (offsets[mid] <= value) low = mid + 1;
+      if (offsets[mid]! <= value) low = mid + 1;
       else high = mid;
     }
     return low;
@@ -110,13 +110,16 @@ export class LogSearch {
   }
 
   highlight(theme: Theme, row: number): string {
-    const line = this.rows[row];
-    const start = this.offsets[row];
+    // The viewport supplies an index into the rows returned by update().
+    const line = this.rows[row]!;
+    const start = this.offsets[row]!;
     let hit = this.upperBound(this.hits, start - this.query.length);
     let result = '';
     let cursor = 0;
-    while (hit < this.hits.length && this.hits[hit] < start + line.length) {
-      const from = this.hits[hit] - start;
+    while (hit < this.hits.length) {
+      const offset = this.hits[hit]!;
+      if (offset >= start + line.length) break;
+      const from = offset - start;
       const to = from + this.query.length;
       const left = Math.max(0, from);
       const match = line.slice(left, to);
@@ -137,7 +140,7 @@ export class LogSearch {
         : 'No matches';
     const available = Math.max(4, width - visibleWidth(count) - 1);
     const field = this.input.focused
-      ? this.input.render(available)[0]
+      ? this.input.render(available)[0]!
       : truncateToWidth(`/ ${this.query}`, available);
     return `${field}${' '.repeat(Math.max(1, available - visibleWidth(field) + 1))}${theme.fg('accent', count)}`;
   }

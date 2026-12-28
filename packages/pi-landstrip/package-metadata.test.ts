@@ -61,11 +61,10 @@ describe('package metadata', () => {
 
     expect(extensionPackage.version).toBe(version);
     expect(extensionLock.version).toBe(version);
-    expect(extensionLock.packages[''].version).toBe(version);
+    const lockedRoot = extensionLock.packages[''];
+    expect(lockedRoot?.version).toBe(version);
     expect(extensionPackage.dependencies?.['@landstrip/landstrip-api']).toBe(`^${version}`);
-    expect(extensionLock.packages[''].dependencies?.['@landstrip/landstrip-api']).toBe(
-      `^${version}`,
-    );
+    expect(lockedRoot?.dependencies?.['@landstrip/landstrip-api']).toBe(`^${version}`);
 
     for (const packageName of [
       '@landstrip/landstrip-api',
@@ -74,12 +73,12 @@ describe('package metadata', () => {
     ]) {
       expectLockedPackage(extensionLock, packageName, version);
     }
-    const lockedApi = extensionLock.packages['node_modules/@landstrip/landstrip-api'];
+    const lockedApi = extensionLock.packages['node_modules/@landstrip/landstrip-api']!;
     expect(lockedApi.dependencies).toEqual(apiPackage.dependencies);
     expect(lockedApi.bin).toBeUndefined();
     expect(lockedApi.optionalDependencies).toBeUndefined();
     expect(
-      extensionLock.packages['node_modules/@landstrip/landstrip'].optionalDependencies,
+      extensionLock.packages['node_modules/@landstrip/landstrip']!.optionalDependencies,
     ).toEqual(cliPackage.optionalDependencies);
   });
 

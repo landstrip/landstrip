@@ -181,7 +181,7 @@ export class PolicyInspector {
       else header.push(theme.fg('accent', `/ ${this.filter.getValue()}`));
       header.push(theme.fg('dim', `${matches} ${matches === 1 ? 'match' : 'matches'}`));
     } else if (this.expanded) {
-      header.push(theme.bold(`${this.groups[this.selected].label} · ${matches}`));
+      header.push(theme.bold(`${this.groups[this.selected]!.label} · ${matches}`));
     }
     if (!lines.length)
       lines.push(theme.fg('muted', this.searching ? 'No matching rules.' : 'No rules.'));

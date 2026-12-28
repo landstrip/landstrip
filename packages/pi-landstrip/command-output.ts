@@ -99,7 +99,7 @@ export class CommandLogPager {
     let trimmedLast: string | undefined;
     let row = 0;
     for (const { offset, text } of readLines(fd, 0, stamp.size, this.scratch)) {
-      if (row - checkpoints[checkpoints.length - 1].row >= stride) {
+      if (row - checkpoints[checkpoints.length - 1]!.row >= stride) {
         checkpoints.push({ offset, row });
         if (checkpoints.length > MAX_CHECKPOINTS) {
           checkpoints = checkpoints.filter((_, i) => i % 2 === 0);
@@ -134,16 +134,18 @@ export class CommandLogPager {
     if (!window || start < window.start || end > window.start + window.rows.length) {
       const from = Math.max(0, start - PAGE_PADDING);
       const to = Math.min(last.total, end + PAGE_PADDING);
+      // Checkpoint pruning keeps row 0, so the scan stops before running out.
       let i = this.checkpoints.length - 1;
-      while (this.checkpoints[i].row > from) i--;
-      let { offset, row } = this.checkpoints[i];
+      let checkpoint = this.checkpoints[i]!;
+      while (checkpoint.row > from) checkpoint = this.checkpoints[--i]!;
+      let { offset, row } = checkpoint;
       const rows: string[] = [];
       for (const line of readLines(fd, offset, stamp.size, this.scratch)) {
         const wrapped = this.wrap(line.offset === last.offset ? line.text.trimEnd() : line.text);
         const first = Math.max(0, from - row);
         const limit = Math.min(wrapped.length, to - row);
         for (let j = first; j < limit; j++) {
-          const text = clampLineToWidth(wrapped[j], this.renderWidth);
+          const text = clampLineToWidth(wrapped[j]!, this.renderWidth);
           // Do not keep slices of a potentially very long source line alive.
           rows.push(Buffer.from(text, 'utf16le').toString('utf16le'));
         }

@@ -14,7 +14,7 @@ export interface WorkerAuthSnapshot {
 
 // Pi 0.84.4 request implementations read these values from options.env. Never
 // copy a provider prefix (or process.env) wholesale into the private snapshot.
-const PROVIDER_ENVIRONMENT_KEYS: Readonly<Record<string, readonly string[]>> = {
+const PROVIDER_ENVIRONMENT_KEYS = {
   'amazon-bedrock': [
     'AWS_REGION',
     'AWS_DEFAULT_REGION',
@@ -39,7 +39,13 @@ const PROVIDER_ENVIRONMENT_KEYS: Readonly<Record<string, readonly string[]>> = {
     'AZURE_OPENAI_API_VERSION',
     'AZURE_OPENAI_DEPLOYMENT_NAME_MAP',
   ],
-};
+} as const satisfies Record<string, readonly string[]>;
+
+function hasProviderEnvironment(
+  provider: string,
+): provider is keyof typeof PROVIDER_ENVIRONMENT_KEYS {
+  return Object.hasOwn(PROVIDER_ENVIRONMENT_KEYS, provider);
+}
 
 class UnsupportedWorkerAuthError extends Error {}
 
@@ -50,13 +56,9 @@ function providerRequestAuth(
 ): AuthResult {
   const implementation = model?.api === 'bedrock-converse-stream' ? 'amazon-bedrock' : model?.api;
   const selected =
-    implementation && Object.hasOwn(PROVIDER_ENVIRONMENT_KEYS, implementation)
-      ? implementation
-      : provider;
+    implementation && hasProviderEnvironment(implementation) ? implementation : provider;
   const ambient: Record<string, string> = {};
-  const keys = Object.hasOwn(PROVIDER_ENVIRONMENT_KEYS, selected)
-    ? PROVIDER_ENVIRONMENT_KEYS[selected]
-    : [];
+  const keys = hasProviderEnvironment(selected) ? PROVIDER_ENVIRONMENT_KEYS[selected] : [];
   for (const name of keys) {
     const value = process.env[name];
     if (value !== undefined) ambient[name] = value;

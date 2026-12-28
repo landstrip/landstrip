@@ -1701,7 +1701,7 @@ function permissionResources(tool: string, input: Record<string, unknown>, cwd: 
     /^\*\*\* Move to: (.+)$/gm,
   ]) {
     for (const match of input.patchText.matchAll(header)) {
-      paths.add(permissionPath(match[1].trim(), cwd, projectRoot));
+      paths.add(permissionPath(match[1]!.trim(), cwd, projectRoot));
     }
   }
   return paths.size ? [...paths] : ['*'];
@@ -3613,12 +3613,13 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     if (catalog.diagnostics.length > 0) return;
 
     const agents = availableAgents(catalog).filter(isPrimaryAgent);
-    if (agents.length === 0) {
+    const firstAgent = agents[0];
+    if (!firstAgent) {
       ctx.ui.notify('No primary agents are available', 'warning');
       return;
     }
-    if (agents.length === 1 && agents[0]?.name === this.primaryAgent?.name) {
-      ctx.ui.notify(`Only one primary agent is available: ${agents[0].name}`, 'info');
+    if (agents.length === 1 && firstAgent.name === this.primaryAgent?.name) {
+      ctx.ui.notify(`Only one primary agent is available: ${firstAgent.name}`, 'info');
       return;
     }
 
@@ -5257,7 +5258,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       if (isActive(task)) targets.push(task);
       const descendants = children.get(id);
       if (!descendants) continue;
-      for (let i = descendants.length - 1; i >= 0; i--) stack.push(descendants[i]);
+      for (let i = descendants.length - 1; i >= 0; i--) stack.push(descendants[i]!);
     }
     return targets;
   }
