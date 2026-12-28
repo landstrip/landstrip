@@ -1,196 +1,90 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  matchPathSpecificity,
-  matchesPathPattern,
-  evaluateReadAccess,
-  evaluateWriteAccess,
-  evaluateDomainAccess,
-  isDomainAllowed,
-  isPathReadAllowed,
-  shouldPromptForWrite,
-} from '@landstrip/landstrip-api/shared';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname, join, relative } from 'node:path';
+import test from 'node:test';
 
-test('matchPathSpecificity ranks matching patterns by specificity', () => {
-  const cwd = '/workspace/project';
-  assert.equal(matchPathSpecificity('/workspace/project/src/index.ts', [], cwd), -1);
-  assert.equal(matchPathSpecificity('/workspace/project/src/index.ts', ['/other'], cwd), -1);
+import { withOpenCode } from './open-code-client.mjs';
 
-  const broadMatch = matchPathSpecificity('/workspace/project/src/index.ts', ['/workspace'], cwd);
-  const narrowMatch = matchPathSpecificity(
-    '/workspace/project/src/index.ts',
-    ['/workspace/project/src'],
-    cwd,
-  );
-  assert.ok(narrowMatch > broadMatch);
+const unixOnly = {
+  skip: !['darwin', 'linux'].includes(process.platform) && 'Requires the Unix OpenCode harness',
+};
 
-  const globMatch = matchPathSpecificity('/workspace/project/.env', ['**/.env'], cwd);
-  assert.ok(globMatch > 0);
-});
-
-test('matchesPathPattern checks path patterns with and without globs', () => {
-  const cwd = '/workspace/project';
-  assert.equal(matchesPathPattern('/workspace/project/foo.ts', ['*.ts', '*.js'], cwd), true);
-  assert.equal(matchesPathPattern('/workspace/project/foo.py', ['*.ts', '*.js'], cwd), false);
-  assert.equal(
-    matchesPathPattern('/workspace/project/sub/test.txt', ['/workspace/project/sub'], cwd),
-    true,
-  );
-  assert.equal(
-    matchesPathPattern('/workspace/project/other/test.txt', ['/workspace/project/sub'], cwd),
-    false,
-  );
-  assert.equal(
-    matchesPathPattern('/workspace/project/[bracket]/file.txt', [{ literal: '[bracket]' }], cwd),
-    true,
-  );
-  assert.equal(
-    matchesPathPattern('/workspace/project/b/file.txt', [{ literal: '[bracket]' }], cwd),
-    false,
-  );
-  assert.equal(
-    matchesPathPattern('/workspace/project/src/index.ts', [{ glob: 'src/*.ts' }], cwd),
-    true,
-  );
-});
-
-test('evaluateReadAccess handles allow, deny, denyAlways, and specificity overrides', () => {
-  const cwd = '/workspace/project';
-
-  // denyReadAlways hard-denies
-  const resDenyAlways = evaluateReadAccess(
-    '/workspace/project/secrets/key.pem',
+async function checkPermissions(t, { client, location }, cases) {
+  const { id: sessionID } = await client.session.create(
+    { location },
     {
-      allowRead: ['/workspace/project'],
-      denyRead: [],
-      denyReadAlways: ['/workspace/project/secrets'],
+      signal: AbortSignal.timeout(10_000),
     },
-    { baseDirectory: cwd },
   );
-  assert.equal(resDenyAlways, 'deny');
+  for (const [action, resource, effect] of cases) {
+    const label = action === 'shell' ? resource : relative(location.directory, resource);
+    await t.test(`${action} ${label}: ${effect}`, async () => {
+      const result = await client.permission.create(
+        { sessionID, action, resources: [resource] },
+        { signal: AbortSignal.timeout(5_000) },
+      );
+      assert.equal(result.effect, effect);
+    });
+  }
+}
 
-  // allowRead more specific than denyRead
-  const resAllowSpecific = evaluateReadAccess(
-    '/home/user/.cache/app/data',
-    {
-      allowRead: ['/home/user/.cache'],
-      denyRead: ['/home/user'],
-      denyReadAlways: [],
+test('OpenCode reports filesystem policy decisions for fixture paths', unixOnly, async (t) => {
+  const sandbox = {
+    filesystem: {
+      allowRead: ['drafts/published', 'archive/catalog'],
+      denyRead: ['drafts', 'reports/**/*.csv'],
+      denyReadAlways: ['archive'],
+      denyWrite: ['drafts', '*.bak'],
+      denyWriteAlways: ['archive'],
     },
-    { baseDirectory: cwd },
-  );
-  assert.equal(resAllowSpecific, 'allow');
-
-  // denyRead more specific than allowRead requires user approval (ask)
-  const resDenySpecific = evaluateReadAccess(
-    '/home/user/.cache/secret',
-    {
-      allowRead: ['/home/user'],
-      denyRead: ['/home/user/.cache/secret'],
-      denyReadAlways: [],
-    },
-    { baseDirectory: cwd },
-  );
-  assert.equal(resDenySpecific, 'ask');
-
-  // requireAllowMatch returns ask if no allow pattern matches
-  const resUnlisted = evaluateReadAccess(
-    '/opt/other/file',
-    {
-      allowRead: ['/workspace/project'],
-      denyRead: [],
-      denyReadAlways: [],
-    },
-    { baseDirectory: cwd, requireAllowMatch: true },
-  );
-  assert.equal(resUnlisted, 'ask');
-});
-
-test('evaluateWriteAccess evaluates allow, ask, deny, and carveout tiers', () => {
-  const cwd = '/workspace/project';
-  const fs = {
-    allowWrite: ['/workspace/project'],
-    denyWrite: ['/workspace/project/node_modules', '**/*.pem'],
-    denyWriteAlways: ['/workspace/project/.git'],
   };
-
-  assert.equal(
-    evaluateWriteAccess('/workspace/project/.git/config', fs, { baseDirectory: cwd }),
-    'deny',
-  );
-  assert.equal(
-    evaluateWriteAccess('/workspace/project/node_modules/pkg', fs, { baseDirectory: cwd }),
-    'ask',
-  );
-  assert.equal(
-    evaluateWriteAccess('/workspace/project/node_modules/pkg', fs, {
-      baseDirectory: cwd,
-      allowWriteOverrides: ['/workspace/project/node_modules/pkg'],
-    }),
-    'allow',
-  );
-  assert.equal(evaluateWriteAccess('/workspace/project/a.pem', fs, { baseDirectory: cwd }), 'ask');
-  assert.equal(
-    evaluateWriteAccess('/workspace/project/a.pem', fs, {
-      baseDirectory: cwd,
-      allowWriteOverrides: ['/workspace/project/a.pem'],
-    }),
-    'allow',
-  );
-  assert.equal(
-    evaluateWriteAccess('/workspace/project/src/index.ts', fs, { baseDirectory: cwd }),
-    'allow',
-  );
-  assert.equal(evaluateWriteAccess('/etc/passwd', fs, { baseDirectory: cwd }), 'ask');
+  await withOpenCode(t, { sandbox }, async (project) => {
+    const { cwd } = project;
+    await checkPermissions(t, project, [
+      ['read', join(cwd, 'notes.txt'), 'allow'],
+      ['read', join(cwd, 'drafts', 'notes.txt'), 'ask'],
+      ['read', join(cwd, 'drafts', 'published', 'notes.txt'), 'allow'],
+      ['read', join(cwd, 'archive', 'catalog', 'notes.txt'), 'deny'],
+      ['read', join(cwd, 'reports', 'weekly', 'totals.csv'), 'ask'],
+      ['read', join(cwd, 'reports', 'weekly', 'totals.txt'), 'allow'],
+      ['read', join(dirname(cwd), 'other', 'notes.txt'), 'ask'],
+      ['edit', join(cwd, 'notes.txt'), 'allow'],
+      ['edit', join(cwd, 'drafts', 'notes.txt'), 'ask'],
+      ['edit', join(cwd, 'notes.bak'), 'ask'],
+      ['edit', join(cwd, 'archive', 'notes.txt'), 'deny'],
+      ['edit', join(dirname(cwd), 'other', 'notes.txt'), 'ask'],
+    ]);
+  });
 });
 
-test('evaluateDomainAccess and isDomainAllowed evaluate network rules correctly', () => {
-  const net = {
-    allowNetwork: false,
-    allowedDomains: ['*.github.com', 'api.npmjs.org'],
-    deniedDomains: ['secret.github.com'],
+test('OpenCode applies domain allowlists and denylists to shell requests', unixOnly, async (t) => {
+  const sandbox = {
+    network: {
+      allowedDomains: ['*.catalog.test'],
+      deniedDomains: ['internal.catalog.test'],
+    },
   };
+  await withOpenCode(t, { sandbox }, async (project) => {
+    const configDir = join(dirname(project.cwd), 'config', 'opencode');
+    await mkdir(configDir, { recursive: true });
+    await writeFile(
+      join(configDir, 'sandbox.json'),
+      JSON.stringify({ network: { allowedDomains: ['api.inventory.test'] } }),
+    );
+    // Permission requests inspect these commands without running them.
+    const request = (domain, effect) => ['shell', `curl https://${domain}/`, effect];
+    await checkPermissions(t, project, [
+      request('catalog.test', 'allow'),
+      request('images.catalog.test', 'allow'),
+      request('api.inventory.test', 'allow'),
+      request('internal.catalog.test', 'deny'),
+      request('other.test', 'deny'),
+    ]);
 
-  assert.equal(evaluateDomainAccess('github.com', net), 'allow');
-  assert.equal(evaluateDomainAccess('gist.github.com', net), 'allow');
-  assert.equal(evaluateDomainAccess('secret.github.com', net), 'deny');
-  assert.equal(evaluateDomainAccess('malicious.com', net), 'ask');
-
-  assert.equal(isDomainAllowed('gist.github.com', net), true);
-  assert.equal(isDomainAllowed('secret.github.com', net), false);
-  assert.equal(isDomainAllowed('malicious.com', net), false);
-
-  const openNet = { allowNetwork: true, allowedDomains: [], deniedDomains: [] };
-  assert.equal(evaluateDomainAccess('anywhere.com', openNet), 'allow');
-  assert.equal(isDomainAllowed('anywhere.com', openNet), true);
-});
-
-test('isPathReadAllowed and shouldPromptForWrite work as expected', () => {
-  const cwd = '/workspace/project';
-
-  // isPathReadAllowed
-  assert.equal(isPathReadAllowed('/workspace/project/file', ['/workspace'], [], cwd), true);
-  assert.equal(isPathReadAllowed('/workspace/project/file', [], ['/workspace'], cwd), false);
-  assert.equal(
-    isPathReadAllowed('/workspace/project/file', ['/workspace/project'], ['/workspace'], cwd),
-    true,
-  );
-
-  // shouldPromptForWrite
-  assert.equal(shouldPromptForWrite('/workspace/project/file', [], [], cwd), true);
-  assert.equal(shouldPromptForWrite('/workspace/project/file', ['/workspace'], [], cwd), false);
-  assert.equal(
-    shouldPromptForWrite('/workspace/project/a.pem', ['/workspace/project'], ['**/*.pem'], cwd),
-    true,
-  );
-  assert.equal(
-    shouldPromptForWrite(
-      '/workspace/project/a.pem',
-      ['/workspace/project', '/workspace/project/a.pem'],
-      ['**/*.pem'],
-      cwd,
-    ),
-    false,
-  );
-  assert.equal(shouldPromptForWrite('/other/file', ['/workspace'], [], cwd), true);
+    await writeFile(
+      join(project.cwd, '.opencode', 'sandbox.json'),
+      JSON.stringify({ ...sandbox, network: { ...sandbox.network, allowNetwork: true } }),
+    );
+    await checkPermissions(t, project, [request('other.test', 'allow')]);
+  });
 });

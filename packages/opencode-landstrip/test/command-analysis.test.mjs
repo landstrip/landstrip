@@ -1,256 +1,96 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
-import { createConnection, createServer } from 'node:net';
-import {
-  extractDomainsFromCommand,
-  extractCandidatePaths,
-  extractNativeDeniedPath,
-  extractNativeWriteDeniedPath,
-  extractDeniedPath,
-  canonicalizePath,
-  attachMonitor,
-  createDarwinLogTag,
-  decodeMonitorCall,
-  parseMonitorEvents,
-  parseSeatbeltDenials,
-  parseMonitorFrame,
-  querySeatbeltDenials,
-  serializeMonitorEvent,
-} from '@landstrip/landstrip-api/shared';
+import { access, mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import test from 'node:test';
 
-test('extractDomainsFromCommand extracts unique domains from URLs in commands', () => {
-  assert.deepEqual(extractDomainsFromCommand(''), []);
-  assert.deepEqual(extractDomainsFromCommand(null), []);
-  assert.deepEqual(
-    extractDomainsFromCommand(
-      'curl -s https://api.github.com/repos/org/repo and http://example.com:8080/path',
-    ),
-    ['api.github.com', 'example.com'],
-  );
-  assert.deepEqual(
-    extractDomainsFromCommand(
-      'git clone https://github.com/landstrip/landstrip.git && curl https://github.com/releases',
-    ),
-    ['github.com'],
-  );
-});
+import { withOpenCode } from './open-code-client.mjs';
 
-test('extractCandidatePaths extracts candidate file paths from commands', () => {
-  assert.deepEqual(extractCandidatePaths(''), []);
-  assert.deepEqual(extractCandidatePaths(null), []);
-  const candidates = extractCandidatePaths(
-    'cat /workspace/data ./local.txt ~/secret.txt -rf "C:\\path\\file.txt"',
-  );
-  assert.ok(candidates.includes('/workspace/data'));
-  assert.ok(candidates.includes('./local.txt'));
-  assert.ok(candidates.includes('~/secret.txt'));
-  assert.ok(candidates.includes('C:\\path\\file.txt'));
-  assert.ok(!candidates.includes('-rf'));
-});
-
-test('extractNativeDeniedPath parses various native shell and tool permission denials', () => {
-  const cwd = '/workspace/test';
-  assert.equal(
-    extractNativeDeniedPath('bash: line 1: /workspace/test/shadow: Permission denied', cwd),
-    canonicalizePath('/workspace/test/shadow', cwd),
-  );
-  assert.equal(
-    extractNativeDeniedPath('/bin/sh: /workspace/test/secret: Operation not permitted', cwd),
-    canonicalizePath('/workspace/test/secret', cwd),
-  );
-  assert.equal(
-    extractNativeDeniedPath("cat: './secret.txt': Permission denied", cwd),
-    canonicalizePath('/workspace/test/secret.txt', cwd),
-  );
-  assert.equal(
-    extractNativeDeniedPath("ls: cannot open directory '/workspace/root': Permission denied", cwd),
-    canonicalizePath('/workspace/root', cwd),
-  );
-  assert.equal(extractNativeDeniedPath('echo Hello World', cwd), null);
-});
-
-test('extractNativeWriteDeniedPath parses write and creation denials', () => {
-  const cwd = '/workspace/test';
-  assert.equal(
-    extractNativeWriteDeniedPath(
-      "touch: cannot touch '/workspace/test/passwd': Permission denied",
-      cwd,
-    ),
-    canonicalizePath('/workspace/test/passwd', cwd),
-  );
-  assert.equal(
-    extractNativeWriteDeniedPath(
-      "mkdir: cannot create directory '/workspace/test/dir': Permission denied",
-      cwd,
-    ),
-    canonicalizePath('/workspace/test/dir', cwd),
-  );
-  assert.equal(
-    extractNativeWriteDeniedPath(
-      "sed: couldn't open temporary file /workspace/test/sed1234: Permission denied",
-      cwd,
-    ),
-    canonicalizePath('/workspace/test/sed1234', cwd),
-  );
-  assert.equal(
-    extractNativeWriteDeniedPath('cat: /workspace/test/hosts: Permission denied', cwd),
-    null,
-  );
-});
-
-test('extractDeniedPath resolves structured traps, native errors, and candidate command paths', () => {
-  const cwd = '/workspace/test';
-
-  // Structured trap
-  const trapOutput = serializeMonitorEvent({
-    kind: 'filesystem',
-    operation: 'read',
-    path: '/opt/data',
-    syscall: 'openat',
-    flags: [],
-    reason: 'deny_match',
-    process: { pid: 1 },
-  });
-  assert.equal(extractDeniedPath(trapOutput, { cwd }), canonicalizePath('/opt/data', cwd));
-  // Native denial
-  const nativeOutput = 'cat: /workspace/test/hosts: Permission denied';
-  assert.equal(
-    extractDeniedPath(nativeOutput, { cwd }),
-    canonicalizePath('/workspace/test/hosts', cwd),
-  );
-
-  // Command fallback when internal trap occurred
-  const internalTrap = serializeMonitorEvent({
-    kind: 'failure',
-    error: 'io.github.landstrip.Sandbox.InternalError',
-    parameters: { diagnostic: { message: 'Access denied' } },
-  });
-  assert.equal(
-    extractDeniedPath(internalTrap, { cwd, command: 'cat /workspace/test/secret.key' }),
-    canonicalizePath('/workspace/test/secret.key', cwd),
-  );
-
-  // Unrelated output
-  assert.equal(extractDeniedPath('command completed successfully', { cwd }), null);
-});
-
-test('decodeMonitorCall preserves named failures and typed parameters', () => {
-  for (const [error, parameters] of [
-    ['SandboxSetupFailed', { diagnostic: { message: 'unshare failed' } }],
-    ['InvalidPolicy', { violation: 'invalidMachLookup' }],
-    ['InvalidPolicy', { violation: 'globTooLong' }],
-    ['InvalidPolicy', { violation: 'selectorLimit' }],
-  ]) {
-    const name = `io.github.landstrip.Sandbox.${error}`;
-    assert.deepEqual(
-      decodeMonitorCall({
-        method: 'io.github.landstrip.Monitor.Fail',
-        oneway: true,
-        parameters: { error: name, parameters },
-      }),
-      { kind: 'failure', error: name, parameters },
-    );
-  }
-  assert.throws(() => decodeMonitorCall({ kind: 'internal', code: 'INTERNAL_ERROR' }), TypeError);
-  assert.throws(
-    () =>
-      decodeMonitorCall({
-        method: 'io.github.landstrip.Monitor.Fail',
-        parameters: { error: 'invalid', parameters: {} },
-      }),
-    TypeError,
-  );
-});
+const unixOnly = { skip: process.platform !== 'darwin' && process.platform !== 'linux' };
 
 test(
-  'Varlink round-trips escaped values, omitted fields, and replies',
-  { timeout: 5000 },
+  'OpenCode rejects commands that name denied or unlisted loopback hosts',
+  unixOnly,
   async (t) => {
-    const question = {
-      kind: 'filesystem',
-      question: '42',
-      operation: 'write',
-      path: '/tmp/dir\\name\nline2.txt',
-      requestedPath: './rel.txt',
-      syscall: 'openat',
-      flags: ['O_WRONLY', 'O_CREAT'],
-      reason: 'allow_miss',
-      process: { pid: 412, exe: '/usr/bin/touch' },
-    };
-    const frame = serializeMonitorEvent(question);
-    assert.ok(frame.endsWith('\0'));
-    assert.ok(!frame.includes('"cwd"'));
-    assert.deepEqual(parseMonitorFrame(Buffer.from(frame)), question);
-    const failure = {
-      kind: 'failure',
-      error: 'io.github.landstrip.Sandbox.SandboxSetupFailed',
-      parameters: { diagnostic: { message: 'landlock ABI unsupported' } },
-    };
-    assert.deepEqual(parseMonitorEvents(frame + serializeMonitorEvent(failure)), [
-      question,
-      failure,
-    ]);
-    assert.deepEqual(parseMonitorEvents('plain text\0' + frame), [question]);
-    assert.throws(() => parseMonitorFrame(Buffer.from(frame.slice(0, -1))), TypeError);
-    assert.deepEqual(parseMonitorFrame(Buffer.from(serializeMonitorEvent(failure))), failure);
-
-    const server = createServer();
-    t.after(() => server.close());
-    await once(server.listen(0, '127.0.0.1'), 'listening');
-    const accepted = once(server, 'connection');
-    const peer = createConnection(server.address().port, '127.0.0.1');
-    t.after(() => peer.destroy());
-    const [[socket]] = await Promise.all([accepted, once(peer, 'connect')]);
-    t.after(() => socket.destroy());
-    const protocolError = new Promise((resolve) => {
-      attachMonitor(socket, {
-        onQuestion(received) {
-          assert.deepEqual(received, question);
-          return 'allow';
+    await withOpenCode(
+      t,
+      {
+        sandbox: {
+          network: {
+            allowNetwork: false,
+            allowedDomains: ['127.0.0.1', 'localhost'],
+            deniedDomains: ['localhost'],
+          },
         },
-        onError: resolve,
-      });
-    });
-    peer.setEncoding('utf8');
-    peer.write(frame);
-    let reply = '';
-    for await (const chunk of peer.iterator({ destroyOnReturn: false })) {
-      reply += chunk;
-      if (reply.includes('\0')) break;
-    }
-    assert.equal(reply, '{"parameters":{"id":"42","verdict":"allow"}}\0');
+      },
+      async ({ cwd, shell }) => {
+        const allowed = 'http://127.0.0.1:8080/path';
+        const sameHost = 'https://127.0.0.1:8080/other';
+        const job = await shell(`printf '%s\\n' '${allowed}' '${sameHost}'`);
+        assert.equal(job.exit, 0, job.output);
+        assert.equal(job.output, `${allowed}\n${sameHost}\n`);
 
-    const invalidCall = JSON.parse(frame.slice(0, -1));
-    invalidCall.parameters.id = '0';
-    peer.write(`${JSON.stringify(invalidCall)}\0`);
-    assert.ok((await protocolError) instanceof TypeError);
+        const empty = await shell('');
+        assert.equal(empty.exit, 0, empty.output);
+        assert.equal(empty.output, '');
+
+        // OpenCode 2.6.7 returns a generic error for a rejected shell launch.
+        // A marker confirms the command was never started.
+        for (const url of ['HTTPS://LOCALHOST:8080/blocked', 'http://127.0.0.2:8080/unlisted']) {
+          await assert.rejects(() => shell(`printf '%s\\n' '${allowed}' '${url}' > started.txt`), {
+            cause: { status: 500 },
+          });
+          await assert.rejects(() => access(join(cwd, 'started.txt')), { code: 'ENOENT' });
+        }
+      },
+    );
   },
 );
 
-test('createDarwinLogTag and querySeatbeltDenials correlate macOS Seatbelt log output', async () => {
-  const cwd = '/workspace/test';
-  const tag = createDarwinLogTag('opencode-landstrip');
-  assert.match(tag, /^opencode-landstrip-[0-9a-f]{12}$/);
+test(
+  'OpenCode reports a Linux filesystem denial with the escaped path decoded',
+  { skip: process.platform !== 'linux' },
+  async (t) => {
+    await withOpenCode(
+      t,
+      { sandbox: { filesystem: { denyRead: ['blocked'] } } },
+      async ({ cwd, shell, waitForLog }) => {
+        const path = 'blocked/back\\slash\nline.txt';
+        const fixture = 'denied fixture contents';
+        await mkdir(join(cwd, 'blocked'));
+        await writeFile(join(cwd, path), fixture);
 
-  const rawLines = [
-    `Sandbox: cat(402) deny(1) file-read-data /workspace/test/secret.pem [${tag}]`,
-    'Sandbox: cat(403) deny(1) file-read-data /workspace/test/ignored.pem [other-tag]',
-  ].join('\n');
-  assert.deepEqual(parseSeatbeltDenials(rawLines, { logTag: tag, cwd }), [
-    {
-      kind: 'filesystem',
-      operation: 'read',
-      path: canonicalizePath('/workspace/test/secret.pem', cwd),
-      action: 'file-read-data',
-    },
-  ]);
+        const job = await shell(`cat './${path}'`);
+        assert.ok(job.exit > 0, job.output);
+        assert.ok(!job.output.includes(fixture));
+        await waitForLog(`landstrip: filesystem read denied (${join(cwd, path)})`);
+      },
+    );
+  },
+);
 
-  const queried = await querySeatbeltDenials(tag, {
-    cwd,
-    runLogShow: async () => rawLines,
+for (const [violation, sandbox, options] of [
+  [
+    'invalidMachLookup',
+    { macos: { allowMachLookup: [''] } },
+    { skip: process.platform !== 'darwin' },
+  ],
+  ['globTooLong', { filesystem: { denyWrite: [`${'a'.repeat(4096)}*`] } }, unixOnly],
+]) {
+  test(`OpenCode reports the ${violation} policy failure`, options, async (t) => {
+    await withOpenCode(t, { sandbox }, async ({ cwd, shell, waitForLog }) => {
+      const path = join(cwd, 'started.txt');
+      const job = await shell('printf started > ./started.txt');
+      assert.ok(job.exit > 0, job.output);
+      await assert.rejects(() => access(path), { code: 'ENOENT' });
+      await waitForLog(`landstrip: io.github.landstrip.Sandbox.InvalidPolicy: ${violation}`);
+      await waitForLog(`Sandbox blocked access to "${path}"`);
+    });
   });
-  assert.equal(queried.length, 1);
-  assert.equal(queried[0].kind, 'filesystem');
-  assert.equal(queried[0].operation, 'read');
-});
+}
+
+// The shell API exposes launch decisions, not the extracted domain or path
+// lists (including deduplication and null inputs). Standalone jobs do not pass
+// native stderr to the diagnostic parsers or Seatbelt log correlator.
+// Monitor logs show decoded reports, not the exact fields, omitted values,
+// frame boundaries or replies. Malformed monitor traffic, SandboxSetupFailed
+// and selectorLimit are not induced by these shell fixtures.

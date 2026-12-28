@@ -106,12 +106,20 @@ See [landstrip(1)] for policy rules.
 
 ## Check the package
 
-Run in `packages/opencode-landstrip`:
+On macOS and Linux, the integration tests start OpenCode CLI 2.6.7 and exercise
+its shell API against local fixtures. Install `@opencode/cli@2.6.7` with
+lifecycle scripts enabled and put `opencode` on `PATH`. Bash, curl, and a
+working Seatbelt or container shield are required. The live shell fixtures do
+not run on Windows.
+
+From the repository root, run:
 
 ```sh
-npm ci && npm run all
-npm run ci:fmt
+npm run ci:extensions
 ```
+
+This packs the Landstrip API and CLI from the checkout instead of installing
+versions pinned to a previous release.
 
 ## License
 

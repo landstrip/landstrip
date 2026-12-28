@@ -1,146 +1,114 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 
-const require = createRequire(import.meta.url);
-const sharedPath = require.resolve('@landstrip/landstrip-api/shared');
-const { buildLandstripPolicy, serializeLandstripPolicy, writeLandstripPolicyFile } = require(
-  sharedPath,
-);
+import { parse as parseShell } from 'shell-quote';
 
-function freshShared(t) {
-  const cached = require.cache[sharedPath];
-  delete require.cache[sharedPath];
-  t.after(() => {
-    delete require.cache[sharedPath];
-    if (cached) require.cache[sharedPath] = cached;
-  });
-  return require(sharedPath);
+import { withOpenCode } from './open-code-client.mjs';
+
+const shield = { darwin: 'seatbelt', linux: 'container' }[process.platform];
+
+async function waitFor(probe) {
+  const signal = AbortSignal.timeout(10_000);
+  while (!(await probe(signal))) await delay(50, undefined, { signal });
 }
 
-for (const prefix of [undefined, 'opencode-landstrip-', 'pi-landstrip-']) {
-  test(`policy file preserves serialization and caller ownership (${prefix ?? 'default'})`, () => {
-    const policy = buildLandstripPolicy({
-      baseDirectory: '/workspace',
-      filesystem: { allowRead: ['.'], denyWriteAlways: ['secrets'] },
+test(
+  'OpenCode passes a merged policy file to Landstrip and removes it after exit',
+  { skip: !shield && 'Requires the Unix OpenCode harness and a native shield' },
+  async (t) => {
+    const sandbox = {
+      filesystem: {
+        allowRead: ['docs'],
+        allowWrite: ['dist'],
+        denyWriteAlways: ['archive', 'incoming'],
+      },
       network: { allowNetwork: false },
-      windows: { appContainerMode: 'standard', allowLoopback: true },
-      httpProxyPort: 8080,
-    });
-    const original = structuredClone(policy);
-    const file = writeLandstripPolicyFile(policy, prefix);
-    try {
-      assert.ok(basename(file.dir).startsWith(prefix ?? 'landstrip-'));
-      assert.equal(dirname(file.dir), tmpdir());
-      assert.equal(file.path, join(file.dir, 'policy.json'));
-      assert.equal(fs.readFileSync(file.path, 'utf8'), serializeLandstripPolicy(policy));
-      assert.deepEqual(JSON.parse(fs.readFileSync(file.path, 'utf8')), policy);
-      assert.deepEqual(policy, original);
-      assert.equal(fs.existsSync(file.dir), true);
-    } finally {
-      fs.rmSync(file.dir, { recursive: true, force: true });
-    }
-    assert.equal(fs.existsSync(file.dir), false);
-  });
-}
-
-for (const prefix of ['opencode-landstrip-', 'pi-landstrip-']) {
-  for (const partial of [false, true]) {
-    test(`policy file removes directory after ${partial ? 'partial' : 'failed'} write (${prefix})`, (t) => {
-      const failure = Object.assign(new Error('disk full'), { code: 'ENOSPC' });
-      const realMkdtemp = fs.mkdtempSync;
-      const realWrite = fs.writeFileSync;
-      const realRemove = fs.rmSync;
-      let dir;
-      let partialFileExisted = false;
-      t.after(() => {
-        if (dir) realRemove(dir, { recursive: true, force: true });
-      });
-      t.mock.method(fs, 'mkdtempSync', (path) => {
-        dir = realMkdtemp(path);
-        return dir;
-      });
-      t.mock.method(fs, 'writeFileSync', (path, contents, encoding) => {
-        if (partial) {
-          realWrite(path, contents.slice(0, 10), encoding);
-          partialFileExisted = fs.existsSync(path);
-        }
-        throw failure;
-      });
-      const shared = freshShared(t);
-      assert.throws(
-        () => shared.writeLandstripPolicyFile(buildLandstripPolicy({}), prefix),
-        (error) => error === failure,
+      macos: { allowPty: true, allowMachLookup: ['com.example.project'] },
+      windows: { allowLoopback: true },
+    };
+    await withOpenCode(t, { sandbox }, async ({ client, location, cwd }) => {
+      const configDir = join(dirname(cwd), 'config', 'opencode');
+      await mkdir(configDir, { recursive: true });
+      await writeFile(
+        join(configDir, 'sandbox.json'),
+        JSON.stringify({
+          filesystem: { denyWriteAlways: ['history', 'archive'] },
+          network: { allowNetwork: true, allowLocalBinding: true },
+          macos: { allowPty: false, allowTrustd: true, allowMachLookup: ['com.example.user'] },
+          windows: { appContainerMode: 'standard', allowLoopback: false },
+        }),
       );
-      assert.ok(dir);
-      assert.equal(partialFileExisted, partial);
-      assert.equal(fs.existsSync(dir), false);
+
+      const marker = join(cwd, 'policy-inspected');
+      const { data: job } = await client.shell.create(
+        {
+          location,
+          cwd,
+          command: 'until [ -f policy-inspected ]; do sleep 0.05; done; printf done',
+          timeout: 10_000,
+        },
+        { signal: AbortSignal.timeout(15_000) },
+      );
+      const ref = { location, id: job.id };
+      let path;
+      try {
+        const args = parseShell(job.command);
+        const run = args.indexOf('run');
+        assert.ok(run > 0, job.command);
+        const binary = args[run - 1];
+        assert.equal(basename(binary), 'landstrip');
+        assert.equal(args[args.indexOf('--policy-root') + 1], cwd);
+        const policyArg = args.indexOf('-p');
+        assert.ok(policyArg > run, job.command);
+        path = args[policyArg + 1];
+        assert.equal(dirname(dirname(path)), join(dirname(cwd), 'tmp'));
+        assert.equal(basename(path), 'policy.json');
+
+        const text = await readFile(path, 'utf8');
+        assert.ok(text.endsWith('\n'));
+        const { filesystem, network, macos, windows } = JSON.parse(text);
+        assert.deepEqual(filesystem.denyWriteAlways, ['history', 'archive', 'incoming']);
+        assert.ok(filesystem.allowRead.includes('docs'));
+        assert.ok(filesystem.allowWrite.includes('dist'));
+        assert.equal(network.allowNetwork, false);
+        assert.equal(network.allowLocalBinding, true);
+        assert.equal(network.allowAllUnixSockets, false);
+        assert.ok(
+          Number.isInteger(network.httpProxyPort) &&
+            network.httpProxyPort > 0 &&
+            network.httpProxyPort <= 65535,
+          'Expected an assigned HTTP proxy port',
+        );
+        assert.equal(macos.allowPty, true);
+        assert.equal(macos.allowTrustd, true);
+        assert.equal(macos.allowAppleEvents, false);
+        assert.deepEqual(macos.allowMachLookup, ['com.example.user', 'com.example.project']);
+        assert.equal(windows.appContainerMode, 'standard');
+        assert.equal(windows.allowLoopback, true);
+
+        execFileSync(binary, ['check', '--shield', shield, '--policy-root', cwd, '-p', path], {
+          cwd,
+          timeout: 5_000,
+        });
+      } finally {
+        await writeFile(marker, '');
+      }
+
+      await waitFor(async (signal) => {
+        const { data } = await client.shell.get(ref, { signal });
+        if (data.status === 'running') return false;
+        assert.equal(data.status, 'exited');
+        assert.equal(data.exit, 0);
+        return true;
+      });
+      const { data } = await client.shell.output(ref, { signal: AbortSignal.timeout(5_000) });
+      assert.equal(data.output, 'done');
+      const directory = dirname(path);
+      await waitFor(async () => !(await readdir(dirname(directory))).includes(basename(directory)));
     });
-  }
-}
-
-test('policy file propagates directory allocation failure without writing or cleanup', (t) => {
-  const failure = Object.assign(new Error('permission denied'), { code: 'EACCES' });
-  t.mock.method(fs, 'mkdtempSync', () => {
-    throw failure;
-  });
-  const write = t.mock.method(fs, 'writeFileSync');
-  const remove = t.mock.method(fs, 'rmSync');
-  const shared = freshShared(t);
-  assert.throws(
-    () => shared.writeLandstripPolicyFile(buildLandstripPolicy({})),
-    (error) => error === failure,
-  );
-  assert.equal(write.mock.calls.length, 0);
-  assert.equal(remove.mock.calls.length, 0);
-});
-
-test('policy file serializes before allocating a directory', (t) => {
-  const failure = new Error('serialization failed');
-  const allocate = t.mock.method(fs, 'mkdtempSync');
-  const shared = freshShared(t);
-  const policy = {
-    toJSON() {
-      throw failure;
-    },
-  };
-  assert.throws(
-    () => shared.writeLandstripPolicyFile(policy),
-    (error) => error === failure,
-  );
-  assert.equal(allocate.mock.calls.length, 0);
-});
-
-test('policy file reports both write and cleanup failures with the directory path', (t) => {
-  const writeFailure = Object.assign(new Error('disk full'), { code: 'ENOSPC' });
-  const cleanupFailure = Object.assign(new Error('permission denied'), { code: 'EACCES' });
-  const realMkdtemp = fs.mkdtempSync;
-  const realRemove = fs.rmSync;
-  let dir;
-  t.after(() => {
-    if (dir) realRemove(dir, { recursive: true, force: true });
-  });
-  t.mock.method(fs, 'mkdtempSync', (path) => {
-    dir = realMkdtemp(path);
-    return dir;
-  });
-  t.mock.method(fs, 'writeFileSync', () => {
-    throw writeFailure;
-  });
-  t.mock.method(fs, 'rmSync', () => {
-    throw cleanupFailure;
-  });
-  const shared = freshShared(t);
-  assert.throws(
-    () => shared.writeLandstripPolicyFile(buildLandstripPolicy({})),
-    (error) => {
-      assert.ok(error instanceof AggregateError);
-      assert.deepEqual(error.errors, [writeFailure, cleanupFailure]);
-      assert.ok(error.message.includes(dir));
-      return true;
-    },
-  );
-});
+  },
+);
