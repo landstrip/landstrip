@@ -1,164 +1,137 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) Jarkko Sakkinen 2026
+
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { quote } from 'shell-quote';
 import { describe, expect, it } from 'vitest';
-import {
-  matchPathSpecificity,
-  matchesPathPattern,
-  evaluateReadAccess,
-  evaluateWriteAccess,
-  evaluateDomainAccess,
-  isDomainAllowed,
-  isPathReadAllowed,
-  shouldPromptForWrite,
-  sessionScopeFor,
-  writeGrantScopesFor,
-  readGrantScopesFor,
-} from '@landstrip/landstrip-api/shared';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { withPiRpc } from './test-support/pi-rpc.ts';
+import { temporaryDirectory } from './test-util.ts';
 
-describe('access evaluation helpers in pi-landstrip', () => {
-  const cwd = '/workspace/project';
+type ShellCase = { path: string } & (
+  | { outcome: 'allowed' | 'hard deny' }
+  | { outcome: 'Keep blocked' | 'Allow once'; scope?: string }
+);
 
-  it('evaluates read access tiers and specificity', () => {
-    expect(
-      evaluateReadAccess(
-        '/workspace/project/secrets/key.pem',
-        {
-          allowRead: ['/workspace/project'],
-          denyRead: [],
-          denyReadAlways: ['/workspace/project/secrets'],
-        },
-        { baseDirectory: cwd },
-      ),
-    ).toBe('deny');
-
-    expect(
-      evaluateReadAccess(
-        '/workspace/user/.cache/app/data',
-        {
-          allowRead: ['/workspace/user/.cache'],
-          denyRead: ['/workspace/user'],
-          denyReadAlways: [],
-        },
-        { baseDirectory: cwd },
-      ),
-    ).toBe('allow');
-
-    expect(
-      evaluateReadAccess(
-        '/workspace/user/.cache/secret',
-        {
-          allowRead: ['/workspace/user'],
-          denyRead: ['/workspace/user/.cache/secret'],
-          denyReadAlways: [],
-        },
-        { baseDirectory: cwd },
-      ),
-    ).toBe('ask');
-  });
-
-  it('evaluates write access tiers', () => {
-    const fs = {
-      allowWrite: ['/workspace/project'],
-      denyWrite: ['/workspace/project/node_modules', '**/*.pem'],
-      denyWriteAlways: ['/workspace/project/.git'],
-    };
-
-    expect(evaluateWriteAccess('/workspace/project/.git/config', fs, { baseDirectory: cwd })).toBe(
-      'deny',
-    );
-    expect(
-      evaluateWriteAccess('/workspace/project/node_modules/pkg', fs, { baseDirectory: cwd }),
-    ).toBe('ask');
-    expect(
-      evaluateWriteAccess('/workspace/project/node_modules/pkg', fs, {
-        baseDirectory: cwd,
-        allowWriteOverrides: ['/workspace/project/node_modules/pkg'],
+const cases: Record<'read' | 'write', ShellCase[]> = {
+  read: [
+    { path: 'project/blocked/input.txt', outcome: 'hard deny' },
+    { path: 'home/.cache/allowed/input.txt', outcome: 'allowed' },
+    { path: 'project/review.txt', outcome: 'Keep blocked' },
+    ...['.cache/example', '.config/example', '.local/share/example', '.cargo'].map(
+      (dir): ShellCase => ({
+        path: `home/${dir}/nested/input fixture.txt`,
+        outcome: 'Keep blocked',
+        scope: `home/${dir}`,
       }),
-    ).toBe('allow');
-    expect(evaluateWriteAccess('/workspace/project/a.pem', fs, { baseDirectory: cwd })).toBe('ask');
-    expect(
-      evaluateWriteAccess('/workspace/project/a.pem', fs, {
-        baseDirectory: cwd,
-        allowWriteOverrides: ['/workspace/project/a.pem'],
-      }),
-    ).toBe('allow');
-    expect(evaluateWriteAccess('/workspace/project/src/index.ts', fs, { baseDirectory: cwd })).toBe(
-      'allow',
+    ),
+    {
+      path: 'home/.cache/allowed/input.data',
+      outcome: 'Keep blocked',
+      scope: 'home/.cache/allowed/**/*.data',
+    },
+  ],
+  write: [
+    { path: 'project/blocked/output.txt', outcome: 'hard deny' },
+    { path: 'project/restricted/output fixture.txt', outcome: 'Keep blocked' },
+    { path: 'project/restricted/output fixture.txt', outcome: 'Allow once' },
+    { path: 'project/output.fixture', outcome: 'Keep blocked', scope: 'project/**/*.fixture' },
+    {
+      path: 'home/.cache/example/output.fixture',
+      outcome: 'Allow once',
+      scope: 'home/.cache/example/**/*.fixture',
+    },
+    { path: 'project/output.txt', outcome: 'allowed' },
+    { path: 'project/approved.fixture', outcome: 'allowed' },
+    { path: 'outside/output.txt', outcome: 'Keep blocked' },
+  ],
+};
+
+// These commands exercise the POSIX shell and its native shields.
+describe.runIf(process.platform === 'darwin' || process.platform === 'linux')(
+  'Pi RPC shell access',
+  () => {
+    it.each(['read', 'write'] as const)(
+      'enforces %s policy',
+      async (operation) => {
+        const root = realpathSync(temporaryDirectory('pi-access-'));
+        const cwd = join(root, 'project');
+        const home = join(root, 'home');
+        const agentDir = join(root, 'agent');
+        const tempDir = join(root, 'tmp');
+        for (const dir of [cwd, home, agentDir, tempDir]) mkdirSync(dir);
+        const contents = 'rpc-access-fixture\n';
+        for (const entry of cases[operation]) {
+          const path = join(root, entry.path);
+          mkdirSync(dirname(path), { recursive: true });
+          if (operation === 'read') writeFileSync(path, contents);
+        }
+        writeFileSync(
+          join(agentDir, 'sandbox.json'),
+          JSON.stringify({
+            shell: { readAccess: 'policy' },
+            filesystem: {
+              allowRead: [join(home, '.cache', 'allowed')],
+              denyRead: [home, join(home, '**/*.data'), join(cwd, 'review.txt')],
+              denyReadAlways: [join(cwd, 'blocked')],
+              allowWrite: [join(home, '.cache', 'example'), join(cwd, 'approved.fixture')],
+              denyWrite: [join(cwd, 'restricted'), '**/*.fixture'],
+              denyWriteAlways: [join(cwd, 'blocked')],
+            },
+          }),
+        );
+
+        await withPiRpc({ cwd, home, agentDir, tempDir }, async (pi) => {
+          for (const entry of cases[operation]) {
+            const path = join(root, entry.path);
+            const label = `${entry.path} (${entry.outcome})`;
+            const choice =
+              entry.outcome === 'Keep blocked' || entry.outcome === 'Allow once'
+                ? entry.outcome
+                : undefined;
+            const shellPath = quote([path]);
+            const action =
+              operation === 'read' ? `cat ${shellPath}` : `echo ${contents.trim()} > ${shellPath}`;
+            const command = `echo rpc-shell-start; ${action}`;
+            let prompts = 0;
+            const { data } = await pi.request(
+              { type: 'bash', command, excludeFromContext: true },
+              (event) => {
+                if (event.type !== 'extension_ui_request' || event.method !== 'select') return;
+                if (!choice)
+                  throw new Error(`Unexpected permission prompt for ${label}: ${event.title}`);
+                expect(++prompts, label).toBe(1);
+                expect(event.title, label).toMatch(/^Filesystem permission\n/);
+                expect(event.title, label).toContain(`${operation}: ${path}\n`);
+                if ('scope' in entry && entry.scope) {
+                  expect(event.title, label).toContain(
+                    `${operation}: ${join(root, entry.scope)}\n`,
+                  );
+                }
+                expect(event.options, label).toContain(choice);
+                pi.reply({ type: 'extension_ui_response', id: event.id, value: choice });
+              },
+            );
+
+            expect(prompts, label).toBe(choice ? 1 : 0);
+            expect(data.cancelled, label).toBe(false);
+            const starts = data.output.split('\n').filter((line) => line === 'rpc-shell-start');
+            if (choice === 'Allow once') expect(starts.length, label).toBeGreaterThanOrEqual(1);
+            else expect(starts, label).toHaveLength(1);
+            if (entry.outcome === 'allowed' || choice === 'Allow once') {
+              expect(data.exitCode, `${label}: ${data.output}`).toBe(0);
+              if (operation === 'read') expect(data.output, label).toContain(contents);
+              else expect(readFileSync(path, 'utf8'), label).toBe(contents);
+            } else {
+              expect(data.exitCode, `${label}: ${data.output}`).toBeGreaterThan(0);
+              expect(data.output, label).toMatch(/Permission denied|Operation not permitted/i);
+              if (operation === 'read') expect(data.output, label).not.toContain(contents);
+              else expect(existsSync(path), label).toBe(false);
+            }
+          }
+        });
+      },
+      60_000,
     );
-    expect(evaluateWriteAccess('/etc/passwd', fs, { baseDirectory: cwd })).toBe('ask');
-  });
-
-  it('evaluates network access', () => {
-    const net = {
-      allowNetwork: false,
-      allowedDomains: ['*.github.com', 'api.npmjs.org'],
-      deniedDomains: ['secret.github.com'],
-    };
-
-    expect(evaluateDomainAccess('github.com', net)).toBe('allow');
-    expect(evaluateDomainAccess('gist.github.com', net)).toBe('allow');
-    expect(evaluateDomainAccess('secret.github.com', net)).toBe('deny');
-    expect(evaluateDomainAccess('malicious.com', net)).toBe('ask');
-
-    expect(isDomainAllowed('gist.github.com', net)).toBe(true);
-    expect(isDomainAllowed('secret.github.com', net)).toBe(false);
-  });
-
-  it('evaluates path pattern matching and write prompt requirements', () => {
-    expect(matchesPathPattern('/workspace/project/foo.ts', ['*.ts'], cwd)).toBe(true);
-    expect(matchesPathPattern('/workspace/project/foo.py', ['*.ts'], cwd)).toBe(false);
-
-    expect(
-      matchPathSpecificity('/workspace/project/sub/file', ['/workspace/project/sub'], cwd),
-    ).toBeGreaterThan(0);
-    expect(matchPathSpecificity('/other/file', ['/workspace/project'], cwd)).toBe(-1);
-
-    expect(isPathReadAllowed('/workspace/project/file', ['/workspace'], [], cwd)).toBe(true);
-    expect(isPathReadAllowed('/workspace/project/file', [], ['/workspace'], cwd)).toBe(false);
-
-    expect(shouldPromptForWrite('/workspace/project/file', [], [], cwd)).toBe(true);
-    expect(shouldPromptForWrite('/workspace/project/file', ['/workspace'], [], cwd)).toBe(false);
-    expect(
-      shouldPromptForWrite('/workspace/project/a.pem', ['/workspace/project'], ['**/*.pem'], cwd),
-    ).toBe(true);
-    expect(
-      shouldPromptForWrite(
-        '/workspace/project/a.pem',
-        ['/workspace/project', '/workspace/project/a.pem'],
-        ['**/*.pem'],
-        cwd,
-      ),
-    ).toBe(false);
-  });
-
-  it('calculates session scopes for project and XDG application trees', () => {
-    const home = homedir();
-    expect(sessionScopeFor('/workspace/project/src/index.ts', cwd)).toBe(cwd);
-    expect(sessionScopeFor(join(home, '.cache', 'goosedump', 'certs', 'key.pem'), cwd)).toBe(
-      join(home, '.cache', 'goosedump'),
-    );
-    expect(sessionScopeFor(join(home, '.config', 'goosedump', 'config.json'), cwd)).toBe(
-      join(home, '.config', 'goosedump'),
-    );
-    expect(sessionScopeFor(join(home, '.local', 'share', 'myapp', 'state.db'), cwd)).toBe(
-      join(home, '.local', 'share', 'myapp'),
-    );
-    expect(sessionScopeFor(join(home, '.cargo', 'bin', 'cargo'), cwd)).toBe(join(home, '.cargo'));
-  });
-
-  it('determines grant scopes with scoped glob carveouts', () => {
-    const home = homedir();
-    const certPath = join(home, '.cache', 'goosedump', 'certs', 'key.pem');
-    const appScope = join(home, '.cache', 'goosedump');
-    const denyPatterns = ['**/*.pem', '**/*.key'];
-
-    const scopes = writeGrantScopesFor(certPath, [], denyPatterns, cwd, appScope);
-    expect(scopes).toEqual([`${appScope}/**/*.pem`]);
-
-    const readHomeScopes = readGrantScopesFor(certPath, [], ['/home'], cwd, appScope);
-    expect(readHomeScopes).toEqual([appScope]);
-
-    const readGlobScopes = readGrantScopesFor(certPath, ['/'], [`${home}/**/*.pem`], cwd, appScope);
-    expect(readGlobScopes).toEqual([`${appScope}/**/*.pem`]);
-  });
-});
+  },
+);

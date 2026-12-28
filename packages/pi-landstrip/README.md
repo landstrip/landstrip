@@ -304,12 +304,18 @@ RPC workers use pipes. Await `dispose()` on each prepared process, then call
 
 ## Check the package
 
-Install Bun and run in `packages/pi-landstrip`:
+The integration tests launch Pi in RPC mode and run local fixtures through
+Landstrip. Run them on a host with a working native shield. The POSIX shell
+fixtures also require Bash and curl.
+
+Install Bun, then run from the repository root:
 
 ```sh
-npm ci && npm run all
-npm run ci:fmt
+npm run ci:extensions
 ```
+
+This packs the Landstrip API and CLI from the checkout instead of installing
+versions pinned to a previous release.
 
 ## License
 

@@ -1,59 +1,47 @@
-import { describe, expect, it } from 'vitest';
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) Jarkko Sakkinen 2026
 
-import { createLandstripLauncherEnvironment } from './index.ts';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { expect, it } from 'vitest';
 
-const host = {
-  ProgramData: 'C:\\ProgramData',
-  LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local',
-  SystemRoot: 'C:\\Windows',
-  windir: 'C:\\Windows',
-  ComSpec: 'C:\\Windows\\system32\\cmd.exe',
-  PATHEXT: '.COM;.EXE;.BAT;.CMD',
-  APPDATA: 'C:\\Users\\me\\AppData\\Roaming',
-  OPENAI_API_KEY: 'secret',
-};
+import { withPiRpc } from './test-support/pi-rpc.ts';
+import { temporaryDirectory } from './test-util.ts';
 
-describe('createLandstripLauncherEnvironment', () => {
-  it('adds what the Windows runner and its child need to start', () => {
-    const env = createLandstripLauncherEnvironment(
-      { PATH: 'C:\\bin', HOME: 'C:\\h' },
-      host,
-      'win32',
+it.runIf(['darwin', 'linux', 'win32'].includes(process.platform))(
+  'starts a shielded shell with the launcher environment and working directory',
+  async () => {
+    const root = realpathSync(temporaryDirectory('landstrip-pi-launcher-'));
+    const cwd = join(root, 'work');
+    const home = join(root, 'home');
+    const agentDir = join(root, 'agent');
+    const tempDir = join(root, 'temp');
+    for (const dir of [cwd, home, agentDir, tempDir]) mkdirSync(dir);
+    const fixture = join(cwd, 'launch-fixture.txt');
+    const contents = 'launcher environment works';
+    writeFileSync(fixture, contents);
+    writeFileSync(
+      join(agentDir, 'sandbox.json'),
+      JSON.stringify({ filesystem: { denyWriteAlways: ['launch-fixture.txt'] } }),
     );
-    expect(env).toEqual({
-      PATH: 'C:\\bin',
-      HOME: 'C:\\h',
-      ProgramData: 'C:\\ProgramData',
-      LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local',
-      SystemRoot: 'C:\\Windows',
-      windir: 'C:\\Windows',
-      ComSpec: 'C:\\Windows\\system32\\cmd.exe',
-      PATHEXT: '.COM;.EXE;.BAT;.CMD',
+
+    await withPiRpc({ cwd, home, agentDir, tempDir }, async (pi) => {
+      const { data } = await pi.request({
+        type: 'bash',
+        command: 'test -n "$PATH" && cat launch-fixture.txt',
+        excludeFromContext: true,
+      });
+      expect(data.exitCode, data.output).toBe(0);
+      expect(data.output).toBe(contents);
+
+      const denied = await pi.request({
+        type: 'bash',
+        command: 'printf changed > launch-fixture.txt',
+        excludeFromContext: true,
+      });
+      expect(denied.data.exitCode, denied.data.output).toBeGreaterThan(0);
+      expect(readFileSync(fixture, 'utf8')).toBe(contents);
     });
-  });
-
-  it('copies nothing else from the host', () => {
-    const env = createLandstripLauncherEnvironment({}, host, 'win32');
-    expect(env.APPDATA).toBeUndefined();
-    expect(env.OPENAI_API_KEY).toBeUndefined();
-  });
-
-  it('skips variables the host does not have', () => {
-    expect(
-      createLandstripLauncherEnvironment(
-        { PATH: 'C:\\bin' },
-        { SystemRoot: 'C:\\Windows' },
-        'win32',
-      ),
-    ).toEqual({
-      PATH: 'C:\\bin',
-      SystemRoot: 'C:\\Windows',
-    });
-  });
-
-  it('leaves the environment unchanged elsewhere', () => {
-    const provider = { PATH: '/usr/bin', HOME: '/home/me' };
-    expect(createLandstripLauncherEnvironment(provider, host, 'linux')).toBe(provider);
-    expect(createLandstripLauncherEnvironment(provider, host, 'darwin')).toBe(provider);
-  });
-});
+  },
+  35_000,
+);
