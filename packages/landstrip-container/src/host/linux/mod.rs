@@ -15,7 +15,6 @@ mod private;
 pub mod process;
 pub mod procfs;
 mod relay;
-mod subreaper;
 pub mod supervise;
 
 pub use self::notify::QueryDecision;
@@ -48,11 +47,10 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use subreaper::Subreaper;
 use supervise::{NamespaceId, Supervisor};
 
-enum NotifyStartup {
-    Ready(OwnedFd, NamespaceId),
+enum NotifyStartup<'a> {
+    Ready(BorrowedFd<'a>, NamespaceId),
     Call(String),
     Closed { cancelled: bool },
 }
@@ -114,7 +112,11 @@ impl NotifySocket {
         Ok(())
     }
 
-    fn receive(&mut self, host: Option<&mut HostSupervisor<'_>>) -> Result<NotifyStartup> {
+    fn receive<'a>(
+        &mut self,
+        host: Option<&mut HostSupervisor<'_>>,
+        listener_slot: &'a mut Option<OwnedFd>,
+    ) -> Result<NotifyStartup<'a>> {
         let cancelled = match host {
             Some(host) => host.wait_readable(self.socket.as_fd())?,
             None => false,
@@ -163,12 +165,13 @@ impl NotifySocket {
                                 .context("duplicate seccomp listener via pidfd");
                             LandstripError::supervise(cause.into_boxed_dyn_error())
                         })?;
+                let listener: &OwnedFd = listener_slot.insert(notify);
                 let namespace =
                     NamespaceId::try_from(&target).map_err(LandstripError::supervise)?;
                 self.socket
                     .write_all(&[0_u8])
                     .map_err(LandstripError::supervise)?;
-                Ok(NotifyStartup::Ready(notify, namespace))
+                Ok(NotifyStartup::Ready(listener.as_fd(), namespace))
             }
             1 => {
                 let mut length = [0_u8; 4];
@@ -219,7 +222,7 @@ impl Sandbox for ContainerShield {
                     tracing::debug!(error = %format_args!("{error:#}"), "seccomp listener probe child");
                 }
             },
-            move || match parent.receive(None)? {
+            move || match parent.receive(None, &mut None)? {
                 NotifyStartup::Ready(..) => Ok(()),
                 NotifyStartup::Call(record) => Err(anyhow::anyhow!("{record}")),
                 NotifyStartup::Closed { .. } => Err(LandstripError::supervise("notify: unexpected eof").into()),
@@ -333,7 +336,7 @@ impl<'a> Layer<'a> {
     /// # Errors
     ///
     /// Returns an error when the notification channel or seccomp filter cannot
-    /// be prepared, or when the subreaper cannot be acquired.
+    /// be prepared.
     pub fn prepare(
         policy: &'a AccessPolicy,
         monitored: bool,
@@ -353,7 +356,6 @@ impl<'a> Layer<'a> {
                 policy,
                 needs_filesystem,
                 parent,
-                subreaper: Subreaper::acquire()?,
             },
             Self {
                 policy,
@@ -389,7 +391,6 @@ pub struct ContainerHost<'a> {
     policy: &'a AccessPolicy,
     needs_filesystem: bool,
     parent: NotifySocket,
-    subreaper: Subreaper,
 }
 
 impl<F: FnOnce() -> Result<i32>> HostPayload for ContainerLaunch<'_, F> {
@@ -430,10 +431,14 @@ impl<F: FnOnce() -> Result<i32>> HostPayload for ContainerLaunch<'_, F> {
 impl ContainerHost<'_> {
     /// Supervises the launched container process and returns its exit code.
     ///
+    /// The launch waits for the init of a fresh PID namespace and kills and
+    /// reaps it on setup or supervision failure. Linux terminates the remaining
+    /// namespace processes when init exits, so no other launcher children
+    /// need cleanup.
+    ///
     /// # Errors
     ///
-    /// Returns an error when notification reception, waiting, or subreaper
-    /// teardown fails.
+    /// Returns an error when admission, notification reception, or waiting fails.
     pub fn supervise(
         mut self,
         launch: HostLaunch<'_>,
@@ -441,49 +446,46 @@ impl ContainerHost<'_> {
         machine: Option<&mut dyn HostEvents>,
         relay: Option<UnixStream>,
     ) -> Result<i32> {
-        self.subreaper.track_descendants();
-        let result = launch.admit(|mut host| match self.parent.receive(Some(&mut host))? {
-            NotifyStartup::Ready(notify, namespace) => {
-                let notify = self.subreaper.retain_listener(notify);
-                let mut supervisor = Supervisor::new(
-                    self.policy,
-                    notify,
-                    self.needs_filesystem,
-                    monitor,
-                    relay,
-                    namespace,
-                );
-                let status = match machine {
-                    Some(events) => host.wait([&mut supervisor, events])?,
-                    None => host.wait([&mut supervisor])?,
-                };
-                Ok(supervisor.finish(status))
+        // Keep the listener open through admit's cleanup on error.
+        let mut listener = None;
+        launch.admit(|mut host| {
+            let startup = self.parent.receive(Some(&mut host), &mut listener)?;
+            match startup {
+                NotifyStartup::Ready(notify, namespace) => {
+                    let mut supervisor = Supervisor::new(
+                        self.policy,
+                        notify,
+                        self.needs_filesystem,
+                        monitor,
+                        relay,
+                        namespace,
+                    );
+                    let status = match machine {
+                        Some(events) => host.wait([&mut supervisor, events])?,
+                        None => host.wait([&mut supervisor])?,
+                    };
+                    Ok(supervisor.finish(status))
+                }
+                NotifyStartup::Closed { cancelled } => {
+                    let status = match machine {
+                        Some(events) => host.wait([events])?,
+                        None if cancelled => host.wait([])?,
+                        None => {
+                            return Err(LandstripError::supervise("notify: unexpected eof").into());
+                        }
+                    };
+                    Ok(if cancelled {
+                        HostSupervisor::exit_code(status)
+                    } else {
+                        1
+                    })
+                }
+                NotifyStartup::Call(record) => {
+                    monitor.emit_record(&record);
+                    host.wait([])?;
+                    Ok(1)
+                }
             }
-            NotifyStartup::Closed { cancelled: true } => {
-                let status = match machine {
-                    Some(events) => host.wait([events])?,
-                    None => host.wait([])?,
-                };
-                Ok(HostSupervisor::exit_code(status))
-            }
-            NotifyStartup::Closed { cancelled: false } => {
-                let events =
-                    machine.ok_or_else(|| LandstripError::supervise("notify: unexpected eof"))?;
-                host.wait([events])?;
-                Ok(1)
-            }
-            NotifyStartup::Call(record) => {
-                monitor.emit_record(&record);
-                host.wait([])?;
-                Ok(1)
-            }
-        });
-        let finished = self.subreaper.finish();
-        if result.is_err()
-            && let Err(error) = &finished
-        {
-            tracing::error!(error = %format_args!("{error:#}"), "subreaper teardown");
-        }
-        result.and_then(|status| finished.map(|()| status))
+        })
     }
 }
