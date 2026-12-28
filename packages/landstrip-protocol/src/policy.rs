@@ -9,13 +9,12 @@ use crate::failure::Diagnostic;
 use crate::frame::{Empty, Frame, MAX_REPLY_BYTES};
 use crate::outcome::CommandOutcome;
 use crate::parameters::Parameters;
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use landstrip_sandbox::error::{Error, PolicyViolation};
 use landstrip_sandbox::policy::settings::{PolicyFormat, Settings, Source};
 use landstrip_sandbox::shield::ShieldOrder;
-use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -87,14 +86,34 @@ pub struct Resolved<T> {
     pub policy: T,
 }
 
+// Borrow just the fields this client checks; it returns the original frame.
 #[derive(Deserialize)]
-struct PolicyFields {
-    #[serde(rename = "writeRoots")]
-    _write_roots: IgnoredAny,
-    #[serde(rename = "readAccess")]
-    _read_access: IgnoredAny,
-    #[serde(rename = "networkAccess")]
-    _network_access: IgnoredAny,
+#[serde(rename_all = "camelCase")]
+struct PolicyFields<'a> {
+    #[serde(borrow)]
+    write_roots: &'a RawValue,
+    #[serde(borrow)]
+    read_access: &'a RawValue,
+    #[serde(borrow)]
+    network_access: &'a RawValue,
+}
+
+impl PolicyFields<'_> {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.write_roots.get().starts_with('['),
+            "writeRoots must be an array"
+        );
+        ensure!(
+            self.read_access.get().starts_with('{'),
+            "readAccess must be an object"
+        );
+        ensure!(
+            self.network_access.get().starts_with('{'),
+            "networkAccess must be an object"
+        );
+        Ok(())
+    }
 }
 
 impl Request {
@@ -140,7 +159,8 @@ impl Request {
                     serde_json::from_slice::<Reply<Empty>>(body)?;
                 }
                 Self::Resolve { .. } => {
-                    serde_json::from_slice::<Reply<Resolved<PolicyFields>>>(body)?;
+                    let reply: Reply<Resolved<PolicyFields<'_>>> = serde_json::from_slice(body)?;
+                    reply.parameters.policy.validate()?;
                 }
             }
             Ok(true)
