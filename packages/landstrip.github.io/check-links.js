@@ -5,7 +5,7 @@ import { relative, sep } from 'node:path';
 import { Parser } from 'htmlparser2';
 import parseSrcset from 'parse-srcset';
 
-export default function checkLinks(config) {
+export default function checkLinks(config, { requiredAssets = [] } = {}) {
   const origin = 'https://landstrip.github.io';
   let assets = new Set();
   config.on('eleventy.passthrough', ({ map }) => {
@@ -17,7 +17,9 @@ export default function checkLinks(config) {
 
     const files = new Map();
     const links = [];
-    const broken = [];
+    const broken = requiredAssets
+      .filter((url) => !assets.has(decodeURIComponent(url)))
+      .map((url) => `Missing required asset: ${url}`);
     for (const { outputPath, url, content } of results) {
       const path = '/' + relative(directories.output, outputPath).split(sep).join('/');
       const ids = new Set();

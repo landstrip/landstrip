@@ -6,7 +6,24 @@ import project from '../../package.json' with { type: 'json' };
 import checkLinks from './check-links.js';
 
 export default function (config) {
-  config.addPlugin(checkLinks);
+  const fontFaces = [
+    {
+      family: 'IBM Plex Sans',
+      url: 'fonts/IBMPlexSans-Regular-Latin1.woff2',
+      weight: 400,
+    },
+    {
+      family: 'IBM Plex Sans',
+      url: 'fonts/IBMPlexSans-SemiBold-Latin1.woff2',
+      weight: 600,
+    },
+    {
+      family: 'IBM Plex Mono',
+      url: 'fonts/IBMPlexMono-Regular-Latin1.woff2',
+    },
+  ];
+  config.addPlugin(checkLinks, { requiredAssets: fontFaces.map(({ url }) => `/${url}`) });
+  config.addGlobalData('fontFaces', fontFaces);
   config.addGlobalData('version', project.version);
   config.addGlobalData('repo', 'https://github.com/landstrip/landstrip');
   config.addPassthroughCopy('src/landstrip.png');

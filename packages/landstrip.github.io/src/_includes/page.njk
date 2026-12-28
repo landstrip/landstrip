@@ -6,23 +6,16 @@
     <title>{{ title }}</title>
     <link rel="icon" href="landstrip.ico" type="image/x-icon">
     <style>
+      {%- for font in fontFaces %}
       @font-face {
-        font-family: "IBM Plex Sans";
-        src: url("fonts/IBMPlexSans-Regular-Latin1.woff2") format("woff2");
-        font-weight: 400;
+        font-family: "{{ font.family }}";
+        src: url("{{ font.url }}") format("woff2");
+        {%- if font.weight %}
+        font-weight: {{ font.weight }};
+        {%- endif %}
         font-display: swap;
       }
-      @font-face {
-        font-family: "IBM Plex Sans";
-        src: url("fonts/IBMPlexSans-SemiBold-Latin1.woff2") format("woff2");
-        font-weight: 600;
-        font-display: swap;
-      }
-      @font-face {
-        font-family: "IBM Plex Mono";
-        src: url("fonts/IBMPlexMono-Regular-Latin1.woff2") format("woff2");
-        font-display: swap;
-      }
+      {%- endfor %}
       body {
         max-width: 62rem;
         margin: clamp(2rem, 6vw, 5rem) auto;
