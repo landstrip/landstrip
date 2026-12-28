@@ -216,7 +216,7 @@ impl InstanceRecord {
 
     /// Read a record that a launcher published, refusing one it could still
     /// change.
-    fn read_published(mut file: File) -> Result<Self> {
+    fn read_published(mut file: File) -> Result<(Self, u64)> {
         let seals = fcntl(&file, FcntlArg::F_GET_SEALS).context("read record seals")?;
         ensure!(
             SealFlag::from_bits_truncate(seals).contains(Self::SEALS),
@@ -227,7 +227,8 @@ impl InstanceRecord {
         ensure!(len <= Self::MAX_BYTES, "instance record is too large");
         let mut json = vec![0; usize::try_from(len)?];
         file.read_exact(&mut json).context("read instance record")?;
-        serde_json::from_slice(&json).context("parse instance record")
+        let record = serde_json::from_slice(&json).context("parse instance record")?;
+        Ok((record, len))
     }
 }
 

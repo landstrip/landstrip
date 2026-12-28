@@ -112,8 +112,8 @@ impl Process {
         poll(&mut fds, PollTimeout::ZERO).is_ok_and(|ready| ready == 0)
     }
 
-    /// The record this process published as a launcher, if any.
-    fn published(&self) -> Option<InstanceRecord> {
+    /// The record this process published as a launcher and its sealed size, if any.
+    fn published(&self) -> Option<(InstanceRecord, u64)> {
         fs::read_dir(self.dir().join("fd"))
             .ok()?
             .filter_map(Result::ok)
@@ -123,7 +123,9 @@ impl Process {
             })
             .filter_map(|entry| File::open(entry.path()).ok())
             .find_map(|file| match InstanceRecord::read_published(file) {
-                Ok(record) if record.launcher_pid == self.pid.as_raw() => Some(record),
+                Ok((record, bytes)) if record.launcher_pid == self.pid.as_raw() => {
+                    Some((record, bytes))
+                }
                 Ok(_) => None,
                 Err(error) => {
                     tracing::debug!(
@@ -196,20 +198,20 @@ impl Registry {
         })
     }
 
-    /// The record `process` published, if it is a launcher this registry
-    /// trusts and, given `init`, the parent of that namespace init.
-    fn record_of(&self, process: &Process, init: Option<Pid>) -> Option<InstanceRecord> {
+    /// Returns a trusted launcher's published record and size. If `init` is
+    /// supplied, the record must name that init PID.
+    fn record_of(&self, process: &Process, init: Option<Pid>) -> Option<(InstanceRecord, u64)> {
         if process.owner().ok()? != self.uid || process.namespace().ok()? != self.namespace {
             return None;
         }
         process
             .published()
-            .filter(|record| init.is_none_or(|init| record.init_pid == init.as_raw()))
+            .filter(|(record, _)| init.is_none_or(|init| record.init_pid == init.as_raw()))
     }
 
     /// Pin only the launcher currently being examined. Listing many instances
     /// must not require a separate open pidfd for every result.
-    fn scan(&self) -> anyhow::Result<impl Iterator<Item = anyhow::Result<Running>>> {
+    fn scan(&self) -> anyhow::Result<impl Iterator<Item = anyhow::Result<(Running, u64)>>> {
         let entries = fs::read_dir("/proc").context("list processes")?;
         Ok(entries.filter_map(|entry| {
             let entry = match entry.context("list processes") {
@@ -219,8 +221,8 @@ impl Registry {
             let pid = Pid::from_raw(entry.file_name().to_str()?.parse().ok()?);
             // Processes can exit during the scan or belong to another user.
             let launcher = Process::open(pid).ok()?;
-            let record = self.record_of(&launcher, None)?;
-            Some(Ok(Running { record, launcher }))
+            let (record, bytes) = self.record_of(&launcher, None)?;
+            Some(Ok((Running { record, launcher }, bytes)))
         }))
     }
 
@@ -228,12 +230,26 @@ impl Registry {
     ///
     /// # Errors
     ///
-    /// Returns an error when `/proc` cannot be listed or an instance record
-    /// cannot be inspected.
+    /// Returns an error when the process scan fails.
     pub fn list(&self) -> anyhow::Result<Vec<InstanceRecord>> {
+        self.list_bounded(u64::MAX)
+    }
+
+    /// Running instances, oldest first. `budget` limits the sum of sealed
+    /// record sizes in bytes, not the size of the serialized reply.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the process scan fails or the records exceed
+    /// the budget.
+    pub fn list_bounded(&self, mut budget: u64) -> anyhow::Result<Vec<InstanceRecord>> {
         let mut records = Vec::new();
         for running in self.scan()? {
-            records.push(running?.record);
+            let (running, bytes) = running?;
+            budget = budget
+                .checked_sub(bytes)
+                .context("instance list exceeds the byte budget")?;
+            records.push(running.record);
         }
         records.sort_unstable_by_key(|record| record.started_usec);
         Ok(records)
@@ -247,7 +263,7 @@ impl Registry {
     /// visible, or an error when the instance scan fails.
     pub fn find(&self, id: &str) -> Result<Running, LookupError> {
         for running in self.scan()? {
-            let running = running?;
+            let (running, _) = running?;
             if running.record.id.as_str() == id {
                 return Ok(running);
             }
@@ -282,7 +298,7 @@ impl Registry {
                 return Err(LookupError::NotSandboxed);
             }
             let parent = Process::open(ppid).map_err(|_| Self::vanished(&target))?;
-            if let Some(record) = self.record_of(&parent, Some(child.pid)) {
+            if let Some((record, _)) = self.record_of(&parent, Some(child.pid)) {
                 break Running {
                     record,
                     launcher: parent,

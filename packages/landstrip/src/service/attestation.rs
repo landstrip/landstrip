@@ -5,11 +5,13 @@
 //! user.
 
 use super::{Attachments, CallExt};
+use anyhow::anyhow;
 use landstrip_linux::instance::{InstanceRecord, LookupError, Registry, Usage};
-use landstrip_protocol::frame::Frame;
+use landstrip_protocol::frame::{Frame, MAX_REPLY_BYTES, MAX_REPLY_CAPACITY};
 use landstrip_protocol::parameters::Parameters;
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::io;
 use varlink::{Call, CallTrait, Interface, Reply};
 
 /// A call with its parameter.
@@ -79,8 +81,15 @@ impl Attestation {
     }
 
     fn list(&self) -> Result<Vec<u8>, LookupError> {
-        Self::encode(&ListReply {
-            records: self.registry.list()?,
+        let reply = ListReply {
+            records: self.registry.list_bounded(MAX_REPLY_BYTES)?,
+        };
+        Frame::bounded_success(reply, MAX_REPLY_CAPACITY).map_err(|error| {
+            if error.io_error_kind() == Some(io::ErrorKind::FileTooLarge) {
+                anyhow!("instance list exceeds the frame limit").into()
+            } else {
+                LookupError::Failed(error.into())
+            }
         })
     }
 
