@@ -1,145 +1,291 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) Jarkko Sakkinen 2026
 
-import { copyFileSync, cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
+import { json } from 'node:stream/consumers';
+import { fileURLToPath } from 'node:url';
 
-import type { Model } from '@earendil-works/pi-ai';
-import { runJob } from '@landstrip/landstrip-api/jobs';
+import type {
+  JsonAgentSessionEvent,
+  RpcCommand,
+  RpcResponse,
+} from '@earendil-works/pi-coding-agent';
 import { expect, test } from 'vitest';
 
-import { RpcProcess } from './rpc-process.ts';
-import { resolvePiPackage } from './subagents.ts';
 import { temporaryDirectory } from './test-util.ts';
-import { serveWorkerAuth, WORKER_AUTH_FD } from './worker-auth-channel.ts';
-import { workerEnvironment } from './worker-environment.ts';
 
-// Authenticated workers use inherited Unix file descriptors, not Windows pipes.
-test.runIf(process.platform !== 'win32')(
-  'packaged authenticated worker uses host Pi peers outside the installation tree',
-  async () => {
-    const root = temporaryDirectory('pi-landstrip-auth-startup-');
-    const agentDir = join(root, 'agent');
-    mkdirSync(agentDir);
-    const workerEntry = join(root, 'worker-auth-entry.js');
-    copyFileSync(new URL('./dist/worker-auth-entry.js', import.meta.url), workerEntry);
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
-    // Copy only the worker's declared runtime dependency; no Pi peers or symlinks.
-    const require = createRequire(import.meta.url);
-    cpSync(dirname(require.resolve('undici/package.json')), join(root, 'node_modules', 'undici'), {
-      recursive: true,
-    });
-    const workerRequire = createRequire(workerEntry);
-    for (const peer of ['@earendil-works/pi-ai', '@earendil-works/pi-coding-agent']) {
-      for (const path of workerRequire.resolve.paths(peer) ?? []) {
-        expect(existsSync(join(path, peer, 'package.json'))).toBe(false);
+const parentProvider = 'landstrip-test-parent';
+const workerProvider = 'landstrip-test-worker';
+const parentKey = 'parent-auth-fixture';
+const workerKey = 'worker-auth-fixture';
+const workerText = 'worker-ok';
+const endpoint = '/v1/chat/completions';
+
+function writeJson(path: string, value: unknown): void {
+  writeFileSync(path, JSON.stringify(value));
+}
+
+function stageExtension(root: string): string {
+  const stage = join(root, 'extension');
+  const dist = join(stage, 'dist');
+  cpSync(new URL('./dist', import.meta.url), dist, { recursive: true });
+
+  // Stage runtime dependencies only. The worker must find Pi through the host CLI.
+  const require = createRequire(import.meta.url);
+  const manifest = readFileSync(new URL('./package.json', import.meta.url), 'utf8');
+  const { dependencies } = JSON.parse(manifest) as { dependencies: Record<string, string> };
+  writeFileSync(join(stage, 'package.json'), manifest);
+  for (const name of Object.keys(dependencies)) {
+    const source = require.resolve
+      .paths(name)
+      ?.map((path) => join(path, name))
+      .find((path) => existsSync(join(path, 'package.json')));
+    if (!source) throw new Error(`Missing runtime dependency: ${name}`);
+    const target = join(stage, 'node_modules', name);
+    mkdirSync(dirname(target), { recursive: true });
+    symlinkSync(source, target, 'dir');
+  }
+  const workerRequire = createRequire(join(dist, 'worker-auth-entry.js'));
+  for (const peer of ['@earendil-works/pi-ai', '@earendil-works/pi-coding-agent']) {
+    for (const path of workerRequire.resolve.paths(peer) ?? []) {
+      expect(existsSync(join(path, peer, 'package.json'))).toBe(false);
+    }
+  }
+  return join(dist, 'index.ts');
+}
+
+function modelFixture() {
+  const requests: { model?: string; url?: string; authorization?: string }[] = [];
+  let taskIssued = false;
+  const server = createServer(async (request, response) => {
+    const body = (await json(request).catch(() => undefined)) as
+      | { model?: string; tools?: { function: { name: string } }[] }
+      | undefined;
+    const model = body?.model;
+    const authorization = request.headers.authorization;
+    requests.push({ model, url: request.url, authorization });
+    const key = model === 'parent' ? parentKey : model === 'worker' ? workerKey : undefined;
+    if (
+      request.method !== 'POST' ||
+      request.url !== endpoint ||
+      !key ||
+      authorization !== `Bearer ${key}`
+    ) {
+      response.writeHead(401).end();
+      return;
+    }
+
+    const delegate = model === 'parent' && !taskIssued;
+    if (delegate && !body?.tools?.some(({ function: tool }) => tool.name === 'task')) {
+      response.writeHead(400).end('Pi did not expose the task tool');
+      return;
+    }
+    if (delegate) taskIssued = true;
+    const delta = delegate
+      ? {
+          tool_calls: [
+            {
+              index: 0,
+              id: 'call_worker_auth',
+              type: 'function',
+              function: {
+                name: 'task',
+                arguments: JSON.stringify({
+                  description: 'Check worker startup',
+                  prompt: 'Reply briefly without using tools.',
+                  subagent_type: 'fixture',
+                }),
+              },
+            },
+          ],
+        }
+      : { content: model === 'worker' ? workerText : 'parent-ok' };
+    const chunks = [
+      { delta: { role: 'assistant', ...delta }, finish_reason: null },
+      { delta: {}, finish_reason: delegate ? 'tool_calls' : 'stop' },
+    ].map((choice) => ({
+      id: 'fixture',
+      object: 'chat.completion.chunk',
+      model,
+      choices: [{ index: 0, ...choice }],
+    }));
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    response.end(
+      [...chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`), 'data: [DONE]\n\n'].join(''),
+    );
+  });
+  return { server, requests };
+}
+
+async function runPiTask(cwd: string, agentDir: string, extension: string) {
+  const piEntry = fileURLToPath(import.meta.resolve('@earendil-works/pi-coding-agent'));
+  const cli = join(dirname(piEntry), 'cli.js');
+  const child = spawn(
+    process.execPath,
+    [
+      cli,
+      '--mode',
+      'rpc',
+      '--offline',
+      '--no-session',
+      '--no-approve',
+      '--no-extensions',
+      '--no-skills',
+      '--no-prompt-templates',
+      '--no-themes',
+      '--no-context-files',
+      '--no-builtin-tools',
+      '--extension',
+      extension,
+      '--provider',
+      parentProvider,
+      '--model',
+      'parent',
+      '--thinking',
+      'off',
+    ],
+    {
+      cwd,
+      env: {
+        HOME: dirname(agentDir),
+        PATH: [dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter),
+        DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
+        DBUS_SYSTEM_BUS_ADDRESS: process.env.DBUS_SYSTEM_BUS_ADDRESS,
+        XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+        PI_CODING_AGENT_DIR: agentDir,
+        JITI_FS_CACHE: 'false',
+      },
+    },
+  );
+  const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+  let diagnostic = '';
+  child.on('error', (error) => {
+    diagnostic += `${error.message}\n`;
+  });
+  child.stdin.on('error', (error) => {
+    diagnostic += `${error.message}\n`;
+  });
+  child.stderr.setEncoding('utf8').on('data', (text: string) => {
+    diagnostic += text;
+  });
+  let forceStop: NodeJS.Timeout | undefined;
+  const shutdown = () => {
+    child.stdin.end();
+    forceStop ??= setTimeout(() => child.kill('SIGKILL'), 5_000);
+  };
+  const deadline = setTimeout(() => {
+    diagnostic += 'Timed out waiting for Pi RPC.\n';
+    shutdown();
+  }, 45_000);
+  const prompt = {
+    id: 'worker-auth',
+    type: 'prompt',
+    message: 'Delegate the fixture task.',
+  } satisfies RpcCommand;
+  const results: Extract<JsonAgentSessionEvent, { type: 'tool_execution_end' }>[] = [];
+  let started = false;
+  let settled = false;
+  let pending = '';
+  try {
+    child.stdin.write(`${JSON.stringify(prompt)}\n`);
+    for await (const chunk of child.stdout
+      .setEncoding('utf8')
+      .iterator({ destroyOnReturn: false })) {
+      const lines = (pending + chunk).split('\n');
+      pending = lines.pop() ?? '';
+      for (const line of lines) {
+        const message = JSON.parse(line) as RpcResponse | JsonAgentSessionEvent;
+        if (message.type === 'response' && message.id === prompt.id) {
+          expect(message).toMatchObject({ success: true, data: { disposition: 'started' } });
+          started = true;
+        }
+        if (message.type === 'tool_execution_end') results.push(message);
+        if (message.type === 'agent_settled') {
+          expect(message.aborted).toBe(false);
+          settled = true;
+        }
+        if (started && settled) return results;
       }
     }
-    const host = resolvePiPackage();
-    if (!host) throw new Error('Cannot resolve host Pi for worker startup test');
+    throw new Error(`Pi exited before the task settled: ${diagnostic}`);
+  } finally {
+    clearTimeout(deadline);
+    child.stdout.resume();
+    shutdown();
+    await closed;
+    clearTimeout(forceStop);
+  }
+}
 
-    const requests: { url?: string; authorization?: string }[] = [];
-    const server = createServer((request, response) => {
-      requests.push({ url: request.url, authorization: request.headers.authorization });
-      request.resume();
-      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-      response.end(
-        `data: ${JSON.stringify({
-          id: 'smoke',
-          object: 'chat.completion.chunk',
-          model: 'smoke',
-          choices: [
-            { index: 0, delta: { role: 'assistant', content: 'worker-ok' }, finish_reason: null },
-          ],
-        })}\n\ndata: ${JSON.stringify({
-          id: 'smoke',
-          object: 'chat.completion.chunk',
-          model: 'smoke',
-          choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-        })}\n\ndata: [DONE]\n\n`,
-      );
+// Authenticated workers use inherited Unix file descriptors, not Windows pipes.
+test.runIf(process.platform === 'linux' || process.platform === 'darwin')(
+  'Pi delegates to an authenticated worker outside the host Pi installation tree',
+  async () => {
+    const root = realpathSync(temporaryDirectory('pi-landstrip-auth-startup-'));
+    const agentDir = join(root, 'agent');
+    const cwd = join(root, 'project');
+    mkdirSync(agentDir);
+    mkdirSync(cwd);
+    const extension = stageExtension(root);
+    writeJson(join(agentDir, 'settings.json'), { packages: [], retry: { enabled: false } });
+    writeJson(join(agentDir, 'landstrip.json'), {
+      maxSubagents: 1,
+      permission: { task: { '*': 'deny', fixture: 'allow' } },
+      agent: {
+        fixture: { mode: 'subagent', prompt: 'Reply briefly.', model: `${workerProvider}/worker` },
+      },
     });
-    let rpc: RpcProcess | undefined;
+    writeJson(join(agentDir, 'sandbox.json'), { network: { allowLocalBinding: true } });
+    // Only the parent has access to this credential store.
+    writeJson(join(agentDir, 'auth.json'), {
+      [parentProvider]: { type: 'api_key', key: parentKey },
+      [workerProvider]: { type: 'api_key', key: workerKey },
+    });
+
+    const { server, requests } = modelFixture();
     try {
-      await new Promise<void>((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(0, '127.0.0.1', resolve);
-      });
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
       const address = server.address();
-      if (!address || typeof address === 'string') throw new Error('Missing test server port');
-      const model: Model<'openai-completions'> = {
-        id: 'smoke',
-        name: 'Smoke',
-        provider: 'landstrip-test',
-        api: 'openai-completions',
-        baseUrl: `http://127.0.0.1:${address.port}/v1`,
-        reasoning: false,
-        input: ['text'],
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        contextWindow: 8192,
-        maxTokens: 128,
-      };
-      let authRequests = 0;
-      rpc = new RpcProcess({
-        spawn: (command, args, options) =>
-          runJob(['run', '--inherit', String(WORKER_AUTH_FD), '--', command, ...args], options),
-        command: process.execPath,
-        args: [
-          '--experimental-import-meta-resolve',
-          workerEntry,
-          host.cliEntry,
-          '--mode',
-          'rpc',
-          '--offline',
-          '--no-session',
-          '--no-extensions',
-          '--no-skills',
-          '--no-prompt-templates',
-          '--no-themes',
-          '--no-context-files',
-          '--no-tools',
-          '--provider',
-          model.provider,
-          '--model',
-          `${model.provider}/${model.id}`,
-          '--thinking',
-          'off',
-          '--system-prompt',
-          'Reply briefly.',
-        ],
-        cwd: root,
-        env: {
-          ...workerEnvironment(process.env),
-          PI_CODING_AGENT_DIR: agentDir,
-          NO_PROXY: '127.0.0.1',
+      if (address === null || typeof address === 'string') throw new Error('Missing fixture port');
+      const baseUrl = `http://127.0.0.1:${address.port}/v1`;
+      writeJson(join(agentDir, 'models.json'), {
+        providers: {
+          [parentProvider]: { baseUrl, api: 'openai-completions', models: [{ id: 'parent' }] },
+          [workerProvider]: { baseUrl, api: 'openai-completions', models: [{ id: 'worker' }] },
         },
-        onAuthPipe: (pipe) =>
-          serveWorkerAuth(pipe, async () => {
-            authRequests += 1;
-            return { model, auth: { auth: { apiKey: 'worker-auth-sentinel' } } };
-          }),
-        requestTimeoutMs: 20_000,
-        settleTimeoutMs: 20_000,
       });
-      await rpc.start();
-      expect(await rpc.request('get_state')).toMatchObject({
-        model: { id: model.id, provider: model.provider },
-      });
-      await rpc.prompt('Hello');
-      expect(await rpc.getLastAssistantText()).toBe('worker-ok');
-      expect(authRequests).toBeGreaterThan(1);
+
+      const results = await runPiTask(cwd, agentDir, extension);
+      expect(results, JSON.stringify(results.map(({ result }) => result.content))).toMatchObject([
+        {
+          toolName: 'task',
+          toolCallId: 'call_worker_auth',
+          isError: false,
+          result: { details: { state: 'completed', agent: 'fixture', output: workerText } },
+        },
+      ]);
       expect(requests).toEqual([
-        { url: '/v1/chat/completions', authorization: 'Bearer worker-auth-sentinel' },
+        { model: 'parent', url: endpoint, authorization: `Bearer ${parentKey}` },
+        { model: 'worker', url: endpoint, authorization: `Bearer ${workerKey}` },
+        { model: 'parent', url: endpoint, authorization: `Bearer ${parentKey}` },
       ]);
     } finally {
-      try {
-        await rpc?.stop();
-      } finally {
-        server.closeAllConnections();
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-      }
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   },
   60_000,

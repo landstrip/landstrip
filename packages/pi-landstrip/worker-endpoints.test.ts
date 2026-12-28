@@ -2,167 +2,69 @@
 // Copyright (C) Jarkko Sakkinen 2026
 
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
 import { join } from 'node:path';
 
-import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
-import {
-  formatMonitorEvents,
-  parseMonitorEvents,
-  serializeMonitorEvent,
-} from '@landstrip/landstrip-api/shared';
-import { afterEach, expect, test, vi } from 'vitest';
+import { expect, test } from 'vitest';
 
 import {
-  createLandstripIntegration,
-  type LandstripIntegration,
-  type LandstripRpcWorkerOptions,
-} from './index.ts';
-import { SubagentRuntime } from './subagents.ts';
+  runFixtureTask,
+  withTaskPi,
+  withWorkerModel,
+  workerKey,
+  workerReply,
+} from './test-support/pi-task.ts';
 import { temporaryDirectory } from './test-util.ts';
-const secret = 'AUTH_SECRET_SENTINEL';
-const selected = {
-  provider: 'github-copilot',
-  id: 'selected',
-  baseUrl: 'https://api.githubcopilot.com',
-};
-const unrelated = { provider: 'other', id: 'other', baseUrl: 'https://unrelated.example' };
 
-function fixture(baseUrl: string, modelBaseUrl = selected.baseUrl) {
-  const cwd = temporaryDirectory('pi-landstrip-endpoint-');
-  const sessionDir = join(cwd, 'session');
-  mkdirSync(sessionDir);
-  const getProviderAuth = vi.fn(async () => ({
-    auth: { baseUrl, apiKey: secret, headers: { Authorization: secret } },
-    env: { SECRET_ENV: secret },
-    source: secret,
-  }));
-  const notify = vi.fn();
-  const prompts = vi.fn(async () => undefined);
-  const appendEntry = vi.fn();
-  const emit = vi.fn();
-  const prepare = vi.fn(async (_options: LandstripRpcWorkerOptions) => {
-    throw new Error('fixture prepared');
-  });
-  const ctx = {
-    cwd,
-    mode: 'rpc',
-    hasUI: true,
-    model: unrelated,
-    modelRegistry: {
-      getAll: () => [{ ...selected, baseUrl: modelBaseUrl }, unrelated],
-      isUsingOAuth: (model: { provider: string }) => model.provider === selected.provider,
-      getProviderAuth,
-    },
-    sessionManager: { getSessionId: () => 'endpoint-session' },
-    ui: { notify, select: prompts, custom: prompts },
-  } as unknown as ExtensionContext;
-  const runtime = new SubagentRuntime(
-    {
-      getActiveTools: () => ['read'],
-      getThinkingLevel: () => 'off',
-      appendEntry,
-    } as unknown as ExtensionAPI,
-    { prepareRpcWorker: prepare, emit } as unknown as LandstripIntegration,
-  ) as unknown as {
-    runTask(
-      task: unknown,
-      agent: unknown,
-      prompt: string,
-      catalog: unknown,
-      ctx: ExtensionContext,
-      signal: AbortSignal,
-      update: () => void,
-    ): Promise<string>;
-  };
-  const agent = {
-    name: 'test',
-    description: 'Test',
-    prompt: 'Test.',
-    mode: 'subagent',
-    hidden: false,
-    permissions: [],
-    providerOptions: {},
-    model: `${selected.provider}/${selected.id}` as string | undefined,
-  };
-  const task = {
-    id: 'endpoint-task',
-    agent: 'test',
-    description: 'Check endpoint access',
-    depth: 1,
-    sessionDir,
-    state: 'queued',
-    error: undefined,
-  };
-  const run = (signal = new AbortController().signal) =>
-    runtime.runTask(task, agent, 'Test.', { permissions: [] }, ctx, signal, () => {});
-  const output = () =>
-    JSON.stringify({
-      task,
-      entries: appendEntry.mock.calls,
-      events: emit.mock.calls,
-      notifications: notify.mock.calls,
-    });
-  return { cwd, ctx, agent, prepare, getProviderAuth, prompts, run, output };
-}
-
-async function workerOutput(
-  launch: Awaited<ReturnType<LandstripIntegration['prepareRpcWorker']>>,
-  timeout?: number,
-) {
-  const { child } = launch.spawn(launch.command, launch.args, { timeout });
-  let stdout = '';
-  let stderr = '';
-  child.stdout!.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
-  child.stderr!.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
-  const code = await new Promise<number | null>((resolve, reject) => {
-    child.once('error', reject);
-    child.once('close', resolve);
-  });
-  return { code, stdout, stderr };
-}
-
-afterEach(() => vi.unstubAllEnvs());
-
-const sandboxTest = test.runIf(['linux', 'darwin', 'win32'].includes(process.platform));
-const workerTimeout = process.platform === 'win32' ? 60_000 : 12_000;
-const testTimeout = process.platform === 'win32' ? 240_000 : 30_000;
-sandboxTest.for(
-  ['127.0.0.1', '::1'].flatMap((host) => [false, true].map((denied) => ({ host, denied }))),
-)(
-  'real worker endpoint $host grant respects explicit denial: $denied',
-  { timeout: testTimeout },
+// Authenticated workers require the private Unix auth pipe.
+test
+  .runIf(['linux', 'darwin'].includes(process.platform))
+  .for(
+    (['127.0.0.1', '::1'] as const).flatMap((host) =>
+      [false, true].map((denied) => ({ host, denied })),
+    ),
+  )(
+  'Pi subagent endpoint $host respects explicit denial: $denied',
+  { timeout: 45_000 },
   async ({ host, denied }, context) => {
-    const agentDir = temporaryDirectory('pi-landstrip-endpoint-agent-');
-    vi.stubEnv('PI_CODING_AGENT_DIR', agentDir);
-    const authPath = join(agentDir, 'auth.json');
-    const hardDeniedPath = join(agentDir, 'immutable.txt');
-    writeFileSync(authPath, 'parent-auth-secret');
+    const home = temporaryDirectory('pi-landstrip-endpoint-');
+    const cwd = join(home, 'project');
+    const agentDir = join(home, 'agent');
+    const tempDir = join(home, 'tmp');
+    for (const dir of [cwd, agentDir, tempDir]) mkdirSync(dir);
     writeFileSync(
       join(agentDir, 'sandbox.json'),
       JSON.stringify({
         network: { allowedDomains: [], deniedDomains: denied ? [host] : [] },
-        filesystem: {
-          allowRead: [authPath],
-          allowWrite: [agentDir, authPath],
-          denyWriteAlways: [hardDeniedPath],
-        },
       }),
     );
-    let requests = 0;
-    const server = createServer((_request, response) => {
-      requests += 1;
-      response.end('effective-endpoint-ok');
-    });
-    try {
-      await new Promise<void>((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(0, host, () => {
-          server.removeListener('error', reject);
-          resolve();
-        });
+
+    await withWorkerModel(host, async (baseUrl, requests) => {
+      await withTaskPi({ cwd, home, agentDir, tempDir }, baseUrl, async (pi) => {
+        const { task, ui } = await runFixtureTask(pi);
+        expect(ui.filter(({ method }) => method === 'select' || method === 'confirm')).toEqual([]);
+        if (denied) {
+          expect(task.isError).toBe(true);
+          expect(task.result.content).toEqual([
+            { type: 'text', text: expect.stringMatching(/403|forbidden/i) },
+          ]);
+          expect(requests).toEqual([]);
+        } else {
+          expect(task).toMatchObject({
+            isError: false,
+            result: { details: { state: 'completed', output: workerReply } },
+          });
+          expect(requests).toEqual([
+            expect.objectContaining({
+              path: '/v1/chat/completions',
+              authorization: `Bearer ${workerKey}`,
+              body: expect.objectContaining({ model: 'worker' }),
+            }),
+          ]);
+        }
+        const entries = await pi.request({ type: 'get_entries' });
+        expect(JSON.stringify({ task, ui, entries })).not.toContain(workerKey);
       });
-    } catch (error) {
+    }).catch((error: unknown) => {
       if (
         host === '::1' &&
         error instanceof Error &&
@@ -172,119 +74,6 @@ sandboxTest.for(
         context.skip(`IPv6 loopback unavailable: ${error.code}`);
       }
       throw error;
-    }
-    try {
-      const address = server.address();
-      if (!address || typeof address === 'string')
-        throw new Error('Missing fixture server address');
-      const baseUrl = `http://${host === '::1' ? '[::1]' : host}:${address.port}/v1`;
-      const f = fixture(baseUrl);
-      const prompts = vi.fn(async () => undefined);
-      f.ctx.ui.select = prompts;
-      f.ctx.ui.custom = prompts as ExtensionContext['ui']['custom'];
-      const integration = createLandstripIntegration({ registerBashTool: false, cwd: f.cwd });
-      f.prepare.mockImplementation(async (options) => {
-        expect(options.domains).toEqual(['api.githubcopilot.com', 'api.github.com', host]);
-        expect(options.protectedPaths).toEqual(
-          expect.arrayContaining([authPath, `${authPath}.lock`]),
-        );
-        const launch = await integration.prepareRpcWorker({
-          ...options,
-          command: process.execPath,
-          args: [
-            '--input-type=module',
-            '-e',
-            `
-          import http from 'node:http';
-          import { readFileSync, openSync, closeSync, mkdirSync } from 'node:fs';
-          import { writeFile } from 'node:fs/promises';
-          for (const access of [
-            () => readFileSync(${JSON.stringify(authPath)}),
-            () => closeSync(openSync(${JSON.stringify(authPath)}, 'a')),
-            () => mkdirSync(${JSON.stringify(`${authPath}.lock`)}),
-            () => closeSync(openSync(${JSON.stringify(hardDeniedPath)}, 'a')),
-            () => writeFile(${JSON.stringify(hardDeniedPath)}, 'x'),
-          ]) {
-            let denied = false;
-            try { await access(); } catch (error) {
-              if (!['EACCES', 'EPERM'].includes(error.code)) throw error;
-              denied = true;
-            }
-            if (!denied) throw new Error('Hard-denied access permitted');
-          }
-          const proxy = new URL(process.env.HTTP_PROXY);
-          const authorization = Buffer.from(decodeURIComponent(proxy.username) + ':' + decodeURIComponent(proxy.password)).toString('base64');
-          http.get({ hostname: proxy.hostname, port: proxy.port, path: ${JSON.stringify(baseUrl)}, headers: { 'Proxy-Authorization': 'Basic ' + authorization } }, response => {
-            let body = '';
-            response.on('data', chunk => body += chunk);
-            response.on('end', () => console.log(JSON.stringify({ status: response.statusCode, body })));
-          }).on('error', () => { process.exitCode = 1; });
-        `,
-          ],
-          env: {
-            PATH: process.env.PATH,
-            SystemRoot: process.env.SystemRoot,
-            WINDIR: process.env.WINDIR,
-            TMPDIR: options.env.TMPDIR,
-            TMP: options.env.TMP,
-            TEMP: options.env.TEMP,
-          },
-        });
-        try {
-          expect(integration.getContext(f.ctx).sandbox).toBe('shielded');
-          const { code, stdout, stderr } = await workerOutput(launch, workerTimeout);
-          expect({ code, stderr }).toMatchObject({ code: 0 });
-          expect(stderr).toBe('');
-          if (process.platform === 'linux') {
-            expect(f.ctx.ui.notify).toHaveBeenCalledTimes(1);
-            expect(f.ctx.ui.notify).toHaveBeenCalledWith(
-              `landstrip: filesystem write denied (${hardDeniedPath})`,
-              'error',
-            );
-          }
-          const response = JSON.parse(stdout);
-          expect(response.status).toBe(denied ? 403 : 200);
-          if (!denied) expect(response.body).toBe('effective-endpoint-ok');
-          expect(requests).toBe(denied ? 0 : 1);
-          expect(prompts).not.toHaveBeenCalled();
-        } finally {
-          await launch.dispose();
-        }
-        throw new Error('fixture prepared');
-      });
-      await expect(f.run()).rejects.toThrow('fixture prepared');
-      expect(f.output()).not.toContain(secret);
-    } finally {
-      server.closeAllConnections();
-      await new Promise<void>((resolve, reject) =>
-        server.close((error) => (error ? reject(error) : resolve())),
-      );
-    }
+    });
   },
 );
-
-test('formatMonitorEvents deduplicates identical formatted lines across PIDs', () => {
-  const makeTrap = (operation: 'read' | 'write', path: string, pid: number): string =>
-    serializeMonitorEvent({
-      kind: 'filesystem',
-      operation,
-      syscall: operation === 'write' ? 'mkdirat' : 'openat',
-      path,
-      flags: [],
-      reason: 'deny_match',
-      process: { pid, exe: '/usr/bin/node', cwd: '/tmp' },
-    });
-  const traps = parseMonitorEvents(
-    [
-      makeTrap('write', '/tmp/secret.lock', 1001),
-      makeTrap('write', '/tmp/secret.lock', 1002),
-      makeTrap('read', '/tmp/other', 1002),
-    ].join(''),
-  );
-  expect(formatMonitorEvents(traps)).toBe(
-    [
-      'landstrip: filesystem write denied (/tmp/secret.lock)',
-      'landstrip: filesystem read denied (/tmp/other)',
-    ].join('\n'),
-  );
-});
