@@ -3,7 +3,7 @@
 
 use super::SeatbeltProfile;
 use anyhow::{Result, ensure};
-use landstrip_sandbox::control::{Action, Control, Unsupervised};
+use landstrip_sandbox::control::{Action, Control, POLL_INTERVAL, Unsupervised};
 use landstrip_sandbox::error::Error;
 use landstrip_sandbox::launch::LaunchRequest;
 use landstrip_sandbox::monitor::{Event, Monitor};
@@ -19,6 +19,7 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 const SIGNALS: [Signal; 5] = [
     Signal::SIGCHLD,
@@ -224,10 +225,23 @@ impl ProcessGroup<'_> {
         let Ok(bytes) = libc::c_int::try_from(size_of_val(&members)) else {
             return false;
         };
-        let count = unsafe {
-            libc::proc_listpgrppids(self.leader.as_raw(), members.as_mut_ptr().cast(), bytes)
-        };
-        count == 1 && members[0] == self.leader.as_raw()
+        // Exiting descendants can remain listed after killpg stops seeing them.
+        let deadline = Instant::now() + POLL_INTERVAL;
+        loop {
+            let count = unsafe {
+                libc::proc_listpgrppids(self.leader.as_raw(), members.as_mut_ptr().cast(), bytes)
+            };
+            match count {
+                1 => return members[0] == self.leader.as_raw(),
+                2 => {}
+                _ => return false,
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(1)));
+        }
     }
 
     fn await_exit(
