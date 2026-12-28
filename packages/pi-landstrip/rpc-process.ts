@@ -334,10 +334,10 @@ export class RpcProcess {
 
   public async getLastAssistantText(): Promise<string | null> {
     const data = await this.request('get_last_assistant_text');
-    if (!isRecord(data) || (data.text !== null && typeof data.text !== 'string')) {
+    if (!isRecord(data) || (data.text != null && typeof data.text !== 'string')) {
       throw new Error('Invalid get_last_assistant_text response');
     }
-    return data.text;
+    return data.text ?? null;
   }
 
   public async abort(): Promise<void> {

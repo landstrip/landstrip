@@ -88,6 +88,7 @@ it.runIf(['linux', 'darwin', 'win32'].includes(process.platform))(
       await rpc.start();
       const state = await rpc.getState();
       expect(state.sessionId).toBeTruthy();
+      expect(await rpc.getLastAssistantText()).toBeNull();
     } finally {
       await rpc.stop();
       rmSync(root, { recursive: true, force: true });
