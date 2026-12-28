@@ -1,73 +1,25 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+#[cfg(target_os = "linux")]
+use super::context::ResponderMode;
+#[cfg(unix)]
+use super::context::RunSpec;
 use super::context::SandboxContext;
-use super::machine::ScenarioMachine;
-use super::machine::draw_ascii;
-use anyhow::{Context, Result, bail, ensure};
+use super::machine::{ScenarioMachine, draw_ascii};
+#[cfg(unix)]
+use super::probe::{FsProbe, Probe, ProbeOutcome, ProbeReply};
+use anyhow::{Context, Result, ensure};
 use fastrand::Rng;
-use landstrip_protocol::monitor::Varlink;
-use landstrip_sandbox::error::{Error, PolicyViolation};
-use landstrip_sandbox::monitor::{Event, Monitor};
-#[cfg(linux_supported)]
-use landstrip_sandbox::monitor::{
-    FilesystemDenial, FilesystemOperation, NetworkDenial, NetworkOperation, ProcessContext, Query,
-    QueryId, QuerySubject, Reply, ReplyAction,
-};
-use landstrip_sandbox::paths::{
-    GlobPattern, NormalizePatterns, NormalizeRoots, OverridesDeny, PathExt,
-};
-#[cfg(linux_supported)]
-use landstrip_sandbox::policy::exec_state::Rules;
-use landstrip_sandbox::policy::settings::{
-    AppContainerMode, PathSelector, PolicyFormat, SandboxDarwin, SandboxFilesystem, SandboxNetwork,
-    SandboxWindows, SelectorMode, SelectorPath, Settings,
-};
-#[cfg(linux_supported)]
-use landstrip_sandbox::policy::{
-    AccessPolicy, DenialReason, DenialScope, ReadAccess, SessionBus, UnixPathAccess,
-};
-use landstrip_sandbox::policy::{
-    Carveouts, DenialTier, DeniedLink, DeniedLinks, DenyRuleSet, IpBindAccess, NetworkAccess,
-    UnixSocketAccess,
-};
-#[cfg(target_os = "linux")]
-use landstrip_sandbox::policy::{SessionBusMode, SupervisorSocketSet};
-use serde_json::json;
-use std::collections::BTreeMap;
-#[cfg(target_os = "linux")]
-use std::ffi::OsStr;
-#[cfg(target_os = "linux")]
-use std::fmt::Write;
+use serde_json::{Value, json};
 use std::fs;
 use std::ops::RangeInclusive;
-#[cfg(target_os = "linux")]
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 const MAX_GLOB_PATTERN_BYTES: usize = 4096;
-const ALNUM: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
-const COMPONENT: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789_-";
 
 fn draw_name(rng: &mut Rng, len: RangeInclusive<usize>) -> String {
     (0..rng.usize(len)).map(|_| rng.lowercase()).collect()
-}
-
-fn draw_path(
-    rng: &mut Rng,
-    prefix: &str,
-    alphabet: &[u8],
-    max_len: usize,
-    depth: usize,
-) -> Result<String> {
-    let mut path = prefix.to_owned();
-    for i in 0..rng.usize(1..=depth) {
-        if i != 0 {
-            path.push('/');
-        }
-        path.push_str(&draw_ascii(rng, alphabet, 1..=max_len)?);
-    }
-    Ok(path)
 }
 
 fn draw_services(rng: &mut Rng, prefix: &str, max_len: usize) -> Vec<String> {
@@ -80,1255 +32,790 @@ fn draw_services(rng: &mut Rng, prefix: &str, max_len: usize) -> Vec<String> {
         .collect()
 }
 
-fn draw_tier(rng: &mut Rng) -> DenialTier {
-    if rng.bool() {
-        DenialTier::Always
+fn resolve_documents(
+    ctx: &SandboxContext,
+    cwd: &Path,
+    format: &str,
+    files: &[&str],
+) -> Result<Value> {
+    resolve_with_env(ctx, cwd, format, files, &[])
+}
+
+fn resolve_with_env(
+    ctx: &SandboxContext,
+    cwd: &Path,
+    format: &str,
+    files: &[&str],
+    env: &[(&str, &str)],
+) -> Result<Value> {
+    let mut args = vec!["resolve", "--policy-format", format];
+    for &file in files {
+        args.extend(["--policy", file]);
+    }
+    let result = ctx.run_subcommand(&args, Some(cwd), env)?;
+    ensure!(
+        result.status.success(),
+        "landstrip resolve {format} {files:?} exited {}: {} {}",
+        result.status,
+        result.stderr,
+        String::from_utf8_lossy(&result.stdout)
+    );
+    let mut reply = single_reply(&result.stdout)?;
+    ensure!(
+        reply.get("error").is_none(),
+        "unexpected resolve error: {reply}"
+    );
+    let policy = reply
+        .pointer_mut("/parameters/policy")
+        .filter(|value| value.is_object())
+        .context("missing resolved policy in reply")?;
+    Ok(policy.take())
+}
+
+fn single_reply(bytes: &[u8]) -> Result<Value> {
+    let body = bytes
+        .strip_suffix(&[0])
+        .context("NUL-terminated Varlink frame")?;
+    ensure!(!body.contains(&0), "expected exactly one Varlink frame");
+    serde_json::from_slice(body).context("decode Varlink JSON")
+}
+
+fn write_policy(cwd: &Path, file: &str, doc: &Value) -> Result<()> {
+    fs::write(cwd.join(file), doc.to_string()).with_context(|| format!("write {file}"))
+}
+
+fn check_rejection(
+    ctx: &SandboxContext,
+    cwd: &Path,
+    format: &str,
+    error: &str,
+    violation: Option<&str>,
+) -> Result<()> {
+    let subcommand = if violation.is_some() {
+        "check"
     } else {
-        DenialTier::Queryable
-    }
+        "resolve"
+    };
+    let result = ctx.run_subcommand(
+        &[
+            subcommand,
+            "--policy-format",
+            format,
+            "--policy",
+            "invalid.json",
+        ],
+        Some(cwd),
+        &[],
+    )?;
+    ensure!(
+        !result.status.success(),
+        "{subcommand} accepted invalid {format} policy"
+    );
+    let reply = single_reply(&result.stdout).with_context(|| result.stderr.clone())?;
+    ensure!(
+        reply["error"] == error && reply["parameters"]["violation"].as_str() == violation,
+        "unexpected {subcommand} {format} rejection: {reply}"
+    );
+    Ok(())
 }
 
-fn test_glob(base: &Path, suffix: &str) -> Result<GlobPattern> {
-    GlobPattern::under(base, suffix)
-        .with_context(|| format!("compile {suffix} under {}", base.display()))?
-        .with_context(|| format!("expected a glob for {suffix}"))
+fn fixture_file(cwd: &Path, name: &str) -> Result<PathBuf> {
+    let path = cwd.join(name);
+    fs::write(&path, b"fixture\n").with_context(|| format!("create {}", path.display()))?;
+    Ok(fs::canonicalize(path)?)
 }
 
-fn draw_selector(rng: &mut Rng) -> Result<PathSelector> {
-    let prefix = rng
-        .choice(["/", "~", "~/", "rel/"])
-        .context("choose selector prefix")?;
-    let mut raw = format!("{prefix}{}", draw_ascii(rng, COMPONENT, 1..=8)?);
-    for _ in 0..rng.usize(0..=2) {
-        raw.push('/');
-        raw.push_str(&draw_ascii(
-            rng,
-            b"abcdefghijklmnopqrstuvwxyz0123456789_*?-",
-            1..=8,
-        )?);
-    }
-    Ok(match rng.u8(0..=2) {
-        0 => PathSelector::Bare(raw),
-        1 => PathSelector::Literal { literal: raw },
-        _ => PathSelector::Glob { glob: raw },
-    })
-}
-
-fn draw_selector_vec(rng: &mut Rng) -> Result<Vec<PathSelector>> {
-    (0..rng.usize(0..=4)).map(|_| draw_selector(rng)).collect()
-}
-
-fn draw_settings(rng: &mut Rng) -> Result<Settings> {
-    const LOG_TAG: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:-";
-    Ok(Settings {
-        filesystem: SandboxFilesystem {
-            allow_write: draw_selector_vec(rng)?,
-            deny_write: draw_selector_vec(rng)?,
-            allow_read: draw_selector_vec(rng)?,
-            deny_read: draw_selector_vec(rng)?,
-            deny_read_always: draw_selector_vec(rng)?,
-            deny_write_always: draw_selector_vec(rng)?,
-        },
-        network: SandboxNetwork {
-            allow_network: rng.bool(),
-            allow_local_binding: rng.bool(),
-            allow_all_unix_sockets: rng.bool(),
-            allow_unix_sockets: draw_selector_vec(rng)?,
-            supervisor_sockets: rng.bool().then(|| draw_selector_vec(rng)).transpose()?,
-            http_proxy_port: rng.bool().then(|| rng.u16(1..)),
-            socks_proxy_port: rng.bool().then(|| rng.u16(1..)),
-        },
-        macos: SandboxDarwin {
-            allow_trustd: rng.bool(),
-            allow_mach_lookup: draw_services(rng, "com.example.", 8),
-            allow_apple_events: rng.bool(),
-            allow_pty: rng.bool(),
-            log_tag: rng
-                .bool()
-                .then(|| draw_ascii(rng, LOG_TAG, 1..=12))
-                .transpose()?,
-        },
-        windows: SandboxWindows {
-            app_container_mode: if rng.bool() {
-                AppContainerMode::Lpac
-            } else {
-                AppContainerMode::Standard
-            },
-            allow_loopback: rng.bool(),
-            allow_additive_grants: rng.bool(),
-        },
-    })
-}
-
-fn verify_first_document_dedup() -> Result<()> {
+fn verify_first_document_dedup(ctx: &SandboxContext) -> Result<()> {
     let scratch = tempfile::TempDir::with_prefix("dedup")?;
-    let empty = scratch.path().join("empty.json");
-    let policy = scratch.path().join("policy.json");
-    fs::write(&empty, "{}").context("write empty policy")?;
-    fs::write(
-        &policy,
-        serde_json::to_vec(&json!({
-            "filesystem": {
-                "allowWrite": ["/0", "/0", "/1", "/0"]
-            },
-            "network": {
-                "supervisorSockets": ["/sock", "/sock"]
-            },
-            "macos": {
-                "allowMachLookup": ["com.example.svc", "com.example.svc"]
-            }
-        }))
-        .context("encode policy")?,
-    )
-    .context("write policy")?;
+    let cwd = fs::canonicalize(scratch.path())?;
+    let root_a = fixture_file(&cwd, "a.txt")?;
+    let root_b = fixture_file(&cwd, "b.txt")?;
+    #[cfg(target_os = "linux")]
+    let socket = fixture_file(&cwd, "supervisor.sock")?;
+    fs::write(cwd.join("empty.json"), "{}").context("write empty policy")?;
+    let doc = json!({
+        "filesystem": {"allowWrite": ["a.txt", "a.txt", "b.txt", "a.txt"]},
+        "network": {"supervisorSockets": ["supervisor.sock", "supervisor.sock"]},
+        "macos": {"allowMachLookup": ["com.example.svc", "com.example.svc"]}
+    });
+    fs::write(cwd.join("policy.json"), doc.to_string()).context("write policy")?;
 
-    let single = Settings::load(
-        std::slice::from_ref(&policy),
-        PolicyFormat::Json,
-        None,
-        scratch.path(),
-    )
-    .context("load single policy")?;
-    let after_empty = Settings::load(&[empty, policy], PolicyFormat::Json, None, scratch.path())
-        .context("load empty + policy")?;
-
+    let single = resolve_documents(ctx, &cwd, "json", &["policy.json"])?;
+    let after_empty = resolve_documents(ctx, &cwd, "json", &["empty.json", "policy.json"])?;
     ensure!(
         single == after_empty,
-        "leading empty policy changed settings"
+        "leading empty document changed resolved policy"
     );
+    // Resolve exposes lowered roots, not the raw selector order or dedup stage.
     ensure!(
-        single.filesystem.allow_write
-            == [
-                PathSelector::Bare("/0".to_owned()),
-                PathSelector::Bare("/1".to_owned())
-            ],
-        "wrong deduplicated write selectors"
+        single["writeRoots"] == json!([root_a, root_b]),
+        "wrong deduplicated write roots"
     );
+    #[cfg(target_os = "linux")]
     ensure!(
-        single.network.supervisor_sockets == Some(vec![PathSelector::Bare("/sock".to_owned())]),
+        single["supervisorSockets"] == json!([socket]),
         "wrong deduplicated supervisor sockets"
     );
+    #[cfg(target_os = "macos")]
     ensure!(
-        single.macos.allow_mach_lookup == ["com.example.svc"],
+        single["macos"]["allowMachLookup"] == json!(["com.example.svc"]),
         "wrong deduplicated Mach services"
     );
     Ok(())
 }
 
-fn verify_monitor_framing(frame: &str) -> Result<serde_json::Value> {
-    let body = frame
-        .strip_suffix('\0')
-        .context("missing Varlink terminator")?;
-    ensure!(!body.contains('\0'), "embedded Varlink terminator");
-    let call: serde_json::Value = serde_json::from_str(body).context("parse Varlink call")?;
+#[cfg(unix)]
+fn check_always_dominance_and_symlink_tiers(ctx: &SandboxContext, rng: &mut Rng) -> Result<()> {
+    let scratch = SandboxContext::scratch("dom")?;
+    let cwd = scratch.path();
+    let work = cwd.join("work");
+    let secret = work.join("secrets");
+    let vault = cwd.join("real_vault");
+    let link = work.join("vault_link");
+    fs::create_dir_all(&secret)?;
+    fs::create_dir(&vault)?;
+    std::os::unix::fs::symlink(&vault, &link).context("symlink vault")?;
+    let soft = link.join(draw_name(rng, 2..=6));
+    write_policy(
+        cwd,
+        "policy.json",
+        &json!({"filesystem": {
+            "allowWrite": [work, secret],
+            "denyWrite": [soft, soft],
+            "denyWriteAlways": [secret, link.join("immutable")],
+            "allowRead": [secret],
+            "denyReadAlways": [secret]
+        }}),
+    )?;
+    let policy = resolve_documents(ctx, cwd, "json", &["policy.json"])?;
     ensure!(
-        call["method"]
-            .as_str()
-            .is_some_and(|method| method.starts_with("io.github.landstrip.Monitor.")),
-        "invalid monitor method"
+        policy["writeRoots"] == json!([work]),
+        "always-denied write root retained"
     );
-    ensure!(call["parameters"].is_object(), "invalid monitor parameters");
-    Ok(call)
-}
-
-#[cfg(linux_supported)]
-fn draw_exec_paths(rng: &mut Rng) -> Result<Vec<PathBuf>> {
-    (0..rng.usize(0..=4))
-        .map(|_| draw_path(rng, "/sandbox/", COMPONENT, 8, 3).map(PathBuf::from))
-        .collect()
-}
-
-#[cfg(linux_supported)]
-fn draw_exec_patterns(rng: &mut Rng) -> Result<Vec<GlobPattern>> {
-    let count = rng.usize(0..=3);
-    let mut out = Vec::with_capacity(count);
-    for _ in 0..count {
-        let tag = draw_ascii(rng, ALNUM, 1..=5)?;
-        let base = if rng.bool() {
-            Path::new("/work").join_clean(format!("dir-[ab]-{tag}"))
-        } else {
-            Path::new("/work").join_clean(format!("plain-{tag}"))
-        };
-        let suffix = if rng.bool() { "*.log" } else { "**/*.rs" };
-        out.push(test_glob(&base, suffix)?);
+    for scope in ["writeDenials", "readDenials"] {
+        ensure!(
+            policy[scope]["alwaysRoots"]
+                .as_array()
+                .context("missing always roots")?
+                .contains(&json!(secret)),
+            "missing always-denied {scope} root: {}",
+            policy[scope]
+        );
+        ensure!(
+            policy[scope]["carveouts"]["roots"] == json!([]),
+            "unexpected {scope} carveout"
+        );
     }
-    Ok(out)
+    ensure!(
+        policy["writeDeniedLinks"] == json!([{"path": link, "tier": "always"}]),
+        "shared symlink was not deduplicated to the always-deny tier: {}",
+        policy["writeDeniedLinks"]
+    );
+    Ok(())
 }
 
-#[cfg(linux_supported)]
-fn draw_exec_denial_scope(rng: &mut Rng) -> Result<DenialScope> {
-    Ok(DenialScope {
-        roots: draw_exec_paths(rng)?,
-        patterns: draw_exec_patterns(rng)?,
-        carveouts: Carveouts {
-            roots: draw_exec_paths(rng)?,
-            patterns: draw_exec_patterns(rng)?,
-        },
-        always_roots: draw_exec_paths(rng)?,
-        always_patterns: draw_exec_patterns(rng)?,
-    })
-}
+#[cfg(target_os = "linux")]
+fn check_dbus_discovery(ctx: &SandboxContext, cwd: &Path, rng: &mut Rng) -> Result<()> {
+    use std::fmt::Write as _;
+    use std::os::unix::ffi::OsStrExt as _;
 
-#[cfg(linux_supported)]
-fn check_exec_state_roundtrip(rng: &mut Rng) -> Result<()> {
-    let bracket_base = Path::new("/isolated").join_clean("pkg-[ab]");
-    let mut write_denials = draw_exec_denial_scope(rng)?;
-    write_denials
-        .patterns
-        .push(test_glob(&bracket_base, "*.txt")?);
-
-    let read_access = match rng.u8(0..=2) {
-        0 => ReadAccess::Unrestricted,
-        1 => ReadAccess::AllowRoots(draw_exec_paths(rng)?),
-        _ => ReadAccess::OutsideDenied {
-            denied_roots: draw_exec_paths(rng)?,
-            allow_roots: draw_exec_paths(rng)?,
-        },
-    };
-    let unix_socket_access = match rng.u8(0..=2) {
-        0 => UnixSocketAccess::Unrestricted,
-        1 => UnixSocketAccess::AllowPaths(draw_exec_paths(rng)?),
-        _ => UnixSocketAccess::Denied,
-    };
-    let network_access = if rng.bool() {
-        NetworkAccess::Unrestricted { unix_socket_access }
-    } else {
-        let mut ports: Vec<_> = (0..rng.usize(0..=3)).map(|_| rng.u16(1..)).collect();
-        ports.sort_unstable();
-        ports.dedup();
-        NetworkAccess::Restricted {
-            connect_tcp_ports: ports,
-            bind: if rng.bool() {
-                IpBindAccess::Localhost
-            } else {
-                IpBindAccess::Deny
-            },
-            unix_socket_access,
+    let socket = cwd.join(format!("bus,{};=%.sock", draw_name(rng, 2..=6)));
+    let mut encoded = String::new();
+    for &byte in socket.as_os_str().as_bytes() {
+        if matches!(byte, b'%' | b',' | b';' | b'=') || !byte.is_ascii() || rng.bool() {
+            write!(encoded, "%{byte:02X}")?;
+        } else {
+            encoded.push(char::from(byte));
         }
-    };
-    let raw_links = (0..rng.usize(0..=6))
-        .map(|_| {
-            DeniedLink::new(
-                Path::new("/links").join(draw_name(rng, 1..=4)),
-                draw_tier(rng),
-            )
-        })
-        .collect();
-    let system = draw_exec_paths(rng)?;
-    let buses: Vec<SessionBus> = (0..rng.usize(0..=3))
-        .map(|_| SessionBus {
-            path: PathBuf::from(format!("/run/user/1000/bus_{}", draw_name(rng, 1..=4))),
-            allowed: rng.bool(),
-        })
-        .collect();
-    let mut all = system.clone();
-    all.extend(buses.iter().map(|b| b.path.clone()));
-
-    let policy = AccessPolicy {
-        write_roots: draw_exec_paths(rng)?,
-        write_denials,
-        write_denied_links: DeniedLinks::new(raw_links),
-        read_access,
-        read_denials: draw_exec_denial_scope(rng)?,
-        network_access,
-        supervisor_sockets: SupervisorSocketSet {
-            all,
-            system,
-            session_buses: buses,
-        },
-    };
-    let encoded = serde_json::to_string(&Rules::save(&policy)).context("serialize exec rules")?;
-    let decoded: Rules = serde_json::from_str(&encoded).context("deserialize exec rules")?;
-    let restored = decoded.restore().context("restore exec rules")?;
-    ensure!(restored == policy, "exec policy changed during roundtrip");
+    }
+    let invalid = cwd.join("invalid-bus%ZZ");
+    let address = format!(
+        "tcp:host=127.0.0.1,port=1;unix:path=rel;unix:path={encoded};unix:path={}",
+        invalid.display()
+    );
+    let policy = resolve_with_env(
+        ctx,
+        cwd,
+        "json",
+        &["policy.json"],
+        &[("DBUS_SESSION_BUS_ADDRESS", &address)],
+    )?;
+    let sockets = policy["supervisorSockets"]
+        .as_array()
+        .context("missing supervisor sockets")?;
     ensure!(
-        restored
-            .write_denials
-            .is_denied(&bracket_base.join("note.txt")),
-        "lost literal bracket denial"
+        sockets.contains(&json!(socket)),
+        "encoded session bus missing: {sockets:?}"
     );
     ensure!(
-        !restored
-            .write_denials
-            .is_denied(Path::new("/isolated/pkg-a/note.txt")),
-        "bracket denial expanded as glob"
+        !sockets.contains(&json!(invalid)),
+        "invalid session bus escape was accepted: {sockets:?}"
     );
     Ok(())
 }
 
-#[cfg(linux_supported)]
-fn check_linux_monitor(rng: &mut Rng, program: &str, message: &str) -> Result<()> {
-    const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789=\n\r\\_-";
-    let path_text = format!("/work/{}", draw_ascii(rng, CHARS, 1..=16)?);
-    let same_req = rng.bool();
-    let req_text = if same_req {
-        path_text.clone()
-    } else {
-        format!("rel/{}", draw_ascii(rng, CHARS, 1..=16)?)
-    };
-    let query_id = if rng.bool() {
-        Some(QueryId::new(rng.u64(1..)).context("nonzero query ID")?)
-    } else {
-        None
-    };
-    let pid = rng.u32(1..);
-    let denial = FilesystemDenial {
-        operation: if rng.bool() {
-            FilesystemOperation::Read
-        } else {
-            FilesystemOperation::Write
-        },
-        path: PathBuf::from(&path_text),
-        requested_path: PathBuf::from(&req_text),
-        syscall: "openat",
-        flags: vec!["O_RDONLY", "O_CLOEXEC"],
-        reason: if rng.bool() {
-            DenialReason::DenyMatch
-        } else {
-            DenialReason::AllowMiss
-        },
-        process: ProcessContext {
-            pid,
-            exe: Some(program.to_owned()),
-            cwd: Some(message.to_owned()),
-        },
-    };
-    let record = Varlink
-        .encode(&Event::Filesystem(&denial, query_id))
-        .context("encode denial")?;
-    let query = query_id.map(|id| Query {
-        id,
-        subject: QuerySubject::filesystem(denial.operation, &denial.path),
-    });
-    ensure!(
-        Varlink.decode_query(&record).context("decode denial")? == query,
-        "denial changed in transit"
-    );
-    let call = verify_monitor_framing(&record)?;
-    let parameters = &call["parameters"];
-    ensure!(
-        parameters["id"] == json!(query_id.map(|id| id.to_string())),
-        "wrong query ID"
-    );
-    ensure!(
-        call["oneway"] == json!(query_id.is_none().then_some(true)),
-        "wrong query direction"
-    );
-    ensure!(
-        parameters["path"] == json!({"encoding": "utf8", "value": path_text}),
-        "wrong denial path"
-    );
-    let requested = json!({"encoding": "utf8", "value": req_text});
-    ensure!(
-        parameters["requestedPath"] == json!((!same_req).then_some(&requested)),
-        "wrong requested path"
-    );
-    ensure!(
-        parameters["flags"] == json!(["O_RDONLY", "O_CLOEXEC"]),
-        "wrong denial flags"
-    );
-    ensure!(
-        parameters["process"]["exe"] == program,
-        "wrong process executable"
-    );
-    ensure!(
-        parameters["process"]["cwd"] == message,
-        "wrong process working directory"
-    );
-
-    let net = NetworkDenial {
-        operation: NetworkOperation::Connect,
-        target: req_text.into(),
-        process: ProcessContext {
-            pid,
-            exe: None,
-            cwd: None,
-        },
-    };
-    let net = Varlink
-        .encode(&Event::Network(&net, query_id))
-        .context("encode network call")?;
-    let parsed_net = verify_monitor_framing(&net)?;
-    ensure!(
-        parsed_net["parameters"]["target"] == requested,
-        "wrong network target"
-    );
-    ensure!(
-        parsed_net["parameters"]["process"].get("exe").is_none(),
-        "unexpected network executable"
-    );
-    check_monitor_reply(rng)
+pub struct Policy {
+    ctx: SandboxContext,
 }
-
-#[cfg(linux_supported)]
-fn check_monitor_reply(rng: &mut Rng) -> Result<()> {
-    let reply_qid = rng.u64(1..);
-    let allow = rng.bool();
-    let reply = json!({"parameters": {
-        "id": reply_qid.to_string(),
-        "verdict": if allow { "allow" } else { "deny" },
-    }});
-    let expected = Reply {
-        query_id: QueryId::new(reply_qid).context("nonzero reply ID")?,
-        action: if allow {
-            ReplyAction::Allow
-        } else {
-            ReplyAction::Deny
-        },
-    };
-    ensure!(
-        Varlink::decode_reply(&reply.to_string()).context("parse decision")? == expected,
-        "wrong decision for {reply}"
-    );
-    for invalid in [
-        r#"{"parameters":{"id":"0","verdict":"allow"}}"#,
-        r#"{"parameters":{"id":"+1","verdict":"allow"}}"#,
-        r#"{"parameters":{"id":"01","verdict":"allow"}}"#,
-        r#"{"parameters":{"id":"abc","verdict":"allow"}}"#,
-        r#"{"parameters":{"id":"1","id":"2","verdict":"allow"}}"#,
-        r#"{"parameters":{"id":"1","verdict":"allow","verdict":"deny"}}"#,
-        r#"{"parameters":{"verdict":"allow"}}"#,
-        r#"{"parameters":{"id":"1"}}"#,
-        r#"{"parameters":{"id":"1","verdict":"unknown"}}"#,
-        r#"{"error":"org.varlink.service.InvalidParameter","parameters":{"id":"1","verdict":"allow"}}"#,
-        r#"{"continues":true,"parameters":{"id":"1","verdict":"allow"}}"#,
-    ] {
-        ensure!(
-            Varlink::decode_reply(invalid).is_err(),
-            "accepted invalid monitor reply {invalid}"
-        );
-    }
-    Ok(())
-}
-
-#[cfg(linux_supported)]
-fn check_supervisor_socket_mediation(rng: &mut Rng) -> Result<()> {
-    let unrestricted_unix = rng.bool();
-    let allow_other = rng.bool();
-    let sys_sock = PathBuf::from("/run/dbus/system_bus_socket");
-    let bus_allowed = PathBuf::from("/run/user/1000/bus");
-    let bus_blocked = PathBuf::from("/run/user/1000/custom-bus");
-    let app_sock = PathBuf::from("/tmp/app.sock");
-
-    let unix_socket_access = if unrestricted_unix {
-        UnixSocketAccess::Unrestricted
-    } else if allow_other {
-        UnixSocketAccess::AllowPaths(vec![app_sock.clone(), bus_allowed.clone()])
-    } else {
-        UnixSocketAccess::Denied
-    };
-    let policy = AccessPolicy {
-        write_roots: Vec::new(),
-        write_denials: DenialScope::default(),
-        write_denied_links: DeniedLinks::default(),
-        read_access: ReadAccess::Unrestricted,
-        read_denials: DenialScope::default(),
-        network_access: NetworkAccess::Unrestricted { unix_socket_access },
-        supervisor_sockets: SupervisorSocketSet {
-            all: vec![sys_sock.clone(), bus_allowed.clone(), bus_blocked.clone()],
-            system: vec![sys_sock.clone()],
-            session_buses: vec![
-                SessionBus {
-                    path: bus_allowed.clone(),
-                    allowed: true,
-                },
-                SessionBus {
-                    path: bus_blocked.clone(),
-                    allowed: false,
-                },
-            ],
-        },
-    };
-
-    for (path, mode) in [
-        (&sys_sock, SessionBusMode::Proxy),
-        (&sys_sock, SessionBusMode::Reject),
-        (&bus_allowed, SessionBusMode::Reject),
-    ] {
-        ensure!(
-            policy.unix_path_access(path, None, mode) == UnixPathAccess::Supervisor,
-            "expected supervisor mediation for {}",
-            path.display()
-        );
-    }
-    let allowed = UnixPathAccess::SessionBus {
-        label: &bus_allowed,
-        allowed: true,
-    };
-    ensure!(
-        policy.unix_path_access(&bus_allowed, None, SessionBusMode::Proxy) == allowed,
-        "allowed bus not proxied"
-    );
-    let blocked = if unrestricted_unix {
-        UnixPathAccess::Supervisor
-    } else {
-        UnixPathAccess::SessionBus {
-            label: &bus_blocked,
-            allowed: false,
-        }
-    };
-    ensure!(
-        policy.unix_path_access(&bus_blocked, None, SessionBusMode::Proxy) == blocked,
-        "wrong blocked bus mediation"
-    );
-    let app = if unrestricted_unix || allow_other {
-        UnixPathAccess::Allowed
-    } else {
-        UnixPathAccess::Denied
-    };
-    ensure!(
-        policy.unix_path_access(&app_sock, None, SessionBusMode::Proxy) == app,
-        "wrong application socket access"
-    );
-    Ok(())
-}
-
-#[cfg(not(target_os = "windows"))]
-fn check_always_dominance_and_symlink_tiers(rng: &mut Rng) -> Result<()> {
-    let scratch = tempfile::TempDir::with_prefix("dom")?;
-    let work = scratch.path().join("work");
-    let secret_dir = work.join("secrets");
-    let real_vault = scratch.path().join("real_vault");
-    fs::create_dir_all(&secret_dir).context("create secrets")?;
-    fs::create_dir_all(&real_vault).context("create vault")?;
-
-    let link_vault = work.join("vault_link");
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&real_vault, &link_vault).context("symlink vault")?;
-
-    let sub_name = draw_name(rng, 2..=6);
-    let soft_under_link = link_vault.join(&sub_name);
-    let always_under_link = link_vault.join("immutable");
-
-    let settings = Settings {
-        filesystem: SandboxFilesystem {
-            allow_write: vec![
-                PathSelector::Literal {
-                    literal: work.to_string_lossy().into_owned(),
-                },
-                PathSelector::Literal {
-                    literal: secret_dir.to_string_lossy().into_owned(),
-                },
-            ],
-            deny_write: vec![PathSelector::Literal {
-                literal: soft_under_link.to_string_lossy().into_owned(),
-            }],
-            deny_write_always: vec![
-                PathSelector::Literal {
-                    literal: secret_dir.to_string_lossy().into_owned(),
-                },
-                PathSelector::Literal {
-                    literal: always_under_link.to_string_lossy().into_owned(),
-                },
-            ],
-            allow_read: vec![PathSelector::Literal {
-                literal: secret_dir.to_string_lossy().into_owned(),
-            }],
-            deny_read_always: vec![PathSelector::Literal {
-                literal: secret_dir.to_string_lossy().into_owned(),
-            }],
-            ..SandboxFilesystem::default()
-        },
-        ..Settings::default()
-    };
-
-    let policy = settings
-        .resolve(&work, None)
-        .context("resolve dominance policy")?;
-    let norm_secret = secret_dir.normalize();
-    ensure!(
-        !policy.write_roots.contains(&norm_secret),
-        "secret retained as write root"
-    );
-    for (access, scope) in [
-        ("write", &policy.write_denials),
-        ("read", &policy.read_denials),
-    ] {
-        ensure!(
-            !scope.carveouts.roots.contains(&norm_secret),
-            "secret retained as {access} carveout"
-        );
-        ensure!(
-            scope.always_roots.contains(&norm_secret),
-            "missing always-deny {access} root"
-        );
-    }
-
-    #[cfg(unix)]
-    {
-        let canonical_link = fs::canonicalize(&work)
-            .context("canonicalize work")?
-            .join("vault_link");
-        ensure!(
-            policy
-                .write_denied_links
-                .iter()
-                .any(|item| item.path == canonical_link && item.tier == DenialTier::Always),
-            "vault symlink missing always-deny tier"
-        );
-    }
-    Ok(())
-}
-
-pub struct Policy;
 
 impl ScenarioMachine for Policy {
     const STEPS: u32 = 12;
 
-    fn new(_ctx: SandboxContext) -> Result<Self> {
-        verify_first_document_dedup().context("first policy document deduplication")?;
-        Ok(Self)
+    fn new(ctx: SandboxContext) -> Result<Self> {
+        verify_first_document_dedup(&ctx).context("first policy document deduplication")?;
+        Ok(Self { ctx })
     }
 
     fn step(&mut self, rng: &mut Rng) -> Result<()> {
-        let action = rng
-            .choice([
-                Self::config_json_yaml_roundtrip,
-                Self::config_newline_path_lists,
-                Self::config_selectors_and_merge,
-                Self::paths_cleaning_containment_and_symlinks,
-                Self::glob_parsing_escaping_and_precedence,
-                Self::policy_links_carveouts_and_dbus,
-                Self::resolver_validation_anchoring_and_exec_state,
-                Self::monitor_calls_and_replies,
-            ])
-            .context("choose policy action")?;
-        action(rng).context("run policy action")
+        match rng.usize(0..8) {
+            0 => self.config_json_yaml_roundtrip(rng),
+            1 => self.config_newline_path_lists(rng),
+            2 => self.config_selectors_and_merge(rng),
+            3 => self.paths_cleaning_and_symlinks(rng),
+            4 => self.glob_expansion_and_limits(rng),
+            5 => self.policy_carveouts_and_dbus(rng),
+            6 => self.resolver_validation_and_anchoring(rng),
+            _ => self.monitor_calls_and_replies(rng),
+        }
+        .context("run policy action")
     }
 }
 
 impl Policy {
-    fn config_json_yaml_roundtrip(rng: &mut Rng) -> Result<()> {
-        let settings = draw_settings(rng)?;
-        let json_doc = serde_json::to_string(&settings).context("serialize JSON settings")?;
-        let yaml_doc = serde_norway::to_string(&settings).context("serialize YAML settings")?;
-        let from_json = PolicyFormat::Json
-            .parse_document(&json_doc)
-            .context("parse JSON settings")?;
-        let from_yaml = PolicyFormat::Yaml
-            .parse_document(&yaml_doc)
-            .context("parse YAML settings")?;
-        ensure!(from_json == from_yaml, "JSON and YAML settings differ");
-        let decoded: Settings = serde_json::from_value(from_json).context("decode settings")?;
-        ensure!(decoded == settings, "settings changed during roundtrip");
-        Ok(())
-    }
-
-    fn config_newline_path_lists(rng: &mut Rng) -> Result<()> {
-        let items = (0..rng.usize(0..=6))
-            .map(|_| draw_path(rng, "/", COMPONENT, 8, 3))
-            .collect::<Result<Vec<_>>>()?;
-        let mut lines = String::new();
-        for item in &items {
-            if rng.bool() {
-                lines.push_str("  \n");
-            }
-            let lead = draw_ascii(rng, b" \t", 0..=3)?;
-            let trail = draw_ascii(rng, b" \t", 0..=3)?;
-            let nl = if rng.bool() { "\r\n" } else { "\n" };
-            lines.push_str(&lead);
-            lines.push_str(item);
-            lines.push_str(&trail);
-            lines.push_str(nl);
-        }
-        let line_doc = json!({
-            "filesystem": {
-                "allowWrite": lines,
-                "denyWrite": lines,
-                "allowRead": lines,
-                "denyRead": lines,
-                "denyReadAlways": lines,
-                "denyWriteAlways": lines
-            },
-            "network": { "allowUnixSockets": lines }
-        });
-        let list_doc = json!({
-            "filesystem": {
-                "allowWrite": items,
-                "denyWrite": items,
-                "allowRead": items,
-                "denyRead": items,
-                "denyReadAlways": items,
-                "denyWriteAlways": items
-            },
-            "network": { "allowUnixSockets": items }
-        });
-        let line_doc = line_doc.to_string();
-        let parsed_lines = PolicyFormat::Json
-            .parse_document(&line_doc)
-            .context("parse JSON path lines")?;
-        let parsed_list = PolicyFormat::Json
-            .parse_document(&list_doc.to_string())
-            .context("parse JSON path list")?;
-        let parsed_yaml = PolicyFormat::Yaml
-            .parse_document(&line_doc)
-            .context("parse YAML path lines")?;
-        let mut yaml_block = String::from("filesystem:\n  allowWrite: |\n");
-        for item in &items {
-            yaml_block.push_str("    ");
-            yaml_block.push_str(item);
-            yaml_block.push_str("\n\n");
-        }
-        let parsed_block = PolicyFormat::Yaml
-            .parse_document(&yaml_block)
-            .context("parse YAML block scalar")?;
-        ensure!(
-            parsed_lines == parsed_list,
-            "JSON path lines differ from list"
-        );
-        ensure!(
-            parsed_yaml == parsed_list,
-            "YAML path lines differ from list"
-        );
-        ensure!(
-            parsed_block.pointer("/filesystem/allowWrite")
-                == parsed_list.pointer("/filesystem/allowWrite"),
-            "YAML block differs from path list"
-        );
-        Ok(())
-    }
-
-    fn config_selectors_and_merge(rng: &mut Rng) -> Result<()> {
-        for empty in [
-            PathSelector::Bare(String::new()),
-            PathSelector::Literal {
-                literal: String::new(),
-            },
-            PathSelector::Glob {
-                glob: String::new(),
-            },
-        ] {
-            ensure!(
-                matches!(
-                    empty.parse(),
-                    Err(Error::Policy(PolicyViolation::EmptyPath))
-                ),
-                "expected empty path error for {empty:?}"
-            );
-        }
-        ensure!(
-            PathSelector::Bare("~".to_owned())
-                .parse()
-                .context("parse tilde")?
-                == (SelectorMode::Bare, SelectorPath::Home(None)),
-            "tilde did not resolve to home"
-        );
-        let sub = draw_path(rng, "", COMPONENT, 10, 3)?;
-        let home_sel = PathSelector::Glob {
-            glob: format!("~/{sub}"),
-        };
-        ensure!(
-            home_sel.parse().context("parse home glob")?
-                == (SelectorMode::Glob, SelectorPath::Home(Some(sub.as_str()))),
-            "wrong home glob: {sub}"
-        );
-        #[cfg(unix)]
-        {
-            let rooted_raw = format!("/{sub}");
-            let rooted_sel = PathSelector::Bare(rooted_raw.clone());
-            ensure!(
-                rooted_sel.parse().context("parse rooted path")?
-                    == (
-                        SelectorMode::Bare,
-                        SelectorPath::Rooted(rooted_raw.as_str())
-                    ),
-                "wrong rooted path: {rooted_raw}"
-            );
-        }
-        let rel_sel = PathSelector::Literal {
-            literal: sub.clone(),
-        };
-        ensure!(
-            rel_sel.parse().context("parse relative path")?
-                == (SelectorMode::Literal, SelectorPath::Relative(sub.as_str())),
-            "wrong relative path: {sub}"
-        );
-
-        Self::config_merge(rng).context("merge policy documents")
-    }
-
-    fn config_merge(rng: &mut Rng) -> Result<()> {
-        let base = draw_settings(rng)?;
-        let overlay = draw_settings(rng)?;
+    fn config_json_yaml_roundtrip(&self, rng: &mut Rng) -> Result<()> {
         let scratch = tempfile::TempDir::with_prefix("cfg")?;
-        let first = scratch.path().join("base.json");
-        let second = scratch.path().join("overlay.json");
-        fs::write(&first, serde_json::to_vec(&base).context("encode base")?)
-            .context("write base")?;
-        fs::write(
-            &second,
-            serde_json::to_vec(&overlay).context("encode overlay")?,
-        )
-        .context("write overlay")?;
-        let loaded = Settings::load(&[first, second], PolicyFormat::Json, None, scratch.path())
-            .context("load merged settings")?;
+        let cwd = fs::canonicalize(scratch.path())?;
+        let tag = draw_name(rng, 2..=8);
+        let bare = format!("bare-{tag}.txt");
+        let literal = format!("literal-{tag}.txt");
+        fs::create_dir(cwd.join("glob"))?;
+        let mut roots = [
+            fixture_file(&cwd, &bare)?,
+            fixture_file(&cwd, &literal)?,
+            fixture_file(&cwd, &format!("glob/{tag}.txt"))?,
+        ];
+        roots.sort_unstable();
+        let socket = fixture_file(&cwd, "supervisor.sock")?;
+        let use_socket = rng.bool();
+        let services = draw_services(rng, "com.example.", 8);
+        let mut doc = json!({
+            "filesystem": {"allowWrite": [{"glob": "glob/*.txt"}, bare, {"literal": literal}]},
+            "network": {
+                "allowNetwork": rng.bool(),
+                "allowLocalBinding": rng.bool(),
+                "allowAllUnixSockets": rng.bool(),
+                "allowUnixSockets": ["supervisor.sock"],
+                "supervisorSockets": use_socket.then_some("supervisor.sock").as_slice(),
+                // Resolve combines the proxy ports rather than retaining their roles.
+                "httpProxyPort": rng.bool().then(|| rng.u16(1..)),
+                "socksProxyPort": rng.bool().then(|| rng.u16(1..)),
+            },
+            "macos": {
+                "allowMachLookup": services,
+                "allowAppleEvents": rng.bool(),
+                "allowTrustd": rng.bool(),
+                "allowPty": rng.bool(),
+            },
+            "windows": {
+                "appContainerMode": if rng.bool() { "lpac" } else { "standard" },
+                "allowLoopback": rng.bool(),
+                "allowAdditiveGrants": rng.bool(),
+            },
+        });
+        if rng.bool() {
+            doc["macos"]["logTag"] = json!(tag);
+        }
+        fs::write(cwd.join("policy.json"), doc.to_string()).context("write JSON policy")?;
+        fs::write(cwd.join("policy.yaml"), serde_norway::to_string(&doc)?)
+            .context("write YAML policy")?;
+        let from_json = resolve_documents(&self.ctx, &cwd, "json", &["policy.json"])?;
+        let from_yaml = resolve_documents(&self.ctx, &cwd, "yaml", &["policy.yaml"])?;
         ensure!(
-            loaded.network.allow_network == overlay.network.allow_network,
-            "network overlay ignored"
+            from_json == from_yaml,
+            "resolved JSON and YAML policies differ"
         );
-        let mut dedup_expected = Vec::new();
-        for selector in base
-            .filesystem
-            .allow_write
-            .iter()
-            .chain(&overlay.filesystem.allow_write)
+        ensure!(
+            from_json["writeRoots"] == json!(roots),
+            "wrong resolved write roots"
+        );
+        let unix_access = if doc["network"]["allowAllUnixSockets"] == true {
+            json!({"mode": "unrestricted"})
+        } else {
+            json!({"mode": "allowPaths", "paths": [socket]})
+        };
+        ensure!(
+            from_json["networkAccess"]["unix_socket_access"] == unix_access,
+            "wrong resolved Unix socket access"
+        );
+        // Resolve reports host-specific settings only on the relevant host.
+        #[cfg(target_os = "linux")]
+        ensure!(
+            from_json["supervisorSockets"] == json!(use_socket.then_some(socket).as_slice()),
+            "wrong resolved supervisor sockets"
+        );
+        #[cfg(target_os = "macos")]
         {
-            if !dedup_expected.contains(selector) {
-                dedup_expected.push(selector.clone());
-            }
+            let mut services = services;
+            services.sort_unstable();
+            services.dedup();
+            doc["macos"]["allowMachLookup"] = json!(services);
+            let mut macos = from_json["macos"].clone();
+            macos
+                .as_object_mut()
+                .context("missing macOS policy")?
+                .remove("readSymlinks");
+            ensure!(macos == doc["macos"], "wrong resolved macOS policy");
         }
+        #[cfg(target_os = "windows")]
         ensure!(
-            loaded.filesystem.allow_write == dedup_expected,
-            "wrong merged write selectors"
+            from_json["windows"] == doc["windows"],
+            "wrong resolved Windows policy"
         );
-        for invalid in [
-            "[]",
-            "42",
-            r#"{"filesystem": []}"#,
-            r#"{"unknownField": true}"#,
-            r#"{"filesystem": {"extra": []}}"#,
-        ] {
-            ensure!(
-                PolicyFormat::Json.parse_document(invalid).is_err(),
-                "accepted invalid JSON policy {invalid}"
-            );
-            ensure!(
-                PolicyFormat::Yaml.parse_document(invalid).is_err(),
-                "accepted invalid YAML policy {invalid}"
-            );
-        }
         Ok(())
     }
 
-    fn paths_cleaning_containment_and_symlinks(rng: &mut Rng) -> Result<()> {
-        ensure!(
-            Path::new(".").clean_lexically().as_os_str().is_empty(),
-            "dot did not clean to empty"
-        );
-        let mut raw = if rng.bool() {
-            PathBuf::from("/")
-        } else {
-            PathBuf::new()
-        };
-        for _ in 0..rng.usize(1..=8) {
-            let seg = rng
-                .choice(["alpha", "beta", "gamma", ".", "..", "sub_1"])
-                .context("choose path segment")?;
-            raw.push(seg);
-        }
-        let once = raw.clean_lexically();
-        ensure!(
-            once == once.clean_lexically(),
-            "cleaning {} not idempotent",
-            raw.display()
-        );
-        ensure!(
-            raw.join_clean(".") == once,
-            "joining dot changed {}",
-            raw.display()
-        );
-
-        let mut roots = Vec::new();
-        for _ in 0..rng.usize(0..=10) {
-            let mut root = format!("/{}", draw_name(rng, 1..=5));
-            for _ in 0..rng.usize(0..=3) {
-                root.push_str(if rng.bool() { "./" } else { "/" });
-                root.push_str(&draw_name(rng, 1..=5));
+    fn config_newline_path_lists(&self, rng: &mut Rng) -> Result<()> {
+        let scratch = tempfile::TempDir::with_prefix("cfg-lines")?;
+        let cwd = fs::canonicalize(scratch.path())?;
+        let items: Vec<_> = (0..rng.usize(0..=6))
+            .map(|index| format!("item-{index}-{}", draw_name(rng, 1..=8)))
+            .collect();
+        let mut list_doc = json!({"filesystem": {}, "network": {"supervisorSockets": []}});
+        let mut line_doc = list_doc.clone();
+        let mut yaml_block =
+            String::from("network:\n  supervisorSockets: []\nfilesystem:\n  allowWrite: |\n");
+        let mut write_roots = Vec::new();
+        for (section, field, prefix, suffix) in [
+            ("filesystem", "allowWrite", "writable", ""),
+            ("filesystem", "denyWrite", "deny-write", ""),
+            // Nest the read grant so lowering retains it as a carveout.
+            ("filesystem", "allowRead", "read", "/leaf"),
+            ("filesystem", "denyRead", "read", ""),
+            // Resolve cannot lower always-deny tiers on Windows.
+            #[cfg(not(target_os = "windows"))]
+            ("filesystem", "denyReadAlways", "deny-read-always", ""),
+            #[cfg(not(target_os = "windows"))]
+            ("filesystem", "denyWriteAlways", "deny-write-always", ""),
+            ("network", "allowUnixSockets", "socket", ""),
+        ] {
+            let mut selectors = Vec::new();
+            let mut lines = String::new();
+            for item in &items {
+                let selector = format!("{prefix}/{item}{suffix}");
+                let path = cwd.join(&selector);
+                fs::create_dir_all(&path)?;
+                if field == "allowWrite" {
+                    write_roots.push(fs::canonicalize(path)?);
+                    yaml_block.push_str("    ");
+                    yaml_block.push_str(&selector);
+                    yaml_block.push_str("\n\n");
+                }
+                if rng.bool() {
+                    lines.push_str("  \n");
+                }
+                lines.push_str(&draw_ascii(rng, b" \t", 0..=3)?);
+                lines.push_str(&selector);
+                lines.push_str(&draw_ascii(rng, b" \t", 0..=3)?);
+                lines.push_str(if rng.bool() { "\r\n" } else { "\n" });
+                selectors.push(selector);
             }
-            roots.push(PathBuf::from(root));
+            list_doc[section][field] = json!(selectors);
+            line_doc[section][field] = json!(lines);
         }
-        roots.normalize_roots();
-        let snapshot = roots.clone();
-        roots.normalize_roots();
-        ensure!(roots == snapshot, "normalizing roots not idempotent");
+        write_roots.sort_unstable();
+        fs::write(cwd.join("list.json"), list_doc.to_string()).context("write path arrays")?;
+        fs::write(cwd.join("lines.json"), line_doc.to_string()).context("write path lines")?;
+        fs::write(cwd.join("block.yaml"), yaml_block).context("write YAML block")?;
+        let list = resolve_documents(&self.ctx, &cwd, "json", &["list.json"])?;
         ensure!(
-            roots.is_sorted_by(|a, b| a < b),
-            "roots not strictly sorted: {roots:?}"
+            list["writeRoots"] == json!(write_roots),
+            "wrong resolved write roots"
         );
+        // The JSON string fixture also exercises YAML's flow syntax.
+        for format in ["json", "yaml"] {
+            let lines = resolve_documents(&self.ctx, &cwd, format, &["lines.json"])?;
+            ensure!(
+                lines == list,
+                "resolved {format} path lines differ from path arrays"
+            );
+        }
+        let block = resolve_documents(&self.ctx, &cwd, "yaml", &["block.yaml"])?;
+        ensure!(
+            block["writeRoots"] == list["writeRoots"],
+            "resolved YAML block differs from path array"
+        );
+        Ok(())
+    }
 
-        let top = Path::new("/").join_clean(draw_name(rng, 1..=6));
-        let mid = top.join_clean(draw_name(rng, 1..=6));
-        let leaf = mid.join_clean(draw_name(rng, 1..=6));
-        let sibling = top.join_clean(draw_name(rng, 1..=6).to_ascii_uppercase());
+    fn config_selectors_and_merge(&self, rng: &mut Rng) -> Result<()> {
+        let scratch = SandboxContext::scratch("selectors")?;
+        let cwd = scratch.path();
+        let tag = draw_name(rng, 2..=6);
+        let relative = format!("relative-{tag}.txt");
+        let mut roots = [
+            fixture_file(cwd, &relative)?,
+            fixture_file(cwd, "absolute.txt")?,
+        ];
+        let overlay_network = rng.bool();
+        write_policy(
+            cwd,
+            "base.json",
+            &json!({
+                "filesystem": {"allowWrite": [{"literal": relative}]},
+                "network": {"allowNetwork": !overlay_network}
+            }),
+        )?;
+        write_policy(
+            cwd,
+            "overlay.json",
+            &json!({
+                "filesystem": {"allowWrite": [roots[1], {"literal": relative}]},
+                "network": {"allowNetwork": overlay_network}
+            }),
+        )?;
+        let policy = resolve_documents(&self.ctx, cwd, "json", &["base.json", "overlay.json"])?;
+        roots.sort_unstable();
         ensure!(
-            top.is_under(&top) && mid.is_under(&top) && leaf.is_under(&top),
-            "invalid containment under {}",
-            top.display()
+            policy["writeRoots"] == json!(roots),
+            "wrong merged write roots: {policy}"
         );
+        let mode = if overlay_network {
+            "unrestricted"
+        } else {
+            "restricted"
+        };
         ensure!(
-            !top.is_strictly_under(&top) && mid.is_strictly_under(&top),
-            "invalid strict containment under {}",
-            top.display()
-        );
-        ensure!(!leaf.is_under(&sibling), "leaf under sibling");
-        ensure!(
-            leaf.is_under_any([sibling.as_path(), mid.as_path()]),
-            "missing ancestor"
+            policy["networkAccess"]["mode"] == mode,
+            "network overlay ignored: {policy}"
         );
 
         #[cfg(unix)]
         {
-            let scratch = tempfile::TempDir::with_prefix("paths")?;
-            let real_dir = scratch
-                .path()
-                .join(format!("real_{}", draw_ascii(rng, ALNUM, 1..=6)?));
-            fs::create_dir_all(&real_dir).context("create real dir")?;
-            let link_dir = scratch.path().join("alias");
-            std::os::unix::fs::symlink(&real_dir, &link_dir).context("create symlink")?;
-            let canonical_real = fs::canonicalize(&real_dir).context("canonicalize real dir")?;
-            let miss = format!("miss_{}", draw_ascii(rng, ALNUM, 1..=6)?);
+            let home = cwd.join("home");
+            fs::create_dir(&home)?;
+            let leaf = fixture_file(&home, "leaf.txt")?;
+            write_policy(
+                cwd,
+                "home.json",
+                &json!({"filesystem": {
+                    "allowWrite": ["~", {"glob": "~/*.txt"}]
+                }}),
+            )?;
+            let policy = resolve_with_env(
+                &self.ctx,
+                cwd,
+                "json",
+                &["home.json"],
+                &[("HOME", home.to_str().context("UTF-8 home")?)],
+            )?;
             ensure!(
-                link_dir.join(&miss).canonicalize_existing_prefix() == canonical_real.join(&miss),
-                "symlink prefix not canonicalized"
+                policy["writeRoots"] == json!([home, leaf]),
+                "wrong home selector roots: {policy}"
+            );
+        }
+
+        for empty in [json!(""), json!({"literal": ""}), json!({"glob": ""})] {
+            write_policy(
+                cwd,
+                "invalid.json",
+                &json!({"filesystem": {"allowWrite": [empty]}}),
+            )?;
+            check_rejection(
+                &self.ctx,
+                cwd,
+                "json",
+                "io.github.landstrip.Policy.InvalidPolicy",
+                Some("emptyPath"),
+            )?;
+        }
+        let invalid = rng
+            .choice([
+                "[]",
+                "42",
+                r#"{"filesystem": []}"#,
+                r#"{"unknownField": true}"#,
+                r#"{"filesystem": {"extra": []}}"#,
+            ])
+            .context("choose invalid document")?;
+        fs::write(cwd.join("invalid.json"), invalid)?;
+        for format in ["json", "yaml"] {
+            check_rejection(
+                &self.ctx,
+                cwd,
+                format,
+                "io.github.landstrip.Policy.ParseFailed",
+                None,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn paths_cleaning_and_symlinks(&self, rng: &mut Rng) -> Result<()> {
+        let scratch = SandboxContext::scratch("paths")?;
+        let cwd = scratch.path();
+        let tag = draw_name(rng, 1..=6);
+        let sub = format!("sub-{tag}");
+        fs::create_dir(cwd.join(&sub))?;
+        let mut roots = [
+            fixture_file(cwd, &format!("{sub}/leaf.txt"))?,
+            fixture_file(cwd, "root.txt")?,
+        ];
+        roots.sort_unstable();
+        write_policy(
+            cwd,
+            "dirty.json",
+            &json!({"filesystem": {
+                "allowWrite": [format!("{sub}/../root.txt"), format!("./{sub}/./leaf.txt"), "root.txt"]
+            }}),
+        )?;
+        write_policy(
+            cwd,
+            "clean.json",
+            &json!({"filesystem": {"allowWrite": roots}}),
+        )?;
+        let dirty = resolve_documents(&self.ctx, cwd, "json", &["dirty.json"])?;
+        let clean = resolve_documents(&self.ctx, cwd, "json", &["clean.json"])?;
+        ensure!(
+            dirty == clean && clean["writeRoots"] == json!(roots),
+            "wrong normalized write roots: {dirty}"
+        );
+
+        #[cfg(unix)]
+        {
+            let actual = cwd.join(&sub);
+            let alias = cwd.join("alias");
+            std::os::unix::fs::symlink(&actual, alias)?;
+            let missing = format!("missing-{tag}");
+            write_policy(
+                cwd,
+                "alias.json",
+                &json!({"filesystem": {"denyWrite": [format!("alias/{missing}")]}}),
+            )?;
+            let policy = resolve_documents(&self.ctx, cwd, "json", &["alias.json"])?;
+            let roots = policy["writeDenials"]["roots"]
+                .as_array()
+                .context("missing denial roots")?;
+            ensure!(
+                roots.contains(&json!(actual.join(missing))),
+                "symlink prefix not resolved: {roots:?}"
             );
         }
         Ok(())
     }
 
-    fn glob_parsing_escaping_and_precedence(rng: &mut Rng) -> Result<()> {
-        let plain = draw_path(rng, "/", b"abcdefghijklmnopqrstuvwxyz0123456789._-", 10, 4)?;
+    fn glob_expansion_and_limits(&self, rng: &mut Rng) -> Result<()> {
+        let scratch = SandboxContext::scratch("globs")?;
+        let cwd = scratch.path();
+        let tag = draw_name(rng, 2..=6);
+        let bracket_dir = format!("pkg-[ab]-{tag}");
+        let other_dir = format!("pkg-a-{tag}");
+        fs::create_dir_all(cwd.join(&bracket_dir).join("nested"))?;
+        fs::create_dir(cwd.join(&other_dir))?;
+        let shallow = fixture_file(cwd, &format!("{bracket_dir}/shallow.txt"))?;
+        fixture_file(cwd, &format!("{bracket_dir}/nested/deep.txt"))?;
+        fixture_file(cwd, &format!("{other_dir}/shallow.txt"))?;
+        write_policy(
+            cwd,
+            "policy.json",
+            &json!({"filesystem": {
+                "allowWrite": [{"glob": format!("pkg-[[]ab[]]-{tag}/*.txt")}]
+            }}),
+        )?;
+        let policy = resolve_documents(&self.ctx, cwd, "json", &["policy.json"])?;
         ensure!(
-            GlobPattern::parse(&plain)
-                .context("parse plain path")?
-                .is_none(),
-            "plain path parsed as glob: {plain}"
-        );
-        let parsed = GlobPattern::parse(&format!("{plain}/*.log"))
-            .context("parse wildcard")?
-            .context("wildcard not recognized as glob")?;
-        ensure!(
-            parsed.base() == Path::new(&plain).clean_lexically(),
-            "wrong glob base: {plain}"
-        );
-        ensure!(
-            !parsed.is_recursive(),
-            "shallow wildcard parsed as recursive"
+            policy["writeRoots"] == json!([shallow]),
+            "shallow glob matched wrong files: {policy}"
         );
 
         let extra = rng.usize(1..=64);
-        let long_base = format!("/{}", "a".repeat(MAX_GLOB_PATTERN_BYTES + extra));
-        match GlobPattern::under(Path::new(&long_base), "*.txt") {
-            Err(Error::Policy(PolicyViolation::GlobTooLong)) => (),
-            Err(err) => return Err(err).context("unexpected oversized glob error"),
-            Ok(_) => bail!("accepted oversized glob"),
-        }
-
-        let tag = draw_ascii(rng, ALNUM, 1..=6)?;
-        let file = format!("{}.txt", draw_ascii(rng, ALNUM, 1..=6)?);
-        let bracket_root = Path::new("/work").join_clean(format!("pkg-[ab]-{tag}"));
-        let unescaped = Path::new("/work").join_clean(format!("pkg-a-{tag}"));
-        let glob = test_glob(&bracket_root, "*.txt")?;
-        ensure!(
-            glob.matches_path(&bracket_root.join(&file)),
-            "literal brackets did not match"
-        );
-        ensure!(
-            !glob.matches_path(&unescaped.join(&file)),
-            "literal brackets treated as character class"
-        );
-
-        let parent = Path::new("/").join_clean(draw_name(rng, 2..=6));
-        let child = parent.join_clean(draw_name(rng, 2..=6));
-        let disjoint = Path::new("/").join_clean(draw_name(rng, 2..=6).to_ascii_uppercase());
-        let deny_all = test_glob(&parent, "**")?;
-        let allow_shallow = test_glob(&parent, "*.toml")?;
-        let allow_sub = test_glob(&child, "**")?;
-        ensure!(
-            child.overrides_deny(&deny_all),
-            "child did not override deny"
-        );
-        ensure!(
-            !disjoint.overrides_deny(&deny_all),
-            "disjoint path overrode deny"
-        );
-        ensure!(
-            allow_shallow.overrides_deny(&deny_all),
-            "shallow glob did not override deny"
-        );
-        ensure!(
-            allow_sub.overrides_deny(&deny_all),
-            "nested glob did not override deny"
-        );
-        let mut patterns = vec![allow_sub.clone(), deny_all, allow_shallow, allow_sub];
-        patterns.normalize_patterns();
-        ensure!(
-            patterns.len() == 3,
-            "wrong normalized glob count: {}",
-            patterns.len()
-        );
-        Ok(())
+        let oversized = format!("{}/*.txt", "a".repeat(MAX_GLOB_PATTERN_BYTES + extra));
+        write_policy(
+            cwd,
+            "invalid.json",
+            &json!({"filesystem": {"allowWrite": [{"glob": oversized}]}}),
+        )?;
+        check_rejection(
+            &self.ctx,
+            cwd,
+            "json",
+            "io.github.landstrip.Policy.InvalidPolicy",
+            Some("globTooLong"),
+        )
     }
 
-    fn policy_links_carveouts_and_dbus(rng: &mut Rng) -> Result<()> {
-        let mut expected = BTreeMap::new();
-        let mut raw_links = Vec::new();
-        for _ in 0..rng.usize(0..=16) {
-            let raw = rng
-                .choice(["/a/link", "/b/link", "/c/link", "/a/sub/link"])
-                .context("choose denied link")?;
-            let path = PathBuf::from(raw);
-            let tier = draw_tier(rng);
-            let entry = expected.entry(path.clone()).or_insert(tier);
-            if tier == DenialTier::Always {
-                *entry = tier;
+    fn policy_carveouts_and_dbus(&self, rng: &mut Rng) -> Result<()> {
+        let scratch = SandboxContext::scratch("carveouts")?;
+        let cwd = scratch.path();
+        let denied_dir = format!("closed-{}", draw_name(rng, 2..=6));
+        let carved_dir = format!("{denied_dir}/open");
+        fs::create_dir_all(cwd.join(&carved_dir))?;
+        let deny = fs::canonicalize(cwd.join(&denied_dir))?;
+        let carveout = fs::canonicalize(cwd.join(&carved_dir))?;
+        let pol = [json!({"filesystem": {"denyRead": [deny], "allowRead": [carveout]}})];
+        write_policy(cwd, "policy.json", &pol[0])?;
+        let policy = resolve_documents(&self.ctx, cwd, "json", &["policy.json"])?;
+        ensure!(
+            policy["readDenials"]["carveouts"]["roots"] == json!([carveout]),
+            "missing read carveout: {policy}"
+        );
+        #[cfg(windows)]
+        ensure!(
+            policy["readAccess"] == json!({"mode": "allowRoots", "roots": [carveout]})
+                && policy["readDenials"]["roots"] == json!([]),
+            "Windows did not lower the read carveout to an allowlist: {policy}"
+        );
+        #[cfg(unix)]
+        ensure!(
+            policy["readDenials"]["roots"] == json!([deny]),
+            "missing read denial: {policy}"
+        );
+        #[cfg(unix)]
+        for (file, allowed) in [
+            (format!("{denied_dir}/closed.txt"), false),
+            (format!("{carved_dir}/open.txt"), true),
+        ] {
+            let path = fixture_file(cwd, &file)?;
+            let probe = Probe::from(FsProbe::Read { path });
+            let spec = RunSpec::worker(cwd, &pol, &probe, &self.ctx)?;
+            let result = self.ctx.execute(&spec)?;
+            let reply = ProbeReply::try_from(&result)?;
+            ensure!(
+                reply.outcome()? == ProbeOutcome::from(allowed),
+                "wrong carveout result for {file}: {reply:?}"
+            );
+            if allowed {
+                ensure!(
+                    reply.into_output() == b"fixture\n",
+                    "wrong bytes for {file}"
+                );
             }
-            raw_links.push(DeniedLink::new(path, tier));
         }
-        let links = DeniedLinks::new(raw_links);
-        let collected: Vec<(PathBuf, DenialTier)> =
-            links.iter().map(|l| (l.path.clone(), l.tier)).collect();
-        let expected_vec: Vec<(PathBuf, DenialTier)> =
-            expected.iter().map(|(k, v)| (k.clone(), *v)).collect();
-        ensure!(
-            collected == expected_vec,
-            "wrong denied links: {collected:?} vs {expected_vec:?}"
-        );
-        #[cfg(linux_supported)]
-        for probe in ["/a/link", "/b/link", "/c/link", "/missing"] {
-            let p = Path::new(probe);
-            ensure!(
-                links.contains(p) == expected.contains_key(p),
-                "wrong link membership: {probe}"
-            );
-            ensure!(
-                links.contains_always(p) == (expected.get(p) == Some(&DenialTier::Always)),
-                "wrong link tier: {probe}"
-            );
-        }
-
-        let deny_root = Path::new("/work").join_clean(draw_name(rng, 2..=6));
-        let carved_dir = deny_root.join_clean(draw_name(rng, 2..=6));
-        let leaf = format!("{}.txt", draw_name(rng, 2..=6));
-        let glob_deny = test_glob(&deny_root, "**/*.secret")?;
-        let glob_carve = test_glob(&carved_dir, "*.secret")?;
-        let carveouts = Carveouts {
-            roots: vec![carved_dir.clone()],
-            patterns: vec![glob_carve],
-        };
-        let deny_globs = [glob_deny];
-        let soft =
-            DenyRuleSet::with_carveouts(std::slice::from_ref(&deny_root), &deny_globs, &carveouts);
-        ensure!(
-            soft.matches(&deny_root.join(&leaf)),
-            "deny root did not match"
-        );
-        ensure!(
-            !soft.matches(&carved_dir.join(&leaf)),
-            "directory carveout ignored"
-        );
-        ensure!(
-            !soft.matches(&carved_dir.join("ok.secret")),
-            "glob carveout ignored"
-        );
-
         #[cfg(target_os = "linux")]
-        {
-            let seg_a = draw_ascii(
-                rng,
-                b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._ -",
-                1..=8,
-            )?;
-            let seg_b = draw_ascii(
-                rng,
-                b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789,;=%_-",
-                1..=8,
-            )?;
-            let expected_path = PathBuf::from(format!("/run/{seg_a}/{seg_b}"));
-            let mut encoded = String::new();
-            for &byte in expected_path.as_os_str().as_bytes() {
-                if matches!(byte, b'%' | b',' | b';' | b'=') || rng.bool() {
-                    write!(encoded, "%{byte:02X}").context("encode bus path")?;
-                } else {
-                    encoded.push(char::from(byte));
-                }
-            }
-            let list = format!(
-                "tcp:host=127.0.0.1,port=1;unix:path={encoded};unix:path=rel;unix:path=/;unix:path=/run/bad%00x;unix:path=/run/bad%ZZ"
-            );
-            ensure!(
-                SupervisorSocketSet::bus_paths(OsStr::new(&list)) == [expected_path],
-                "wrong bus path decoded from {list:?}"
-            );
-        }
-        #[cfg(linux_supported)]
-        check_supervisor_socket_mediation(rng).context("supervisor socket mediation")?;
+        check_dbus_discovery(&self.ctx, cwd, rng).context("session bus discovery")?;
         Ok(())
     }
 
-    fn resolver_validation_anchoring_and_exec_state(rng: &mut Rng) -> Result<()> {
-        let scratch = tempfile::TempDir::with_prefix("res")?;
+    fn resolver_validation_and_anchoring(&self, rng: &mut Rng) -> Result<()> {
+        let scratch = SandboxContext::scratch("res")?;
+        let cwd = scratch.path();
         let p1 = rng.u16(1..);
         let p2 = rng.u16(1..);
         let local_bind = rng.bool();
         let services = draw_services(rng, "com.test.", 6);
-        let settings = Settings {
-            network: SandboxNetwork {
-                allow_network: false,
-                allow_local_binding: local_bind,
-                http_proxy_port: Some(p1),
-                socks_proxy_port: Some(p2),
-                ..SandboxNetwork::default()
-            },
-            macos: SandboxDarwin {
-                allow_mach_lookup: services,
-                ..SandboxDarwin::default()
-            },
-            ..Settings::default()
-        };
-        let policy = settings
-            .resolve(scratch.path(), None)
-            .context("resolve valid policy")?;
-        let mut expected_ports = vec![p1, p2];
-        expected_ports.sort_unstable();
-        expected_ports.dedup();
-        let expected = NetworkAccess::Restricted {
-            connect_tcp_ports: expected_ports,
-            bind: if local_bind {
-                IpBindAccess::Localhost
-            } else {
-                IpBindAccess::Deny
-            },
-            unix_socket_access: UnixSocketAccess::Denied,
-        };
-        ensure!(
-            policy.network_access == expected,
-            "wrong resolved network access"
-        );
-
-        let base_dir = scratch.path().join("base");
-        let extra_dir = scratch.path().join("extra_root");
-        let file_root = scratch.path().join("single_file.txt");
-        fs::create_dir_all(&base_dir).context("create base")?;
-        fs::create_dir_all(&extra_dir).context("create extra")?;
-        fs::write(&file_root, b"x").context("create file root")?;
+        let base = cwd.join("base");
+        let extra = cwd.join("extra_root");
+        let file = fixture_file(cwd, "single_file.txt")?;
         let mut rel_deny = format!(".{}", draw_name(rng, 2..=6));
         if rng.bool() {
             rel_deny.push('/');
             rel_deny.push_str(&draw_name(rng, 2..=6));
         }
-        let anchored = Settings {
-            filesystem: SandboxFilesystem {
-                allow_write: vec![
-                    PathSelector::Literal {
-                        literal: base_dir.to_string_lossy().into_owned(),
-                    },
-                    PathSelector::Literal {
-                        literal: extra_dir.to_string_lossy().into_owned(),
-                    },
-                    PathSelector::Literal {
-                        literal: file_root.to_string_lossy().into_owned(),
-                    },
-                ],
-                deny_write: vec![PathSelector::Literal {
-                    literal: rel_deny.clone(),
-                }],
-                ..SandboxFilesystem::default()
-            },
-            ..Settings::default()
+        let anchored = [base.join(&rel_deny), extra.join(&rel_deny)];
+        let mut expected = Vec::new();
+        for denied in &anchored {
+            fs::create_dir_all(denied)?;
+            expected.push(fs::canonicalize(denied)?);
         }
-        .resolve(&base_dir, None)
-        .context("resolve anchored write policy")?;
-        for dir in [&base_dir, &extra_dir] {
-            ensure!(
-                anchored
-                    .write_denials
-                    .roots
-                    .contains(&dir.normalize().join_clean(&rel_deny)),
-                "missing {rel_deny} under {}",
-                dir.display()
-            );
-        }
+        expected.sort_unstable();
+        write_policy(
+            &base,
+            "policy.json",
+            &json!({
+                "network": {"allowLocalBinding": local_bind, "httpProxyPort": p1, "socksProxyPort": p2},
+                "macos": {"allowMachLookup": services},
+                "filesystem": {"allowWrite": [base, extra, file], "denyWrite": [{"literal": rel_deny}]}
+            }),
+        )?;
+        let policy = resolve_documents(&self.ctx, &base, "json", &["policy.json"])?;
+        let mut ports = vec![p1, p2];
+        ports.sort_unstable();
+        ports.dedup();
         ensure!(
-            !anchored
-                .write_denials
-                .roots
-                .contains(&file_root.normalize().join_clean(&rel_deny)),
-            "relative denial anchored under a file"
+            policy["networkAccess"]
+                == json!({
+                    "mode": "restricted", "connect_tcp_ports": ports,
+                    "bind": if local_bind { "localhost" } else { "deny" },
+                    "unix_socket_access": {"mode": "denied"}
+                }),
+            "wrong resolved network policy: {policy}"
+        );
+        ensure!(
+            policy["writeDenials"]["roots"] == json!(expected),
+            "relative denial did not anchor only under directory roots: {policy}"
         );
 
-        #[cfg(not(target_os = "windows"))]
-        check_always_dominance_and_symlink_tiers(rng).context("always-deny precedence")?;
-        #[cfg(linux_supported)]
-        check_exec_state_roundtrip(rng).context("exec state roundtrip")?;
+        #[cfg(unix)]
+        check_always_dominance_and_symlink_tiers(&self.ctx, rng)
+            .context("always-deny precedence")?;
         Ok(())
     }
 
-    fn monitor_calls_and_replies(rng: &mut Rng) -> Result<()> {
-        let mut noisy = || -> String {
-            (0..rng.usize(0..=32))
-                .map(|_| {
-                    if rng.bool() {
-                        rng.char('\0'..='\x7f')
-                    } else {
-                        rng.char(..)
-                    }
-                })
-                .collect()
-        };
-        let program = noisy();
-        let message = noisy();
-        let has_errno = rng.bool();
-        let source = if has_errno {
-            std::io::Error::from_raw_os_error(2)
-        } else {
-            std::io::Error::other(message.clone())
-        };
-        let launch = Error::LaunchFailed {
-            tool: PathBuf::from(&program),
-            source: Box::new(source),
-        };
-        let launch = Varlink
-            .encode(&Event::Failure(&launch.into()))
-            .context("encode launch failure")?;
-        let parsed = verify_monitor_framing(&launch)?;
+    fn monitor_calls_and_replies(&self, rng: &mut Rng) -> Result<()> {
+        let scratch = SandboxContext::scratch("monitor")?;
+        let cwd = scratch.path();
+        let tag = draw_name(rng, 2..=8);
+        let program = cwd.join(format!("missing café {tag}"));
+        write_policy(
+            cwd,
+            "policy.json",
+            &json!({"windows": {"allowAdditiveGrants": true}}),
+        )?;
+        let result = self.ctx.run_subcommand(
+            &[
+                "run",
+                "--policy",
+                "policy.json",
+                "--",
+                program.to_str().context("UTF-8 program")?,
+            ],
+            Some(cwd),
+            &[],
+        )?;
         ensure!(
-            parsed["method"] == "io.github.landstrip.Monitor.Fail",
-            "wrong launch method"
+            !result.status.success() && result.stdout.is_empty(),
+            "missing program launched"
         );
-        ensure!(parsed["oneway"] == true, "launch failure is not one-way");
+        let failure = single_reply(result.stderr.as_bytes()).context("launch failure monitor")?;
         ensure!(
-            parsed["parameters"]["error"] == "io.github.landstrip.Sandbox.LaunchFailed",
-            "wrong launch error"
+            failure["method"] == "io.github.landstrip.Monitor.Fail" && failure["oneway"] == true,
+            "wrong monitor failure frame: {failure}"
         );
-        let params = &parsed["parameters"]["parameters"];
-        ensure!(params["program"] == program, "launch program changed");
         ensure!(
-            params["diagnostic"]["system"].is_object() == has_errno,
-            "wrong launch errno presence"
+            failure["parameters"]["error"] == "io.github.landstrip.Sandbox.LaunchFailed",
+            "wrong launch error: {failure}"
+        );
+        let params = &failure["parameters"]["parameters"];
+        ensure!(
+            params["program"] == json!(program)
+                && params["diagnostic"]["system"]["code"].is_number(),
+            "wrong launch diagnostic: {params}"
         );
 
-        let usage = Error::Usage {
-            message: message.clone(),
-        };
-        let usage = Varlink
-            .encode(&Event::Failure(&usage.into()))
-            .context("encode usage failure")?;
-        let parsed = verify_monitor_framing(&usage)?;
-        ensure!(
-            parsed["parameters"]["error"] == "io.github.landstrip.Sandbox.InvalidArgument",
-            "wrong usage error"
-        );
-        ensure!(
-            parsed["parameters"]["parameters"]["message"] == message,
-            "usage message changed"
-        );
-
-        let error = anyhow::anyhow!(message.clone());
-        let internal = Varlink
-            .encode(&Event::Failure(&error))
-            .context("encode internal failure")?;
-        let parsed = verify_monitor_framing(&internal)?;
-        ensure!(
-            parsed["parameters"]["error"] == "io.github.landstrip.Sandbox.InternalError",
-            "wrong internal error"
-        );
-        ensure!(
-            parsed["parameters"]["parameters"]["diagnostic"]["message"] == message,
-            "internal diagnostic changed"
-        );
-
-        #[cfg(linux_supported)]
-        check_linux_monitor(rng, &program, &message).context("Linux monitor calls and replies")?;
+        #[cfg(target_os = "linux")]
+        {
+            let target = fixture_file(cwd, &format!("fixture {tag}.txt"))?;
+            let pol = [json!({"filesystem": {"allowRead": ["/"], "denyRead": [target]}})];
+            let probe = Probe::from(FsProbe::Read {
+                path: target.clone(),
+            });
+            let mut spec = RunSpec::worker(cwd, &pol, &probe, &self.ctx)?;
+            spec.responder = ResponderMode::GrantDeny;
+            let result = self.ctx.execute(&spec)?;
+            ensure!(
+                ProbeOutcome::try_from(&result)? == ProbeOutcome::Denied,
+                "read ignored monitor denial"
+            );
+            ensure!(
+                result.traps.iter().any(|record| record.queries(&target)),
+                "missing filesystem query: {:?}",
+                result.traps
+            );
+            ensure!(
+                result.traps.iter().any(|record| record.reports(&target)),
+                "missing filesystem denial report: {:?}",
+                result.traps
+            );
+        }
         Ok(())
     }
 }

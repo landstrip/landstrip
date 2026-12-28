@@ -13,15 +13,8 @@ use super::probe::ProbeReply;
 use super::state::SandboxState;
 use anyhow::{Context, ensure};
 use fastrand::Rng;
-use landstrip_protocol::outcome::CommandOutcome;
-#[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
-use landstrip_protocol::outcome::DoctorReport;
-use landstrip_protocol::policy::Failure;
-use landstrip_protocol::windows::StatusRequest;
-use landstrip_sandbox::error::{Error, PolicyViolation};
-use landstrip_sandbox::windows::Status;
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 use strum::VariantArray;
 
@@ -34,12 +27,9 @@ enum ValidationCase {
 }
 
 sandbox! {
-    CliAndFds, 8,
+    CliAndFds, 6,
     doctor_contract,
-    #[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
-    doctor_reply,
     check_reply,
-    windows_status_reply,
     #[cfg(unix)]
     invalid_cli_usage,
     policy_validation_trap,
@@ -68,6 +58,9 @@ impl CliAndFds {
             .map(AsRef::as_ref)
             .collect();
         ensure!(doc["shields"] == json!(shields));
+        ensure!(doc.get("error").is_none());
+        ensure!(doc["available"] == doc["supported"]);
+        ensure!(doc["available"]["networkMediation"] == true);
         let tiers = doc
             .pointer("/supported/filesystemTiers")
             .and_then(Value::as_array)
@@ -93,101 +86,60 @@ impl CliAndFds {
         Ok(())
     }
 
-    #[cfg(any(linux_supported, target_os = "macos", target_os = "windows"))]
-    fn doctor_reply(state: &mut SandboxState, rng: &mut Rng) -> anyhow::Result<()> {
-        let error = rng.bool().then(|| {
-            let mut text = rng.lowercase().to_string();
-            for _ in 0..rng.usize(0..32) {
-                text.push(match rng.u8(0..28) {
-                    0 => ' ',
-                    1 => ':',
-                    _ => rng.lowercase(),
-                });
-            }
-            text
-        });
-        let report = DoctorReport::new(
-            state.ctx.shields,
-            #[cfg(linux_supported)]
-            landstrip_sandbox::placement::PlacementReport::pid(),
-            error
-                .as_ref()
-                .map_or(Ok(()), |message| Err(anyhow::anyhow!("{message}"))),
-        );
-        let expected = serde_json::to_value(&report).context("doctor parameters")?;
-        let outcome = CommandOutcome::report(error.is_none(), report).context("doctor reply")?;
-        let mut bytes = Vec::new();
-        outcome
-            .write_to(&mut bytes)
-            .context("encode doctor reply")?;
-        ensure!(Self::reply_parameters(&bytes)? == expected);
-        ensure!(outcome.exit_code() == i32::from(error.is_some()));
-        ensure!(expected["ok"] == error.is_none());
-        ensure!(expected["available"]["networkMediation"] == error.is_none());
-        Ok(())
-    }
-
-    fn check_reply(_state: &mut SandboxState, rng: &mut Rng) -> anyhow::Result<()> {
-        let violation = if rng.bool() {
-            Some(
-                *rng.choice(Self::VIOLATIONS)
-                    .context("no policy violations")?,
-            )
-        } else {
-            None
-        };
-        let mut bytes = Vec::new();
-        if let Some(violation) = violation {
-            let error: anyhow::Error = Error::from(violation).into();
-            Failure::from(&error)
-                .write_to(&mut bytes)
-                .context("encode policy error")?;
-            let message = Self::reply(&bytes)?;
-            ensure!(message["error"] == "io.github.landstrip.Policy.InvalidPolicy");
-            let decoded: PolicyViolation =
-                serde_json::from_value(message["parameters"]["violation"].clone())
-                    .context("typed policy violation")?;
-            ensure!(decoded == violation);
-        } else {
-            CommandOutcome::report(true, json!({}))
-                .context("check reply")?
-                .write_to(&mut bytes)
-                .context("encode check reply")?;
-            ensure!(Self::reply_parameters(&bytes)? == json!({}));
+    fn check_reply(state: &mut SandboxState, _rng: &mut Rng) -> anyhow::Result<()> {
+        let long_glob = format!("*{}", "a".repeat(4096));
+        let cases = [
+            // Windows validation needs a read allowlist, and restricted-user
+            // also requires additive grants.
+            (
+                json!({
+                    "filesystem": { "allowRead": ["."] },
+                    "windows": { "allowAdditiveGrants": true }
+                }),
+                None,
+            ),
+            (
+                json!({ "network": { "httpProxyPort": 0 } }),
+                Some("invalidPort"),
+            ),
+            (
+                json!({ "filesystem": { "allowWrite": [""] } }),
+                Some("emptyPath"),
+            ),
+            (json!({ "macos": { "logTag": "" } }), Some("invalidLogTag")),
+            (
+                json!({ "filesystem": { "allowWrite": [{ "glob": long_glob }] } }),
+                Some("globTooLong"),
+            ),
+        ];
+        let filename = "check-reply.json";
+        let path = state.root().join(filename);
+        for (policy, violation) in cases {
+            let (code, expected) = match violation {
+                Some(violation) => (
+                    1,
+                    json!({
+                        "error": "io.github.landstrip.Policy.InvalidPolicy",
+                        "parameters": { "violation": violation }
+                    }),
+                ),
+                None => (0, json!({ "parameters": {} })),
+            };
+            std::fs::write(&path, policy.to_string()).context("write check policy")?;
+            let res = state.ctx.run_subcommand(
+                &["check", "--policy", filename],
+                Some(state.root()),
+                &[],
+            )?;
+            let reply = Self::reply(&res.stdout)
+                .with_context(|| format!("landstrip check for {violation:?}: {}", res.stderr))?;
+            ensure!(
+                res.status.code() == Some(code) && reply == expected,
+                "landstrip check expected exit {code} and {expected}, got {} and {reply}: {}",
+                res.status,
+                res.stderr
+            );
         }
-        Ok(())
-    }
-
-    fn windows_status_reply(_state: &mut SandboxState, rng: &mut Rng) -> anyhow::Result<()> {
-        let error = rng.bool().then(|| "access denied".to_owned());
-        let healthy = error.is_none();
-        let report = if rng.bool() {
-            Status::RestrictedUser {
-                version: 3,
-                complete: true,
-                restricted_accounts: 4,
-                unrestricted_accounts: 1,
-                proxy_port_low: 40000,
-                proxy_port_high: 40015,
-                runner: PathBuf::from(r"C:\landstrip\runner.exe"),
-                runner_healthy: true,
-                accounts_healthy: healthy,
-                error,
-            }
-        } else {
-            Status::AppContainer { error }
-        };
-        let outcome = CommandOutcome::report(report.error().is_none(), report)
-            .context("Windows status reply")?;
-        let mut bytes = Vec::new();
-        outcome
-            .write_to(&mut bytes)
-            .context("encode Windows status reply")?;
-        let body = bytes
-            .strip_suffix(b"\0")
-            .context("incomplete Windows reply")?;
-        ensure!(StatusRequest::validate_reply(body)? == healthy);
-        ensure!(outcome.exit_code() == i32::from(!healthy));
         Ok(())
     }
 
@@ -481,12 +433,6 @@ impl CliAndFds {
         )?;
         ensure!(resolve_res.status.success());
         let resolved = Self::reply_parameters(&resolve_res.stdout)?;
-        let outcome = CommandOutcome::report(true, &resolved).context("resolve outcome")?;
-        let mut bytes = Vec::new();
-        outcome
-            .write_to(&mut bytes)
-            .context("encode resolve reply")?;
-        ensure!(Self::reply_parameters(&bytes)? == resolved);
         let caller_policy = caller.join("policy.json").to_string_lossy().into_owned();
         let explicit_res = state.ctx.run_subcommand(
             &["resolve", "--cwd", &target_s, "--policy", &caller_policy],
@@ -524,13 +470,6 @@ impl CliAndFds {
         Ok(reply["parameters"].take())
     }
     const BAD_LOG_TAGS: &[&str] = &["", "bad\"quote", "bad\\slash", "bad\nline", "bad\u{7f}"];
-
-    const VIOLATIONS: &[PolicyViolation] = &[
-        PolicyViolation::InvalidPort,
-        PolicyViolation::EmptyPath,
-        PolicyViolation::InvalidLogTag,
-        PolicyViolation::GlobTooLong,
-    ];
 
     #[cfg(unix)]
     const BAD_CLI_CASES: &[&[&str]] = &[

@@ -2,18 +2,18 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { createConnection } from 'node:net';
+import { createConnection, createServer } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { VarlinkDecoder } from '../packages/landstrip-api/lib/monitor.js';
-import { parseCommandReply, parseProbeReply } from '../packages/landstrip-api/lib/protocol.js';
 
 const [binary] = process.argv.slice(2);
 const timeout = 15_000;
 const exitTimeout = 5_000;
+const maxReplyBytes = 16 * 1024 * 1024;
+const maxCliReplyBytes = 64 * 1024; // doctor and windows status
 const windows = process.platform === 'win32';
 const linux = process.platform === 'linux';
 const env = { ...process.env, RUST_LOG: 'off' };
@@ -36,6 +36,126 @@ const missing = { method: 'org.example.Missing.Ping' };
 const unknown = { method: `${service}.Unknown` };
 const invalid = { ...probe, parameters: { unexpected: true } };
 const frame = (value) => `${JSON.stringify(value)}\0`;
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function decodeReply(payload) {
+  assert.ok(payload.length > 0, 'empty Varlink reply');
+  const reply = JSON.parse(utf8.decode(payload));
+  assert.ok(isObject(reply), 'expected a Varlink reply object');
+  return reply;
+}
+
+function cliParameters(output) {
+  assert.ok(output.length <= maxCliReplyBytes, 'CLI reply exceeds the frame limit');
+  assert.ok(
+    output.length > 1 && output.indexOf(0) === output.length - 1,
+    'expected exactly one nonempty NUL-terminated CLI reply',
+  );
+  const reply = decodeReply(output.subarray(0, -1));
+  assert.ok(Object.keys(reply).every((key) => key === 'parameters' || key === 'continues'));
+  assert.ok(reply.continues === undefined || reply.continues === false, 'expected a final CLI reply');
+  assert.ok(isObject(reply.parameters), 'expected CLI reply parameters');
+  return reply.parameters;
+}
+
+// Exercise the real CLI against replies independent of the host's health.
+async function checkClientReply(path, endpoint, args, request, parameters, status) {
+  const server = createServer();
+  const listening = once(server, 'listening');
+  server.listen(path);
+  await listening;
+
+  const abort = new AbortController();
+  let socket;
+  try {
+    const exchange = once(server, 'connection', { signal: abort.signal }).then(async ([peer]) => {
+      socket = peer;
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of peer.iterator({ destroyOnReturn: false })) {
+        size += chunk.length;
+        assert.ok(size <= 1024, 'expected a small Varlink request');
+        const end = chunk.indexOf(0);
+        if (end === -1) {
+          chunks.push(chunk);
+          continue;
+        }
+        assert.equal(end, chunk.length - 1, 'unexpected extra request bytes');
+        chunks.push(chunk.subarray(0, end));
+        assert.deepEqual(decodeReply(Buffer.concat(chunks)), request);
+        peer.end(frame({ parameters }));
+        return;
+      }
+      assert.fail('CLI disconnected without a request');
+    });
+    const cli = new Promise((resolve, reject) => {
+      execFile(
+        binary,
+        [...args, '--endpoint', endpoint],
+        { env, timeout, signal: abort.signal, encoding: 'buffer' },
+        (error, stdout, stderr) => {
+          if (error && typeof error.code !== 'number') reject(error);
+          else resolve({ status: error?.code ?? 0, stdout, stderr });
+        },
+      );
+    });
+    const [result] = await Promise.all([cli, exchange]);
+    assert.equal(result.status, status, result.stderr.toString());
+    assert.deepEqual(cliParameters(result.stdout), parameters);
+  } finally {
+    abort.abort();
+    socket?.destroy();
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+async function checkStatusClients(dir, name, report) {
+  const unavailable = {
+    ...report,
+    ok: false,
+    error: 'test host unavailable',
+    available: {
+      filesystemTiers: [],
+      networkMediation: false,
+      unixSocketFiltering: false,
+      processIsolation: false,
+    },
+  };
+  const cases = [[['doctor'], probe, unavailable, 1]];
+  if (windows) {
+    const request = { method: `${windowsInterface}.Status` };
+    for (const ok of [true, false]) {
+      const args = ['windows', 'status'];
+      const error = ok ? {} : { error: unavailable.error };
+      const restrictedUser = {
+        version: 3,
+        complete: true,
+        restrictedAccounts: 4,
+        unrestrictedAccounts: 1,
+        proxyPortLow: 40000,
+        proxyPortHigh: 40015,
+        runner: 'C:\\landstrip\\runner.exe',
+        runnerHealthy: true,
+        accountsHealthy: ok,
+        ...error,
+      };
+      cases.push(
+        [args, request, { appContainer: error }, Number(!ok)],
+        [args, request, { restrictedUser }, Number(!ok)],
+      );
+    }
+  }
+  for (const [index, [args, request, parameters, status]] of cases.entries()) {
+    const id = `${name}-${index}`;
+    const path = windows ? `\\\\.\\pipe\\${id}` : join(dir, `client-${index}`);
+    const endpoint = windows ? `pipe:${id}` : `unix:${path}`;
+    await checkClientReply(path, endpoint, args, request, parameters, status);
+  }
+}
 
 async function connect(path, signal) {
   const deadline = performance.now() + timeout;
@@ -78,7 +198,6 @@ async function checkIncompleteRequest(path, signal) {
 async function check(path, expectedProbe, signal) {
   const socket = await connect(path, signal);
   try {
-    const decoder = new VarlinkDecoder();
     const request = frame(info);
     const oneway = [probe, missing, unknown, invalid].map((call) => ({ ...call, oneway: true }));
     const calls = [
@@ -161,20 +280,42 @@ async function check(path, expectedProbe, signal) {
             const cli = spawnSync(binary, ['windows', 'status', ...args], { env, timeout });
             assert.ifError(cli.error);
             assert.equal(cli.status, Number(status.error !== undefined));
-            assert.deepEqual(parseCommandReply(cli.stdout), reply.parameters);
+            assert.deepEqual(cliParameters(cli.stdout), reply.parameters);
           }
         },
         (reply) => assert.equal(reply.error, `${service}.InvalidParameter`),
       );
     }
+    let pending = Buffer.alloc(0);
+    let length = 0;
     let received = 0;
     for await (const chunk of socket) {
-      for (const reply of decoder.frames(chunk)) {
+      let start = 0;
+      while (start < chunk.length) {
         assert.ok(received < checkReply.length, 'unexpected extra reply');
-        checkReply[received++](reply);
+        const end = chunk.indexOf(0, start);
+        let part = chunk.subarray(start, end === -1 ? chunk.length : end);
+        const size = length + part.length;
+        assert.ok(size < maxReplyBytes, 'Varlink reply exceeds the frame limit');
+        if (end === -1 || length > 0) {
+          if (size > pending.length) {
+            const capacity = Math.min(maxReplyBytes, Math.max(size, pending.length * 2));
+            const next = Buffer.allocUnsafe(capacity);
+            pending.copy(next, 0, 0, length);
+            pending = next;
+          }
+          part.copy(pending, length);
+          length = size;
+          if (end === -1) break;
+          part = pending.subarray(0, length);
+          length = 0;
+        }
+        checkReply[received++](decodeReply(part));
+        start = end + 1;
       }
       if (received === checkReply.length) return;
     }
+    assert.equal(length, 0, 'service disconnected with an unterminated Varlink reply');
     assert.fail(`service disconnected after ${received} of ${checkReply.length} replies`);
   } finally {
     socket.destroy();
@@ -201,8 +342,17 @@ async function stopService(child, closed) {
 
 const cli = spawnSync(binary, ['doctor'], { env, timeout });
 assert.ifError(cli.error);
-const expectedProbe = parseProbeReply(cli.stdout);
-assert.equal(cli.status, Number(!expectedProbe.ok));
+const expectedProbe = cliParameters(cli.stdout);
+const { platform, ok, error } = expectedProbe;
+assert.equal(platform, windows ? 'windows' : linux ? 'linux' : 'macos');
+assert.deepEqual(expectedProbe.shields, probe.parameters.shields);
+assert.equal(typeof ok, 'boolean');
+if (ok) {
+  assert.equal(error, undefined);
+} else {
+  assert.ok(typeof error === 'string' && error.length > 0, 'unhealthy Probe must report an error');
+}
+assert.equal(cli.status, Number(!ok));
 const dir = windows ? undefined : await mkdtemp('/tmp/ls-vl-');
 const name = `landstrip-ci-${process.pid}`;
 const path = windows ? `\\\\.\\pipe\\${name}` : join(dir, 's');
@@ -210,6 +360,7 @@ const endpoint = windows ? `pipe:${name}` : `unix:${path}`;
 const abort = new AbortController();
 const failures = [];
 try {
+  await checkStatusClients(dir, name, expectedProbe);
   const child = spawn(binary, ['serve', '--listen', endpoint], { env, stdio: 'inherit' });
   const closed = once(child, 'close');
   try {
