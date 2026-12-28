@@ -31,12 +31,25 @@ function snapshot(value: unknown): value is WorkerAuthSnapshot {
   ) {
     return false;
   }
+  const { model } = value;
+  const { cost } = model;
   const { auth, env } = value.auth;
   return (
-    typeof value.model.provider === 'string' &&
-    typeof value.model.id === 'string' &&
-    typeof value.model.api === 'string' &&
-    typeof value.model.baseUrl === 'string' &&
+    typeof model.provider === 'string' &&
+    typeof model.id === 'string' &&
+    typeof model.api === 'string' &&
+    typeof model.baseUrl === 'string' &&
+    typeof model.name === 'string' &&
+    typeof model.reasoning === 'boolean' &&
+    Array.isArray(model.input) &&
+    model.input.every((modality) => modality === 'text' || modality === 'image') &&
+    isRecord(cost) &&
+    Number.isFinite(cost.input) &&
+    Number.isFinite(cost.output) &&
+    Number.isFinite(cost.cacheRead) &&
+    Number.isFinite(cost.cacheWrite) &&
+    Number.isFinite(model.contextWindow) &&
+    Number.isFinite(model.maxTokens) &&
     (auth.apiKey === undefined || typeof auth.apiKey === 'string') &&
     (auth.baseUrl === undefined || typeof auth.baseUrl === 'string') &&
     (auth.headers === undefined ||
