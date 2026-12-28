@@ -61,6 +61,14 @@ export interface FilterProxyOptions {
     domain: string,
     signal: AbortSignal,
   ): boolean | Promise<boolean>;
+  /**
+   * Reports at most one failure or client disconnect during `CONNECT` setup.
+   * Excludes normal rejections and proxy shutdown.
+   */
+  onConnectFailure?(
+    stage: 'permission' | 'dns' | 'upstream',
+    reason: 'failed' | 'client-disconnected',
+  ): void;
   /** Exact `Proxy-Authorization` header value required from clients. */
   authorization?: string | undefined;
   /** Inclusive listen port range; defaults to an ephemeral port. */

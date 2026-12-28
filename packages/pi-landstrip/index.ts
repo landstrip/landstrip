@@ -1537,10 +1537,24 @@ function createLandstripIntegrationWithPrompts(
     signal?: AbortSignal,
   ) {
     const { token, authorization } = createProxyCredentials();
+    const connectActivity = {
+      permission: 'checking domain permission',
+      dns: 'resolving the destination',
+      upstream: 'connecting upstream',
+    };
+    const reportedConnectFailures = new Set<string>();
     const proxy = await startFilterProxy({
       isDomainAllowed: (domain, clientSignal) => {
         const requestSignal = signal ? AbortSignal.any([signal, clientSignal]) : clientSignal;
         return ensureDomainAllowed(ctx, domain, allowances, requestSignal);
+      },
+      onConnectFailure(stage, reason) {
+        if (signal?.aborted) return;
+        const description = reason === 'client-disconnected' ? 'client disconnected' : 'failed';
+        const message = `HTTPS proxy: ${description} while ${connectActivity[stage]}.`;
+        if (reportedConnectFailures.has(message)) return;
+        reportedConnectFailures.add(message);
+        notify(ctx, message, 'warning');
       },
       authorization,
       portRange:

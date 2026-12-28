@@ -337,7 +337,7 @@ function proxyHandle(port, shutdown) {
 }
 
 function startFilterProxy(options) {
-  const { isDomainAllowed, authorization, portRange } = options;
+  const { isDomainAllowed, authorization, portRange, onConnectFailure } = options;
   if (
     portRange !== undefined &&
     (!Number.isInteger(portRange?.low) ||
@@ -521,23 +521,51 @@ function startFilterProxy(options) {
     // Until the tunnel takes over, close the half-open socket on client FIN.
     const disconnect = () => client.destroy();
     client.once('end', disconnect);
+    let stage = 'permission';
+    let reported = false;
+    const reportFailure = (reason) => {
+      if (!onConnectFailure || stopped || reported) return;
+      reported = true;
+      void Promise.resolve()
+        .then(() => {
+          if (!stopped) return onConnectFailure(stage, reason);
+        })
+        .catch(() => {});
+    };
+    const reportDisconnect = () => reportFailure('client-disconnected');
+    const failConnect = () => {
+      if (!client.destroyed) {
+        client.off('close', reportDisconnect);
+        reportFailure('failed');
+      }
+      denyProxyRequest(client, '502 Bad Gateway');
+    };
+    if (onConnectFailure) client.once('close', reportDisconnect);
     let upstreamSocket;
     try {
       if (!(await checkDomain(endpoint.host, client))) {
-        if (!client.destroyed) denyProxyRequest(client);
+        if (!client.destroyed) {
+          client.off('close', reportDisconnect);
+          denyProxyRequest(client);
+        }
         return;
       }
       if (stopped || client.destroyed) return;
 
+      stage = 'dns';
       const endpoints = await resolveProxyEndpoints(endpoint.host);
       if (stopped || client.destroyed) return;
 
+      stage = 'upstream';
       try {
         upstreamSocket = await connectProxyEndpoints(endpoints, endpoint.port, client);
       } catch {
-        if (!stopped && !client.destroyed) denyProxyRequest(client, '502 Bad Gateway');
+        if (!stopped && !client.destroyed) failConnect();
         return;
       }
+    } catch {
+      failConnect();
+      return;
     } finally {
       client.off('end', disconnect);
     }
@@ -546,6 +574,7 @@ function startFilterProxy(options) {
       return;
     }
 
+    client.off('close', reportDisconnect);
     client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
     pipeSockets(client, upstreamSocket, rest);
   }
