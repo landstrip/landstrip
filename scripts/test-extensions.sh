@@ -38,21 +38,29 @@ for (const workspace of workspaces) {
 NODE
 }
 
+usage() {
+  printf 'usage: %s [--list|--published|--local-root [PLATFORM.tgz CLI.tgz API.tgz]]\n' "$0" >&2
+  exit 1
+}
+
+local_root=1
 case "${1:-}" in
   --list)
     list_extensions
     exit 0
     ;;
   --local-root)
-    local_root=1
     shift
     ;;
-  '')
+  --published)
+    (($# == 1)) || usage
     local_root=0
     ;;
+  '')
+    (($# == 0)) || usage
+    ;;
   *)
-    printf 'usage: %s [--list|--local-root [PLATFORM.tgz CLI.tgz API.tgz]]\n' "$0" >&2
-    exit 1
+    usage
     ;;
 esac
 
