@@ -6,7 +6,8 @@
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU64;
 
-/// Limits that apply to every process in one sandbox together.
+/// Requested per-run limits. The host determines which limits it can enforce
+/// and whether they apply to the process tree or to individual processes.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ResourceLimits {
@@ -25,7 +26,8 @@ impl ResourceLimits {
     }
 }
 
-/// Memory cap for the process tree, in bytes.
+/// Requested memory limit, in bytes. On macOS it caps each process's data
+/// segment rather than the process tree's total memory.
 /// Launch files accept an integer or a string with a `K`, `M`, `G`, or `T` suffix
 /// (powers of 1024).
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]

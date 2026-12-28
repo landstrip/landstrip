@@ -73,13 +73,13 @@ export interface LandstripWindowsPolicy {
   allowAdditiveGrants?: boolean;
 }
 
-/** Per-run limits apply with or without shields. */
+/** Requested per-run limits. Supported limits apply with or without shields. */
 export interface LandstripResourceLimits {
   /** Bytes or a K, M, G or T suffix. On macOS, limits each process's data segment. */
   memory?: number | string;
-  /** CPUs' worth of time per second, from 0.001 to 1,048,576. */
+  /** CPUs' worth of time per second, from 0.001 to 1,048,576. Not enforced on macOS. */
   cpu?: number;
-  /** Concurrent processes (including threads on Linux). */
+  /** Concurrent processes (including threads on Linux). Not enforced on macOS. */
   pids?: number;
 }
 
