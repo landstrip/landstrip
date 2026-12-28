@@ -16,6 +16,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::fmt;
 use std::str::FromStr;
+use std::time::Duration;
 
 /// The name of one job.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -276,14 +277,25 @@ impl Request {
 
     /// Sends the call to `endpoint`, or to a private service.
     ///
+    /// A finite endpoint wait has a reply budget of `timeoutMs` plus five
+    /// seconds, starting after the request is written.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the service is unreachable or its reply invalid.
+    /// Returns an error if the service is unreachable, the reply budget
+    /// expires, or the reply is invalid.
     pub fn call(&self, endpoint: Option<&Endpoint>) -> Result<CommandOutcome> {
+        let reply_timeout = match self {
+            Self::Wait {
+                timeout_ms: Some(ms),
+                ..
+            } => Some(Duration::from_millis(*ms) + Duration::from_secs(5)),
+            _ => None,
+        };
         Client {
             max_reply: MAX_REPLY_BYTES,
         }
-        .call(endpoint, self, |body| self.validate(body))
+        .call_with_reply_timeout(endpoint, self, reply_timeout, |body| self.validate(body))
     }
 
     fn validate(&self, body: &[u8]) -> Result<bool> {

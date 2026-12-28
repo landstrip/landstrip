@@ -8,6 +8,39 @@ use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+#[cfg(unix)]
+#[path = "client/unix.rs"]
+mod endpoint;
+#[cfg(windows)]
+#[path = "host/windows/client.rs"]
+mod endpoint;
+
+struct ReplyBudget {
+    start: Instant,
+    timeout: Duration,
+}
+
+impl ReplyBudget {
+    fn new(timeout: Duration) -> Self {
+        Self {
+            start: Instant::now(),
+            timeout,
+        }
+    }
+
+    fn remaining(&self) -> io::Result<Duration> {
+        self.timeout
+            .checked_sub(self.start.elapsed())
+            .filter(|left| !left.is_zero())
+            .ok_or_else(|| io::ErrorKind::TimedOut.into())
+    }
+
+    fn wait_millis(&self) -> io::Result<u128> {
+        Ok(self.remaining()?.as_nanos().div_ceil(1_000_000))
+    }
+}
 
 pub(crate) struct Client {
     pub(crate) max_reply: u64,
@@ -31,6 +64,16 @@ impl Client {
         request: impl Serialize,
         validate: impl FnOnce(&[u8]) -> Result<bool>,
     ) -> Result<CommandOutcome> {
+        self.call_with_reply_timeout(endpoint, request, None, validate)
+    }
+
+    pub(crate) fn call_with_reply_timeout(
+        &self,
+        endpoint: Option<&Endpoint>,
+        request: impl Serialize,
+        reply_timeout: Option<Duration>,
+        validate: impl FnOnce(&[u8]) -> Result<bool>,
+    ) -> Result<CommandOutcome> {
         let request = Frame::bounded(request, MAX_REQUEST_CAPACITY).map_err(|error| {
             if error.io_error_kind() == Some(io::ErrorKind::FileTooLarge) {
                 anyhow!("Varlink request exceeds the frame limit")
@@ -38,12 +81,19 @@ impl Client {
                 error.into()
             }
         })?;
-        let frame = if let Some(endpoint) = endpoint {
-            let mut stream = Self::connect(endpoint).context("connect to Varlink service")?;
-            stream.write_all(&request)?;
-            self.read_reply(stream)?
-        } else {
-            self.stdio(&request)?
+        let frame = match (endpoint, reply_timeout) {
+            (Some(endpoint), Some(timeout)) => {
+                let stream = endpoint::TimedStream::connect(endpoint)
+                    .context("connect to Varlink service")?;
+                self.read_reply(stream.send(&request, timeout)?)?
+            }
+            (Some(endpoint), None) => {
+                let mut stream =
+                    endpoint::connect(endpoint).context("connect to Varlink service")?;
+                stream.write_all(&request)?;
+                self.read_reply(stream)?
+            }
+            (None, _) => self.stdio(&request)?,
         };
         let body = &frame[..frame.len() - 1];
         let header: Header = serde_json::from_slice(body)?;
@@ -91,23 +141,5 @@ impl Client {
         let frame = result?;
         ensure!(status.success(), "Varlink service exited with {status}");
         Ok(frame)
-    }
-
-    #[cfg(unix)]
-    fn connect(endpoint: &std::path::Path) -> std::io::Result<std::os::unix::net::UnixStream> {
-        std::os::unix::net::UnixStream::connect(endpoint)
-    }
-
-    #[cfg(windows)]
-    fn connect(endpoint: &str) -> std::io::Result<std::fs::File> {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_READ_DATA, FILE_WRITE_DATA, SECURITY_IDENTIFICATION,
-        };
-
-        std::fs::OpenOptions::new()
-            .access_mode(FILE_READ_DATA | FILE_WRITE_DATA)
-            .security_qos_flags(SECURITY_IDENTIFICATION)
-            .open(format!(r"\\.\pipe\{endpoint}"))
     }
 }

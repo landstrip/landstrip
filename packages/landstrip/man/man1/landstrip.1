@@ -305,6 +305,11 @@ Pass a wait limit in milliseconds from
 .B wait
 to
 .BR Jobs.Wait .
+With
+.BR \-\-endpoint ,
+the client allows this limit plus five seconds for the reply, measured from
+when the request is written. If no complete reply arrives in that time, the
+client reports a transport error. It does not stop the job.
 .TP
 .BI "\-\-monitor " endpoint
 Connect to the caller's monitor before starting the program.
