@@ -1412,30 +1412,33 @@ function createLandstripIntegrationWithPrompts(
     );
   }
 
-  async function ensureDomainAllowed(
+  function currentDomainAccess(
     ctx: ExtensionContext,
     domain: string,
     allowances: ExecutionAllowances,
-    signal?: AbortSignal,
-  ): Promise<boolean> {
-    const current = (): boolean | undefined => {
-      const { network } = loadConfig(ctx);
-      if (network.allowNetwork) return !domainMatchesAny(domain, network.deniedDomains);
-      const decision = evaluateDomainAccess(domain, network, {
-        allowedDomainsOverrides: sessionGrants.domainOverrides(allowances),
-      });
-      if (decision === 'deny') return false;
-      if (decision === 'allow') return true;
-      if (
-        process.platform !== 'win32' &&
-        network.allowLocalBinding &&
-        (domain === '127.0.0.1' || domain === '::1')
-      )
-        return true;
-      return undefined;
-    };
-    if (!ctx.hasUI) return current() ?? false;
+  ): boolean | undefined {
+    const { network } = loadConfig(ctx);
+    if (network.allowNetwork) return !domainMatchesAny(domain, network.deniedDomains);
+    const decision = evaluateDomainAccess(domain, network, {
+      allowedDomainsOverrides: sessionGrants.domainOverrides(allowances),
+    });
+    if (decision !== 'ask') return decision === 'allow';
+    if (
+      process.platform !== 'win32' &&
+      network.allowLocalBinding &&
+      (domain === '127.0.0.1' || domain === '::1')
+    )
+      return true;
+    return undefined;
+  }
 
+  function promptDomainAccess(
+    ctx: ExtensionContext,
+    domain: string,
+    allowances: ExecutionAllowances,
+    current: () => boolean | undefined,
+    signal: AbortSignal,
+  ): Promise<boolean> {
     return permissionPrompts.resolve(
       current,
       async (promptSignal) => {
@@ -1447,7 +1450,7 @@ function createLandstripIntegrationWithPrompts(
           once: 'run',
           limit: store,
         }).ask(ctx, promptSignal);
-        if (choice === 'abort' || promptSignal.aborted) return false;
+        if (choice === 'abort' || promptSignal.aborted || current() === false) return false;
         await store.persistGrant(
           choice,
           isProjectTrusted(ctx),
@@ -1534,6 +1537,55 @@ function createLandstripIntegrationWithPrompts(
     signal?: AbortSignal,
   ) {
     const { token, authorization } = createProxyCredentials();
+    const shutdown = new AbortController();
+    const proxySignal = signal ? AbortSignal.any([signal, shutdown.signal]) : shutdown.signal;
+    const domainPrompts = new Map<
+      string,
+      { controller: AbortController; waiters: Set<(decision: Promise<boolean>) => void> }
+    >();
+
+    async function isDomainAllowed(domain: string, clientSignal: AbortSignal): Promise<boolean> {
+      if (proxySignal.aborted || clientSignal.aborted) return false;
+      const current = () => currentDomainAccess(ctx, domain, allowances);
+      const immediate = current();
+      if (immediate !== undefined || !ctx.hasUI) return immediate ?? false;
+
+      let prompt = domainPrompts.get(domain);
+      if (!prompt) {
+        const controller = new AbortController();
+        const waiters = new Set<(decision: Promise<boolean>) => void>();
+        prompt = { controller, waiters };
+        domainPrompts.set(domain, prompt);
+        const promptSignal = AbortSignal.any([proxySignal, controller.signal]);
+        const decision = promptDomainAccess(ctx, domain, allowances, current, promptSignal);
+        const settleWaiters = () => {
+          if (domainPrompts.get(domain)?.controller === controller) domainPrompts.delete(domain);
+          for (const waiter of waiters) waiter(decision);
+        };
+        void decision.then(settleWaiters, settleWaiters);
+      }
+
+      const { controller, waiters } = prompt;
+      const allowed = await new Promise<boolean>((resolve) => {
+        const resolveClient = (decision: Promise<boolean>) => {
+          clientSignal.removeEventListener('abort', cancelClient);
+          resolve(decision);
+        };
+        const cancelClient = () => {
+          waiters.delete(resolveClient);
+          // Other connected clients still need the shared prompt.
+          if (waiters.size === 0) {
+            domainPrompts.delete(domain);
+            controller.abort();
+          }
+          resolve(false);
+        };
+        waiters.add(resolveClient);
+        clientSignal.addEventListener('abort', cancelClient, { once: true });
+      });
+      return allowed && !proxySignal.aborted && !clientSignal.aborted && current() === true;
+    }
+
     const connectActivity = {
       permission: 'checking domain permission',
       dns: 'resolving the destination',
@@ -1541,12 +1593,10 @@ function createLandstripIntegrationWithPrompts(
     };
     const reportedConnectFailures = new Set<string>();
     const proxy = await startFilterProxy({
-      isDomainAllowed: (domain, clientSignal) => {
-        const requestSignal = signal ? AbortSignal.any([signal, clientSignal]) : clientSignal;
-        return ensureDomainAllowed(ctx, domain, allowances, requestSignal);
-      },
+      isDomainAllowed,
       onConnectFailure(stage, reason) {
         if (signal?.aborted) return;
+        if (stage === 'permission' && reason === 'client-disconnected') return;
         const description = reason === 'client-disconnected' ? 'client disconnected' : 'failed';
         const message = `HTTPS proxy: ${description} while ${connectActivity[stage]}.`;
         if (reportedConnectFailures.has(message)) return;
@@ -1557,7 +1607,15 @@ function createLandstripIntegrationWithPrompts(
       portRange:
         shields[0] === 'restricted-user' ? await restrictedUserProxyPortRange(signal) : undefined,
     });
-    return { token, port: proxy.port, stop: () => proxy.stop() };
+    return {
+      token,
+      port: proxy.port,
+      stop: () => {
+        const stopped = proxy.stop();
+        shutdown.abort();
+        return stopped;
+      },
+    };
   }
 
   type MonitorQueryResult =
