@@ -27,14 +27,14 @@ use landstrip_linux::supervision::{HostEvents, HostSupervisor};
 use landstrip_sandbox::control::Control;
 use landstrip_sandbox::error::Error;
 use landstrip_sandbox::launch::{LaunchRequest, Sandbox};
-use landstrip_sandbox::monitor::{Event, Monitor, MonitorLink};
+use landstrip_sandbox::monitor::{Event, MAX_RECORD_BYTES, Monitor, MonitorLink};
 use landstrip_sandbox::policy::AccessPolicy;
 use landstrip_sandbox::shield::{Shield, ShieldOrder};
 use memory::GuestMemory;
 use nix::mount::MsFlags;
 use nix::poll::PollFlags;
 use std::ffi::OsStr;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Take, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::path::{Path, PathBuf};
@@ -282,15 +282,25 @@ pub(crate) struct MachineLaunch<'a> {
 struct MachineEvents {
     supervisor: cancel::Supervisor,
     request_words: Box<[u64]>,
-    reader: Option<UnixStream>,
+    reader: Option<Take<UnixStream>>,
     message: Vec<u8>,
+}
+
+impl MachineEvents {
+    fn check_result_limit(reader: &Take<UnixStream>) -> Result<()> {
+        anyhow::ensure!(
+            reader.limit() != 0,
+            "payload result exceeds the {MAX_RECORD_BYTES}-byte monitor record limit"
+        );
+        Ok(())
+    }
 }
 
 impl HostEvents for MachineEvents {
     fn descriptors(&self) -> [Option<BorrowedFd<'_>>; 3] {
         [
             Some(self.supervisor.as_fd()),
-            self.reader.as_ref().map(AsFd::as_fd),
+            self.reader.as_ref().map(|reader| reader.get_ref().as_fd()),
             None,
         ]
     }
@@ -309,7 +319,10 @@ impl HostEvents for MachineEvents {
             let mut buf = [0; 4096];
             match reader.read(&mut buf) {
                 Ok(0) => self.reader = None,
-                Ok(len) => self.message.extend_from_slice(&buf[..len]),
+                Ok(len) => {
+                    Self::check_result_limit(reader)?;
+                    self.message.extend_from_slice(&buf[..len]);
+                }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(error).context("read the payload result"),
             }
@@ -346,7 +359,8 @@ impl HostPayload for MachineLaunch<'_> {
             supervisor: cancel::Supervisor::new(self.supervisor, launch.pid().as_raw()),
             // A cancellation datagram holds one tag byte and up to 64 KiB total.
             request_words: vec![0; (65536 - 1) / size_of::<u64>()].into_boxed_slice(),
-            reader: Some(self.reader),
+            // Read one extra byte to distinguish overflow from EOF at the limit.
+            reader: Some(self.reader.take(MAX_RECORD_BYTES as u64 + 1)),
             message: Vec::new(),
         };
         let code = match self.host {
@@ -362,6 +376,7 @@ impl HostPayload for MachineLaunch<'_> {
             reader
                 .read_to_end(&mut events.message)
                 .context("read the payload result")?;
+            MachineEvents::check_result_limit(&reader)?;
         }
         if events.message.is_empty() {
             return Ok(code);
