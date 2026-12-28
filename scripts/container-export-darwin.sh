@@ -95,10 +95,10 @@ mkdir -p "$(dirname "$archive")"
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   image="landstrip-darwin-build:latest"
   printf '==> building container image: %s\n' "$image"
-  docker import \
+  tar --no-xattrs --no-mac-metadata -C "$rootfs" -cf - . | docker import \
     --change 'LABEL org.landstrip.description="macOS build image"' \
     --change 'ENTRYPOINT ["/dev/null"]' \
-    - "$image" < <(tar --no-xattrs --no-mac-metadata -C "$rootfs" -cf - .) >/dev/null
+    - "$image" >/dev/null
   docker save -o "$archive" "$image"
 else
   printf '==> writing archive: %s\n' "$archive"

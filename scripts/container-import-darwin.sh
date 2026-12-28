@@ -125,7 +125,7 @@ for path in "/sdk" "/osxcross/target/SDK" "/opt/MacOSX.sdk"; do
   fi
 done
 
-"$CONTAINER" rm -f "$container_id" >/dev/null 2>&1 || true
+"$CONTAINER" rm -f "$container_id" >/dev/null
 container_id=
 
 if [[ "$extracted" != "1" && ! -d "$SDK_DIR/usr" && ! -d "$SDK_DIR/System" ]]; then
