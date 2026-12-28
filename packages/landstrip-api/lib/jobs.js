@@ -40,6 +40,8 @@ const jobErrors = new Set([
   `${INTERFACE}.Failed`,
 ]);
 const text = (value) => typeof value === 'string' && !value.includes('\0');
+const textArray = (values) =>
+  Array.isArray(values) && !values.includes(undefined) && values.every(text);
 const pid = (value) => Number.isInteger(value) && value > 0 && value <= 0xffffffff;
 
 function jobId(id) {
@@ -150,7 +152,7 @@ async function startJob(request, context) {
   if (!text(program) || !program) throw new TypeError('Expected a nonempty program');
   for (const [key, values] of Object.entries({ args, shields })) {
     if (values === undefined) continue;
-    if (!Array.isArray(values) || values.includes(undefined) || !values.every(text)) {
+    if (!textArray(values)) {
       throw new TypeError(`${key} must be an array of strings`);
     }
   }
@@ -171,14 +173,14 @@ async function startJob(request, context) {
 }
 
 function runJob(args, options = {}) {
-  const id = randomBytes(16).toString('hex');
   if (!isRecord(options)) throw new TypeError('Expected Landstrip run options');
   for (const key of Object.keys(options)) {
     if (!runFields.has(key)) throw new TypeError(`runJob does not accept ${key}`);
   }
-  if (!Array.isArray(args) || args[0] !== 'run') {
+  if (!textArray(args) || args[0] !== 'run') {
     throw new TypeError('Expected Landstrip run arguments');
   }
+  const id = randomBytes(16).toString('hex');
   const flags = ['run', '--job-id', id];
   if (options.launch !== undefined) {
     const launch = parseLaunch(options.launch, 'run');
