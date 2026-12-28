@@ -145,36 +145,35 @@ impl Store {
         }
         for entry in fs::read_dir(root)? {
             let entry = entry?;
-            if !Self::is_job_directory(&entry)? {
-                continue;
+            if let Err(error) = Self::collect_entry(&entry) {
+                tracing::warn!(path = %entry.path().display(), %error, "sweep job entry");
             }
-            let path = entry.path();
-            if entry.metadata()?.modified()?.elapsed().unwrap_or_default()
-                < Duration::from_hours(24)
-            {
-                continue;
-            }
-            if let Some(lease) =
-                File::open(path.join("lease"))
-                    .map(Some)
-                    .or_else(|error| match error.kind() {
-                        io::ErrorKind::NotFound => Ok(None),
-                        _ => Err(error),
-                    })?
-            {
-                if Self::active(&lease)? {
-                    continue;
-                }
-                if path.metadata()?.modified()?.elapsed().unwrap_or_default()
-                    < Duration::from_hours(24)
-                {
-                    continue;
-                }
-            }
-            fs::remove_dir_all(path)?;
         }
         NamedTempFile::new_in(root)?.persist(stamp)?;
         Ok(())
+    }
+
+    fn collect_entry(entry: &fs::DirEntry) -> io::Result<()> {
+        if !Self::is_job_directory(entry)? {
+            return Ok(());
+        }
+        let retention = Duration::from_hours(24);
+        if entry.metadata()?.modified()?.elapsed().unwrap_or_default() < retention {
+            return Ok(());
+        }
+        let path = entry.path();
+        match File::open(path.join("lease")) {
+            Ok(lease) => {
+                if Self::active(&lease)?
+                    || path.metadata()?.modified()?.elapsed().unwrap_or_default() < retention
+                {
+                    return Ok(());
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+        fs::remove_dir_all(path)
     }
 
     fn lease(&self) -> Result<File> {
