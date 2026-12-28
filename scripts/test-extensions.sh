@@ -77,10 +77,23 @@ done <<<"$extension_list"
 restricted_user_setup=0
 
 cleanup_local_root() {
+  local status=$? uninstall_status=0 rm_status=0
   if ((restricted_user_setup)); then
-    "target/debug/$binary" windows uninstall >/dev/null 2>&1 || true
+    "target/debug/$binary" windows uninstall || {
+      uninstall_status=$?
+      printf 'failed to uninstall Windows restricted users (exit %d)\n' \
+        "$uninstall_status" >&2 || :
+    }
   fi
-  [[ -z "${pack_dir:-}" ]] || rm -rf "$pack_dir"
+  if [[ -n "${pack_dir:-}" ]]; then
+    rm -rf "$pack_dir" || rm_status=$?
+  fi
+  if ((status != 0)); then
+    exit "$status"
+  elif ((uninstall_status != 0)); then
+    exit "$uninstall_status"
+  fi
+  exit "$rm_status"
 }
 
 if ((local_root)); then
@@ -138,8 +151,3 @@ done
 "${extension_dirs[0]}/node_modules/.bin/oxfmt" --check \
   -c "${extension_dirs[0]}/.oxfmtrc.json" \
   README.md packages/*/README.md packages/landstrip-api/lib/*.d.ts
-
-if ((restricted_user_setup)); then
-  "target/debug/$binary" windows uninstall
-  restricted_user_setup=0
-fi
