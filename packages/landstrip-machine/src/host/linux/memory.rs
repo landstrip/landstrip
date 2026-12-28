@@ -216,16 +216,42 @@ impl GuestMemory {
         self.owned.store(false, Ordering::Relaxed);
     }
 
-    /// Clears the payload address space, which an `execve` replaces.
+    /// Clears the payload address space from `start` to [`Self::size`].
+    /// An empty payload range is a no-op.
+    ///
+    /// Callers must prevent concurrent payload accesses and mapping changes
+    /// during the reset.
     ///
     /// # Errors
     ///
-    /// Returns an error when the range cannot be restored or discarded.
+    /// Returns an error if `start` is outside payload memory or the range cannot
+    /// be restored or discarded.
     pub fn reset(&self, start: u64) -> Result<()> {
-        if self.custom_mappings.swap(false, Ordering::AcqRel) {
-            return self.restore_anonymous(start, self.size() - start);
+        let length = self
+            .size()
+            .checked_sub(start)
+            .ok_or(GuestRangeError::OutOfBounds {
+                offset: start,
+                length: 0,
+            })?;
+        if self.range(start, length)?.is_empty() {
+            return Ok(());
         }
-        self.discard(start, self.size() - start)
+
+        let has_custom_mappings = if start == super::vm::RESERVED_END {
+            // Clear before restoring so a later store of `true` is not lost.
+            self.custom_mappings.swap(false, Ordering::AcqRel)
+        } else {
+            // A partial reset can leave custom mappings below `start`.
+            self.custom_mappings.load(Ordering::Acquire)
+        };
+        if has_custom_mappings {
+            self.restore_anonymous(start, length).inspect_err(|_| {
+                self.custom_mappings.store(true, Ordering::Release);
+            })
+        } else {
+            self.discard(start, length)
+        }
     }
 
     /// Replaces `offset..offset + length` with zero-fill-on-demand pages
