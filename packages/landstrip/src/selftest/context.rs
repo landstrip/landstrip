@@ -1,24 +1,29 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+#[cfg(unix)]
+mod unix;
+
+#[cfg(unix)]
+use self::unix::TrapCollector;
 use super::probe::Probe;
-use anyhow::{Context, Error, Result, ensure};
-#[cfg(unix)]
-use landstrip_protocol::frame::Frame;
-#[cfg(unix)]
-use landstrip_protocol::monitor::Decision;
-#[cfg(unix)]
-use landstrip_sandbox::monitor::{MAX_RECORD_BYTES, ReplyAction};
+use anyhow::{Context, Result};
+#[cfg(not(unix))]
+use anyhow::{Error, ensure};
 #[cfg(windows)]
 use landstrip_sandbox::shield::Shield;
 use landstrip_sandbox::shield::ShieldOrder;
 use serde::Deserialize;
 use serde_json::Value;
+#[cfg(not(unix))]
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[cfg(not(unix))]
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(unix))]
+use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, strum::VariantArray)]
 pub enum PolicyDelivery {
@@ -261,9 +266,9 @@ impl SandboxContext {
         let stdin_payload =
             Self::configure_policies(&mut cmd, stage, spec.policies, spec.delivery)?;
         #[cfg(unix)]
-        let trap_handle = Self::configure_trap(&mut cmd, stage, spec)?;
+        let trap = TrapCollector::configure(&mut cmd, stage, spec.responder)?;
         #[cfg(not(unix))]
-        let trap_handle = None;
+        let trap = None;
         cmd.arg("--").arg(spec.tool).args(&spec.args);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         cmd.stdin(if stdin_payload.is_some() {
@@ -271,7 +276,7 @@ impl SandboxContext {
         } else {
             Stdio::null()
         });
-        let result = Self::collect_child(cmd, stdin_payload, trap_handle, spec.timeout)?;
+        let result = Self::collect_child(cmd, stdin_payload, trap, spec.timeout)?;
         scratch.close()?;
         Ok(result)
     }
@@ -310,111 +315,13 @@ impl SandboxContext {
         Ok(None)
     }
 
-    #[cfg(unix)]
-    fn configure_trap(
-        cmd: &mut Command,
-        stage: &Path,
-        spec: &RunSpec<'_>,
-    ) -> Result<Option<TrapCollector>> {
-        use nix::poll::{PollFd, PollFlags, poll};
-        use std::ffi::OsString;
-        use std::os::fd::{AsFd, AsRawFd};
-        use std::os::unix::net::{UnixListener, UnixStream};
-        use std::os::unix::process::CommandExt;
-
-        let action = match spec.responder {
-            ResponderMode::None => return Ok(None),
-            ResponderMode::GrantAllow => Some(ReplyAction::Allow),
-            ResponderMode::GrantDeny => Some(ReplyAction::Deny),
-            ResponderMode::ObserveFd | ResponderMode::ObserveSocket => None,
-        };
-        let handle = if spec.responder == ResponderMode::ObserveSocket {
-            let path = stage.join("monitor.sock");
-            let listener = UnixListener::bind(&path).context("bind monitor socket")?;
-            let mut endpoint = OsString::from("unix:");
-            endpoint.push(path);
-            cmd.arg("--monitor").arg(endpoint);
-            thread::Builder::new().spawn(move || {
-                let mut fds = [PollFd::new(listener.as_fd(), PollFlags::POLLIN)];
-                ensure!(poll(&mut fds, 5000_u16)? > 0, "monitor connect timed out");
-                let (stream, _) = listener.accept()?;
-                Self::drain_trap_stream(&stream, action)
-            })?
-        } else {
-            let (host, child) = UnixStream::pair()?;
-            cmd.args(["--monitor", "fd:3"]);
-            unsafe {
-                cmd.pre_exec(move || {
-                    if libc::dup2(child.as_raw_fd(), 3) < 0 || libc::fcntl(3, libc::F_SETFD, 0) < 0
-                    {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-            thread::Builder::new().spawn(move || Self::drain_trap_stream(&host, action))?
-        };
-        Ok(Some(handle))
-    }
-
-    #[cfg(unix)]
-    fn drain_trap_stream(
-        stream: &std::os::unix::net::UnixStream,
-        action: Option<ReplyAction>,
-    ) -> Result<Vec<MonitorRecord>> {
-        use std::io::{BufRead, BufReader};
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .context("monitor read timeout")?;
-        if action.is_none() {
-            stream
-                .shutdown(std::net::Shutdown::Write)
-                .context("close monitor reply channel")?;
-        }
-        let mut reader = BufReader::new(stream);
-        let mut records = Vec::new();
-        let mut frame = Vec::new();
-        loop {
-            frame.clear();
-            if reader
-                .by_ref()
-                .take(MAX_RECORD_BYTES as u64)
-                .read_until(0, &mut frame)
-                .context("read monitor frame")?
-                == 0
-            {
-                return Ok(records);
-            }
-            ensure!(frame.pop() == Some(0), "unterminated monitor frame");
-            let current: MonitorRecord =
-                serde_json::from_slice(&frame).context("invalid monitor call")?;
-            if let Some(verdict) = action
-                && let Some(id) = current.query_id()
-            {
-                let frame = Frame::success(Decision {
-                    id: id.into(),
-                    verdict,
-                })?;
-                reader
-                    .get_mut()
-                    .write_all(&frame)
-                    .context("answer monitor question")?;
-            }
-            records.push(current);
-        }
-    }
-
+    #[cfg(not(unix))]
     fn collect_child(
         mut cmd: Command,
         stdin_payload: Option<Vec<u8>>,
         trap_collector: Option<TrapCollector>,
         timeout: Duration,
     ) -> Result<RunResult> {
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
         let mut child = cmd.spawn().context("spawn landstrip")?;
         drop(cmd);
         let output = (|| -> Result<_> {
@@ -439,12 +346,6 @@ impl SandboxContext {
             }
         })();
         if output.is_err() {
-            #[cfg(target_os = "linux")]
-            if let Ok(pid) = i32::try_from(child.id()) {
-                unsafe {
-                    libc::kill(-pid, libc::SIGKILL);
-                }
-            }
             let _ = child.kill();
             child.wait().context("reap landstrip")?;
         }
@@ -467,6 +368,7 @@ impl SandboxContext {
         })
     }
 
+    #[cfg(not(unix))]
     fn join_io<T>(
         handle: JoinHandle<Result<T, impl Into<Error>>>,
         failure: &'static str,
@@ -477,6 +379,7 @@ impl SandboxContext {
             .map_err(Into::into)
     }
 
+    #[cfg(not(unix))]
     fn drain_pipe(
         mut pipe: impl Read + Send + 'static,
     ) -> std::io::Result<JoinHandle<std::io::Result<Vec<u8>>>> {
@@ -488,4 +391,5 @@ impl SandboxContext {
     }
 }
 
+#[cfg(not(unix))]
 type TrapCollector = JoinHandle<Result<Vec<MonitorRecord>>>;
