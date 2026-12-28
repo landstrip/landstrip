@@ -86,8 +86,12 @@ console.log(await waitJob(job.id));
 
 `runJob()` takes CLI arguments starting with `run` and returns a handle with
 `id` and `child` (for streams and events). `run.get()` reads the current record.
-`await run.stop()` stops the job and is safe to repeat or call after exit. Both
-use the launcher environment.
+`run.get()` and `run.stop()` use the launcher environment.
+
+`await run.stop()` has five seconds to request a stop (including retries) and
+confirm that the launcher exited. If the deadline expires, it rejects without
+killing the launcher. Concurrent calls share one attempt. You can retry after
+failure or call again after exit.
 
 With the default `{ mode: 'parent' }`, the job stops when Node exits. Set the
 owner to `{ mode: 'detached' }` to keep it running or `{ mode: 'pid', pid }` to

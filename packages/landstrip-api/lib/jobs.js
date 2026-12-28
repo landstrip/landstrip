@@ -12,6 +12,7 @@ const { isRecord, parseCommandReply, VarlinkError } = require('./protocol.js');
 const { parseLaunch } = require('./shared.js');
 
 const INTERFACE = 'io.github.landstrip.Jobs';
+const STOP_TIMEOUT_MS = 5_000;
 const MAX_PAYLOAD_ENV_BYTES = 1024 * 1024;
 const startFields = new Set(['program', 'args', 'shields', 'policy', 'launch']);
 const runFields = new Set([
@@ -85,11 +86,11 @@ function parseJob(job, id) {
   return job;
 }
 
-async function call(method, parameters, context = {}) {
+async function call(method, parameters, context = {}, signal) {
   if (!isRecord(context) || Object.keys(context).some((key) => !contextFields.has(key))) {
     throw new TypeError('Expected a Landstrip job context');
   }
-  const frame = await exchange(`${INTERFACE}.${method}`, parameters, context);
+  const frame = await exchange(`${INTERFACE}.${method}`, parameters, context, { signal });
   let reply;
   try {
     reply = parseCommandReply(frame);
@@ -240,12 +241,11 @@ function runJob(args, options = {}) {
   const running = () =>
     child.pid !== undefined && child.exitCode === null && child.signalCode === null;
 
-  async function control(operation, ...args) {
+  async function callWithStartupRetry(request, signal) {
     for (let attempt = 0; ; attempt++) {
       const live = running();
-      if (!live && operation === stopJob) return;
       try {
-        return await operation(id, ...args, context);
+        return await request(live);
       } catch (error) {
         if (
           !live ||
@@ -255,22 +255,35 @@ function runJob(args, options = {}) {
         ) {
           throw error;
         }
-        if (running()) await delay(50);
+        if (running()) await delay(50, undefined, { signal });
       }
     }
   }
 
   let stopping;
   async function stop() {
-    await control(stopJob);
-    if (running()) await once(child, 'exit');
+    const signal = AbortSignal.timeout(STOP_TIMEOUT_MS);
+    try {
+      await callWithStartupRetry((live) => {
+        if (live) return call('Stop', { id }, context, signal);
+      }, signal);
+      if (running()) await once(child, 'exit', { signal });
+    } catch (error) {
+      if (signal.aborted && (error === signal.reason || error?.cause === signal.reason)) {
+        throw new Error(
+          `Landstrip job ${id} stop timed out after ${STOP_TIMEOUT_MS} ms; launcher exit not confirmed`,
+          { cause: error },
+        );
+      }
+      throw error;
+    }
   }
 
   return {
     id,
     child,
-    get: () => control(getJob),
-    wait: (timeoutMs) => control(waitJob, timeoutMs),
+    get: () => callWithStartupRetry(() => getJob(id, context)),
+    wait: (timeoutMs) => callWithStartupRetry(() => waitJob(id, timeoutMs, context)),
     stop() {
       stopping ??= stop().catch((error) => {
         stopping = undefined;
