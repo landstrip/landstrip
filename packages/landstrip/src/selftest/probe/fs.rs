@@ -84,6 +84,14 @@ pub enum FsProbe {
     OpenFds {
         write: bool,
     },
+    #[cfg(linux_supported)]
+    RecycleFd {
+        first: PathBuf,
+        second: PathBuf,
+        prefix: u8,
+        port: u16,
+        tag: u64,
+    },
 }
 
 #[cfg(unix)]
@@ -105,8 +113,7 @@ pub enum XattrOp {
 }
 
 impl FsProbe {
-    /// Runs the probe and returns its output, which only reads, xattr
-    /// listings and fd listings have.
+    /// Runs the probe and returns any bytes observed by the worker.
     pub fn run(&self) -> ProbeResult<Vec<u8>> {
         match self {
             Self::Read { path } => return fs::read(path).map_err(ProbeError::Denied),
@@ -150,8 +157,69 @@ impl FsProbe {
             Self::IoSurface { dir } => Self::io_surface(dir),
             #[cfg(unix)]
             Self::OpenFds { write } => return Self::open_fds(*write),
+            #[cfg(linux_supported)]
+            Self::RecycleFd {
+                first,
+                second,
+                prefix,
+                port,
+                tag,
+            } => return Self::recycle_fd(first, second, *prefix, *port, *tag),
         }?;
         Ok(Vec::new())
+    }
+
+    #[cfg(linux_supported)]
+    fn recycle_fd(
+        first: &Path,
+        second: &Path,
+        prefix: u8,
+        port: u16,
+        tag: u64,
+    ) -> ProbeResult<Vec<u8>> {
+        use std::io::Read;
+        use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
+        use std::os::fd::AsRawFd;
+        use std::time::Duration;
+
+        const MAX_FILE_BYTES: u64 = 256;
+
+        let mut original = File::open(first)?;
+        let slot = original.as_raw_fd();
+        let mut retained = File::open(second)?;
+        let mut retained_bytes = vec![0; usize::from(prefix)];
+        retained.read_exact(&mut retained_bytes)?;
+        let mut output = Vec::new();
+        (&mut original)
+            .take(MAX_FILE_BYTES)
+            .read_to_end(&mut output)?;
+        drop(original);
+
+        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+        let timeout = Duration::from_secs(3);
+        let mut socket = TcpStream::connect_timeout(&addr.into(), timeout)?;
+        if socket.as_raw_fd() != slot {
+            return Err(ProbeError::broken(
+                "socket did not reuse the closed file fd",
+            ));
+        }
+        socket.set_write_timeout(Some(timeout))?;
+        socket.write_all(&tag.to_be_bytes())?;
+        drop(socket);
+
+        // A fresh open must start at zero without moving the retained offset.
+        let reopened = File::open(second)?;
+        if reopened.as_raw_fd() != slot {
+            return Err(ProbeError::broken(
+                "file did not reuse the closed socket fd",
+            ));
+        }
+        reopened.take(MAX_FILE_BYTES).read_to_end(&mut output)?;
+        retained
+            .take(MAX_FILE_BYTES)
+            .read_to_end(&mut retained_bytes)?;
+        output.extend(retained_bytes);
+        Ok(output)
     }
 
     #[cfg(unix)]
