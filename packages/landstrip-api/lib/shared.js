@@ -5,6 +5,7 @@ const {
   chmodSync,
   closeSync,
   constants,
+  existsSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -768,6 +769,28 @@ function parseLaunch(value, command) {
   return launch;
 }
 
+function readRegularJsonFile(path, { label, maxBytes, limitLabel, decode }) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new Error('Expected a regular file');
+    const size = stat.size;
+    if (size > maxBytes) throw new RangeError(`${label} document exceeds ${limitLabel}`);
+    // Read one extra byte to detect growth after fstat.
+    const bytes = Buffer.alloc(size + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const count = readSync(fd, bytes, offset, bytes.length - offset);
+      if (!count) break;
+      offset += count;
+    }
+    if (offset !== size) throw new Error(`${label} file changed while reading`);
+    return JSON.parse(decode(bytes.subarray(0, offset)));
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function resolvePluginLaunch(globalPath, projectPath, sources) {
   const launch = {};
   for (const [scope, path] of [
@@ -776,24 +799,12 @@ function resolvePluginLaunch(globalPath, projectPath, sources) {
   ]) {
     if (path === undefined || !lstatSync(path, { throwIfNoEntry: false })) continue;
     try {
-      const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
-      let value;
-      try {
-        const stat = fstatSync(fd);
-        if (!stat.isFile()) throw new Error('Expected a regular file');
-        if (stat.size > 64 * 1024) throw new RangeError('Launch document exceeds 64 KiB');
-        const bytes = Buffer.alloc(stat.size + 1);
-        let offset = 0;
-        while (offset < bytes.length) {
-          const count = readSync(fd, bytes, offset, bytes.length - offset);
-          if (!count) break;
-          offset += count;
-        }
-        if (offset !== stat.size) throw new Error('Launch file changed while reading');
-        value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, offset)));
-      } finally {
-        closeSync(fd);
-      }
+      const value = readRegularJsonFile(path, {
+        label: 'Launch',
+        maxBytes: 64 * 1024,
+        limitLabel: '64 KiB',
+        decode: (bytes) => new TextDecoder('utf-8', { fatal: true }).decode(bytes),
+      });
       checkLaunchFields(value, 'launch', ['resources', 'supervision']);
       if (value.supervision !== undefined) {
         checkLaunchFields(value.supervision, 'supervision', ['timeoutMs', 'graceMs']);
@@ -973,7 +984,8 @@ function parseSandboxConfig(value, onUnknownField) {
       value,
       'macos',
       ['allowTrustd', 'allowMachLookup', 'allowAppleEvents', 'allowPty'],
-      (field) => (field === 'allowMachLookup' ? [...value.macos.allowMachLookup] : value.macos[field]),
+      (field) =>
+        field === 'allowMachLookup' ? [...value.macos.allowMachLookup] : value.macos[field],
     );
     if (value.macos.logTag !== undefined) {
       validateDarwinLogTag(value.macos.logTag);
@@ -1011,6 +1023,19 @@ function parseSandboxConfig(value, onUnknownField) {
   return config;
 }
 
+const MAX_SANDBOX_CONFIG_BYTES = 1024 * 1024;
+function readSandboxConfigFile(filePath, onUnknownField) {
+  const raw = existsSync(filePath)
+    ? readRegularJsonFile(filePath, {
+        label: 'Sandbox config',
+        maxBytes: MAX_SANDBOX_CONFIG_BYTES,
+        limitLabel: '1 MiB',
+        decode: (bytes) => bytes.toString('utf8'),
+      })
+    : {};
+  return { raw, config: parseSandboxConfig(raw, onUnknownField) };
+}
+
 function sandboxConfigWriteTarget(filePath) {
   try {
     return realpathSync.native(filePath);
@@ -1029,6 +1054,9 @@ function sandboxConfigWriteTarget(filePath) {
 function writeSandboxConfigFile(filePath, config) {
   rejectLaunchSettings(config);
   const contents = JSON.stringify(config, null, 2) + '\n';
+  if (Buffer.byteLength(contents) > MAX_SANDBOX_CONFIG_BYTES) {
+    throw new RangeError('Sandbox config would exceed 1 MiB');
+  }
   mkdirSync(dirname(filePath), { recursive: true });
   const target = sandboxConfigWriteTarget(filePath);
   const stat = lstatSync(target, { throwIfNoEntry: false });
@@ -1922,6 +1950,7 @@ module.exports = {
   parseLaunch,
   loadPluginLaunch,
   inspectPluginLaunch,
+  readSandboxConfigFile,
   writeSandboxConfigFile,
   sandboxPlatform,
   sandboxShieldChoices,

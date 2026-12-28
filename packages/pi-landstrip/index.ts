@@ -68,6 +68,7 @@ import {
   matchesWriteDenyPattern,
   mergeArray,
   parseSandboxConfig,
+  readSandboxConfigFile,
   restrictedUserProxyPortRange,
   sandboxPlatform,
   sandboxShields,
@@ -374,14 +375,10 @@ class SandboxConfigStore {
 
   private static readOrEmpty(configPath: string, ignored?: string[]) {
     try {
-      const raw: SandboxConfigFile = existsSync(configPath)
-        ? JSON.parse(readFileSync(configPath, 'utf-8'))
-        : {};
-      const config = parseSandboxConfig(
-        raw,
+      return readSandboxConfigFile(
+        configPath,
         ignored ? (field) => ignored.push(`${configPath}: ${JSON.stringify(field)}`) : undefined,
       );
-      return { raw, config };
     } catch (error) {
       throw new Error(`${configPath}: ${formatError(error)}`);
     }

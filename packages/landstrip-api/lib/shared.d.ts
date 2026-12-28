@@ -209,7 +209,16 @@ export function parseSandboxConfig(
   onUnknownField?: (field: string) => void,
 ): SandboxConfigFile;
 
-/** Replace a sandbox config file atomically, following symlinks. No writer lock is taken. */
+/** Read and parse sandbox.json, retaining the original fields for write-back. */
+export function readSandboxConfigFile(
+  filePath: string,
+  onUnknownField?: (field: string) => void,
+): {
+  raw: SandboxConfigFile & Record<string, unknown>;
+  config: SandboxConfigFile;
+};
+
+/** Atomically replace a sandbox config up to 1 MiB, following symlinks. No writer lock is taken. */
 export function writeSandboxConfigFile(
   filePath: string,
   config: SandboxConfigFile,

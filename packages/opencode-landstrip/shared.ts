@@ -9,6 +9,7 @@ import {
   loadPluginLaunch,
   mergeArray,
   parseSandboxConfig,
+  readSandboxConfigFile,
   sandboxPlatform,
   writeSandboxConfigFile,
 } from '@landstrip/landstrip-api/shared';
@@ -86,14 +87,10 @@ export class SandboxConfigStore {
 
   private static read(configPath: string, ignored?: string[]) {
     try {
-      const raw: Record<string, unknown> = existsSync(configPath)
-        ? JSON.parse(readFileSync(configPath, 'utf-8'))
-        : {};
-      const config = parseSandboxConfig(
-        raw,
+      return readSandboxConfigFile(
+        configPath,
         ignored ? (field) => ignored.push(`${configPath}: ${JSON.stringify(field)}`) : undefined,
       );
-      return { raw, config };
     } catch (error) {
       throw new Error(
         `Could not load ${configPath}: ${error instanceof Error ? error.message : String(error)}`,
