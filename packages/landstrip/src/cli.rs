@@ -166,33 +166,33 @@ impl Invocation {
                 #[cfg(target_os = "windows")]
                 monitor_pipe::MonitorPipe::emit(command.monitor_pipe.as_ref(), &event);
             }
-            Some(Command::Job(..)) => {
-                if let Err(write_error) = ServiceFailure::job(error).write_to(io::stdout().lock()) {
-                    eprintln!("landstrip: write job error: {write_error}");
-                }
-            }
-            Some(Command::Doctor(..)) => {
-                if let Err(write_error) = ServiceFailure::probe(error).write_to(io::stdout().lock())
-                {
-                    eprintln!("landstrip: write probe error: {write_error}");
-                }
-            }
+            Some(Command::Job(..)) => write_failure("job error", |output| {
+                ServiceFailure::job(error).write_to(output)
+            }),
+            Some(Command::Doctor(..)) => write_failure("probe error", |output| {
+                ServiceFailure::probe(error).write_to(output)
+            }),
             Some(Command::Check(..) | Command::Resolve(..)) => {
-                if let Err(write_error) = PolicyFailure::from(error).write_to(io::stdout().lock()) {
-                    eprintln!("landstrip: write error reply: {write_error}");
-                }
+                write_failure("error reply", |output| {
+                    PolicyFailure::from(error).write_to(output)
+                });
             }
             #[cfg(target_os = "windows")]
             Some(Command::Windows(_) | Command::WindowsStatus(_)) => {
-                if let Err(write_error) =
-                    ServiceFailure::windows(error).write_to(io::stdout().lock())
-                {
-                    eprintln!("landstrip: write error reply: {write_error}");
-                }
+                write_failure("error reply", |output| {
+                    ServiceFailure::windows(error).write_to(output)
+                });
             }
             _ => eprintln!("landstrip: {error:#}"),
         }
         process::exit(exit_code)
+    }
+}
+
+fn write_failure(kind: &str, write: impl FnOnce(&mut io::StdoutLock<'_>) -> io::Result<()>) {
+    let mut output = io::stdout().lock();
+    if let Err(error) = write(&mut output).and_then(|()| output.flush()) {
+        eprintln!("landstrip: write {kind}: {error}");
     }
 }
 
