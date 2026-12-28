@@ -2,11 +2,11 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use crate::Endpoint;
-use crate::frame::{Frame, MAX_REQUEST_BYTES};
+use crate::frame::{Frame, MAX_REQUEST_CAPACITY};
 use crate::outcome::CommandOutcome;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 
 pub(crate) struct Client {
@@ -31,11 +31,13 @@ impl Client {
         request: impl Serialize,
         validate: impl FnOnce(&[u8]) -> Result<bool>,
     ) -> Result<CommandOutcome> {
-        let request = Frame::encode(request)?;
-        ensure!(
-            request.len() as u64 <= MAX_REQUEST_BYTES,
-            "Varlink request exceeds the frame limit"
-        );
+        let request = Frame::bounded(request, MAX_REQUEST_CAPACITY).map_err(|error| {
+            if error.io_error_kind() == Some(io::ErrorKind::FileTooLarge) {
+                anyhow!("Varlink request exceeds the frame limit")
+            } else {
+                error.into()
+            }
+        })?;
         let frame = if let Some(endpoint) = endpoint {
             let mut stream = Self::connect(endpoint).context("connect to Varlink service")?;
             stream.write_all(&request)?;

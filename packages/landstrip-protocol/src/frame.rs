@@ -6,8 +6,9 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 
+pub(crate) const MAX_REQUEST_CAPACITY: usize = 64 * 1024;
 /// Longest request a service accepts, including its terminator.
-pub const MAX_REQUEST_BYTES: u64 = 64 * 1024;
+pub const MAX_REQUEST_BYTES: u64 = MAX_REQUEST_CAPACITY as u64;
 /// Longest reply a client accepts, including its terminator.
 pub const MAX_REPLY_CAPACITY: usize = 16 * 1024 * 1024;
 /// [`MAX_REPLY_CAPACITY`] as a stream limit.
