@@ -120,9 +120,37 @@ type ToastVariant = 'info' | 'success' | 'warning' | 'error';
 
 const SHELL_PREPARATION_TIMEOUT_MS = 30_000;
 const MAX_EXPIRED_PREPARATIONS = 256;
+const MAX_EXPIRED_HISTORY_BYTES = 8 * 1024 * 1024;
 const SHELL_LAUNCH_GRACE_MS = 30_000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const MAX_EARLY_SHELL_EXITS = 256;
+
+function estimateExpiredPreparationBytes(
+  command: string,
+  preparation: ExpiredBashPreparation,
+): number {
+  let bytes = 0;
+  // The config and launch snapshots are plain data. Count their content without
+  // allocating a serialized copy in the watchdog.
+  function count(value: unknown): void {
+    bytes += 8; // Fixed overhead per value or container.
+    if (typeof value === 'string') {
+      bytes +=
+        value.length > MAX_EXPIRED_HISTORY_BYTES - bytes ? value.length : Buffer.byteLength(value);
+    } else if (Array.isArray(value)) {
+      for (let i = 0; i < value.length && bytes <= MAX_EXPIRED_HISTORY_BYTES; i++) count(value[i]);
+    } else if (isRecord(value)) {
+      for (const [key, field] of Object.entries(value)) {
+        bytes += Buffer.byteLength(key);
+        count(field);
+        if (bytes > MAX_EXPIRED_HISTORY_BYTES) break;
+      }
+    }
+  }
+  count(command);
+  if (bytes <= MAX_EXPIRED_HISTORY_BYTES) count(preparation);
+  return bytes;
+}
 
 function commandDenial(command: string, config: SandboxConfig): string | undefined {
   if (config.network.allowNetwork) return;
@@ -367,7 +395,8 @@ const plugin: Plugin.Plugin = {
       string,
       { callID: string; sessionID: string | undefined; sequence: number }
     >();
-    const expiredByCommand = new Map<string, ExpiredBashPreparation>();
+    const expiredByCommand = new Map<string, ExpiredBashPreparation & { readonly bytes: number }>();
+    let expiredHistoryBytes = 0;
     const activeBash = new Map<string, BashSandboxState>();
     const preparingBash = new Map<string, Promise<void>>();
     const cleaningBash = new Map<string, Promise<void>>();
@@ -448,6 +477,37 @@ const plugin: Plugin.Plugin = {
       pruneExitedShells();
     }
 
+    function forgetExpiredPreparation(command: string): void {
+      const entry = expiredByCommand.get(command);
+      if (entry === undefined) return;
+      expiredByCommand.delete(command);
+      expiredHistoryBytes -= entry.bytes;
+    }
+
+    function rememberExpiredPreparation(
+      command: string,
+      preparation: ExpiredBashPreparation,
+    ): void {
+      const bytes = estimateExpiredPreparationBytes(command, preparation);
+      if (bytes > MAX_EXPIRED_HISTORY_BYTES) {
+        // Discard any stale snapshot for this key without evicting other entries.
+        forgetExpiredPreparation(command);
+        return;
+      }
+
+      expiredHistoryBytes += bytes - (expiredByCommand.get(command)?.bytes ?? 0);
+      expiredByCommand.set(command, { ...preparation, bytes });
+      for (const oldest of expiredByCommand.keys()) {
+        if (
+          expiredByCommand.size <= MAX_EXPIRED_PREPARATIONS &&
+          expiredHistoryBytes <= MAX_EXPIRED_HISTORY_BYTES
+        ) {
+          break;
+        }
+        forgetExpiredPreparation(oldest);
+      }
+    }
+
     async function releaseBashResources(
       policyDir: string | undefined,
       proxy: FilterProxyHandle | null,
@@ -513,11 +573,7 @@ const plugin: Plugin.Plugin = {
           return;
         }
         if (watch.phase === 'preparation') {
-          expiredByCommand.set(state.initialCommand, watch.preparation);
-          if (expiredByCommand.size > MAX_EXPIRED_PREPARATIONS) {
-            const oldest = expiredByCommand.keys().next();
-            if (!oldest.done) expiredByCommand.delete(oldest.value);
-          }
+          rememberExpiredPreparation(state.initialCommand, watch.preparation);
         }
         void cleanupBash(callID).catch((error: unknown) => {
           console.error('opencode-landstrip: Shell watchdog cleanup failed:', error);
@@ -729,7 +785,7 @@ const plugin: Plugin.Plugin = {
           if (wrappedCommand !== state.initialCommand) {
             pendingByCommand.set(wrappedCommand, pending);
           }
-          if (recovery) expiredByCommand.delete(state.initialCommand);
+          if (recovery) forgetExpiredPreparation(state.initialCommand);
           if (invocation) {
             watchShell(callID, state, { phase: 'launch', timeout: invocation.timeout });
           } else {
@@ -934,7 +990,7 @@ const plugin: Plugin.Plugin = {
       const callID = shellKey(event);
       if (isRecord(event.input) && typeof event.input.command === 'string') {
         if (expiredByCommand.get(event.input.command)?.callID === callID) {
-          expiredByCommand.delete(event.input.command);
+          forgetExpiredPreparation(event.input.command);
         }
       }
       const state = activeBash.get(callID);
@@ -1047,6 +1103,7 @@ const plugin: Plugin.Plugin = {
       }
       for (const callID of activeBash.keys()) remaining.add(cleanupBash(callID));
       expiredByCommand.clear();
+      expiredHistoryBytes = 0;
       const results = await Promise.all([unregister, Promise.allSettled(remaining)]);
       const errors = results
         .flat()
