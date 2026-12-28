@@ -81,7 +81,10 @@ esac
 repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" \
   || die "not inside a Git repository"
 cd "$repo_root"
-[[ -z "$(git status --porcelain)" ]] || die "working directory is not clean"
+worktree_status="$(git status --porcelain)" \
+  || die "cannot check working directory status"
+[[ -z "$worktree_status" ]] \
+  || die "working directory is not clean"
 
 head_commit="$(git rev-parse HEAD)"
 SOURCE_DATE_EPOCH="$(git show -s --format=%ct "$head_commit")"

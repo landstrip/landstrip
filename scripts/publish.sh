@@ -289,7 +289,10 @@ repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" \
   || die "not inside a Git repository"
 cd "$repo_root"
 
-[[ -z "$(git status --porcelain)" ]] || die "working directory is not clean"
+worktree_status="$(git status --porcelain)" \
+  || die "cannot check working directory status"
+[[ -z "$worktree_status" ]] \
+  || die "working directory is not clean"
 
 extension_list="$(NODE="$NODE" scripts/test-extensions.sh --list)"
 [[ -n "$extension_list" ]] || die "no extension workspaces found"

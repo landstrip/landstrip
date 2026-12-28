@@ -85,11 +85,15 @@ worktree_status="$(git status --porcelain)" \
   || die "cannot check working directory status"
 [[ -z "$worktree_status" ]] \
   || die "working directory is not clean"
-[[ -z "$(git tag -l "$next_ver")" ]] \
+tag_matches="$(git tag -l "$next_ver")" \
+  || die "cannot check release tag: $next_ver"
+[[ -z "$tag_matches" ]] \
   || die "tag $next_ver already exists"
 
 check_tag="landstrip-signing-check-$next_ver-$$"
-[[ -z "$(git tag -l "$check_tag")" ]] \
+tag_matches="$(git tag -l "$check_tag")" \
+  || die "cannot check temporary signing-check tag: $check_tag"
+[[ -z "$tag_matches" ]] \
   || die "temporary signing-check tag already exists: $check_tag"
 signing_check_tag="$check_tag"
 git tag -s "$signing_check_tag" -m "landstrip release signing check" \
