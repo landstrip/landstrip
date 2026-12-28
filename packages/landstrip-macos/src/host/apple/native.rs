@@ -193,10 +193,15 @@ struct ProcessGroup<'a> {
     control: &'a dyn Control,
 }
 
+enum LeaderExit {
+    Observed,
+    NoChild,
+}
+
 impl ProcessGroup<'_> {
     fn supervise(self, signals: SigSet, queue: &Kqueue, events: &mut [KEvent]) -> io::Result<i32> {
         let observed = self.await_exit(signals, queue, events);
-        if matches!(observed, Ok(false)) {
+        if matches!(observed, Ok(LeaderExit::NoChild)) {
             return Err(Errno::ECHILD.into());
         }
         let cleanup = match self.send(Signal::SIGKILL) {
@@ -244,13 +249,7 @@ impl ProcessGroup<'_> {
         }
     }
 
-    fn await_exit(
-        &self,
-        signals: SigSet,
-        queue: &Kqueue,
-        events: &mut [KEvent],
-    ) -> io::Result<bool> {
-        signals.thread_unblock()?;
+    fn poll_exit(&self) -> io::Result<Option<LeaderExit>> {
         loop {
             let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
             let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
@@ -263,17 +262,47 @@ impl ProcessGroup<'_> {
                 )
             };
             match Errno::result(result) {
-                Ok(_) if unsafe { info.assume_init() }.si_pid != 0 => return Ok(true),
-                Ok(_) => {}
-                Err(Errno::EINTR) => continue,
-                Err(Errno::ECHILD) => return Ok(false),
+                Ok(_) => {
+                    let exited = unsafe { info.assume_init() }.si_pid != 0;
+                    return Ok(exited.then_some(LeaderExit::Observed));
+                }
+                Err(Errno::EINTR) => {}
+                Err(Errno::ECHILD) => return Ok(Some(LeaderExit::NoChild)),
                 Err(error) => return Err(error.into()),
             }
+        }
+    }
+
+    fn forward(&self, signal: Signal) -> io::Result<Option<LeaderExit>> {
+        match self.send(signal) {
+            Ok(()) => Ok(None),
+            Err(Errno::EPERM) => match self.poll_exit()? {
+                None => Err(Errno::EPERM.into()),
+                exit => Ok(exit),
+            },
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn await_exit(
+        &self,
+        signals: SigSet,
+        queue: &Kqueue,
+        events: &mut [KEvent],
+    ) -> io::Result<LeaderExit> {
+        signals.thread_unblock()?;
+        loop {
+            if let Some(exit) = self.poll_exit()? {
+                return Ok(exit);
+            }
             if let Some(action) = self.control.tick()? {
-                self.send(match action {
+                let signal = match action {
                     Action::Terminate => Signal::SIGTERM,
                     Action::Kill => Signal::SIGKILL,
-                })?;
+                };
+                if let Some(exit) = self.forward(signal)? {
+                    return Ok(exit);
+                }
             }
             let interval = self.control.interval();
             let timeout = libc::timespec {
@@ -295,7 +324,9 @@ impl ProcessGroup<'_> {
                     Signal::try_from(i32::try_from(event.ident()).map_err(io::Error::other)?)?;
                 if signal != Signal::SIGCHLD {
                     self.control.signal();
-                    self.send(signal)?;
+                    if let Some(exit) = self.forward(signal)? {
+                        return Ok(exit);
+                    }
                 }
             }
         }
