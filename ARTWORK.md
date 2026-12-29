@@ -37,9 +37,9 @@ require embedded metadata.
 | ------------------------------------------------------------------------------------- | ---------------------- | ------------ | -------------------------------------- |
 | [Landstrip wordmark](packages/landstrip.github.io/logo.png)                           | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Wordmark                               |
 | [Landstrip — Vieras](packages/landstrip.github.io/src/landstrip.png)                  | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Vieras illustration                    |
-| [Site header logo](packages/landstrip.github.io/src/landstrip-shield.png)              | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Header logo artwork                    |
-| [README title](packages/landstrip.github.io/readme-title.svg)                         | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Title layout and type                   |
-| [README tagline](packages/landstrip.github.io/readme-tagline.svg)                     | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Tagline layout and type                 |
+| [Site and README header logo](artwork/landstrip-shield.png)                           | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Header logo artwork                    |
+| [README title](artwork/readme-title.svg)                                              | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Title layout and type                   |
+| [README tagline](artwork/readme-tagline.svg)                                          | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Tagline layout and type                 |
 | [Browser tab icon](packages/landstrip.github.io/src/landstrip.ico)                     | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Icon derived from the header logo      |
 | [Landstrip — Mökkivieras](packages/landstrip.github.io/src/landstrip-mokkivieras.svg) | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Mökkivieras illustration               |
 | [Job lifecycle diagram](packages/landstrip/docs/job-lifecycle.svg)                  | © 2026 Jarkko Sakkinen | CC-BY-SA-4.0 | Job lifecycle diagram                  |

@@ -120,9 +120,10 @@ printf '==> build project site\n'
 site=packages/landstrip.github.io
 "$NPM" run build --workspace "$site" -- --output="$pack_dir/site"
 grep -Fq 'href="landstrip.1.html#POLICY"' "$pack_dir/site/index.html"
-for asset in landstrip.png landstrip-shield.png landstrip.ico landstrip-mokkivieras.svg; do
+for asset in landstrip.png landstrip.ico landstrip-mokkivieras.svg; do
   cmp "$site/src/$asset" "$pack_dir/site/$asset"
 done
+cmp artwork/landstrip-shield.png "$pack_dir/site/landstrip-shield.png"
 cmp "$site/logo.png" "$pack_dir/site/logo.png"
 diff -r "$site/src/fonts" "$pack_dir/site/fonts"
 

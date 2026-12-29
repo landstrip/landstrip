@@ -28,7 +28,7 @@ export default function (config) {
   config.addGlobalData('repo', 'https://github.com/landstrip/landstrip');
   config.addPassthroughCopy('src/landstrip.png');
   config.addPassthroughCopy('src/landstrip-mokkivieras.svg');
-  config.addPassthroughCopy('src/landstrip-shield.png');
+  config.addPassthroughCopy({ '../../artwork/landstrip-shield.png': 'landstrip-shield.png' });
   config.addPassthroughCopy('src/landstrip.ico');
   config.addPassthroughCopy('src/fonts');
   config.addPassthroughCopy('logo.png');
