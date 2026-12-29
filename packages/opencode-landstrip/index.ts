@@ -50,6 +50,7 @@ import {
 } from '@landstrip/landstrip-api/shared';
 
 import {
+  InteractiveRpc,
   SandboxConfigStore,
   SessionMonitor,
   createLandstripCheck,
@@ -337,6 +338,7 @@ function evaluateToolPermissions(
   args: Record<string, unknown>,
   config: SandboxConfig,
   baseDirectory: string,
+  interactive: boolean,
 ): SandboxPermissionDecision | undefined {
   if (tool === 'shell') {
     const commands = Array.isArray(args.commands) ? args.commands : [args.command];
@@ -368,8 +370,9 @@ function evaluateToolPermissions(
     const decision = read
       ? evaluateReadAccess(file, config.filesystem, { baseDirectory, requireAllowMatch: true })
       : evaluateWriteAccess(file, config.filesystem, { baseDirectory });
-    if (decision === 'deny') {
-      const rule = read ? 'denyReadAlways' : 'denyWriteAlways';
+    if (decision === 'deny' || (decision === 'ask' && !interactive)) {
+      const always = read ? 'denyReadAlways' : 'denyWriteAlways';
+      const rule = decision === 'deny' ? always : 'not allowed by policy';
       return {
         status: 'deny',
         kind: 'filesystem',
@@ -387,7 +390,9 @@ const plugin: Plugin.Plugin = {
   id: 'opencode-landstrip',
   async setup(context: Plugin.Context) {
     const directory = context.location?.directory ?? process.cwd();
-    const configStore = new SandboxConfigStore(directory, normalizeOptions(context.options));
+    const { interactive = true, ...options } = context.options;
+    if (typeof interactive !== 'boolean') throw new Error('interactive must be a boolean');
+    const configStore = new SandboxConfigStore(directory, normalizeOptions(options));
     const shellKey = (event: { sessionID?: string | undefined; id: string }) =>
       JSON.stringify([event.sessionID, event.id]);
     let commandSequence = 0;
@@ -587,7 +592,7 @@ const plugin: Plugin.Plugin = {
       filesystem: SandboxConfig['filesystem'],
       headless?: HeadlessMonitor,
     ): Promise<ShellMonitor> {
-      if (process.platform === 'linux' && sessionID) {
+      if (process.platform === 'linux' && sessionID && interactive) {
         const path = await new SessionMonitor(directory, sessionID).find();
         if (path) return { kind: 'tui', path };
       }
@@ -837,7 +842,7 @@ const plugin: Plugin.Plugin = {
           : tool === 'shell'
             ? { commands: resources }
             : (evaluation.metadata ?? {});
-      const decision = evaluateToolPermissions(tool, args, config, directory);
+      const decision = evaluateToolPermissions(tool, args, config, directory, interactive);
       if (!decision) return;
       evaluation.effect = decision.status;
       evaluation.message =
@@ -860,7 +865,7 @@ const plugin: Plugin.Plugin = {
 
       if (sandboxShields(config).length === 0) return;
 
-      const decision = evaluateToolPermissions(event.tool, args, config, directory);
+      const decision = evaluateToolPermissions(event.tool, args, config, directory, interactive);
       if (!decision) return;
       // These host tools assert their own permission during execution.
       if (decision.status === 'ask' && ['read', 'write', 'edit', 'patch'].includes(event.tool))
@@ -1078,7 +1083,8 @@ const plugin: Plugin.Plugin = {
         const access = operation ? `${operation} access` : 'access';
         notifyOnce(
           `blocked:${blockedPath}`,
-          `Sandbox blocked ${access} to "${blockedPath}". No live TUI presenter was available, so access remains denied.`,
+          `Sandbox blocked ${access} to "${blockedPath}".` +
+            (interactive ? ' No live TUI presenter was available, so access remains denied.' : ''),
           'warning',
         );
       }
@@ -1121,6 +1127,9 @@ const plugin: Plugin.Plugin = {
           : await context.shell.hook('create.before', beforeShell);
       if (shellRegistration) registrations.push(shellRegistration);
       registrations.push(await context.tool.hook('execute.after', afterTool));
+      registrations.push(
+        await context.rpc.register(InteractiveRpc, { interactive: async () => interactive }),
+      );
     } catch (error) {
       try {
         await dispose();

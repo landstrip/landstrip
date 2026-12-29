@@ -37,6 +37,7 @@ import {
 } from '@landstrip/landstrip-api/shared';
 
 import {
+  InteractiveRpc,
   SandboxConfigStore,
   SessionMonitor,
   createLandstripCheck,
@@ -715,6 +716,7 @@ const tui: TuiPlugin.Definition = {
     const [shieldChoice, setShieldChoice] = createSignal(0);
     const [confirmingEmpty, setConfirmingEmpty] = createSignal(false);
     const [sandboxRevision, setSandboxRevision] = createSignal(0);
+    const [interactive, setInteractive] = createSignal<boolean>();
     const [hostReadiness, setHostReadiness] = createSignal<{
       selection: string;
       result?: HostReadiness;
@@ -892,6 +894,9 @@ const tui: TuiPlugin.Definition = {
                           ? 'Blocked'
                           : 'Proxied',
                     ),
+                    interactive() === undefined
+                      ? null
+                      : row('Interactive', interactive() ? 'Yes' : 'No'),
                     row('Allowed Domains', values(config.network.allowedDomains)),
                     row('Denied Domains', values(config.network.deniedDomains)),
                     row('Allowed Reads', values(config.filesystem.allowRead)),
@@ -930,8 +935,20 @@ const tui: TuiPlugin.Definition = {
       });
     }
 
+    const refreshInteractive = async () => {
+      setInteractive(undefined);
+      const location = context.location ?? context.data.location.default();
+      try {
+        const value = await context.client.rpc(InteractiveRpc).interactive({}, { location });
+        setInteractive(value as boolean);
+      } catch (error) {
+        console.error('opencode-landstrip: Cannot read the interactive option:', error);
+      }
+    };
+
     const showLandstrip = () => {
       if (landstripOpen()) return;
+      void refreshInteractive();
       const shields = sandboxShields(configStore.load());
       const current = shields.join(',');
       setShieldChoice(

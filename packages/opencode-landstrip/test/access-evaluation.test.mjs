@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { withOpenCode } from './open-code-client.mjs';
 
@@ -54,6 +55,43 @@ test('OpenCode reports filesystem policy decisions for fixture paths', unixOnly,
       ['edit', join(cwd, 'archive', 'notes.txt'), 'deny'],
       ['edit', join(dirname(cwd), 'other', 'notes.txt'), 'ask'],
     ]);
+  });
+});
+
+test('OpenCode decides unlisted paths from policy with interactive: false', unixOnly, async (t) => {
+  const plugin = {
+    package: fileURLToPath(new URL('../', import.meta.url)),
+    options: {
+      interactive: false,
+      config: {
+        filesystem: {
+          allowRead: ['../shared', '../other/listed.txt'],
+          denyRead: ['drafts'],
+          allowWrite: ['../shared'],
+        },
+      },
+    },
+  };
+  await withOpenCode(t, { plugin, sandbox: {} }, async (project) => {
+    const { client, cwd, location } = project;
+    const root = dirname(cwd);
+    await checkPermissions(t, project, [
+      ['read', join(cwd, 'notes.txt'), 'allow'],
+      ['read', join(cwd, 'drafts', 'notes.txt'), 'deny'],
+      ['read', join(root, 'shared', 'notes.txt'), 'allow'],
+      ['read', join(root, 'other', 'listed.txt'), 'allow'],
+      ['read', join(root, 'other', 'notes.txt'), 'deny'],
+      ['edit', join(root, 'shared', 'notes.txt'), 'allow'],
+      ['edit', join(root, 'other', 'listed.txt'), 'deny'],
+      ['external_directory', join(root, 'shared', '*'), 'allow'],
+      // A listed file does not open its directory.
+      ['external_directory', join(root, 'other', '*'), 'deny'],
+    ]);
+    const { output } = await client.rpc.call(
+      { rpcID: 'opencode-landstrip', method: 'interactive', location, input: {} },
+      { signal: AbortSignal.timeout(5_000) },
+    );
+    assert.equal(output, false);
   });
 });
 
