@@ -76,17 +76,24 @@ for index in "${!package_dirs[@]}"; do
   [[ "$(<"$path.sha256")" == "$expected" ]] \
     || { printf 'checksum mismatch: %s\n' "$file" >&2; exit 1; }
   tar -xOf "$path" package/package.json | "$NODE" -e '
+    const { execFileSync } = require("node:child_process");
+    const [name, version, file, tagManifest] = process.argv.slice(1);
+    const tagged = JSON.parse(execFileSync("git", ["cat-file", "blob", tagManifest], { encoding: "utf8" }));
+    const repositoryUrl = tagged?.repository?.url;
+    if (typeof repositoryUrl !== "string" || repositoryUrl.length === 0) {
+      console.error("tagged package manifest requires a nonempty repository.url:", tagManifest);
+      process.exit(1);
+    }
     let data = "";
     process.stdin.on("data", chunk => data += chunk);
     process.stdin.on("end", () => {
       const pkg = JSON.parse(data);
-      if (pkg.name !== process.argv[1] || pkg.version !== process.argv[2] ||
-          pkg.repository?.url !== "git+https://github.com/landstrip/landstrip.git") {
-        console.error("tarball package metadata does not match tag:", process.argv[3]);
+      if (pkg.name !== name || pkg.version !== version || pkg.repository?.url !== repositoryUrl) {
+        console.error("tarball package metadata does not match tag:", file);
         process.exitCode = 1;
       }
     });
-  ' "$name" "$version" "$file"
+  ' "$name" "$version" "$file" "$tag_commit:$package_dir/package.json"
   if [[ "$package_dir" == npm/linux-* ]]; then
     verify_appimage "${package_dir#npm/}" "$path"
   fi
