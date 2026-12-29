@@ -44,7 +44,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mandoc
           npm ci --ignore-scripts --workspace "$SITE"
-          npm run build --workspace "$SITE"
+          LANDSTRIP_VERSION="$VERSION" \
+            LANDSTRIP_MANPAGE="$GITHUB_WORKSPACE/packages/landstrip/man/man1/landstrip.1" \
+            LANDSTRIP_SHIELD="$GITHUB_WORKSPACE/artwork/landstrip-shield.png" \
+            npm run build --workspace "$SITE"
       - uses: actions/upload-artifact@v4
         with:
           name: site

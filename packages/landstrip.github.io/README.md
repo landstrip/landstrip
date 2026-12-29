@@ -4,13 +4,24 @@ Build the site from the repository root with Node.js 24, npm and `mandoc`:
 
 ```sh
 npm ci --ignore-scripts --workspace packages/landstrip.github.io
-npm run build --workspace packages/landstrip.github.io
+version=$(node -e 'process.stdout.write(require("./package.json").version)') &&
+  LANDSTRIP_VERSION="$version" \
+  LANDSTRIP_MANPAGE="$PWD/packages/landstrip/man/man1/landstrip.1" \
+  LANDSTRIP_SHIELD="$PWD/artwork/landstrip-shield.png" \
+  npm run build --workspace packages/landstrip.github.io
 ```
 
-Open `packages/landstrip.github.io/dist/index.html` in a browser. The release
-number and documentation links use the root package version. Eleventy renders
-`dist/landstrip.1.html` from `packages/landstrip/man/man1/landstrip.1`. Set
-`MANDOC` to override the path to `mandoc`.
+Open `packages/landstrip.github.io/dist/index.html` in a browser. All three
+inputs are required:
+
+- `LANDSTRIP_VERSION` sets the release number and tag used in documentation
+  links. The example reads it from the root `package.json`.
+- `LANDSTRIP_MANPAGE` is the absolute path to the man page rendered as
+  `dist/landstrip.1.html`. Eleventy watches this file in watch mode.
+- `LANDSTRIP_SHIELD` is the absolute path to the shield image copied to
+  `dist/landstrip-shield.png`.
+
+Set `MANDOC` to override the path to `mandoc`.
 
 The build checks local links, fragment identifiers and asset references in the
 generated HTML. A broken reference fails the build before publication. External

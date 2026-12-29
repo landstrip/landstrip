@@ -118,7 +118,12 @@ printf '==> npm install local CLI, API, and platform packages\n'
 
 printf '==> build project site\n'
 site=packages/landstrip.github.io
-"$NPM" run build --workspace "$site" -- --output="$pack_dir/site"
+site_version="$("$NODE" -e 'process.stdout.write(require("./package.json").version)')" \
+  || die "could not read the site version from package.json"
+LANDSTRIP_VERSION="$site_version" \
+  LANDSTRIP_MANPAGE="$repo_root/packages/landstrip/man/man1/landstrip.1" \
+  LANDSTRIP_SHIELD="$repo_root/artwork/landstrip-shield.png" \
+  "$NPM" run build --workspace "$site" -- --output="$pack_dir/site"
 grep -Fq 'href="landstrip.1.html#POLICY"' "$pack_dir/site/index.html"
 for asset in landstrip.png landstrip.ico landstrip-mokkivieras.svg; do
   cmp "$site/src/$asset" "$pack_dir/site/$asset"
