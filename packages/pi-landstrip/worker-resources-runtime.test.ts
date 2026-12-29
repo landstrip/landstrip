@@ -97,7 +97,7 @@ test
               for (let attempt = 0; attempt < count; attempt++) {
                 const choice = reply(attempt);
                 const before = requests.length;
-                const { task, ui } = await runFixtureTask(pi, (request) => {
+                const { task, ui } = await runFixtureTask(pi, context.signal, (request) => {
                   if (request.method === 'select') {
                     pi.reply({
                       type: 'extension_ui_response',

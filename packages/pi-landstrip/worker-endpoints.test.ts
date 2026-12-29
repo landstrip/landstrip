@@ -40,7 +40,7 @@ test
 
     await withWorkerModel(host, async (baseUrl, requests) => {
       await withTaskPi({ cwd, home, agentDir, tempDir }, baseUrl, async (pi) => {
-        const { task, ui } = await runFixtureTask(pi);
+        const { task, ui } = await runFixtureTask(pi, context.signal);
         expect(ui.filter(({ method }) => method === 'select' || method === 'confirm')).toEqual([]);
         if (denied) {
           expect(task.isError).toBe(true);

@@ -164,6 +164,7 @@ export function withTaskPi<T>(
 
 export async function runFixtureTask(
   pi: PiRpc,
+  signal: AbortSignal,
   reply?: (request: RpcExtensionUIRequest) => void,
 ): Promise<{ task: TaskEnd; ui: RpcExtensionUIRequest[] }> {
   const ui: RpcExtensionUIRequest[] = [];
@@ -186,7 +187,6 @@ export async function runFixtureTask(
   );
   if (data.disposition !== 'started')
     throw new Error(`Unexpected prompt disposition: ${data.disposition}`);
-  const signal = AbortSignal.timeout(20_000);
   while (!settled) {
     await pi.request({ type: 'get_state' }, onEvent);
     if (!settled) await delay(50, undefined, { signal });
