@@ -10,6 +10,7 @@ LEXGROG ?= lexgrog
 MANDOC ?= mandoc
 NODE ?= node
 NPM ?= npm
+RM ?= rm -f
 VERSION ?=
 
 .PHONY: default help all ci clippy check-artwork check-man package publish install uninstall clean
@@ -40,9 +41,31 @@ install: ## Install landstrip
 
 uninstall: ## Uninstall landstrip
 
+clean: SHELL := /bin/bash
 clean: ## Remove build artifacts
+	$(MAKE) -C packages/landstrip $@ CARGO="$(CARGO)"
+	@set -euo pipefail; \
+	version='[0-9]+\.[0-9]+\.[0-9]+'; \
+	suffix='\.(AppImage|tar\.gz)(\.(sha256|commit))?'; \
+	for platform in {darwin,linux,win32}-{arm64,x64}; do \
+		dir=npm/$$platform; \
+		if [[ ! -L npm && ! -L $$dir && ! -L $$dir/bin ]]; then \
+			binary=$$dir/bin/landstrip; \
+			if [[ $$platform == win32-* ]]; then binary+=.exe; fi; \
+			if [[ ! -L $$binary && -f $$binary ]]; then \
+				$(RM) "$$binary"; \
+			fi; \
+		fi; \
+		[[ ! -L artifacts ]] || continue; \
+		pattern="^artifacts/landstrip-$$version-$$platform$$suffix$$"; \
+		for file in artifacts/landstrip-*-$$platform.*; do \
+			[[ $$file =~ $$pattern ]] || continue; \
+			[[ ! -L $$file && -f $$file ]] || continue; \
+			$(RM) "$$file"; \
+		done; \
+	done
 
-all clippy install uninstall clean:
+all clippy install uninstall:
 	$(MAKE) -C packages/landstrip $@ CARGO="$(CARGO)" \
 		CARGO_ZIGBUILD="$(CARGO_ZIGBUILD)" NODE="$(NODE)"
 

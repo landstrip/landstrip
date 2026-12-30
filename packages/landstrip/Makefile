@@ -41,5 +41,3 @@ uninstall:
 
 clean:
 	$(CARGO) clean
-	$(RM) -r ../../artifacts
-	$(RM) -r ../../npm/*/bin
