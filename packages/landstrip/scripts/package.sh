@@ -260,7 +260,7 @@ build_with_zigbuild() {
     export CARGO_TARGET_DIR="$target_dir"
     export CARGO_ZIGBUILD_ZIG_PATH="$zig_path"
     unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
-    "$CARGO_ZIGBUILD" zigbuild --release --no-default-features --target "$triple"
+    "$CARGO_ZIGBUILD" zigbuild --locked --release --no-default-features --target "$triple"
   )
 }
 
@@ -270,7 +270,7 @@ build_with_cargo() {
 
   (
     cd "$cargo_root" || exit 1
-    CARGO_TARGET_DIR="$target_dir" "$CARGO" build --release --no-default-features --target "$triple"
+    CARGO_TARGET_DIR="$target_dir" "$CARGO" build --locked --release --no-default-features --target "$triple"
   )
 }
 
