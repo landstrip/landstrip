@@ -6,11 +6,6 @@ set -euo pipefail
 
 CARGO="${CARGO:-cargo}"
 NODE="${NODE:-node}"
-NPM="${NPM:-npm}"
-
-# Debian/Ubuntu system npm still calls url.parse(); quiet that under Node 24+.
-export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--no-deprecation"
-
 die() {
   printf '%s\n' "$1" >&2
   exit 1
@@ -20,16 +15,13 @@ require_command() {
   command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"
 }
 
-for command in "$CARGO" "${MANDOC:-mandoc}" "$NODE" "$NPM" bun git; do
+for command in "$CARGO" "$NODE" git; do
   require_command "$command"
 done
 
 repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" \
   || die "not inside a Git repository"
 cd "$repo_root"
-# shellcheck source=pack-local.sh
-source "$repo_root/scripts/pack-local.sh"
-
 printf '==> check artwork licensing\n'
 "$NODE" scripts/check-artwork.mjs
 
@@ -56,7 +48,7 @@ esac
     "$CARGO" build --features "$features" --target-dir "$test_dir" \
       --config 'build.build-dir="target"' --bin landstrip \
       --message-format=json-render-diagnostics |
-      "$NODE" packages/landstrip/scripts/landstrip-executable.mjs
+      "$NODE" scripts/landstrip-executable.mjs
   )"
 
   printf '==> native supervision and resource smoke tests\n'
@@ -94,43 +86,14 @@ esac
   esac
 
   printf '==> cargo clippy --features %s\n' "$features"
-  "$CARGO" clippy --all-targets --features "$features"
+  "$CARGO" clippy --workspace --all-targets --features "$features"
 
   printf '==> cargo clippy\n'
-  "$CARGO" clippy --all-targets
+  "$CARGO" clippy --workspace --all-targets
 
   printf '==> cargo fmt --check\n'
-  "$CARGO" fmt --check
+  "$CARGO" fmt --all --check
 )
-
-printf '==> pack local CLI, API, and platform packages (%s)\n' "$host_platform"
-pack_dir="$(mktemp -d)"
-trap 'rm -rf "$pack_dir"' EXIT
-pack_local_packages "$pack_dir" "npm/$host_platform"
-printf '==> npm install local CLI, API, and platform packages\n'
-"$NPM" install --package-lock=false --ignore-scripts --no-save "${local_tarballs[@]}"
-"$NODE" packages/landstrip-cli/bin/landstrip.js --version >/dev/null
-
-printf '==> build project site\n'
-site=packages/landstrip.github.io
-site_version="$("$NODE" -e 'process.stdout.write(require("./package.json").version)')" \
-  || die "could not read the site version from package.json"
-LANDSTRIP_VERSION="$site_version" \
-  LANDSTRIP_MANPAGE="$repo_root/packages/landstrip/man/man1/landstrip.1" \
-  LANDSTRIP_SHIELD="$repo_root/artwork/landstrip-shield.png" \
-  "$NPM" run build --workspace "$site" -- --output="$pack_dir/site"
-grep -Fq 'href="landstrip.1.html#POLICY"' "$pack_dir/site/index.html"
-for asset in landstrip.png landstrip.ico landstrip-mokkivieras.svg; do
-  cmp "$site/src/$asset" "$pack_dir/site/$asset"
-done
-cmp artwork/landstrip-shield.png "$pack_dir/site/landstrip-shield.png"
-cmp "$site/logo.png" "$pack_dir/site/logo.png"
-diff -r "$site/src/fonts" "$pack_dir/site/fonts"
-
-printf '==> extension checks\n'
-# npm run replaces NODE with its own executable.
-CARGO="$CARGO" NODE="$NODE" NPM="$NPM" \
-  ./scripts/test-extensions.sh --local-root "${local_tarballs[@]}"
 
 if [[ -n "${CI_MSRV:-}" ]]; then
   version="$(sed -n 's/^[[:space:]]*rust-version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' Cargo.toml)"

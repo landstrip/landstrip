@@ -56,14 +56,13 @@ code. The policy format and interfaces may change between 0.x releases.
 
 The npm launcher requires Node.js 18 or later on x64 or arm64. On Linux, the
 AppImage requires glibc 2.36 or later and uses FUSE by default. See the
-[launcher guide](packages/landstrip-cli/README.md#installation) to run without
-FUSE.
+[launcher guide] to run without FUSE.
 
 ```sh
 npm install --save-dev @landstrip/landstrip
 ```
 
-See the [source build instructions](packages/landstrip/README.md#build). Run
+See the [source build instructions](docs/build.md#build). Run
 `make help` in the repository root to list targets.
 
 ## Usage
@@ -151,8 +150,7 @@ See the manual for [path matching], [policy merging], and [exit codes].
 ### Windows
 
 For `appcontainer` and `restricted-user`, see the
-[Windows walkthrough](packages/landstrip-cli/README.md#windows) and the manual's
-[Windows file access] rules.
+[Windows walkthrough] and the manual's [Windows file access] rules.
 
 ## Resource limits
 
@@ -209,13 +207,18 @@ crate.
 
 See [Artwork](ARTWORK.md) for image and diagram licenses and font credits.
 
-[job-lifecycle]: packages/landstrip/docs/job-lifecycle.svg
-[landstrip]: packages/landstrip
-[@landstrip/landstrip]: packages/landstrip-cli
-[@landstrip/landstrip-api]: packages/landstrip-api
-[opencode-landstrip]: packages/opencode-landstrip
-[pi-landstrip]: packages/pi-landstrip
-[Varlink interfaces]: packages/landstrip-protocol/varlink
+[job-lifecycle]: docs/job-lifecycle.svg
+[landstrip]: docs/build.md
+[@landstrip/landstrip]: https://www.npmjs.com/package/@landstrip/landstrip
+[@landstrip/landstrip-api]:
+  https://www.npmjs.com/package/@landstrip/landstrip-api
+[launcher guide]:
+  https://www.npmjs.com/package/@landstrip/landstrip#installation
+[Windows walkthrough]:
+  https://www.npmjs.com/package/@landstrip/landstrip#windows
+[opencode-landstrip]: https://github.com/landstrip/opencode-landstrip
+[pi-landstrip]: https://github.com/landstrip/pi-landstrip
+[Varlink interfaces]: crates/landstrip-protocol/varlink
 [Jobs reference]: https://landstrip.github.io/landstrip.1.html#Jobs
 [job ownership]:
   https://landstrip.github.io/landstrip.1.html#Job_ownership_and_timeouts

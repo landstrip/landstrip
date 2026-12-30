@@ -1,15 +1,6 @@
 [workspace]
 resolver = "3"
-members = [
-    "packages/landstrip",
-    "packages/landstrip-container",
-    "packages/landstrip-linux",
-    "packages/landstrip-machine",
-    "packages/landstrip-macos",
-    "packages/landstrip-protocol",
-    "packages/landstrip-sandbox",
-    "packages/landstrip-windows",
-]
+members = ["crates/*"]
 
 [workspace.package]
 authors = ["Jarkko Sakkinen <jarkko.sakkinen@iki.fi>"]
@@ -21,13 +12,13 @@ rust-version = "1.95"
 version = "0.28.0"
 
 [workspace.dependencies]
-landstrip-container = { version = "0.28.0", path = "packages/landstrip-container" }
-landstrip-linux = { version = "0.28.0", path = "packages/landstrip-linux" }
-landstrip-machine = { version = "0.28.0", path = "packages/landstrip-machine" }
-landstrip-macos = { version = "0.28.0", path = "packages/landstrip-macos" }
-landstrip-protocol = { version = "0.28.0", path = "packages/landstrip-protocol" }
-landstrip-sandbox = { version = "0.28.0", path = "packages/landstrip-sandbox" }
-landstrip-windows = { version = "0.28.0", path = "packages/landstrip-windows" }
+landstrip-container = { version = "0.28.0", path = "crates/landstrip-container" }
+landstrip-linux = { version = "0.28.0", path = "crates/landstrip-linux" }
+landstrip-machine = { version = "0.28.0", path = "crates/landstrip-machine" }
+landstrip-macos = { version = "0.28.0", path = "crates/landstrip-macos" }
+landstrip-protocol = { version = "0.28.0", path = "crates/landstrip-protocol" }
+landstrip-sandbox = { version = "0.28.0", path = "crates/landstrip-sandbox" }
+landstrip-windows = { version = "0.28.0", path = "crates/landstrip-windows" }
 
 [workspace.lints.clippy]
 all = "deny"
@@ -38,3 +29,107 @@ panic = "deny"
 todo = "deny"
 unimplemented = "deny"
 unreachable = "deny"
+
+[package]
+authors.workspace = true
+description = "Run a command with restricted file and network access"
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+name = "landstrip"
+default-run = "landstrip"
+readme = "README.md"
+rust-version.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "landstrip-broker"
+path = "src/broker.rs"
+required-features = ["appimage"]
+
+[features]
+default = []
+appimage = ["landstrip-machine/appimage"]
+selftest = [
+    "dep:fastrand",
+    "dep:goblin",
+    "dep:socket2",
+    "dep:syscalls",
+]
+
+[dependencies]
+anyhow = "1.0"
+argh = { version = "0.1.19", default-features = false, features = ["help"] }
+dirs = "7.0.0"
+fastrand = { version = "2.5", optional = true }
+globset = "0.4.21"
+hex = "0.4"
+landstrip-protocol.workspace = true
+landstrip-sandbox.workspace = true
+libc = "0.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_norway = "0.9"
+strum = { version = "0.28", features = ["derive"] }
+tempfile = "3.27"
+thiserror = "2.0"
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3.23", default-features = false, features = [
+    "env-filter",
+    "fmt",
+    "tracing-log",
+] }
+varlink = "13.0"
+which = "8.0"
+
+[target.'cfg(unix)'.dependencies]
+nix = "0.32"
+xattr = "1.6"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+landstrip-macos.workspace = true
+nix = { version = "0.32", features = ["event", "fs", "poll", "signal", "user"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+goblin = { version = "0.10", optional = true, default-features = false, features = [
+    "elf64",
+    "elf32",
+    "endian_fd",
+    "std",
+] }
+rustix = { version = "1.1.6", features = ["net", "param", "process"] }
+socket2 = { version = "0.6", optional = true, features = ["all"] }
+syscalls = { version = "0.8", optional = true, default-features = false }
+nix = { version = "0.32", features = [
+    "fs",
+    "inotify",
+    "ioctl",
+    "mount",
+    "poll",
+    "process",
+    "sched",
+    "signal",
+    "socket",
+    "uio",
+    "user",
+] }
+
+[target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+landstrip-container.workspace = true
+landstrip-linux.workspace = true
+landstrip-machine.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+landstrip-windows.workspace = true
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }
+
+[lints]
+workspace = true
