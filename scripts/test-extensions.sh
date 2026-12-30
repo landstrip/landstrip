@@ -74,12 +74,12 @@ while IFS= read -r extension_dir; do
   extension_dirs+=("$extension_dir")
 done <<<"$extension_list"
 
-restricted_user_setup=0
+restricted_user_binary=
 
 cleanup_local_root() {
   local status=$? uninstall_status=0 rm_status=0
-  if ((restricted_user_setup)); then
-    "target/debug/$binary" windows uninstall || {
+  if [[ -n "$restricted_user_binary" ]]; then
+    "$restricted_user_binary" windows uninstall || {
       uninstall_status=$?
       printf 'failed to uninstall Windows restricted users (exit %d)\n' \
         "$uninstall_status" >&2 || :
@@ -104,15 +104,11 @@ if ((local_root)); then
     printf 'no local binary package for %s\n' "$platform_package" >&2
     exit 1
   }
-  binary="landstrip"
-  [[ "$platform_package" == npm/win32-* ]] && binary="landstrip.exe"
   if (($# == 0)); then
     # shellcheck source=pack-local.sh
     source scripts/pack-local.sh
     pack_dir="$(mktemp -d)"
-    "$CARGO" build --locked --target-dir target
-    pack_local_packages "$pack_dir" "$platform_package" \
-      "target/debug/$binary"
+    pack_local_packages "$pack_dir" "$platform_package"
   else
     (($# == 3)) || {
       printf 'expected platform, CLI and API tarballs\n' >&2
@@ -126,19 +122,22 @@ if ((local_root)); then
       }
     done
   fi
-
-  if [[ "$platform_package" == npm/win32-* && "${CI:-}" == true ]]; then
-    "target/debug/$binary" windows install \
-      --restricted-accounts 2 --unrestricted-accounts 0
-    restricted_user_setup=1
-    export LANDSTRIP_TEST_RESTRICTED_USER=1
-  fi
 fi
 
 for package_dir in "${extension_dirs[@]}"; do
   if (( local_root )); then
     "$NPM" install --prefix "$package_dir" --workspaces=false --package-lock=false \
       --ignore-scripts --no-save "${local_tarballs[@]}"
+    if [[ "$platform_package" == npm/win32-* && "${CI:-}" == true &&
+          -z "$restricted_user_binary" ]]; then
+      binary="$(
+        "$NODE" -p 'require(process.argv[1]).binaryPath()' \
+          "./$package_dir/node_modules/@landstrip/landstrip"
+      )"
+      "$binary" windows install --restricted-accounts 2 --unrestricted-accounts 0
+      restricted_user_binary="$binary"
+      export LANDSTRIP_TEST_RESTRICTED_USER=1
+    fi
   else
     "$NPM" ci --prefix "$package_dir" --workspaces=false --ignore-scripts
   fi

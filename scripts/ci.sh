@@ -43,21 +43,21 @@ case "$host_platform" in
     ;;
 esac
 
-binary_name=landstrip
-[[ "$host_platform" == win32-* ]] && binary_name=landstrip.exe
-
 (
   # A concurrent cargo build can replace the executable between worker launches.
   mkdir -p target
   test_dir="$(mktemp -d target/selftest.XXXXXXXX)"
   trap 'rm -rf "$test_dir"' EXIT
-  test_binary="./$test_dir/debug/$binary_name"
 
   features=selftest
   [[ "$host_platform" == linux-* ]] && features+=,appimage
   printf '==> cargo build --features %s\n' "$features"
-  "$CARGO" build --features "$features" --target-dir "$test_dir" \
-    --config 'build.build-dir="target"'
+  test_binary="$(
+    "$CARGO" build --features "$features" --target-dir "$test_dir" \
+      --config 'build.build-dir="target"' --bin landstrip \
+      --message-format=json-render-diagnostics |
+      "$NODE" packages/landstrip/scripts/landstrip-executable.mjs
+  )"
 
   printf '==> native supervision and resource smoke tests\n'
   "$NODE" "$repo_root/scripts/check-native-run.mjs" "$test_binary"
@@ -99,10 +99,6 @@ binary_name=landstrip
   printf '==> cargo clippy\n'
   "$CARGO" clippy --all-targets
 
-  # Stage a native, single-file development build for extension tests.
-  printf '==> cargo build --locked\n'
-  "$CARGO" build --locked --target-dir target
-
   printf '==> cargo fmt --check\n'
   "$CARGO" fmt --check
 )
@@ -110,8 +106,7 @@ binary_name=landstrip
 printf '==> pack local CLI, API, and platform packages (%s)\n' "$host_platform"
 pack_dir="$(mktemp -d)"
 trap 'rm -rf "$pack_dir"' EXIT
-pack_local_packages "$pack_dir" "npm/$host_platform" \
-  "target/debug/$binary_name"
+pack_local_packages "$pack_dir" "npm/$host_platform"
 printf '==> npm install local CLI, API, and platform packages\n'
 "$NPM" install --package-lock=false --ignore-scripts --no-save "${local_tarballs[@]}"
 "$NODE" packages/landstrip-cli/bin/landstrip.js --version >/dev/null
@@ -131,8 +126,6 @@ done
 cmp artwork/landstrip-shield.png "$pack_dir/site/landstrip-shield.png"
 cmp "$site/logo.png" "$pack_dir/site/logo.png"
 diff -r "$site/src/fonts" "$pack_dir/site/fonts"
-
-export PATH="$repo_root/target/debug:$PATH"
 
 printf '==> extension checks\n'
 # npm run replaces NODE with its own executable.

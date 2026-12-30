@@ -3,10 +3,17 @@
 # Copyright (C) Jarkko Sakkinen 2026
 
 pack_local_packages() {
-  local pack_dir="$1" platform_package="$2" binary="$3"
+  local pack_dir="$1" platform_package="$2"
   local staged_package="$pack_dir/platform"
-  local staged_binary="$staged_package/bin/${binary##*/}"
-  local package_dir tarball
+  local staged_binary="$staged_package/bin/landstrip"
+  local binary package_dir tarball
+
+  binary="$(
+    "$CARGO" build --locked --target-dir target --bin landstrip \
+      --message-format=json-render-diagnostics |
+      "$NODE" packages/landstrip/scripts/landstrip-executable.mjs
+  )"
+  [[ "$platform_package" == npm/win32-* ]] && staged_binary+=.exe
 
   mkdir -p "$staged_package/bin"
   cp "$platform_package/package.json" "$staged_package/"
