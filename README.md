@@ -67,8 +67,9 @@ See the [source build instructions](docs/build.md#build). Run
 
 ## Usage
 
-`run` starts the command, tracks its child processes and returns the command's
-exit status. By default, it runs without shields.
+`run` tracks the command and its child processes and returns the command's
+exit status. By default, it runs without a shield and enforces no file or
+network rules.
 
 ```sh
 npx landstrip run -- node --version
@@ -103,10 +104,10 @@ the client exits.
 owner exit, timedOut at the deadline, or failed on a Landstrip
 error.][job-lifecycle]
 
-A **policy** sets file and network rules. Load it with `--policy` (`-p`) and
-select a **shield** with `--shield` (`-s`) to enforce those rules. Without a
-shield, `check` validates policy syntax only and `run` enforces no access rules.
-The CLI reads JSON policies by default. For YAML, add `--policy-format yaml`.
+Load a **policy** with `--policy` (`-p`) and select a **shield** with
+`--shield` (`-s`) to enforce its file and network rules. Without a shield,
+`check` validates policy syntax only. Policies use JSON by default. For YAML,
+add `--policy-format yaml`.
 
 | Platform | Shield            | Execution environment                    |
 | -------- | ----------------- | ---------------------------------------- |
