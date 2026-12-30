@@ -296,11 +296,17 @@ follow new output.
 
 ## Launch a process from another extension
 
-Call `createLandstrip(pi)` from [`pi-landstrip/api`](api.ts). Await
-`handle.prepareProcess(options)`. An active runtime returns a prepared process;
-`undefined` signals an inactive runtime. Call `spawn()` for a `ChildProcess`.
-RPC workers use pipes. Await `dispose()` on each prepared process, then call
-`handle.dispose()`.
+Call `createLandstrip(pi)` from [`pi-landstrip/api`](api.ts), then await
+`handle.prepareProcess(options)`. An inactive runtime returns `undefined`.
+Otherwise, preparation snapshots the command, arguments, working directory, and
+environment.
+
+Call `spawn()` once to get a `ChildProcess` with piped standard streams. You can
+pass `signal`, `timeout`, `uid`, `gid`, or `windowsHide`. Passing `stdio` or
+another command throws before launch.
+
+Await `dispose()` on each prepared process even if spawning fails. Disposal
+blocks further launches. Finally, call `handle.dispose()`.
 
 ## Check the package
 

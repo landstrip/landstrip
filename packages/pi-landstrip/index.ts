@@ -999,8 +999,9 @@ export interface LandstripRpcWorkerOptions extends LandstripProcessOptions {
   readonly domains?: readonly string[];
 }
 
-export interface LandstripRpcWorkerLaunch extends Omit<LandstripPreparedProcess, 'spawn'> {
+export interface LandstripRpcWorkerLaunch {
   readonly spawn: RpcSpawn;
+  dispose(): Promise<void>;
 }
 
 export type {
@@ -1907,10 +1908,28 @@ function createLandstripIntegrationWithPrompts(
     );
   }
   async function prepareManagedProcess(
-    options: LandstripRpcWorkerOptions,
+    input: LandstripRpcWorkerOptions,
     launch: 'process' | 'rpc-worker',
   ): Promise<LandstripRpcWorkerLaunch> {
-    if (options.signal?.aborted) throw new Error('Task cancelled');
+    if (input.signal?.aborted) throw new Error('Task cancelled');
+    if (!Array.isArray(input.args) || !isRecord(input.env)) {
+      throw new TypeError('Expected process arguments and environment');
+    }
+    const options = { ...input, args: [...input.args], env: { ...input.env } };
+    if (typeof options.command !== 'string' || !options.command.trim()) {
+      throw new TypeError('Process command must not be empty');
+    }
+    if (typeof options.cwd !== 'string' || !options.cwd) {
+      throw new TypeError('Process working directory must not be empty');
+    }
+    if (options.args.some((arg) => typeof arg !== 'string')) {
+      throw new TypeError('Process arguments must be strings');
+    }
+    if (
+      Object.values(options.env).some((entry) => entry !== undefined && typeof entry !== 'string')
+    ) {
+      throw new TypeError('Process environment values must be strings or undefined');
+    }
     const config = ensureManaged(options.ctx);
     const workerLaunch = loadLaunch(options.ctx);
     const shields = sandboxShields(config);
@@ -2059,7 +2078,7 @@ function createLandstripIntegrationWithPrompts(
     const workerEnv = processAllowances
       ? createProxyEnvironment(proxy?.port ?? null, {
           token: proxy?.token,
-          baseEnv: options.env ?? {},
+          baseEnv: options.env,
         })
       : options.env;
     const separateEnv =
@@ -2078,12 +2097,11 @@ function createLandstripIntegrationWithPrompts(
       : createLandstripLauncherEnvironment(workerEnv);
     let spawned = false;
     let disposePromise: Promise<void> | undefined;
-    const spawnWorker: RpcSpawn = (_command, _args, spawnOptions) => {
+    const spawnWorker: RpcSpawn = (spawnOptions) => {
       if (disposed) throw new Error('Prepared process has been disposed');
       if (spawned) throw new Error('Prepared process can only be spawned once');
       spawned = true;
-      const authPipe =
-        Array.isArray(spawnOptions.stdio) && spawnOptions.stdio[WORKER_AUTH_FD] === 'pipe';
+      const { authPipe } = spawnOptions;
       if (authPipe && process.platform === 'win32') {
         throw new Error('Authenticated workers require inherited Unix file descriptors');
       }
@@ -2122,10 +2140,6 @@ function createLandstripIntegrationWithPrompts(
     };
 
     return {
-      command: options.command,
-      args: options.args,
-      cwd: options.cwd,
-      env: workerEnv,
       spawn: spawnWorker,
       dispose() {
         disposePromise ??= (async () => {
@@ -2153,11 +2167,21 @@ function createLandstripIntegrationWithPrompts(
       'process',
     );
     return {
-      ...prepared,
-      spawn(command, args, spawnOptions) {
-        const { signal } = spawnOptions;
+      dispose: prepared.dispose,
+      spawn(spawnOptions = {}) {
+        if (
+          !isRecord(spawnOptions) ||
+          'stdio' in spawnOptions ||
+          'authPipe' in spawnOptions ||
+          Object.keys(spawnOptions).some(
+            (key) => !['gid', 'signal', 'timeout', 'uid', 'windowsHide'].includes(key),
+          )
+        ) {
+          throw new TypeError('Invalid Landstrip spawn options');
+        }
+        const { gid, signal, timeout, uid, windowsHide } = spawnOptions;
         signal?.throwIfAborted();
-        const job = prepared.spawn(command, args, spawnOptions);
+        const job = prepared.spawn({ authPipe: false, gid, timeout, uid, windowsHide });
         if (signal) {
           const abort = () => void job.stop().catch((error) => job.child.emit('error', error));
           signal.addEventListener('abort', abort, { once: true });

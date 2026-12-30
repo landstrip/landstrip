@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) Jarkko Sakkinen 2026
 
-import type { ChildProcess, SpawnOptions } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { Duplex, Readable, Stream, Writable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 
@@ -59,16 +59,10 @@ export type ExtensionUiResult =
 export type RpcChildProcess = LandstripRpcChildProcess;
 
 export type RpcSpawn = (
-  command: string,
-  args: readonly string[],
-  options: Omit<LandstripSpawnOptions, 'signal'> & Pick<SpawnOptions, 'cwd' | 'env'>,
+  options: Omit<LandstripSpawnOptions, 'signal'> & { readonly authPipe: boolean },
 ) => ManagedJob;
 
 export interface RpcProcessOptions {
-  readonly command: string;
-  readonly args?: readonly string[];
-  readonly cwd?: string;
-  readonly env?: NodeJS.ProcessEnv;
   readonly spawn: RpcSpawn;
   /** Private auth transport on fd 4; never part of the public RPC protocol. */
   readonly onAuthPipe?: (pipe: Duplex) => () => void;
@@ -150,7 +144,6 @@ export class RpcProcess {
   private stopResult: Promise<void> | null = null;
 
   public constructor(options: RpcProcessOptions) {
-    if (!options.command) throw new Error('RPC command must not be empty');
     const stderrLimit = options.stderrLimitBytes ?? DIAGNOSTIC_LIMIT_BYTES;
     if (!Number.isSafeInteger(stderrLimit) || stderrLimit < 0) {
       throw new RangeError('stderrLimitBytes must be a non-negative integer');
@@ -169,19 +162,14 @@ export class RpcProcess {
         this.stopResult ? 'RPC process is stopping' : 'RPC process is already started',
       );
     }
-    if (this.options.onAuthPipe && process.platform === 'win32') {
+    const authPipe = Boolean(this.options.onAuthPipe);
+    if (authPipe && process.platform === 'win32') {
       throw new Error('Authenticated subagent workers require inherited Unix file descriptors');
     }
 
     let job: ManagedJob;
     try {
-      job = this.options.spawn(this.options.command, this.options.args ?? [], {
-        cwd: this.options.cwd,
-        env: this.options.env,
-        stdio: this.options.onAuthPipe
-          ? ['pipe', 'pipe', 'pipe', 'ignore', 'pipe']
-          : ['pipe', 'pipe', 'pipe'],
-      });
+      job = this.options.spawn({ authPipe });
     } catch (error) {
       throw this.asError(error, 'Failed to spawn RPC process');
     }

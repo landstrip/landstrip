@@ -97,11 +97,7 @@ export interface LandstripProcessOptions {
 }
 
 export interface LandstripPreparedProcess {
-  readonly command: string;
-  readonly args: readonly string[];
-  readonly cwd: string;
-  readonly env: NodeJS.ProcessEnv;
-  readonly spawn: LandstripSpawn;
+  spawn(options?: LandstripSpawnOptions): ChildProcess;
   dispose(): Promise<void>;
 }
 
@@ -126,17 +122,10 @@ export interface LandstripRpcChildProcess {
   off(event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
 }
 
-/** The standard streams are always piped. Set `stdio[4]` to `'pipe'` for the extra Unix pipe. */
 export type LandstripSpawnOptions = Pick<
   SpawnOptions,
-  'gid' | 'signal' | 'stdio' | 'timeout' | 'uid' | 'windowsHide'
+  'gid' | 'signal' | 'timeout' | 'uid' | 'windowsHide'
 >;
-
-export type LandstripSpawn = (
-  command: string,
-  args: readonly string[],
-  options: LandstripSpawnOptions,
-) => ChildProcess;
 
 export type LandstripEvent =
   | { readonly type: 'sandbox.changed'; readonly context: LandstripContextV3 }
@@ -205,16 +194,7 @@ function isDisposableProcess(value: unknown): value is Pick<LandstripPreparedPro
 function isPreparedProcess(value: unknown): value is LandstripPreparedProcess {
   return (
     isRecord(value) &&
-    typeof value['command'] === 'string' &&
-    value['command'].trim().length > 0 &&
-    Array.isArray(value['args']) &&
-    [...value['args']].every((arg: unknown) => typeof arg === 'string') &&
-    typeof value['cwd'] === 'string' &&
-    value['cwd'].length > 0 &&
-    isRecord(value['env']) &&
-    Object.values(value['env']).every(
-      (entry) => entry === undefined || typeof entry === 'string',
-    ) &&
+    Object.keys(value).every((key) => key === 'spawn' || key === 'dispose') &&
     typeof value['spawn'] === 'function' &&
     isDisposableProcess(value)
   );
@@ -296,7 +276,8 @@ export function createLandstrip(pi: ExtensionAPI): Landstrip {
     async prepareProcess(options) {
       if (disposed) throw new Error('Landstrip handle has been disposed');
       if (runtimeError) throw runtimeError;
-      options.signal?.throwIfAborted();
+      const { signal } = options;
+      signal?.throwIfAborted();
       const current = publication;
       if (!current || current.withdrawal?.aborted) return undefined;
 
@@ -304,13 +285,8 @@ export function createLandstrip(pi: ExtensionAPI): Landstrip {
       if (!isDisposableProcess(prepared)) {
         throw new Error('Landstrip returned a process without a disposal method');
       }
-      let disposePromise: Promise<void> | undefined;
-      const dispose = (): Promise<void> => {
-        disposePromise ??= Promise.resolve().then(() => prepared.dispose());
-        return disposePromise;
-      };
       try {
-        options.signal?.throwIfAborted();
+        signal?.throwIfAborted();
         if (disposed) throw new Error('Landstrip handle has been disposed');
         if (runtimeError) throw runtimeError;
         if (current.withdrawal?.aborted) throw new Error('Landstrip runtime has been withdrawn');
@@ -319,7 +295,7 @@ export function createLandstrip(pi: ExtensionAPI): Landstrip {
         }
       } catch (error) {
         try {
-          await dispose();
+          await prepared.dispose();
         } catch (cleanupError) {
           throw new AggregateError(
             [error, cleanupError],
@@ -329,17 +305,7 @@ export function createLandstrip(pi: ExtensionAPI): Landstrip {
         throw error;
       }
 
-      return {
-        command: prepared.command,
-        args: prepared.args,
-        cwd: prepared.cwd,
-        env: prepared.env,
-        spawn(command, args, spawnOptions) {
-          if (disposePromise) throw new Error('Prepared Landstrip process has been disposed');
-          return prepared.spawn(command, args, spawnOptions);
-        },
-        dispose,
-      };
+      return prepared;
     },
     dispose() {
       if (disposed) return;

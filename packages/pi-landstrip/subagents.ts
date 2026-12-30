@@ -4773,10 +4773,6 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       });
       if (signal.aborted) throw new Error('Task cancelled');
       rpc = new RpcProcess({
-        command: launch.command,
-        args: launch.args,
-        cwd: launch.cwd,
-        env: launch.env,
         spawn: launch.spawn,
         onExtensionUiRequest: onRequest,
         onAuthPipe: endpoint.resolveAuth
