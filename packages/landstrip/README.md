@@ -46,6 +46,8 @@ Rust and JavaScript packages share `packages/`. The Rust workspace contains:
 
 ## Install on Unix
 
+`make install` requires Node.js to parse Cargo's JSON output.
+
 ```sh
 make install PREFIX="$HOME/.local"
 ```

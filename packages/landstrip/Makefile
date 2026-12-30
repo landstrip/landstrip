@@ -25,11 +25,15 @@ package:
 	CARGO_ZIGBUILD="$(CARGO_ZIGBUILD)" CONTAINER="$(CONTAINER)" NODE="$(NODE)" \
 		./scripts/package.sh $(PLATFORMS)
 
+install: SHELL := /bin/bash
 install:
-	$(CARGO) build --release
+	set -euo pipefail; \
+	executable="$$( $(CARGO) build --release --bin landstrip \
+		--message-format=json-render-diagnostics | \
+		$(NODE) scripts/landstrip-executable.mjs )"; \
 	$(INSTALL) -d "$(DESTDIR)$(BINDIR)" "$(DESTDIR)$(MANDIR)/man1" \
-		"$(DESTDIR)$(VARLINKDIR)"
-	$(INSTALL) -m 755 ../../target/release/landstrip "$(DESTDIR)$(BINDIR)/landstrip"
+		"$(DESTDIR)$(VARLINKDIR)"; \
+	$(INSTALL) -m 755 "$$executable" "$(DESTDIR)$(BINDIR)/landstrip"
 	$(INSTALL) -m 644 man/man1/landstrip.1 "$(DESTDIR)$(MANDIR)/man1/landstrip.1"
 	$(INSTALL) -m 644 $(INTERFACES) "$(DESTDIR)$(VARLINKDIR)/"
 
