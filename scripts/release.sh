@@ -84,7 +84,7 @@ cleanup() {
 trap cleanup EXIT
 
 branch="$(git symbolic-ref --quiet --short HEAD 2>/dev/null)" \
-  || die "HEAD is detached; check out a branch before releasing"
+  || die "HEAD is detached"
 worktree_status="$(git status --porcelain)" \
   || die "cannot check working directory status"
 [[ -z "$worktree_status" ]] \
@@ -101,7 +101,7 @@ tag_matches="$(git tag -l "$check_tag")" \
   || die "temporary signing-check tag already exists: $check_tag"
 signing_check_tag="$check_tag"
 git tag -s "$signing_check_tag" -m "landstrip release signing check" \
-  || die "cannot sign release tags; renew or configure the Git signing key"
+  || die "cannot sign release tags"
 git tag -d "$signing_check_tag" >/dev/null
 signing_check_tag=""
 
@@ -313,4 +313,3 @@ printf '\n%s\n' "$sob" >>"$release_notes"
 git tag -s "$next_ver" -F "$release_notes"
 
 printf 'tagged %s\n' "$next_ver"
-printf 'push the commit and tag, check out the tag commit, then run: make ci && PACKAGE_STRICT=1 make package && make publish\n'

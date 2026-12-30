@@ -3,7 +3,6 @@
 # Copyright (C) Jarkko Sakkinen 2026
 #
 # Stage locally, wait for trusted npm publishing, and finalize the release.
-# Run `make package` first, then push the signed tag yourself.
 
 set -euo pipefail
 
@@ -216,20 +215,20 @@ wait_for_npm_workflow() {
     previous_run="${run_id:-0}"
     # Do not retry dispatch automatically: a lost response may still have started a run.
     "$GH" workflow run publish-npm.yml --ref main -f "version=$version" \
-      || die "cannot dispatch npm publishing; retry: make publish VERSION=$version"
+      || die "cannot dispatch npm publishing"
     run_id=
     for attempt in {1..60}; do
       run_id="$(github_retry "$GH" run list --workflow publish-npm.yml --branch main \
         --event workflow_dispatch --limit 100 --json databaseId,displayTitle \
         --jq "[.[] | select(.displayTitle == \"Publish npm $version\" and .databaseId > $previous_run)][0].databaseId // empty")"
       [[ -z "$run_id" ]] || break
-      ((attempt < 60)) || die "cannot find dispatched npm publish pipeline; retry: make publish VERSION=$version"
+      ((attempt < 60)) || die "cannot find dispatched npm publish pipeline"
       sleep 2
     done
   fi
   pipeline_url="$(github_retry "$GH" run view "$run_id" --json url --jq .url)"
   [[ "$pipeline_url" == https://* ]] \
-    || die "cannot determine npm publish pipeline URL; retry: make publish VERSION=$version"
+    || die "cannot determine npm publish pipeline URL"
   printf 'waiting for npm publish pipeline: %s\n' "$pipeline_url"
   while :; do
     run_info="$(github_retry "$GH" run view "$run_id" --json status,conclusion \
@@ -238,10 +237,10 @@ wait_for_npm_workflow() {
     case "$run_status" in
       completed)
         [[ "$conclusion" == success ]] && break
-        die "npm publish pipeline $run_id ended with status ${conclusion:-unknown}; retry: make publish VERSION=$version"
+        die "npm publish pipeline $run_id ended with status ${conclusion:-unknown}"
         ;;
       queued|waiting|requested|pending|in_progress) sleep 10 ;;
-      *) die "npm publish pipeline $run_id ended with status $run_status; retry: make publish VERSION=$version" ;;
+      *) die "npm publish pipeline $run_id ended with status $run_status" ;;
     esac
   done
 }
@@ -360,7 +359,7 @@ check_packaged_sources
 
 remote_commit="$(git ls-remote origin "refs/tags/$version^{}" | awk '{print $1}')"
 [[ -n "$remote_commit" && "$remote_commit" == "$tag_commit" ]] \
-  || die "push the signed tag $version to origin before staging the release"
+  || die "tag $version on origin is missing or points to a different commit"
 remote_main="$(git ls-remote origin refs/heads/main | awk '{print $1}')"
 if ! git cat-file -e "$remote_main^{commit}" >/dev/null 2>&1; then
   git fetch --quiet origin main \
@@ -369,7 +368,7 @@ if ! git cat-file -e "$remote_main^{commit}" >/dev/null 2>&1; then
     || die "cannot verify origin/main contains the release commit"
 fi
 git merge-base --is-ancestor "$tag_commit" "$remote_main" \
-  || die "push the release commit to origin/main before staging the release"
+  || die "origin/main does not contain the release commit for tag $version"
 printf 'staging tag %s\n' "$version"
 
 cargo_version="$(
@@ -444,7 +443,7 @@ done
 if ((${#missing[@]} > 0)); then
   printf 'missing platform release inputs:\n' >&2
   printf '  %s\n' "${missing[@]}" >&2
-  die "run 'PACKAGE_STRICT=1 make package' before publish"
+  exit 1
 fi
 
 npm_package_dirs+=("$repo_root/packages/landstrip-cli" "$repo_root/packages/landstrip-api")
