@@ -3,7 +3,7 @@
 <img src="artwork/readme-tagline.svg" width="577"
      alt="Restrict a command's file and network access on Linux, macOS or Windows."><br clear="left">
 
-See [Usage](#usage) and [Resource limits](#resource-limits).
+[Install](#installation) · [Usage](#usage) · [Resource limits](#resource-limits)
 
 ```mermaid
 ---
@@ -54,12 +54,17 @@ code. The policy format and interfaces may change between 0.x releases.
 
 ## Installation
 
+The npm launcher requires Node.js 18 or later on x64 or arm64. On Linux, the
+AppImage requires glibc 2.36 or later and uses FUSE by default. See the
+[launcher guide](packages/landstrip-cli/README.md#installation) to run without
+FUSE.
+
 ```sh
 npm install --save-dev @landstrip/landstrip
 ```
 
-npm installs the native executable for x64 or arm64. See the
-[build instructions](packages/landstrip/README.md#build) for source builds.
+See the [source build instructions](packages/landstrip/README.md#build). Run
+`make help` in the repository root to list targets.
 
 ## Usage
 
@@ -88,10 +93,12 @@ npx landstrip get JOB_ID
 npx landstrip wait --timeout-ms 5000 JOB_ID
 ```
 
-Replace `JOB_ID` with the returned ID. The five-second wait timeout is separate
-from the job's one-minute deadline. Use `stop JOB_ID` to request cancellation.
-See [Jobs reference] for states and wait errors and [job ownership] for what
-happens on client exit. `exited` includes nonzero exit codes.
+Replace `JOB_ID` with the returned ID. The five-second `wait` timeout leaves the
+job's one-minute deadline unchanged. Use `stop JOB_ID` to request cancellation.
+
+Check the exit code even when the job state is `exited`. See the [Jobs
+reference] for states and wait errors and [job ownership] for what happens when
+the client exits.
 
 ![A running job ends as exited when the command exits, stopped on request or
 owner exit, timedOut at the deadline, or failed on a Landstrip
@@ -149,8 +156,7 @@ For `appcontainer` and `restricted-user`, see the
 
 ## Resource limits
 
-Set `resources` in the launch file, not in an access policy. Save this example
-as `limits.json`:
+Set `resources` in the launch file. Save this example as `limits.json`:
 
 ```json
 {
