@@ -58,6 +58,7 @@ export interface LandstripDarwinPolicy {
   allowTrustd?: boolean;
   allowMachLookup?: string[];
   allowAppleEvents?: boolean;
+  allowMetal?: boolean;
   allowPty?: boolean;
 }
 
@@ -180,6 +181,7 @@ export interface SandboxDarwinConfig {
   allowTrustd: boolean;
   allowMachLookup: string[];
   allowAppleEvents: boolean;
+  allowMetal?: boolean;
   allowPty: boolean;
 }
 

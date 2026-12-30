@@ -6,20 +6,27 @@ use crate::host::Host;
 use anyhow::{Context, Result, bail};
 use landstrip_protocol::diagnostics::Probe;
 use landstrip_protocol::frame::{Empty, Frame, MAX_REPLY_CAPACITY};
-use landstrip_protocol::policy::{Failure, Request, Resolved};
+use landstrip_protocol::policy::{Failure, Input, Request, Resolved};
 use landstrip_sandbox::error::Error;
+use landstrip_sandbox::policy::AccessPolicy;
 use std::io::ErrorKind;
 use varlink::{Call, CallTrait, Interface};
 
 pub(super) struct Policy;
 
 impl Policy {
+    fn resolve(input: &Input) -> Result<AccessPolicy, Error> {
+        let settings = input.load()?;
+        settings.resolve(&input.cwd, input.policy_root.as_deref())
+    }
+
     fn execute(request: Request) -> Result<Vec<u8>> {
         match request {
             Request::Check { input, shields } => {
-                let settings = input.load()?;
-                if !shields.is_empty() {
-                    let policy = settings.resolve(&input.cwd, input.policy_root.as_deref())?;
+                if shields.is_empty() {
+                    input.load()?;
+                } else {
+                    let policy = Self::resolve(&input)?;
                     Host::sandbox(shields)?.validate(&policy)?;
                     let (_, report) = Diagnostics::probe(&Probe { shields })
                         .map_err(|error| Error::sandbox_setup(error.into_boxed_dyn_error()))?;
@@ -30,9 +37,7 @@ impl Policy {
                 Ok(Frame::success(Empty {})?)
             }
             Request::Resolve { input } => {
-                let policy = input
-                    .load()?
-                    .resolve(&input.cwd, input.policy_root.as_deref())?;
+                let policy = Self::resolve(&input)?;
                 match Frame::bounded_success(Resolved { policy }, MAX_REPLY_CAPACITY) {
                     Err(error) if error.io_error_kind() == Some(ErrorKind::FileTooLarge) => {
                         bail!("resolved policy exceeds the frame limit")

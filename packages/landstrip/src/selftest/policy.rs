@@ -313,6 +313,7 @@ impl Policy {
             "macos": {
                 "allowMachLookup": services,
                 "allowAppleEvents": rng.bool(),
+                "allowMetal": rng.bool(),
                 "allowTrustd": rng.bool(),
                 "allowPty": rng.bool(),
             },

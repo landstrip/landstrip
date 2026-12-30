@@ -265,6 +265,9 @@ impl ProfileBuilder {
         if macos.allow_trustd {
             self.mach_service("com.apple.trustd.agent")?;
         }
+        if macos.allow_metal {
+            self.mach_service("com.apple.MTLCompilerService")?;
+        }
         if macos.allow_apple_events {
             for service in APPLE_EVENT_SERVICES {
                 self.mach_service(service)?;
@@ -277,6 +280,11 @@ impl ProfileBuilder {
             self.mach_service(service)?;
         }
         self.sb.push_str(")\n");
+        if macos.allow_metal {
+            self.sb.push_str(
+                "(allow iokit-open-user-client (iokit-user-client-class \"AGXDeviceUserClient\"))\n",
+            );
+        }
         self.sb.push_str(
             "(allow ipc-posix-shm-read-data (ipc-posix-name \"apple.shm.notification_center\"))\n",
         );

@@ -627,6 +627,10 @@ function buildLandstripPolicy(options) {
       allowAppleEvents: Boolean(options.macos.allowAppleEvents),
       allowPty: Boolean(options.macos.allowPty),
     };
+    if (options.macos.allowMetal !== undefined) {
+      validateBooleanFields(options.macos, ['allowMetal'], 'macos.');
+      policy.macos.allowMetal = options.macos.allowMetal;
+    }
     if (options.macos.logTag !== undefined) {
       validateDarwinLogTag(options.macos.logTag);
       policy.macos.logTag = options.macos.logTag;
@@ -973,19 +977,15 @@ function parseSandboxConfig(value, onUnknownField) {
   }
   if (value.macos !== undefined) {
     requireSandboxObject(value.macos, 'macos');
-    validateBooleanFields(value.macos, ['allowTrustd', 'allowAppleEvents', 'allowPty'], 'macos.');
+    const booleanFields = ['allowTrustd', 'allowAppleEvents', 'allowMetal', 'allowPty'];
+    validateBooleanFields(value.macos, booleanFields, 'macos.');
     validateStringArrayFields(value.macos, ['allowMachLookup'], 'macos.');
     config.macos = {};
     if (value.macos.shields !== undefined) {
       config.macos.shields = validateShields('macos', value.macos.shields);
     }
-    copySandboxFields(
-      config,
-      value,
-      'macos',
-      ['allowTrustd', 'allowMachLookup', 'allowAppleEvents', 'allowPty'],
-      (field) =>
-        field === 'allowMachLookup' ? [...value.macos.allowMachLookup] : value.macos[field],
+    copySandboxFields(config, value, 'macos', [...booleanFields, 'allowMachLookup'], (field) =>
+      field === 'allowMachLookup' ? [...value.macos.allowMachLookup] : value.macos[field],
     );
     if (value.macos.logTag !== undefined) {
       validateDarwinLogTag(value.macos.logTag);
@@ -1160,6 +1160,8 @@ function deepMergeSandboxConfig(base, overrides) {
       allowAppleEvents: macos?.allowAppleEvents ?? base.macos?.allowAppleEvents ?? false,
       allowPty: macos?.allowPty ?? base.macos?.allowPty ?? false,
     };
+    const allowMetal = macos?.allowMetal ?? base.macos?.allowMetal;
+    if (allowMetal !== undefined) result.macos.allowMetal = allowMetal;
     const shields = macos?.shields ?? base.macos?.shields;
     if (shields !== undefined) result.macos.shields = validateShields('macos', shields);
     const logTag = macos?.logTag ?? base.macos?.logTag;

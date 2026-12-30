@@ -46,7 +46,9 @@ to disable shields. Pass each selected shield in its own `--shield` option.
 
 - `linux.shields` defaults to `["container"]`. Linux also accepts `machine` or
   both shields in either order.
-- `macos.shields` defaults to `["seatbelt"]`.
+- `macos.shields` defaults to `["seatbelt"]`. On Apple silicon, set
+  `macos.allowMetal` to `true` to let sandboxed commands use the GPU and Metal
+  shader compiler. Access is off by default.
 - `windows.shields` defaults to `["appcontainer"]`. For `["restricted-user"]`,
   see [Windows setup]. Grant read access to the executable and its dependencies.
 

@@ -198,10 +198,15 @@ pub struct SandboxNetwork {
     clippy::struct_field_names,
     reason = "field names match the JSON policy schema"
 )]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each Seatbelt permission can be granted independently"
+)]
 pub struct SandboxDarwin {
     pub allow_trustd: bool,
     pub allow_mach_lookup: Vec<String>,
     pub allow_apple_events: bool,
+    pub allow_metal: bool,
     pub allow_pty: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log_tag: Option<String>,
