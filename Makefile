@@ -16,7 +16,8 @@ GROFF ?= groff
 LEXGROG ?= lexgrog
 MANDOC ?= mandoc
 
-.PHONY: default help all ci clippy check-artwork check-man package install uninstall clean
+.PHONY: default help all ci clippy check-artwork check-man package publish-check publish
+.PHONY: install uninstall clean
 
 help: ## Show this help
 	@awk -F ':[^#]*## ?' '/^[a-z_-]+:[^#]*##/{printf "  make %-20s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -41,6 +42,15 @@ check-man: man/man1/landstrip.1 ## Lint landstrip(1)
 package: ## Package release binaries
 	CARGO="$(CARGO)" CARGO_ZIGBUILD="$(CARGO_ZIGBUILD)" CONTAINER="$(CONTAINER)" \
 		NODE="$(NODE)" ./scripts/package.sh $(PLATFORMS)
+
+publish-check: ## Check native release inputs and crates.io before tagging
+publish: ## Publish the signed native release and workspace crates
+publish publish-check: SHELL := /bin/bash
+publish publish-check:
+	@set -euo pipefail; \
+		work="$$(mktemp -d "$${TMPDIR:-/tmp}/landstrip-publish.XXXXXXXX")"; \
+		trap 'rm -rf "$$work"' EXIT; \
+		CARGO="$(CARGO)" "$(NODE)" scripts/publish.mjs "$@" "$$work"
 
 install: SHELL := /bin/bash
 install: ## Install landstrip

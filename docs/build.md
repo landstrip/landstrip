@@ -99,6 +99,26 @@ Each file under `artifacts/` has a SHA-256 receipt and a source commit ID
 in adjacent `.sha256` and `.commit` files. Darwin and Windows archives
 contain one executable. Linux ships an AppImage.
 
+### Publish
+
+Run `make publish-check VERSION=X.Y.Z` at the clean release commit before
+creating the tag. Put the six packages and their twelve receipts in
+`.git/releases/X.Y.Z/` or pass `ASSETS=/absolute/path` to both targets.
+The directory must contain only those 18 files. The check uses Git, Node.js,
+`gh`, Cargo, tar and curl. It runs `cargo owner --list` to check credential
+lookup, not permission to publish. It does not create a release or upload files.
+
+The signed tag `X.Y.Z` must point to `HEAD`. Include `landstrip: <full SHA>`
+and the output of `LC_ALL=C shasum -a 256 *` from the asset directory in its
+message. Once the same tag is on `origin` and verified by GitHub, run
+`make publish VERSION=X.Y.Z`. This checks the draft assets and publishes the
+eight crates in dependency order before making the release public.
+
+Retry with the same checkout, toolchain and assets after an interruption.
+The publisher compares downloaded assets with the signed checksums and checks
+crates.io index checksums against freshly packaged `.crate` files. It never
+replaces an existing upload.
+
 ## Linux runtime requirements
 
 See [Linux shields] for prerequisites and layering order. Run
