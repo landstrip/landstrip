@@ -75,9 +75,9 @@ network rules.
 npx landstrip run -- node --version
 ```
 
-`start` registers a background job and returns its ID in `parameters.job.id`.
-The program can still fail to start. To capture standard output and error in a
-new file, save this as `build.json`:
+`start` registers a background job and returns its ID in `parameters.job.id`
+before confirming startup. To capture standard output and error in a new
+file, save this as `build.json`:
 
 ```json
 {
@@ -155,7 +155,8 @@ For `appcontainer` and `restricted-user`, see the
 
 ## Resource limits
 
-Set `resources` in the launch file. Save this example as `limits.json`:
+Save this launch file as `limits.json` to request 2 GiB of memory, half a CPU
+and up to 64 processes:
 
 ```json
 {
@@ -167,8 +168,7 @@ Set `resources` in the launch file. Save this example as `limits.json`:
 npx landstrip run -l limits.json -- node --version
 ```
 
-This requests 2 GiB of memory, half a CPU and up to 64 processes. Landstrip
-starts the command even if some limits are unavailable. See the manual for
+Unavailable limits do not prevent launch. See the manual for
 [platform support] and other [launch settings].
 
 ## Monitoring and diagnostics
