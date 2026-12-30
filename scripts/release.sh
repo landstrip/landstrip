@@ -6,6 +6,10 @@ set -euo pipefail
 
 export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--no-deprecation"
 
+CARGO="${CARGO:-cargo}"
+NODE="${NODE:-node}"
+NPM="${NPM:-npm}"
+
 die() {
   printf '%s\n' "$1" >&2
   exit 1
@@ -27,7 +31,14 @@ version_parts() {
   VERSION_C="${BASH_REMATCH[3]}"
 }
 
-extension_list="$(scripts/test-extensions.sh --list)"
+next_ver="${1:-}"
+[[ -n "$next_ver" ]] || die "usage: make release VERSION=X.Y.Z"
+version_parts "$next_ver"
+next_a="$VERSION_A"
+next_b="$VERSION_B"
+next_c="$VERSION_C"
+
+extension_list="$(NODE="$NODE" scripts/test-extensions.sh --list)"
 [[ -n "$extension_list" ]] || die "no extension workspaces found"
 extension_dirs=()
 while IFS= read -r extension_dir; do
@@ -72,13 +83,6 @@ cleanup() {
 
 trap cleanup EXIT
 
-next_ver="${1:-}"
-[[ -n "$next_ver" ]] || die "usage: scripts/release.sh <next-version>"
-version_parts "$next_ver"
-next_a="$VERSION_A"
-next_b="$VERSION_B"
-next_c="$VERSION_C"
-
 branch="$(git symbolic-ref --quiet --short HEAD 2>/dev/null)" \
   || die "HEAD is detached; check out a branch before releasing"
 worktree_status="$(git status --porcelain)" \
@@ -108,7 +112,7 @@ ver_gt "$next_a" "$next_b" "$next_c" "$VERSION_A" "$VERSION_B" "$VERSION_C" \
   || die "$next_ver is not greater than Landstrip $core_ver"
 
 for package_dir in "${extension_dirs[@]}"; do
-  extension_ver="$(node -p "require('./$package_dir/package.json').version")" \
+  extension_ver="$("$NODE" -p "require('./$package_dir/package.json').version")" \
     || die "cannot find version in $package_dir/package.json"
   version_parts "$extension_ver"
   ver_gt "$next_a" "$next_b" "$next_c" "$VERSION_A" "$VERSION_B" "$VERSION_C" \
@@ -123,7 +127,7 @@ core_log="$(git log --first-parent --format='- %s (%an)' --no-merges "$core_ver"
 [[ -n "$core_log" ]] || core_log='- No source changes.'
 
 rollback_release_files=1
-node - "$next_ver" "${extension_dirs[@]}" <<'NODE'
+"$NODE" - "$next_ver" "${extension_dirs[@]}" <<'NODE'
 const fs = require('node:fs');
 
 const [nextVersion, ...packageDirs] = process.argv.slice(2);
@@ -242,7 +246,7 @@ sed -E -i.bak "s/^((landstrip-[a-z]+ = \{ )?version = )\"${core_ver//./\\.}\"/\1
 rm -f Cargo.toml.bak
 grep -q "^version = \"$next_ver\"" Cargo.toml \
   || die "failed to update version in Cargo.toml"
-cargo metadata --format-version 1 >/dev/null
+"$CARGO" metadata --format-version 1 >/dev/null
 grep -A2 '^name = "landstrip"' Cargo.lock | grep -Fx "version = \"$next_ver\"" >/dev/null \
   || die "failed to update version in Cargo.lock"
 
@@ -252,30 +256,34 @@ sed -i.bak "s/^\\.TH LANDSTRIP 1 .*/$header/" "$manpage"
 rm -f "$manpage.bak"
 grep -Fxq "$header" "$manpage" || die "failed to update $manpage"
 
-npm run ci:extensions:local
+"$NPM" run ci:extensions:local
 
 (
-  cargo fmt --all --check
+  "$CARGO" fmt --all --check
   features=selftest
   [[ "$(uname -s)" == Linux ]] && features+=,appimage
-  cargo build --locked --features "$features"
-  if [[ "$(node -p process.platform)" == win32 ]]; then
-    target/debug/landstrip selftest --shield appcontainer
-    if target/debug/landstrip doctor --shield restricted-user >/dev/null 2>&1; then
-      target/debug/landstrip selftest --shield restricted-user
+  executable="$(
+    "$CARGO" build --locked --features "$features" --bin landstrip \
+      --message-format=json-render-diagnostics |
+      "$NODE" packages/landstrip/scripts/landstrip-executable.mjs
+  )"
+  if [[ "$("$NODE" -p process.platform)" == win32 ]]; then
+    "$executable" selftest --shield appcontainer
+    if "$executable" doctor --shield restricted-user >/dev/null 2>&1; then
+      "$executable" selftest --shield restricted-user
     fi
   elif [[ "$(uname -s)" == Darwin ]]; then
-    target/debug/landstrip selftest --shield seatbelt
+    "$executable" selftest --shield seatbelt
   else
-    target/debug/landstrip selftest --shield container
-    if target/debug/landstrip doctor --shield machine >/dev/null 2>&1; then
-      target/debug/landstrip selftest --shield machine
-      target/debug/landstrip selftest --shield container --shield machine
-      target/debug/landstrip selftest --shield machine --shield container
+    "$executable" selftest --shield container
+    if "$executable" doctor --shield machine >/dev/null 2>&1; then
+      "$executable" selftest --shield machine
+      "$executable" selftest --shield container --shield machine
+      "$executable" selftest --shield machine --shield container
     fi
   fi
-  cargo clippy --all-targets --locked -- -D warnings
-  cargo clippy --all-targets --locked --features "$features" -- -D warnings
+  "$CARGO" clippy --all-targets --locked -- -D warnings
+  "$CARGO" clippy --all-targets --locked --features "$features" -- -D warnings
 )
 
 git add -- "${release_files[@]}"

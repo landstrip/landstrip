@@ -13,7 +13,7 @@ NPM ?= npm
 RM ?= rm -f
 VERSION ?=
 
-.PHONY: default help all ci clippy check-artwork check-man package publish install uninstall clean
+.PHONY: default help all ci clippy check-artwork check-man package release publish install uninstall clean
 
 help: ## Show this help
 	@awk -F ':[^#]*## ?' '/^[a-z_-]+:[^#]*##/{printf "  make %-20s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -72,6 +72,10 @@ all clippy install uninstall:
 ci: ## Run the local CI script
 	CARGO="$(CARGO)" MANDOC="$(MANDOC)" NODE="$(NODE)" NPM="$(NPM)" \
 		./scripts/ci.sh
+
+release: ## Bump versions and create a signed tag (VERSION=X.Y.Z)
+	CARGO="$(CARGO)" NODE="$(NODE)" NPM="$(NPM)" \
+		./scripts/release.sh "$(VERSION)"
 
 publish: ## Publish the release, waiting for npm provenance and verifying the result
 	CARGO="$(CARGO)" GH="$(GH)" NODE="$(NODE)" NPM="$(NPM)" \
