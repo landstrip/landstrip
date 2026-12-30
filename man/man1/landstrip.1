@@ -772,8 +772,7 @@ alongside
 .IR src .
 .TP
 .B execution.cwd
-Set the program's working directory.
-The default is the launcher's or service's working directory.
+Set the program's working directory (default: the launcher's or service's).
 On Unix, this directory is also the base for relative program paths,
 relative or empty entries in
 .B PATH
@@ -947,8 +946,7 @@ contains the merged policy.
 .TP
 .B doctor
 .B parameters.ok
-indicates whether the host passed the check.
-A failed check includes a diagnostic in
+is false if the host fails the check, with a diagnostic in
 .BR parameters.error .
 The
 .B parameters.shields
@@ -1075,9 +1073,8 @@ requires a
 array in activation order (empty for an unshielded check).
 It returns the same report as
 .B doctor
-for that selection, including
-.B ok=false
-and an error message if the host fails the check.
+for that selection (see
+.BR OUTPUT ).
 A 5-second timeout or other failure to produce a report returns
 .BR \%io.github.landstrip.Diagnostics.ProbeFailed .
 .SS Windows status
