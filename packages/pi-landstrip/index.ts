@@ -2017,20 +2017,26 @@ function createLandstripIntegrationWithPrompts(
     let monitorPipe: MonitorPipe | undefined;
     let preparedJob: ManagedJob | undefined;
     let disposed = false;
+    const closeMonitorPipe = () => {
+      monitorPipe?.close();
+      monitorPipe = undefined;
+    };
+    const pendingReleases = new Set<() => unknown>([
+      () => preparedJob?.stop(),
+      closeMonitorPipe,
+      () => monitorSocket?.destroy(),
+      () => childEnd?.destroy(),
+      () => {
+        if (policy) rmSync(policy.dir, { recursive: true, force: true });
+      },
+      () => proxy?.stop(),
+    ]);
     const cleanup = async (): Promise<unknown[]> => {
       const errors: unknown[] = [];
-      for (const release of [
-        () => preparedJob?.stop(),
-        () => monitorPipe?.close(),
-        () => monitorSocket?.destroy(),
-        () => childEnd?.destroy(),
-        () => {
-          if (policy) rmSync(policy.dir, { recursive: true, force: true });
-        },
-        () => proxy?.stop(),
-      ]) {
+      for (const release of pendingReleases) {
         try {
           await release();
+          pendingReleases.delete(release);
         } catch (error) {
           errors.push(error);
         }
@@ -2073,8 +2079,6 @@ function createLandstripIntegrationWithPrompts(
     }
 
     const workerPolicy = policy;
-    const workerChildEnd = childEnd;
-    const workerMonitorPipe = monitorPipe;
     const workerEnv = processAllowances
       ? createProxyEnvironment(proxy?.port ?? null, {
           token: proxy?.token,
@@ -2106,7 +2110,7 @@ function createLandstripIntegrationWithPrompts(
         throw new Error('Authenticated workers require inherited Unix file descriptors');
       }
       const stdio: StdioOptions = ['pipe', 'pipe', 'pipe'];
-      if (workerChildEnd || authPipe) stdio.push(workerChildEnd ?? 'ignore');
+      if (childEnd || authPipe) stdio.push(childEnd ?? 'ignore');
       if (authPipe) {
         stdio.push('pipe');
       }
@@ -2117,8 +2121,8 @@ function createLandstripIntegrationWithPrompts(
         {
           shields,
           ...(authPipe ? { inheritFd: WORKER_AUTH_FD } : {}),
-          ...(workerChildEnd ? { monitorFd: 3 } : {}),
-          ...(workerMonitorPipe ? { monitorPipe: workerMonitorPipe } : {}),
+          ...(childEnd ? { monitorFd: 3 } : {}),
+          ...(monitorPipe ? { monitorPipe } : {}),
         },
       );
       const job = runJob(landstripArgs, {
@@ -2132,23 +2136,29 @@ function createLandstripIntegrationWithPrompts(
         stdio,
       });
       preparedJob = job;
-      workerChildEnd?.destroy();
+      childEnd?.destroy();
+      childEnd = undefined;
       // Landstrip connects before it starts the command, so stop accepting
       // once it is gone.
-      job.child.once('exit', () => workerMonitorPipe?.close());
+      job.child.once('exit', closeMonitorPipe);
       return job;
     };
 
     return {
       spawn: spawnWorker,
       dispose() {
-        disposePromise ??= (async () => {
-          disposed = true;
-          const cleanupErrors = await cleanup();
-          if (cleanupErrors.length > 0) {
-            throw new AggregateError(cleanupErrors, 'Landstrip process disposal cleanup failed');
-          }
-        })();
+        disposed = true;
+        disposePromise ??= Promise.resolve()
+          .then(cleanup)
+          .then((errors) => {
+            if (errors.length > 0) {
+              throw new AggregateError(errors, 'Landstrip process disposal cleanup failed');
+            }
+          })
+          .catch((error) => {
+            disposePromise = undefined;
+            throw error;
+          });
         return disposePromise;
       },
     };

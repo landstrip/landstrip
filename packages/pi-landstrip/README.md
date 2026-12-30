@@ -306,7 +306,8 @@ pass `signal`, `timeout`, `uid`, `gid`, or `windowsHide`. Passing `stdio` or
 another command throws before launch.
 
 Await `dispose()` on each prepared process even if spawning fails. Disposal
-blocks further launches. Finally, call `handle.dispose()`.
+blocks further launches. Concurrent calls share one attempt. Call `dispose()`
+again to retry failed cleanup steps only. Finally, call `handle.dispose()`.
 
 ## Check the package
 
