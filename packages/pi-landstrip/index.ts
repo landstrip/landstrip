@@ -128,6 +128,8 @@ import type { RpcSpawn } from './rpc-process.ts';
 import { WORKER_AUTH_FD } from './worker-auth-channel.ts';
 import { rustWorkerReadPaths } from './worker-resources.ts';
 import {
+  type BackgroundBashDetails,
+  BackgroundBashSchema,
   registerSubagents,
   registerSubagentWorker,
   type SubagentRuntime,
@@ -161,9 +163,6 @@ export const LandstripBashSchema = Type.Object({
 });
 export type LandstripBashInput = Static<typeof LandstripBashSchema>;
 
-type BackgroundBashDetails = Awaited<
-  ReturnType<SubagentRuntime['runBackgroundShellTask']>
->['details'];
 export type LandstripBashTool = ToolDefinition<
   typeof LandstripBashSchema,
   BashToolDetails | BackgroundBashDetails | undefined
@@ -2812,6 +2811,8 @@ function createLandstripIntegrationWithPrompts(
         'After launching a bash command with background: true, continue only independent work that does not wait on the command; otherwise end the current turn and wait for the automatic completion follow-up turn. Do not sleep or poll tasks to wait.',
       ],
       parameters: LandstripBashSchema,
+      outputSchema:
+        localBash.outputSchema && Type.Union([localBash.outputSchema, BackgroundBashSchema]),
       renderCall(args, theme, context) {
         if (args.background) {
           const nameSuffix = args.name ? theme.fg('dim', ` (${args.name})`) : '';

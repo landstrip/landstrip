@@ -265,16 +265,29 @@ Thinking levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, and
 `modelThinkingLevels[provider/model]` and `defaultThinkingLevel` in
 `~/.pi/agent/settings.json`, then `medium`.
 
+### Use tasks from codemode
+
+Foreground `bash` returns Pi's command result, including `exit_code` even on
+failure. Background `bash` returns `taskId`, `state`, `description`, and
+`outputFile` instead. `task` returns the task's current state and `taskId`, with
+the worker's reply in `output` on completion.
+
+Pass `taskId` as `task_id` to `tasks`. Each result identifies its `action`:
+
+- `list` returns an array of summaries in `tasks`.
+- `inspect` returns a `task` summary and a `transcript` of up to `lines` lines
+  (default 100, maximum 500), capped at 64 KiB of UTF-8 per page. Set `offset`
+  to the zero-based starting line or omit it for the last lines. Both parameters
+  count newline-delimited lines, including continuations within a message.
+  Finished shell commands report their exit code in `task.exitCode`.
+- `steer` returns the updated `task` summary.
+- `cancel` returns `taskId`, `cancelled`, and the number of tasks cancelled in
+  the task tree (`count`).
+
 ### Manage tasks and search logs
 
 Open **Tasks** with `/agents` or Ctrl+Shift+T. `/agents <id>` opens a task log
-by full ID or unique prefix. The `tasks` tool supports `list`, `inspect`,
-`steer`, and `cancel`.
-
-`inspect` returns up to `lines` transcript lines (default 100, maximum 500),
-capped at 64 KiB of UTF-8 per page. Set `offset` to the zero-based starting line
-or omit it for the last lines. Both parameters count newline-delimited lines,
-including continuations within a message.
+by full ID or unique prefix.
 
 - Press `/` to filter by description, agent, state, or ID. Press Enter to apply
   and again to open the selected log. Press Esc to return to the list and again

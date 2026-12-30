@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { gte, parse, valid } from 'semver';
 
 import {
+  type AgentToolResult,
   type ExtensionAPI,
   type ExtensionContext,
   getAgentDir,
@@ -102,7 +103,11 @@ import {
   setMaxSubagentsConfigForScope,
   validateMaxSubagents,
 } from './config.ts';
-import type { LandstripIntegration, LandstripRpcWorkerLaunch } from './index.ts';
+import type {
+  LandstripBashInput,
+  LandstripIntegration,
+  LandstripRpcWorkerLaunch,
+} from './index.ts';
 import { LogSearch } from './log-search.ts';
 import { type ExtensionUiRequest, type ExtensionUiResult, RpcProcess } from './rpc-process.ts';
 import { resolveWorkerAuth, workerAuthHost, workerAuthResolver } from './worker-auth.ts';
@@ -513,12 +518,16 @@ const subagentTaskSchema = Type.Object({
 });
 export type SubagentTaskRecord = Static<typeof subagentTaskSchema>;
 
-const commandTaskSchema = Type.Object({
-  ...baseTaskSchema.properties,
+const commandTaskFields = {
   kind: Type.Literal('command'),
   agent: Type.Literal('bash'),
   command: Type.String(),
   exitCode: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
+};
+
+const commandTaskSchema = Type.Object({
+  ...baseTaskSchema.properties,
+  ...commandTaskFields,
   cwd: Type.String(),
   outputFile: Type.String(),
   sandboxPolicy: Type.Optional(Type.String()),
@@ -528,9 +537,16 @@ export type CommandTaskRecord = Static<typeof commandTaskSchema>;
 const taskRecordSchema = Type.Union([subagentTaskSchema, commandTaskSchema]);
 export type TaskRecord = Static<typeof taskRecordSchema>;
 
+export const BackgroundBashSchema = Type.Object({
+  taskId: commandTaskSchema.properties.id,
+  state: Type.Literal('running'),
+  description: commandTaskSchema.properties.description,
+  outputFile: commandTaskSchema.properties.outputFile,
+});
+export type BackgroundBashDetails = Static<typeof BackgroundBashSchema>;
+
 interface SubagentResult {
-  readonly task: SubagentTaskRecord;
-  readonly state: 'queued' | 'running' | 'completed';
+  readonly details: TaskDetails;
   readonly text: string;
 }
 
@@ -545,44 +561,116 @@ export interface SubagentTaskView {
   readonly exitCode?: number | null;
 }
 
+const taskSummaryFields = {
+  taskId: baseTaskSchema.properties.id,
+  state: taskStateSchema,
+  mode: Type.Union([Type.Literal('background'), Type.Literal('foreground')]),
+  description: baseTaskSchema.properties.description,
+  toolCalls: taskProgressFields.toolCalls,
+  startedAt: taskProgressFields.startedAt,
+  finishedAt: taskProgressFields.finishedAt,
+  usage: taskProgressFields.usage,
+};
+
+const subagentSummarySchema = Type.Object({
+  ...taskSummaryFields,
+  kind: Type.Literal('subagent'),
+  agent: subagentTaskSchema.properties.agent,
+});
+const taskSummarySchema = Type.Union([
+  subagentSummarySchema,
+  Type.Object({ ...taskSummaryFields, ...commandTaskFields }),
+]);
+type TaskSummary = Static<typeof taskSummarySchema>;
+
 const taskDetailsSchema = Type.Object({
-  taskId: Type.String(),
   ...taskProgressFields,
-  agent: Type.String(),
-  kind: Type.Optional(Type.Union([Type.Literal('subagent'), Type.Literal('command')])),
-  mode: Type.Optional(Type.Union([Type.Literal('background'), Type.Literal('foreground')])),
-  command: Type.Optional(Type.String()),
-  description: Type.Optional(Type.String()),
-  exitCode: commandTaskSchema.properties.exitCode,
-  depth: Type.Optional(Type.Integer({ minimum: 0 })),
-  worktreePath: Type.Optional(Type.String()),
+  ...subagentSummarySchema.properties,
+  background: Type.Boolean(),
+  depth: baseTaskSchema.properties.depth,
+  worktreePath: subagentTaskSchema.properties.worktreePath,
 });
 export type TaskDetails = Static<typeof taskDetailsSchema>;
 
-function taskDetails(task: TaskRecord, state: TaskState = task.state): TaskDetails {
+const tasksOutputSchema = Type.Union([
+  Type.Object({ action: Type.Literal('list'), tasks: Type.Array(taskSummarySchema) }),
+  Type.Object({
+    action: Type.Literal('inspect'),
+    task: taskSummarySchema,
+    transcript: Type.String(),
+  }),
+  Type.Object({ action: Type.Literal('steer'), task: subagentSummarySchema }),
+  Type.Object({
+    action: Type.Literal('cancel'),
+    taskId: baseTaskSchema.properties.id,
+    cancelled: Type.Boolean(),
+    count: Type.Integer({ minimum: 0 }),
+  }),
+]);
+
+type TasksDetails = Static<typeof tasksOutputSchema>;
+
+function taskToolMetadata(descriptions?: string) {
   return {
+    name: 'task',
+    label: 'Task',
+    description:
+      'Delegate a task to a Pi subagent process.' +
+      (descriptions ? `\n\nAvailable subagents:\n${descriptions}` : ''),
+    promptSnippet: 'Delegate a task to a sandboxed Pi subagent process',
+    promptGuidelines: [
+      'After launching a task with background: true, continue only independent work that does not wait on the subagent; otherwise end the current turn and wait for the automatic completion follow-up turn. Do not poll tasks to wait.',
+    ],
+    parameters: taskParameters,
+    outputSchema: taskDetailsSchema,
+    executionMode: 'parallel' as const,
+  };
+}
+
+function taskToolResult<T extends TaskDetails | TasksDetails | BackgroundBashDetails>(
+  text: string,
+  details: T,
+): AgentToolResult<T> {
+  return { content: [{ type: 'text', text }], details, structuredContent: details };
+}
+
+function taskSummary(task: SubagentTaskRecord): Static<typeof subagentSummarySchema>;
+function taskSummary(task: TaskRecord): TaskSummary;
+function taskSummary(task: TaskRecord): TaskSummary {
+  const summary = {
     taskId: task.id,
-    state,
-    agent: task.agent,
-    kind: task.kind ?? 'subagent',
+    state: task.state,
     mode: task.background ? 'background' : 'foreground',
-    command: task.kind === 'command' ? task.command : undefined,
     description: task.description,
-    background: Boolean(task.background),
-    currentTool: task.currentTool,
     toolCalls: task.toolCalls,
-    retryAttempt: task.retryAttempt,
     usage: task.usage ? { ...task.usage } : undefined,
     startedAt: task.startedAt,
     finishedAt: task.finishedAt,
+  } as const;
+  return task.kind === 'command'
+    ? {
+        ...summary,
+        kind: task.kind,
+        agent: task.agent,
+        command: task.command,
+        exitCode: task.exitCode,
+      }
+    : { ...summary, kind: 'subagent', agent: task.agent };
+}
+
+function taskDetails(task: SubagentTaskRecord): TaskDetails {
+  return {
+    ...taskSummary(task),
+    background: Boolean(task.background),
+    currentTool: task.currentTool,
+    retryAttempt: task.retryAttempt,
     output: task.output,
     error: task.error,
     outputFile: task.outputFile,
     errorFile: task.errorFile,
-    exitCode: task.kind === 'command' ? task.exitCode : undefined,
     parentTaskId: task.parentTaskId,
     depth: task.depth,
-    worktreePath: task.kind !== 'command' ? task.worktreePath : undefined,
+    worktreePath: task.worktreePath,
   };
 }
 
@@ -682,7 +770,7 @@ function removeTaskGitWorktree(task: SubagentTaskRecord): void {
   });
 }
 
-function taskDuration(details: Pick<TaskDetails, 'startedAt' | 'finishedAt'>): string | undefined {
+function taskDuration(details: Pick<TaskSummary, 'startedAt' | 'finishedAt'>): string | undefined {
   if (details.startedAt === undefined) return undefined;
   const end = details.finishedAt ?? Date.now();
   const seconds = Math.max(0, end - details.startedAt) / 1000;
@@ -751,7 +839,7 @@ function formatTaskUsage(usage: TaskUsage | undefined): string | undefined {
 function appendTaskMetrics(
   lines: string[],
   theme: Theme,
-  details: Pick<TaskDetails, 'toolCalls' | 'startedAt' | 'finishedAt' | 'usage'>,
+  details: Pick<TaskSummary, 'toolCalls' | 'startedAt' | 'finishedAt' | 'usage'>,
 ): void {
   const metrics: string[] = [];
   if (details.toolCalls !== undefined) {
@@ -1808,15 +1896,7 @@ export function registerSubagentWorker(pi: ExtensionAPI, config: WorkerConfig): 
 
   if (config.taskEnabled) {
     pi.registerTool({
-      name: 'task',
-      label: 'Task',
-      description: 'Delegate a task to a Pi subagent process.',
-      promptSnippet: 'Delegate a task to a sandboxed Pi subagent process',
-      promptGuidelines: [
-        'After launching a task with background: true, continue only independent work that does not wait on the subagent; otherwise end the current turn and wait for the automatic completion follow-up turn. Do not poll tasks to wait.',
-      ],
-      parameters: taskParameters,
-      executionMode: 'parallel',
+      ...taskToolMetadata(),
       async execute(_id, input, signal, _onUpdate, ctx) {
         const value = await ctx.ui.input(
           CONTROL_TITLE,
@@ -1824,15 +1904,8 @@ export function registerSubagentWorker(pi: ExtensionAPI, config: WorkerConfig): 
           { signal },
         );
         const response = parseControlResponse(value);
-        const text = response.value ?? '';
-        return {
-          content: [{ type: 'text', text }],
-          details: response.task ?? {
-            taskId: input.task_id ?? '',
-            state: input.background ? 'queued' : 'completed',
-            agent: input.subagent_type,
-          },
-        };
+        if (!response.task) throw new Error('Invalid supervisor task response');
+        return taskToolResult(response.value ?? '', response.task);
       },
     });
   }
@@ -2268,7 +2341,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       if (this.primaryAgent?.name === name) {
         await this.restorePrimaryAgent(ctx);
       } else {
-        this.pi.registerTool(this.createTaskTool(undefined, this.primaryRules, ctx));
+        this.pi.registerTool(this.createTaskTool(this.primaryRules, ctx));
       }
     };
 
@@ -2416,7 +2489,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
               tui.requestRender();
             });
         };
-        const startSteering = (task: TaskRecord): void => {
+        const startSteering = (task: SubagentTaskRecord): void => {
           const input = new Input();
           input.focused = true;
           input.onEscape = () => {
@@ -3635,10 +3708,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
 
   createTasksTool(
     boundCtx?: ExtensionContext,
-  ): ToolDefinition<
-    typeof TasksToolSchema,
-    TaskDetails | { count?: number; taskId?: string; cancelled?: boolean }
-  > {
+  ): ToolDefinition<typeof TasksToolSchema, TasksDetails> {
     return {
       name: 'tasks',
       label: 'Tasks',
@@ -3651,6 +3721,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         'Do not poll tasks with list or inspect while waiting for a background task to finish; completion automatically triggers a follow-up turn.',
       ],
       parameters: TasksToolSchema,
+      outputSchema: tasksOutputSchema,
       executionMode: 'parallel',
       renderCall: (input, theme) => {
         const action = input.action ?? 'list';
@@ -3665,8 +3736,8 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         const ctx = boundCtx ?? callCtx;
         if (!ctx) throw new Error('Task context is unavailable');
         const action = input.action;
-        const resolveSingleTask = (actionName: string): TaskRecord => {
-          if (!input.task_id) throw new Error(`task_id is required for ${actionName} action`);
+        const resolveSingleTask = (): TaskRecord => {
+          if (!input.task_id) throw new Error(`task_id is required for ${action} action`);
           const exact = this.tasks.get(input.task_id);
           if (exact) return exact;
           const matched = matchingTasksById(this.tasks.values(), input.task_id);
@@ -3676,62 +3747,42 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             throw new Error(`Task ID prefix "${input.task_id}" matches ${matched.length} tasks`);
           return task;
         };
-        const formatInspectResult = (task: TaskRecord) => {
-          const details = taskDetails(task);
-          const outputText = taskTranscript(task, {
+        if (action === 'inspect') {
+          const task = resolveSingleTask();
+          const summary = taskSummary(task);
+          const transcript = taskTranscript(task, {
             lines: Math.max(1, Math.min(500, input.lines ?? 100)),
             offset: input.offset,
           });
-          const modeLabel = details.background ? 'background' : 'foreground';
           const activeGuidance =
-            details.background && isActive(details)
+            task.background && isActive(task)
               ? '\nNext action: task is still active; do not poll inspect in a loop—end this turn and wait for the automatic completion follow-up turn.'
               : '';
           const worktreeLine =
             task.kind !== 'command' && task.worktreePath ? `\nWorktree: ${task.worktreePath}` : '';
           const header =
             task.kind === 'command'
-              ? `$ bash ${task.command}\nMode: ${modeLabel}\nCWD: ${task.cwd}\nState: ${details.state}\nDuration: ${taskDuration(details) ?? 'unknown'}\nExit code: ${details.exitCode ?? 'none'}${activeGuidance}`
-              : `@${task.agent}: ${task.description}\nMode: ${modeLabel}${worktreeLine}\nState: ${details.state}\nDuration: ${taskDuration(details) ?? 'unknown'}\nTool calls: ${task.toolCalls ?? 0}${activeGuidance}`;
-          return {
-            content: [
-              { type: 'text' as const, text: `${header}\n\nRecent Output:\n${outputText}` },
-            ],
-            details,
-          };
-        };
+              ? `$ bash ${task.command}\nMode: ${summary.mode}\nCWD: ${task.cwd}\nState: ${summary.state}\nDuration: ${taskDuration(task) ?? 'unknown'}\nExit code: ${task.exitCode ?? 'none'}${activeGuidance}`
+              : `@${task.agent}: ${task.description}\nMode: ${summary.mode}${worktreeLine}\nState: ${summary.state}\nDuration: ${taskDuration(task) ?? 'unknown'}\nTool calls: ${summary.toolCalls ?? 0}${activeGuidance}`;
+          return taskToolResult(`${header}\n\nRecent Output:\n${transcript}`, {
+            action,
+            task: summary,
+            transcript,
+          });
+        }
         if (action === 'list') {
           const modeFilter = input.mode ?? 'all';
-          const list = [];
+          const tasks = [];
           for (const task of this.tasks.values()) {
             if (modeFilter === 'background' && !task.background) continue;
             if (modeFilter === 'foreground' && task.background) continue;
             if (input.state && task.state !== input.state) continue;
-            list.push({
-              id: task.id,
-              kind: task.kind ?? 'subagent',
-              mode: task.background ? 'background' : 'foreground',
-              background: Boolean(task.background),
-              agent: task.agent,
-              state: task.state,
-              command: task.kind === 'command' ? task.command : undefined,
-              description: task.description,
-              toolCalls: task.toolCalls ?? 0,
-              duration: taskDuration(task),
-              exitCode: task.kind === 'command' ? task.exitCode : undefined,
-            });
+            tasks.push(taskSummary(task));
           }
-          return {
-            content: [{ type: 'text', text: JSON.stringify(list, null, 2) }],
-            details: { count: list.length },
-          };
-        }
-        if (action === 'inspect') {
-          const task = resolveSingleTask('inspect');
-          return formatInspectResult(task);
+          return taskToolResult(JSON.stringify(tasks, null, 2), { action, tasks });
         }
         if (action === 'steer') {
-          const task = resolveSingleTask('steer');
+          const task = resolveSingleTask();
           const message = input.message?.trim();
           if (!message) throw new Error('message is required for steer action');
           if (task.kind === 'command') throw new Error('Cannot steer a shell command task');
@@ -3739,30 +3790,18 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             throw new Error(`Task ${task.id.slice(0, 8)} is no longer active (${task.state})`);
           }
           await this.steerTask(task, message, `Task ${task.id.slice(0, 8)} is no longer active`);
-          return {
-            content: [
-              {
-                type: 'text',
-                text: `Steered task ${task.id.slice(0, 8)} (@${task.agent})`,
-              },
-            ],
-            details: taskDetails(task),
-          };
+          return taskToolResult(`Steered task ${task.id.slice(0, 8)} (@${task.agent})`, {
+            action,
+            task: taskSummary(task),
+          });
         }
         if (action === 'cancel') {
-          const task = resolveSingleTask('cancel');
+          const task = resolveSingleTask();
           const count = await this.cancelTasks([task.id], ctx);
-          return {
-            content: [
-              {
-                type: 'text',
-                text: count
-                  ? `Cancelled ${count} task${count === 1 ? '' : 's'} in ${task.id.slice(0, 8)}'s task tree`
-                  : `No active tasks to cancel for ${task.id.slice(0, 8)}`,
-              },
-            ],
-            details: { taskId: task.id, cancelled: count > 0 },
-          };
+          const text = count
+            ? `Cancelled ${count} task${count === 1 ? '' : 's'} in ${task.id.slice(0, 8)}'s task tree`
+            : `No active tasks to cancel for ${task.id.slice(0, 8)}`;
+          return taskToolResult(text, { action, taskId: task.id, cancelled: count > 0, count });
         }
         throw new Error(`Unknown action: ${action}`);
       },
@@ -3772,13 +3811,11 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           result.content.find(
             (item): item is { type: 'text'; text: string } => item.type === 'text',
           )?.text ?? '';
-        const details = result.details;
-        if (details && 'state' in details && 'taskId' in details) {
-          const marker = '\n\nRecent Output:\n';
-          const markerIndex = text.indexOf(marker);
+        if (result.details?.action === 'inspect') {
+          const { task: details, transcript: recentOutput } = result.details;
           const modeBadge = theme.fg(
-            details.background ? 'accent' : 'muted',
-            details.background ? '[bg]' : '[fg]',
+            details.mode === 'background' ? 'accent' : 'muted',
+            details.mode === 'background' ? '[bg]' : '[fg]',
           );
           const tag = details.kind === 'command' ? '$ bash' : `@${details.agent}`;
           const desc = details.description
@@ -3789,35 +3826,29 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           ];
           appendTaskMetrics(headerLines, theme, details);
 
-          if (markerIndex !== -1) {
-            const recentOutput = text.slice(markerIndex + marker.length);
-            const bodyKind =
-              details.kind === 'command'
-                ? details.state === 'error'
-                  ? 'error'
-                  : 'plain'
-                : details.state === 'error' && !recentOutput.includes('\n')
-                  ? 'error'
-                  : 'markdown';
-            return upsertSubagentReportComponent(context?.lastComponent, {
-              headerLines,
-              body: recentOutput,
-              bodyKind,
-              expanded,
-              previewLines: 5,
-              expandHint: formatExpandHint(context),
-              footerLines: [theme.fg('dim', `↳ /agents ${details.taskId.slice(0, 8)} to inspect`)],
-              theme,
-            });
-          }
-          return new Text(text || headerLines.join('\n'), 0, 0);
+          const bodyKind =
+            details.kind === 'command'
+              ? details.state === 'error'
+                ? 'error'
+                : 'plain'
+              : details.state === 'error' && !recentOutput.includes('\n')
+                ? 'error'
+                : 'markdown';
+          return upsertSubagentReportComponent(context?.lastComponent, {
+            headerLines,
+            body: recentOutput,
+            bodyKind,
+            expanded,
+            previewLines: 5,
+            expandHint: formatExpandHint(context),
+            footerLines: [theme.fg('dim', `↳ /agents ${details.taskId.slice(0, 8)} to inspect`)],
+            theme,
+          });
         }
-        if (details && 'count' in details && typeof details.count === 'number') {
-          const summary = theme.fg(
-            'dim',
-            `↳ ${details.count} task${details.count === 1 ? '' : 's'}`,
-          );
-          if (!expanded || details.count === 0) return new Text(summary, 0, 0);
+        if (result.details?.action === 'list') {
+          const count = result.details.tasks.length;
+          const summary = theme.fg('dim', `↳ ${count} task${count === 1 ? '' : 's'}`);
+          if (!expanded || count === 0) return new Text(summary, 0, 0);
           return upsertSubagentReportComponent(context?.lastComponent, {
             headerLines: [summary],
             body: text,
@@ -3832,7 +3863,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
   }
 
   private async steerTask(
-    task: TaskRecord,
+    task: SubagentTaskRecord,
     message: string,
     inactiveMessage = 'Task is no longer active',
   ): Promise<void> {
@@ -3844,12 +3875,9 @@ export class SubagentRuntime implements CommandSubagentRuntime {
   }
 
   async runBackgroundShellTask(
-    params: { command: string; timeout?: number; background?: boolean; name?: string },
+    params: LandstripBashInput,
     ctx: ExtensionContext,
-  ): Promise<{
-    content: Array<{ type: 'text'; text: string }>;
-    details: { taskId: string; state: 'running'; description: string; outputFile: string };
-  }> {
+  ): Promise<AgentToolResult<BackgroundBashDetails>> {
     if (this.shuttingDown) throw new Error('Task runtime is shutting down');
     const { runSandboxedCommand } = this.integration;
     if (!runSandboxedCommand) throw new Error('Background shell integration is unavailable');
@@ -3975,29 +4003,18 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       })
       .catch((error) => ctx.ui.notify(`Background command failed: ${formatError(error)}`, 'error'));
 
-    return {
-      content: [
-        {
-          type: 'text',
-          text: [
-            'Command launched in background.',
-            `Task ID: ${taskId}`,
-            `Output file: ${outputFile}`,
-            BACKGROUND_LAUNCH_GUIDANCE,
-            'Use /agents tasks to view live progress or cancel.',
-          ].join('\n'),
-        },
-      ],
-      details: {
-        taskId,
-        state: 'running',
-        description: label,
-        outputFile,
-      },
-    };
+    return taskToolResult(
+      [
+        'Command launched in background.',
+        `Task ID: ${taskId}`,
+        `Output file: ${outputFile}`,
+        BACKGROUND_LAUNCH_GUIDANCE,
+        'Use /agents tasks to view live progress or cancel.',
+      ].join('\n'),
+      { taskId, state: 'running', description: label, outputFile },
+    );
   }
   private createTaskTool(
-    parentTask?: TaskRecord,
     callerRules?: PermissionRules,
     boundCtx?: ExtensionContext,
   ): ToolDefinition<typeof taskParameters, TaskDetails> {
@@ -4017,17 +4034,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
       .map((agent) => `${agent.name}: ${agent.description ?? 'No description'}`)
       .join('\n');
     return {
-      name: 'task',
-      label: 'Task',
-      description:
-        'Delegate a task to a Pi subagent process.' +
-        (descriptions ? `\n\nAvailable subagents:\n${descriptions}` : ''),
-      promptSnippet: 'Delegate a task to a sandboxed Pi subagent process',
-      promptGuidelines: [
-        'After launching a task with background: true, continue only independent work that does not wait on the subagent; otherwise end the current turn and wait for the automatic completion follow-up turn. Do not poll tasks to wait.',
-      ],
-      parameters: taskParameters,
-      executionMode: 'parallel',
+      ...taskToolMetadata(descriptions),
       renderCall: (input, theme) => {
         const mode = theme.fg(
           input.background ? 'accent' : 'muted',
@@ -4048,17 +4055,14 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           input,
           boundCtx ?? callCtx,
           signal,
-          parentTask,
+          undefined,
           callerRules,
           !input.background && onUpdate
             ? (text, task) =>
                 onUpdate({ content: [{ type: 'text', text }], details: taskDetails(task) })
             : undefined,
         );
-        return {
-          content: [{ type: 'text', text: result.text }],
-          details: taskDetails(result.task, result.state),
-        };
+        return taskToolResult(result.text, result.details);
       },
       renderResult: (result, options, theme, context) => {
         const expanded = context?.expanded ?? options?.expanded ?? false;
@@ -4093,8 +4097,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
         appendTaskMetrics(headerLines, theme, details);
 
         let body = '';
-        let bodyKind: 'markdown' | 'plain' | 'error' =
-          details.kind === 'command' ? 'plain' : 'markdown';
+        let bodyKind: 'markdown' | 'error' = 'markdown';
         if (details.error) {
           body = details.error;
           bodyKind = 'error';
@@ -4204,6 +4207,10 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     const agent: AgentDefinition = override
       ? { ...baseAgent, model: override.model, variant: override.variant }
       : baseAgent;
+    const result = (value: string): SubagentResult => ({
+      details: taskDetails(task),
+      text: renderTaskResult(task.id, task.state, value),
+    });
 
     const existing = this.runs.get(task.id);
     if (existing) {
@@ -4240,16 +4247,16 @@ export class SubagentRuntime implements CommandSubagentRuntime {
             this.persist(task);
             void this.notifyWhenDone(task, existingRun, ctx);
           }
-          const state = task.state === 'queued' ? 'queued' : 'running';
-          const status = `${state === 'queued' ? 'Background task queued' : 'Background task updated'}\n${BACKGROUND_LAUNCH_GUIDANCE}`;
-          return { task, text: renderTaskResult(task.id, state, status), state };
+          const status =
+            task.state === 'queued' ? 'Background task queued' : 'Background task updated';
+          return result(`${status}\n${BACKGROUND_LAUNCH_GUIDANCE}`);
         }
         this.claimForeground(task.id);
         try {
           const output = await waitFor(existingRun);
           task.delivered = true;
           this.persist(task);
-          return { task, text: renderTaskResult(task.id, 'completed', output), state: 'completed' };
+          return result(output);
         } finally {
           this.releaseForeground(task.id);
         }
@@ -4303,21 +4310,13 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     this.runs.set(task.id, { controller, result: run });
     if (input.background) {
       void this.notifyWhenDone(task, run, ctx);
-      return {
-        task,
-        text: renderTaskResult(
-          task.id,
-          'queued',
-          `Background task queued\n${BACKGROUND_LAUNCH_GUIDANCE}`,
-        ),
-        state: 'queued',
-      };
+      return result(`Background task queued\n${BACKGROUND_LAUNCH_GUIDANCE}`);
     }
     try {
       const output = await run;
       task.delivered = true;
       this.persist(task);
-      return { task, text: renderTaskResult(task.id, 'completed', output), state: 'completed' };
+      return result(output);
     } finally {
       this.releaseForeground(task.id);
     }
@@ -4919,7 +4918,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
           response = {
             ok: true,
             value: result.text,
-            task: taskDetails(result.task, result.state),
+            task: result.details,
           };
         }
       } catch (error) {
@@ -5389,7 +5388,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     this.primaryAgent = undefined;
     this.primaryRules = [{ permission: '*', pattern: '*', action: 'deny' }];
     this.primaryConfigurationError = true;
-    this.pi.registerTool(this.createTaskTool(undefined, this.primaryRules, ctx));
+    this.pi.registerTool(this.createTaskTool(this.primaryRules, ctx));
     for (const diagnostic of catalog.diagnostics) ctx.ui.notify(diagnostic, 'error');
     this.updateAgentStatus(ctx);
   }
@@ -5454,7 +5453,7 @@ export class SubagentRuntime implements CommandSubagentRuntime {
     this.primaryRules = mergePermissionRules(catalog.permissions, agent.permissions);
     this.primaryConfigurationError = false;
     this.broker.reset();
-    this.pi.registerTool(this.createTaskTool(undefined, this.primaryRules, ctx));
+    this.pi.registerTool(this.createTaskTool(this.primaryRules, ctx));
     if (persist) this.pi.appendEntry(PRIMARY_AGENT_ENTRY, { name: agent.name });
     this.updateAgentStatus(ctx);
     if (ctx.hasUI && persist) ctx.ui.notify(`Primary agent: ${agent.name}`, 'info');
