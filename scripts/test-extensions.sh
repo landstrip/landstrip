@@ -58,6 +58,8 @@ if ((list_only)); then
   exit 0
 fi
 
+"$NODE" scripts/check-release-metadata.mjs "${extension_dirs[@]}"
+
 restricted_user_binary=
 
 cleanup_local_root() {

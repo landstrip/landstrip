@@ -2,76 +2,38 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
+import { satisfies } from 'semver';
+
 function readJson(url) {
   return JSON.parse(readFileSync(url, 'utf8'));
 }
 
-function assertLockedPackage(lock, packageName, version) {
-  const lockedPackage = lock.packages[`node_modules/${packageName}`];
-  assert.equal(lockedPackage?.version, version);
-  assert.equal(lockedPackage?.resolved?.endsWith(`-${version}.tgz`), true);
-}
-
-test('package metadata matches the Landstrip release', () => {
+test('package metadata matches the lockfile and OpenCode requirements', () => {
   const extensionPackage = readJson(new URL('../package.json', import.meta.url));
   const extensionLock = readJson(new URL('../package-lock.json', import.meta.url));
-  const apiPackage = readJson(new URL('../../landstrip-api/package.json', import.meta.url));
-  const cliPackage = readJson(new URL('../../landstrip-cli/package.json', import.meta.url));
-  const version = apiPackage.version;
-  const platformDependencies = {
-    '@landstrip/landstrip-darwin-arm64': version,
-    '@landstrip/landstrip-darwin-x64': version,
-    '@landstrip/landstrip-linux-x64': version,
-    '@landstrip/landstrip-linux-arm64': version,
-    '@landstrip/landstrip-win32-x64': version,
-    '@landstrip/landstrip-win32-arm64': version,
-  };
+  const lockedRoot = extensionLock.packages[''];
+  const apiRange = extensionPackage.dependencies?.['@landstrip/landstrip-api'];
+  const lockedApi = extensionLock.packages['node_modules/@landstrip/landstrip-api'];
 
-  assert.equal(cliPackage.name, '@landstrip/landstrip');
-  assert.equal(cliPackage.version, version);
-  assert.equal(cliPackage.main, 'lib/index.js');
-  assert.deepEqual(cliPackage.bin, { landstrip: 'bin/landstrip.js' });
-  assert.deepEqual(cliPackage.optionalDependencies, platformDependencies);
-  assert.equal(apiPackage.dependencies?.['@landstrip/landstrip'], version);
-  assert.equal(apiPackage.bin, undefined);
-  assert.equal(apiPackage.optionalDependencies, undefined);
+  assert.equal(extensionLock.version, extensionPackage.version);
+  assert.equal(lockedRoot.version, extensionPackage.version);
+  assert.match(apiRange, /\S/);
+  assert.equal(lockedRoot.dependencies?.['@landstrip/landstrip-api'], apiRange);
+  assert.ok(satisfies(lockedApi.version, apiRange));
+  assert.ok(lockedApi.resolved?.endsWith(`-${lockedApi.version}.tgz`));
 
-  assert.equal(extensionPackage.version, version);
-  assert.equal(extensionLock.version, version);
-  assert.equal(extensionLock.packages[''].version, version);
-  assert.equal(extensionPackage.dependencies?.['@landstrip/landstrip-api'], `^${version}`);
-  assert.equal(
-    extensionLock.packages[''].dependencies?.['@landstrip/landstrip-api'],
-    `^${version}`,
-  );
   assert.equal(extensionPackage.dependencies?.['@opentui/core'], '>=0.5.12');
   assert.equal(extensionPackage.devDependencies?.['@opentui/core'], undefined);
   assert.equal(extensionPackage.devDependencies?.['@opentui/keymap'], undefined);
   assert.equal(extensionPackage.engines?.opencode, '>=2.0.18');
   assert.equal(extensionPackage.peerDependencies?.['@opencode/plugin'], '^2.0.18');
   assert.equal(extensionPackage.devDependencies?.['@opencode/plugin'], '^2.0.18');
-  assert.equal(extensionLock.packages[''].dependencies?.['@opentui/core'], '>=0.5.12');
-  assert.equal(extensionLock.packages[''].devDependencies?.['@opentui/core'], undefined);
-  assert.equal(extensionLock.packages[''].devDependencies?.['@opentui/keymap'], undefined);
-  assert.equal(extensionLock.packages[''].peerDependencies?.['@opencode/plugin'], '^2.0.18');
+  assert.equal(lockedRoot.dependencies?.['@opentui/core'], '>=0.5.12');
+  assert.equal(lockedRoot.devDependencies?.['@opentui/core'], undefined);
+  assert.equal(lockedRoot.devDependencies?.['@opentui/keymap'], undefined);
+  assert.equal(lockedRoot.peerDependencies?.['@opencode/plugin'], '^2.0.18');
   assert.equal(extensionLock.packages['node_modules/@opentui/core']?.dev, undefined);
   assert.equal(extensionLock.packages['node_modules/@opentui/keymap'], undefined);
-
-  for (const packageName of [
-    '@landstrip/landstrip-api',
-    '@landstrip/landstrip',
-    ...Object.keys(platformDependencies),
-  ]) {
-    assertLockedPackage(extensionLock, packageName, version);
-  }
-  const lockedApi = extensionLock.packages['node_modules/@landstrip/landstrip-api'];
-  assert.deepEqual(lockedApi.dependencies, apiPackage.dependencies);
-  assert.equal(lockedApi.bin, undefined);
-  assert.equal(lockedApi.optionalDependencies, undefined);
-  assert.deepEqual(
-    extensionLock.packages['node_modules/@landstrip/landstrip'].optionalDependencies,
-    cliPackage.optionalDependencies,
-  );
 });
 
 test('registers the Sandbox pane without intercepting commands', () => {
