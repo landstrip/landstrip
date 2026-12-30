@@ -9,45 +9,16 @@ CARGO="${CARGO:-cargo}"
 NODE="${NODE:-node}"
 NPM="${NPM:-npm}"
 
-list_extensions() {
-  "$NODE" <<'NODE'
-const fs = require('node:fs');
-const { workspaces } = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-
-if (!Array.isArray(workspaces)) {
-  throw new Error('package.json workspaces must be an array');
-}
-
-for (const workspace of workspaces) {
-  if (!workspace.endsWith('/*')) {
-    throw new Error(`unsupported workspace pattern: ${workspace}`);
-  }
-
-  const parent = workspace.slice(0, -2);
-  for (const entry of fs.readdirSync(parent, { withFileTypes: true })) {
-    if (!entry.isDirectory() || ['landstrip-cli', 'landstrip-api'].includes(entry.name)) {
-      continue;
-    }
-    const packageDir = `${parent}/${entry.name}`;
-    const manifest = `${packageDir}/package.json`;
-    if (fs.existsSync(manifest) && !JSON.parse(fs.readFileSync(manifest, 'utf8')).private) {
-      console.log(packageDir);
-    }
-  }
-}
-NODE
-}
-
 usage() {
   printf 'usage: %s [--list|--published|--local-root [PLATFORM.tgz CLI.tgz API.tgz]]\n' "$0" >&2
   exit 1
 }
 
 local_root=1
+list_only=0
 case "${1:-}" in
   --list)
-    list_extensions
-    exit 0
+    list_only=1
     ;;
   --local-root)
     shift
@@ -64,15 +35,28 @@ case "${1:-}" in
     ;;
 esac
 
-extension_list="$(list_extensions)"
-[[ -n "$extension_list" ]] || {
-  printf 'no extension workspaces found\n' >&2
-  exit 1
+extension_dirs=(packages/opencode-landstrip packages/pi-landstrip)
+"$NODE" - "${extension_dirs[@]}" <<'NODE'
+const { readFileSync } = require('node:fs');
+const { basename } = require('node:path');
+
+for (const dir of process.argv.slice(2)) {
+  const name = basename(dir);
+  const manifest = JSON.parse(readFileSync(`${dir}/package.json`, 'utf8'));
+  if (manifest?.name !== name || (manifest.private !== undefined && manifest.private !== false)) {
+    throw new Error(`${dir}/package.json: expected public package ${name}`);
+  }
+  const lock = JSON.parse(readFileSync(`${dir}/package-lock.json`, 'utf8'));
+  if (lock?.name !== name || lock.packages?.['']?.name !== name) {
+    throw new Error(`${dir}/package-lock.json: expected lockfile for ${name}`);
+  }
 }
-extension_dirs=()
-while IFS= read -r extension_dir; do
-  extension_dirs+=("$extension_dir")
-done <<<"$extension_list"
+NODE
+
+if ((list_only)); then
+  printf '%s\n' "${extension_dirs[@]}"
+  exit 0
+fi
 
 restricted_user_binary=
 

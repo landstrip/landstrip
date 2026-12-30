@@ -89,6 +89,8 @@ worktree_status="$(git status --porcelain)" \
   || die "cannot check working directory status"
 [[ -z "$worktree_status" ]] \
   || die "working directory is not clean"
+git ls-files --error-unmatch -- "${release_files[@]}" >/dev/null \
+  || die "release files must be tracked in this repository"
 tag_matches="$(git tag -l "$next_ver")" \
   || die "cannot check release tag: $next_ver"
 [[ -z "$tag_matches" ]] \
