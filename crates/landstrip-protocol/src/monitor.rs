@@ -32,7 +32,7 @@ pub struct Decision<'a> {
     pub verdict: ReplyAction,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Encoding {
     Utf8,
@@ -287,7 +287,8 @@ impl Monitor for Varlink {
         })?;
         let header: Header<'_> = serde_json::from_str(message)?;
         let (DecimalId(id), subject) = match header.method.as_ref() {
-            Self::ASK_FILESYSTEM if !header.oneway => {
+            _ if header.oneway => return Ok(None),
+            Self::ASK_FILESYSTEM => {
                 let Request { parameters: ask } =
                     serde_json::from_str::<Request<FilesystemAsk<'_>>>(message)?;
                 (
@@ -295,7 +296,7 @@ impl Monitor for Varlink {
                     QuerySubject::filesystem_bytes(ask.operation, ask.path.into_bytes()?),
                 )
             }
-            Self::ASK_NETWORK if !header.oneway => {
+            Self::ASK_NETWORK => {
                 let Request { parameters: ask } =
                     serde_json::from_str::<Request<NetworkAsk<'_>>>(message)?;
                 (
@@ -303,7 +304,6 @@ impl Monitor for Varlink {
                     QuerySubject::network_bytes(ask.operation, ask.target.into_bytes()?),
                 )
             }
-            _ if header.oneway => return Ok(None),
             _ => return Err(io::Error::other("invalid broker query method")),
         };
         Ok(Some(Query { id, subject }))
