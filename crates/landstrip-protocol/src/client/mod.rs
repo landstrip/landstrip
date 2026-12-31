@@ -11,10 +11,10 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
-#[path = "client/unix.rs"]
+#[path = "unix.rs"]
 mod endpoint;
 #[cfg(windows)]
-#[path = "host/windows/client.rs"]
+#[path = "../host/windows/client.rs"]
 mod endpoint;
 
 struct ReplyBudget {
