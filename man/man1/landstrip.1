@@ -125,12 +125,11 @@ to enforce its file and network rules.
 .SS Commands
 .TP
 .BI "run " program
-Run
-.I program
-with the supplied arguments and standard streams, then return its exit status.
-Use
+Run with the supplied arguments and standard streams (see
+.BR "EXIT STATUS" ).
+Permission requests over
 .B \-\-monitor
-to receive events from this run. Permission requests require a shield.
+require a shield.
 On Linux,
 .B landstrip
 uses user, PID, and mount namespaces and prevents the program from gaining
@@ -172,10 +171,8 @@ Check host support for the selected shields or, by default, unshielded runs.
 Linux reports always include the resource tier and available cgroup controllers.
 .TP
 .B serve
-Handle Varlink requests in the foreground over standard input and output,
-a Unix socket or a Windows named pipe.
-See
-.BR "Varlink service" .
+Handle Varlink requests in the foreground (see
+.BR "Service options" ).
 .TP
 .B windows install
 Create the local accounts and network rules for
@@ -282,13 +279,12 @@ accepts one JSON policy file with
 .BR \-p .
 .TP
 .BR \-l ", " \-\-launch " " \fIfile\fR
-Read launch settings for
+Specify at most once for
 .B run
 or
-.BR start .
-Specify this option at most once.
-See
-.BR LAUNCH .
+.B start
+(see
+.BR LAUNCH ).
 .TP
 .BI "\-\-job\-id " id
 Reserve an unused job ID of 32 lowercase hexadecimal digits for
@@ -296,15 +292,13 @@ Reserve an unused job ID of 32 lowercase hexadecimal digits for
 The default is a random ID.
 .TP
 .BI "\-\-timeout\-ms " ms
-Pass a wait limit in milliseconds from
-.B wait
-to
+Set the wait limit in milliseconds for
 .BR Jobs.Wait .
 With
 .BR \-\-endpoint ,
-the client allows this limit plus five seconds for the reply, measured from
-when the request is written. If no complete reply arrives in that time, the
-client reports a transport error. It does not stop the job.
+the client allows this limit plus five seconds after writing the request.
+If no complete reply arrives by then, the client reports a transport error
+without stopping the job.
 .TP
 .BI "\-\-monitor " endpoint
 Connect to the caller's monitor before starting the program.
@@ -366,14 +360,11 @@ See
 .SS Service options
 .TP
 .BI "\-\-endpoint " endpoint
+Connect to a running
+.BR "landstrip serve \-\-listen" .
 Pass after
-.BR doctor ,
-.BR check ,
-.BR resolve ,
-.BR "windows status" ,
-or a job command to connect to a running
-.B landstrip serve \-\-listen
-service.
+.BR doctor ", " check ", " resolve ", " "windows status" ,
+or a job command.
 There is no fallback on connection failure.
 Without this option, clients start
 .B landstrip serve \-\-stdio
@@ -385,11 +376,7 @@ and
 .BR Execution .
 .TP
 .B \-\-stdio
-Read Varlink requests from standard input and write replies to standard output.
-Use with
-.B serve
-instead of
-.BR \-\-listen .
+Serve Varlink requests on standard input and output instead of listening.
 .TP
 .BI "\-\-listen " endpoint
 Create a local listener for
@@ -1069,11 +1056,7 @@ state, account counts, proxy port range, runner path and health checks.
 If the service cannot obtain a report, it returns
 .BR \%io.github.landstrip.Windows.Failed .
 .P
-.BR install ,
-.B prepare\-appcontainer
-and
-.B uninstall
-run locally and do not accept
+The other Windows commands run locally and reject
 .BR \-\-endpoint .
 .SS Policy
 .B io.github.landstrip.Policy.Check
@@ -1143,13 +1126,11 @@ Optional fields are
 .BR args ", " shields ", " policy
 (a JSON policy file path), and
 .BR launch .
-The
-.B launch
-object takes the same settings as
-.BR "start \-\-launch" ,
-but
+Use the
+.B start \-\-launch
+settings, but specify
 .B launch.resources.memory
-must be an integer number of bytes.
+as an integer number of bytes.
 Append a NUL byte to this example request:
 .IP
 .EX
@@ -1163,10 +1144,11 @@ Registration returns before startup is confirmed.
 Closing the connection does not stop the job.
 .TP
 .B List
-List running jobs, oldest first.
+Return running jobs in the same order as
+.BR list .
 .TP
 .BI "Get " id
-Return a running or completed job's record, with its exit status when known.
+Return the job record, including exit status when known.
 .TP
 .BI "Stop " id
 Request cancellation without waiting for the job to stop.
