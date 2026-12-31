@@ -8,6 +8,7 @@
 #[cfg_attr(target_os = "macos", path = "../host/apple/shutdown.rs")]
 mod shutdown;
 
+use super::Connection;
 use anyhow::{Context, Result};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::signal::Signal;
@@ -26,6 +27,14 @@ use std::time::{Duration, Instant};
 
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
 const SIGNALS: [Signal; 3] = [Signal::SIGINT, Signal::SIGTERM, Signal::SIGHUP];
+
+impl Connection {
+    pub(super) fn stdout_closed() -> io::Result<bool> {
+        let stdout = io::stdout();
+        let mut fd = [PollFd::new(stdout.as_fd(), PollFlags::empty())];
+        Ok(poll(&mut fd, 0u8)? != 0)
+    }
+}
 
 /// Waits that end early once the service shuts down.
 #[derive(Clone, Copy)]

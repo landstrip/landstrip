@@ -14,6 +14,7 @@ mod rights;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
+#[path = "../host/windows/service.rs"]
 mod windows;
 
 #[cfg(linux_supported)]
@@ -214,44 +215,6 @@ impl Connection {
             #[cfg(linux_supported)]
             attachments,
         }
-    }
-
-    #[cfg(unix)]
-    fn stdout_closed() -> io::Result<bool> {
-        use nix::poll::{PollFd, PollFlags, poll};
-        use std::os::fd::AsFd;
-
-        let stdout = io::stdout();
-        let mut fd = [PollFd::new(stdout.as_fd(), PollFlags::empty())];
-        Ok(poll(&mut fd, 0u8)? != 0)
-    }
-
-    #[cfg(windows)]
-    fn stdout_closed() -> io::Result<bool> {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType, WriteFile};
-        let output = io::stdout();
-        let handle = output.as_raw_handle();
-        let mut written = 0;
-        if unsafe { GetFileType(handle) } == FILE_TYPE_PIPE
-            && unsafe {
-                WriteFile(
-                    handle,
-                    b"".as_ptr(),
-                    0,
-                    &raw mut written,
-                    std::ptr::null_mut(),
-                )
-            } == 0
-        {
-            let error = io::Error::last_os_error();
-            return if error.kind() == io::ErrorKind::BrokenPipe {
-                Ok(true)
-            } else {
-                Err(error)
-            };
-        }
-        Ok(false)
     }
 
     fn read(&mut self, input: &mut impl BufRead) -> io::Result<bool> {
