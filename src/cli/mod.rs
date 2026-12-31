@@ -3,8 +3,10 @@
 
 mod args;
 #[cfg(linux_supported)]
+#[path = "../host/linux/env_fd.rs"]
 mod env_fd;
 #[cfg(target_os = "windows")]
+#[path = "../host/windows/monitor_pipe.rs"]
 mod monitor_pipe;
 
 use self::args::{Command, Invocation, ParseOutcome, RunCommand};
