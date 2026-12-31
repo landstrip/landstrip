@@ -15,7 +15,7 @@ require_command() {
   command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"
 }
 
-for command in "$CARGO" "$NODE" git; do
+for command in "$CARGO" "$NODE" jq git; do
   require_command "$command"
 done
 
@@ -48,7 +48,7 @@ esac
     "$CARGO" build --features "$features" --target-dir "$test_dir" \
       --config 'build.build-dir="target"' --bin landstrip \
       --message-format=json-render-diagnostics |
-      "$NODE" scripts/landstrip-executable.mjs
+      scripts/landstrip-executable.sh
   )"
 
   printf '==> native supervision and resource smoke tests\n'

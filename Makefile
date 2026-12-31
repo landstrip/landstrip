@@ -57,7 +57,7 @@ install: ## Install landstrip
 	set -euo pipefail; \
 	executable="$$( $(CARGO) build --release --bin landstrip \
 		--message-format=json-render-diagnostics | \
-		$(NODE) scripts/landstrip-executable.mjs )"; \
+		scripts/landstrip-executable.sh )"; \
 	$(INSTALL) -d "$(DESTDIR)$(BINDIR)" "$(DESTDIR)$(MANDIR)/man1" \
 		"$(DESTDIR)$(VARLINKDIR)"; \
 	$(INSTALL) -m 755 "$$executable" "$(DESTDIR)$(BINDIR)/landstrip"

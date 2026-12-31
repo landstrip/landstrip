@@ -46,7 +46,7 @@ The workspace has seven supporting crates under `crates/`:
 
 ## Install on Unix
 
-`make install` requires Node.js to parse Cargo's JSON output.
+`make install` uses `jq` to find the executable in Cargo's JSON output.
 
 ```sh
 make install PREFIX="$HOME/.local"
