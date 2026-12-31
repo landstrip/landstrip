@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 mod abi;
+#[cfg_attr(target_arch = "aarch64", path = "arch/arm64/mod.rs")]
+#[cfg_attr(target_arch = "x86_64", path = "arch/x64/mod.rs")]
 mod arch;
 mod cancel;
 mod dbus;
