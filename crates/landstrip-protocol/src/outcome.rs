@@ -75,7 +75,7 @@ impl DoctorReport {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[allow(clippy::struct_excessive_bools)]
 struct FeatureCapabilities {
@@ -85,7 +85,7 @@ struct FeatureCapabilities {
     process_isolation: bool,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, strum::VariantArray)]
+#[derive(Clone, Debug, Deserialize, Serialize, strum::VariantArray)]
 #[serde(rename_all = "camelCase")]
 enum FilesystemTier {
     AllowWrite,
