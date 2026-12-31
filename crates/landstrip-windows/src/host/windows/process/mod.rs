@@ -281,20 +281,14 @@ impl CommandLine {
     }
 
     fn push_quoted(out: &mut Vec<u16>, arg: &OsStr) -> std::result::Result<(), &'static str> {
-        let mut empty = true;
-        let mut needs_quotes = false;
+        let mut needs_quotes = arg.is_empty();
         for unit in arg.encode_wide() {
             if unit == 0 {
                 return Err("command line contains an interior NUL");
             }
-            empty = false;
             if matches!(unit, 0x20 | 0x09 | 0x0a | 0x22) {
                 needs_quotes = true;
             }
-        }
-        if empty {
-            out.extend_from_slice(&[u16::from(b'"'), u16::from(b'"')]);
-            return Ok(());
         }
         if !needs_quotes {
             out.extend(arg.encode_wide());
