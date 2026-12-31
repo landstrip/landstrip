@@ -161,7 +161,14 @@ pub(super) struct Client {
 
 impl Client {
     fn new(stream: UnixStream, shutdown: Arc<io::PipeReader>) -> io::Result<Self> {
-        if !Self::is_same_user(&stream)? {
+        #[cfg(linux_supported)]
+        let peer_uid = {
+            use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
+            nix::unistd::Uid::from_raw(getsockopt(&stream, PeerCredentials)?.uid())
+        };
+        #[cfg(target_os = "macos")]
+        let (peer_uid, _) = nix::unistd::getpeereid(&stream)?;
+        if peer_uid != nix::unistd::Uid::effective() {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         stream.set_nonblocking(true)?;
@@ -172,24 +179,6 @@ impl Client {
             #[cfg(linux_supported)]
             rights: super::rights::RequestFds::default(),
         })
-    }
-
-    #[cfg(linux_supported)]
-    fn is_same_user(stream: &UnixStream) -> io::Result<bool> {
-        use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
-        Ok(getsockopt(stream, PeerCredentials)?.uid() == nix::unistd::geteuid().as_raw())
-    }
-
-    #[cfg(target_os = "macos")]
-    fn is_same_user(stream: &UnixStream) -> io::Result<bool> {
-        use std::os::fd::AsRawFd;
-        let mut uid = 0;
-        let mut gid = 0;
-        // SAFETY: the connected stream is live and both output pointers are valid.
-        if unsafe { libc::getpeereid(stream.as_raw_fd(), &raw mut uid, &raw mut gid) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(uid == nix::unistd::geteuid().as_raw())
     }
 
     pub(super) fn disconnect_probe(
