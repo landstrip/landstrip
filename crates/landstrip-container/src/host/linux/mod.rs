@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+#[cfg_attr(target_arch = "aarch64", path = "arch/arm64/mod.rs")]
+#[cfg_attr(target_arch = "x86_64", path = "arch/x64/mod.rs")]
 mod arch;
 mod dbus;
 pub mod error;
