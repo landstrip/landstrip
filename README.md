@@ -106,8 +106,8 @@ error.][job-lifecycle]
 
 Load a **policy** with `--policy` (`-p`) and select a **shield** with
 `--shield` (`-s`) to enforce its file and network rules. Without a shield,
-`check` validates policy syntax only. Policies use JSON by default. For YAML,
-add `--policy-format yaml`.
+`check` validates syntax only. Policy files default to JSON. For YAML, use
+`--policy-format yaml`. For standard input (`-p -`), specify the format.
 
 | Platform | Shield            | Execution environment                    |
 | -------- | ----------------- | ---------------------------------------- |
