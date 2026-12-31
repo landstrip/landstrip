@@ -58,7 +58,7 @@ create_tar_artifact() {
   mv "$temporary" "$output"
 }
 
-for command in "$CARGO" jq git "$TAR" "$GZIP"; do
+for command in "$CARGO" jq git "$TAR"; do
   require_command "$command"
 done
 if ! command -v sha256sum >/dev/null 2>&1 && \
@@ -287,36 +287,6 @@ build_appimage() {
     --output "type=local,dest=$output,platform-split=false" "$context"
 }
 
-needs_zigbuild=0
-rust_host_triple=
-validated=()
-for platform in "${requested[@]}"; do
-  entry="$(platform_entry "$platform")" \
-    || die "unknown platform: $platform (supported: ${supported_platforms[*]})"
-  for previous in ${validated[@]+"${validated[@]}"}; do
-    [[ "$platform" != "$previous" ]] || die "duplicate platform: $platform"
-  done
-  validated+=("$platform")
-  if [[ "$platform" == linux-* ]]; then
-    require_command "$CONTAINER"
-    continue
-  fi
-  if [[ -z "$rust_host_triple" ]]; then
-    require_command "$RUSTC"
-    rust_host_triple="$("$RUSTC" --print host-tuple)"
-    [[ -n "$rust_host_triple" ]] || die "cannot determine rustc host triple"
-  fi
-  IFS='|' read -r _ triple _ <<<"$entry"
-  if [[ "$triple" != "$rust_host_triple" ]]; then
-    needs_zigbuild=1
-  fi
-done
-
-if ((needs_zigbuild)); then
-  require_command "$CARGO_ZIGBUILD"
-  require_command "$ZIG"
-fi
-
 built=()
 failed=()
 
@@ -362,15 +332,40 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir -p "$stage_root/artifacts"
 
+rust_host_triple=
+validated=()
 for platform in "${requested[@]}"; do
   entry="$(platform_entry "$platform")" \
     || die "unknown platform: $platform (supported: ${supported_platforms[*]})"
+  for previous in ${validated[@]+"${validated[@]}"}; do
+    [[ "$platform" != "$previous" ]] || die "duplicate platform: $platform"
+  done
+  validated+=("$platform")
+  IFS='|' read -r _ triple binary <<<"$entry"
+  set_artifact_names "$platform"
+  if [[ "$platform" == linux-* ]]; then
+    require_command "$CONTAINER"
+  elif ! stage_prebuilt "$platform" "$binary"; then
+    if [[ -z "$rust_host_triple" ]]; then
+      require_command "$GZIP"
+      require_command "$RUSTC"
+      rust_host_triple="$("$RUSTC" --print host-tuple)"
+      [[ -n "$rust_host_triple" ]] || die "cannot determine rustc host triple"
+    fi
+    if [[ "$triple" != "$rust_host_triple" ]]; then
+      require_command "$CARGO_ZIGBUILD"
+      require_command "$ZIG"
+    fi
+  fi
+done
 
+for platform in "${requested[@]}"; do
+  entry="$(platform_entry "$platform")"
   IFS='|' read -r _ triple binary <<<"$entry"
   bin_dir="$stage_root/$platform/bin"
   set_artifact_names "$platform"
 
-  if stage_prebuilt "$platform" "$binary"; then
+  if [[ -f "$stage_root/artifacts/$artifact" ]]; then
     built+=("$platform")
     continue
   fi
