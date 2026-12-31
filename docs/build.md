@@ -106,9 +106,10 @@ contain one executable. Linux ships an AppImage.
 Run `make publish-check VERSION=X.Y.Z` at the clean release commit before
 creating the tag. Put the six packages and their twelve receipts in
 `.git/releases/X.Y.Z/` or pass `ASSETS=/absolute/path` to both targets.
-The directory must contain only those 18 files. The check uses Git, Node.js,
-`gh`, Cargo, tar and curl. It runs `cargo owner --list` to check credential
-lookup, not permission to publish. It does not create a release or upload files.
+The directory must contain only those 18 files. The check uses Bash, Git,
+`jq`, `gh`, Cargo, tar, curl and `sha256sum` or `shasum`. It runs
+`cargo owner --list` to check credential lookup, not permission to publish.
+It does not create a release or upload files.
 
 The signed tag `X.Y.Z` must point to `HEAD`. Include `landstrip: <full SHA>`
 and the output of `LC_ALL=C shasum -a 256 *` from the asset directory in its

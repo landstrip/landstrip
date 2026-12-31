@@ -50,7 +50,7 @@ publish publish-check:
 	@set -euo pipefail; \
 		work="$$(mktemp -d "$${TMPDIR:-/tmp}/landstrip-publish.XXXXXXXX")"; \
 		trap 'rm -rf "$$work"' EXIT; \
-		CARGO="$(CARGO)" "$(NODE)" scripts/publish.mjs "$@" "$$work"
+		CARGO="$(CARGO)" ./scripts/publish.sh "$@" "$$work"
 
 install: SHELL := /bin/bash
 install: ## Install landstrip
