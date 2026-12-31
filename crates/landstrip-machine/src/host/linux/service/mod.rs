@@ -1314,15 +1314,14 @@ impl Process {
         let empty_fd = flags & libc::AT_EMPTY_PATH != 0 && copied_path.is_empty_non_null();
         let path = copied_path.as_path();
         let _cwd = self.policy.read_cwd();
-        let guest_dfd = is_at.then(|| GuestFd::from_reg(arguments[0]));
-        let uses_dfd = guest_dfd.is_some_and(|dfd| dfd.policy_dirfd() != GuestFd::at_fdcwd())
-            && (empty_fd || !path.is_absolute());
+        let guest_dfd = is_at
+            .then(|| GuestFd::from_reg(arguments[0]))
+            .filter(|dfd| {
+                dfd.policy_dirfd() != GuestFd::at_fdcwd() && (empty_fd || !path.is_absolute())
+            });
         let mut dfd_invalid = false;
-        let pinned_dfd = if uses_dfd {
-            match guest_dfd
-                .unwrap_or_else(|| GuestFd::from_raw(-1))
-                .pin_with_cloexec()
-            {
+        let pinned_dfd = if let Some(dfd) = guest_dfd {
+            match dfd.pin_with_cloexec() {
                 Ok(pinned) => Some(pinned),
                 Err(Errno::EBADF) => {
                     dfd_invalid = true;

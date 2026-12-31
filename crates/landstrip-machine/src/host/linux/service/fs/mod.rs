@@ -982,17 +982,10 @@ impl PinnedDir {
         guest_dfd: Option<GuestFd>,
         active: bool,
     ) -> std::result::Result<Self, Errno> {
-        if !active {
-            return Ok(Self::Cwd);
+        match Self::guest(guest_dfd, active)? {
+            Self::Cwd if active => Pinned::open_cwd(policy).map(Self::Pinned),
+            dir => Ok(dir),
         }
-        if let Some(dfd) = guest_dfd.filter(|dfd| dfd.policy_dirfd() != GuestFd::at_fdcwd()) {
-            return match dfd.pin() {
-                Ok(fd) => Ok(Self::Pinned(fd)),
-                Err(Errno::EBADF) => Ok(Self::Invalid),
-                Err(errno) => Err(errno),
-            };
-        }
-        Pinned::open_cwd(policy).map(Self::Pinned)
     }
 
     fn as_base(&self) -> DirBase<'_> {
