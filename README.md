@@ -3,7 +3,7 @@
 <img src="artwork/readme-tagline.svg" width="577"
      alt="Restrict a command's file and network access on Linux, macOS or Windows."><br clear="left">
 
-[Install](#installation) · [Usage](#usage) · [Resource limits](#resource-limits)
+[Install](#installation) | [Usage](#usage) | [Resource limits](#resource-limits)
 
 ```mermaid
 ---
