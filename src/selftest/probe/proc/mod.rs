@@ -474,14 +474,15 @@ impl SignalSuite {
         RT_SEQ.store(0, Ordering::Release);
         let pid = unsafe { libc::getpid() };
         let uid = unsafe { libc::getuid() };
-        for token in [0x101_usize, 0x202, 0x303] {
+        let tokens = [0x101, 0x202, 0x303];
+        for token in tokens {
             let mut info = Self::queue_info(sig, pid, uid, token);
             unsafe { libc::syscall(libc::SYS_rt_sigqueueinfo, pid, sig, info.as_mut_ptr()) }
                 .os_result()?;
         }
         unsafe { libc::sigprocmask(libc::SIG_SETMASK, &raw const prev, std::ptr::null_mut()) }
             .os_result()?;
-        if RT_SEQ.load(Ordering::Acquire) != 3 || Self::values(3) != [0x101, 0x202, 0x303] {
+        if RT_SEQ.load(Ordering::Acquire) != tokens.len() || Self::values(tokens.len()) != tokens {
             return Err(ProbeError::broken(
                 "queued RT signals were not delivered in order",
             ));
@@ -510,7 +511,7 @@ impl SignalSuite {
         }
         let tid = thread_tid.load(Ordering::Acquire);
         let mut targeted = Self::queue_info(sig, pid, uid, 0x777);
-        let queued = unsafe {
+        unsafe {
             libc::syscall(
                 libc::SYS_rt_tgsigqueueinfo,
                 pid,
@@ -519,8 +520,7 @@ impl SignalSuite {
                 targeted.as_mut_ptr(),
             )
         }
-        .os_result();
-        queued?;
+        .os_result()?;
         ready.store(true, Ordering::Release);
         handle
             .join()
