@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use crate::mutations::mutations;
-
 mutations! {
-    pub(in crate::host::linux) static MUTATIONS;
     rename(old_path, new_path) => Reparent, MACHINE | LANDLOCK [
         (None, old_path, Never), (None, new_path, Never),
     ];

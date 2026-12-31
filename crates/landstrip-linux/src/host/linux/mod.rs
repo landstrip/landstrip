@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-mod arch;
 pub mod dbus;
 pub mod denial;
 pub mod errno;

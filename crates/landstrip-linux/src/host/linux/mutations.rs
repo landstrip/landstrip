@@ -3,9 +3,9 @@
 
 //! Syscall mutation metadata shared by the filesystem brokers.
 
-use super::arch::MUTATIONS;
 use super::mediation::Mutation;
 use super::path_resolution::SymlinkMode;
+use arch::MUTATIONS;
 use bitflags::bitflags;
 use syscalls::{Sysno, SysnoMap, SysnoSet};
 
@@ -60,7 +60,7 @@ impl PathSpec {
 }
 
 bitflags! {
-    pub(super) struct Route: u8 {
+    struct Route: u8 {
         const MACHINE = 1;
         const BROKER = 2;
         const LANDLOCK = 4;
@@ -75,7 +75,7 @@ pub struct MutationSpec {
     pub mutation: Mutation,
     /// Path arguments named by the syscall.
     pub paths: &'static [PathSpec],
-    pub(super) route: Route,
+    route: Route,
 }
 
 impl MutationSpec {
@@ -116,15 +116,13 @@ impl MutationSpec {
 }
 
 macro_rules! mutations {
-    (@table $vis:vis static $table:ident; $(
+    (@table $(
         $syscall:ident($($arg:ident),*) => $kind:ident, $route:ident $(| $other:ident)?
         [$(($dirfd:expr, $path:ident, $follow:expr)),* $(,)?];
     )+) => {
-        $vis static $table: &[(syscalls::Sysno, &crate::mutations::MutationSpec)] = {
-            use crate::mediation::Mutation;
-            use crate::mutations::Follow::{Always, Flag, Never, Unless};
-            use crate::mutations::{MutationSpec, PathSpec, Route};
-            use syscalls::Sysno;
+        pub(super) static MUTATIONS: &[(syscalls::Sysno, &super::MutationSpec)] = {
+            use super::Follow::{Always, Flag, Never, Unless};
+            use super::{Mutation, MutationSpec, PathSpec, Route, Sysno};
 
             &[$(
                 (Sysno::$syscall, &const {
@@ -140,9 +138,9 @@ macro_rules! mutations {
             )+]
         };
     };
-    ($vis:vis static $table:ident; $($extra:tt)*) => {
-        crate::mutations::mutations! {
-            @table $vis static $table;
+    ($($extra:tt)*) => {
+        mutations! {
+            @table
             renameat2(old_dirfd, old_path, new_dirfd, new_path, flags)
                 => Reparent, MACHINE | LANDLOCK [
                 (Some(old_dirfd), old_path, Never), (Some(new_dirfd), new_path, Never),
@@ -196,7 +194,9 @@ macro_rules! mutations {
     };
 }
 
-pub(super) use mutations;
+#[cfg_attr(target_arch = "aarch64", path = "arch/arm64/mutations.rs")]
+#[cfg_attr(target_arch = "x86_64", path = "arch/x64/mutations.rs")]
+mod arch;
 
 static MUTATION_INDEX: SysnoMap<&MutationSpec> = {
     let mut seen = SysnoSet::empty();
