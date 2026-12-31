@@ -5,7 +5,6 @@
 set -euo pipefail
 
 CARGO="${CARGO:-cargo}"
-NODE="${NODE:-node}"
 die() {
   printf '%s\n' "$1" >&2
   exit 1
@@ -15,7 +14,7 @@ require_command() {
   command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"
 }
 
-for command in "$CARGO" "$NODE" jq git timeout; do
+for command in "$CARGO" jq git timeout; do
   require_command "$command"
 done
 
@@ -35,18 +34,17 @@ host_platform=$(./scripts/host-platform.sh)
   features=selftest
   [[ "$host_platform" == linux-* ]] && features+=,appimage
   printf '==> cargo build --features %s\n' "$features"
-  test_binary="$(
-    "$CARGO" build --features "$features" --target-dir "$test_dir" \
-      --config 'build.build-dir="target"' --bin landstrip \
-      --message-format=json-render-diagnostics |
-      scripts/landstrip-executable.sh
-  )"
+  "$CARGO" build --features "$features" --target-dir "$test_dir" \
+    --config 'build.build-dir="target"' --bin landstrip --example varlink_peer \
+    --message-format=json-render-diagnostics >"$test_dir/build.json"
+  test_binary=$(scripts/landstrip-executable.sh <"$test_dir/build.json")
+  peer=$(scripts/landstrip-executable.sh varlink_peer example <"$test_dir/build.json")
 
   printf '==> native supervision and resource smoke tests\n'
   ./scripts/check-native-run.sh "$test_binary"
 
   printf '==> Varlink service smoke test\n'
-  "$NODE" "$repo_root/scripts/check-varlink.mjs" "$test_binary"
+  ./scripts/check-varlink.sh "$test_binary" "$peer"
 
   printf '==> Sandbox Varlink interface check\n'
   "$CARGO" run -p landstrip-protocol --example sandbox_interface -- --check

@@ -10,7 +10,6 @@ CARGO ?= cargo
 CARGO_ZIGBUILD ?= cargo-zigbuild
 CONTAINER ?= $(if $(shell command -v container),container,docker)
 INSTALL ?= install
-NODE ?= node
 RM ?= rm -f
 GROFF ?= groff
 LEXGROG ?= lexgrog
@@ -87,4 +86,4 @@ clean: ## Remove build artifacts
 	done
 
 ci: ## Check native builds, services and sandbox behavior
-	CARGO="$(CARGO)" NODE="$(NODE)" ./scripts/ci.sh
+	CARGO="$(CARGO)" ./scripts/ci.sh

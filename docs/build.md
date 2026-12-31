@@ -156,9 +156,8 @@ a run. A failed case prints its own seed: use `--reproduce N SCENARIO` to rerun
 just that case with the same build and shield.
 
 `make ci` checks the native CLI, Varlink service, interface definitions,
-formatting and lints. It uses Bash, Git, Node.js, `jq` and `timeout`. On
-Windows, run it in Git Bash with GNU `timeout` on your path before the
-Windows command.
+formatting and lints. It uses Bash, Git, `jq` and `timeout`. On Windows, run
+it in Git Bash with GNU `timeout` on your path before the Windows command.
 
 ## License
 
