@@ -15,7 +15,7 @@ require_command() {
   command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"
 }
 
-for command in "$CARGO" "$NODE" jq git; do
+for command in "$CARGO" "$NODE" jq git timeout; do
   require_command "$command"
 done
 
@@ -43,7 +43,7 @@ host_platform=$(./scripts/host-platform.sh)
   )"
 
   printf '==> native supervision and resource smoke tests\n'
-  "$NODE" "$repo_root/scripts/check-native-run.mjs" "$test_binary"
+  ./scripts/check-native-run.sh "$test_binary"
 
   printf '==> Varlink service smoke test\n'
   "$NODE" "$repo_root/scripts/check-varlink.mjs" "$test_binary"
