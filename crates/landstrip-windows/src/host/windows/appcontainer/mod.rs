@@ -257,7 +257,7 @@ impl StaleLoopbackProfile {
         let mut stale = Vec::new();
         for entry in fs::read_dir(state_dir).map_err(LandstripError::sandbox_setup)? {
             let entry = entry.map_err(LandstripError::sandbox_setup)?;
-            let Some(moniker) = entry.file_name().to_str().map(str::to_owned) else {
+            let Ok(moniker) = entry.file_name().into_string() else {
                 continue;
             };
             let Some(pid) = Self::pid_from_moniker(&moniker) else {
