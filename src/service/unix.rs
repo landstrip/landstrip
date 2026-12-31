@@ -8,7 +8,6 @@
 #[cfg_attr(target_os = "macos", path = "../host/apple/shutdown.rs")]
 mod shutdown;
 
-use super::MAX_CLIENTS;
 use anyhow::{Context, Result};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::signal::Signal;
@@ -85,6 +84,7 @@ impl<'a> Listener<'a> {
 
     pub(super) fn serve(
         path: &'a Path,
+        max_clients: u16,
         handle: impl Fn(&mut Client) -> io::Result<()> + Send + Sync + 'static,
     ) -> Result<()> {
         let signals = Shutdown::new().context("watch termination signals")?;
@@ -114,7 +114,7 @@ impl<'a> Listener<'a> {
                     Err(error) => return Err(error).context("accept a client"),
                 };
                 clients.retain(|client| !client.is_finished());
-                if clients.len() == usize::from(MAX_CLIENTS) {
+                if clients.len() == usize::from(max_clients) {
                     continue;
                 }
                 let shutdown = Arc::clone(&shutdown);

@@ -39,9 +39,9 @@ use std::time::{Duration, Instant};
 use varlink::{Call, ConnectionHandler, VarlinkService};
 
 #[cfg(windows)]
-use crate::host::Pipe as Client;
+use crate::host::Pipe as Listener;
 #[cfg(unix)]
-use unix::Client;
+use unix::Listener;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CLIENTS: u16 = 64;
@@ -144,7 +144,7 @@ impl Service {
         };
         // Leave half the connection workers available for requests such as Stop.
         let wait_slots = Arc::new(WaitSlots::new(usize::from(MAX_CLIENTS / 2)));
-        let handle = move |client: &mut Client| {
+        Listener::serve(endpoint, MAX_CLIENTS, move |client| {
             let jobs = Jobs {
                 launcher: launcher.clone(),
                 wait_slots: Arc::clone(&wait_slots),
@@ -172,11 +172,7 @@ impl Service {
                 #[cfg(linux_supported)]
                 connection.attachments.clear();
             }
-        };
-        #[cfg(unix)]
-        return unix::Listener::serve(endpoint, handle);
-        #[cfg(windows)]
-        Client::serve(endpoint, MAX_CLIENTS, handle)
+        })
     }
 }
 
