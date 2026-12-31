@@ -92,8 +92,9 @@ cargo run -p landstrip-protocol --example sandbox_interface \
 ## Native packages
 
 Run `make package PLATFORMS=darwin-arm64` to build one target, or omit
-`PLATFORMS` to build all six. Packaging uses Cargo, Node.js, tar and gzip.
-It does not read npm manifests. Non-Linux cross builds use cargo-zigbuild.
+`PLATFORMS` to build all six. Packaging uses Bash, Git, Cargo, `jq`, tar, gzip
+and either `sha256sum` or `shasum`. Non-Linux cross builds use cargo-zigbuild.
+Packaging does not read npm manifests.
 
 Each file under `artifacts/` has a SHA-256 receipt and a source commit ID
 in adjacent `.sha256` and `.commit` files. Darwin and Windows archives

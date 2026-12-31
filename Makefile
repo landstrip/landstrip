@@ -41,7 +41,7 @@ check-man: man/man1/landstrip.1 ## Lint landstrip(1)
 
 package: ## Package release binaries
 	CARGO="$(CARGO)" CARGO_ZIGBUILD="$(CARGO_ZIGBUILD)" CONTAINER="$(CONTAINER)" \
-		NODE="$(NODE)" ./scripts/package.sh $(PLATFORMS)
+		./scripts/package.sh $(PLATFORMS)
 
 publish-check: ## Check native release inputs and crates.io before tagging
 publish: ## Publish the signed native release and workspace crates

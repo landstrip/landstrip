@@ -21,12 +21,10 @@ CARGO="${CARGO:-cargo}"
 RUSTC="${RUSTC:-rustc}"
 CARGO_ZIGBUILD="${CARGO_ZIGBUILD:-cargo-zigbuild}"
 CONTAINER="${CONTAINER:-docker}"
-NODE="${NODE:-node}"
 GZIP="${GZIP:-gzip}"
 TAR="${TAR:-tar}"
 ZIG="${ZIG:-zig}"
 
-export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--no-deprecation"
 export PATH="${HOME}/.cargo/bin:${PATH}"
 
 die() {
@@ -40,13 +38,10 @@ require_command() {
 
 create_tar_artifact() {
   local source_dir="$1" binary="$2" output="$3"
-  local temporary="$output.tmp.$$"
-
-  "$NODE" -e '
-    const {utimesSync} = require("node:fs");
-    const seconds = Number(process.argv[2]);
-    utimesSync(process.argv[1], seconds, seconds);
-  ' "$source_dir/$binary" "$SOURCE_DATE_EPOCH"
+  local temporary="$output.tmp.$$" timestamp
+  timestamp=$(jq -nj --argjson epoch "$SOURCE_DATE_EPOCH" \
+    '$epoch | strftime("%Y%m%d%H%M.%S")')
+  TZ=UTC0 touch -t "$timestamp" "$source_dir/$binary"
 
   if ! {
     if [[ "$tar_flavor" == gnu ]]; then
@@ -63,7 +58,7 @@ create_tar_artifact() {
   mv "$temporary" "$output"
 }
 
-for command in "$CARGO" "$NODE" git "$TAR" "$GZIP"; do
+for command in "$CARGO" jq git "$TAR" "$GZIP"; do
   require_command "$command"
 done
 if ! command -v sha256sum >/dev/null 2>&1 && \
@@ -91,22 +86,17 @@ export SOURCE_DATE_EPOCH
 
 version="$(
   "$CARGO" metadata --locked --format-version 1 --no-deps |
-    "$NODE" -e '
-      const {packages} = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
-      process.stdout.write(packages.find(pkg => pkg.name === "landstrip").version);
-    '
+    jq -ej '.packages[] | select(.name == "landstrip") | .version'
 )"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "invalid Cargo version: $version"
 printf 'packaging landstrip %s (%s)\n' "$version" "${head_commit:0:12}"
 
 # Resolve relative CARGO_TARGET_DIR from the repository root, where Cargo runs.
-package_target_root="$(
-  "$NODE" -e '
-    const [root, target] = process.argv.slice(1);
-    const { isAbsolute } = require("node:path");
-    process.stdout.write(isAbsolute(target) ? target : root + "/" + target);
-  ' "$repo_root" "${CARGO_TARGET_DIR:-target/package}"
-)"
+package_target_root=${CARGO_TARGET_DIR:-target/package}
+case "$package_target_root" in
+  /*|[A-Za-z]:[\\/]*|\\\\*) ;;
+  *) package_target_root="$repo_root/$package_target_root" ;;
+esac
 
 # Release outputs produced on another host (e.g. ad-hoc signed Mach-O binaries
 # exported from macOS) are staged as-is instead of being rebuilt here.
