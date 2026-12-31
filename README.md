@@ -108,10 +108,11 @@ error.][job-lifecycle]
 
 ### File and network access
 
-Load a **policy** with `--policy` (`-p`) and enforce it with a **shield**
-(`--shield` or `-s`). Without a shield, `check` validates syntax only.
-Policy files default to JSON. Use `--policy-format yaml` for YAML. When reading
-from standard input (`-p -`), specify the format explicitly.
+Use `--policy` (`-p`) to load a policy and `--shield` (`-s`) to enforce it.
+Pass the same shield to `check` to verify that the host and shield support the
+policy. Without a shield, `check` validates syntax only.
+
+Policy files default to JSON. See [policy input] for YAML and standard input.
 
 | Platform | Shield            | Execution environment                    |
 | -------- | ----------------- | ---------------------------------------- |
@@ -140,9 +141,10 @@ Save this policy as `policy.json` in a project directory:
 ```
 
 The policy permits project writes except to `.env` and `*.pem` files, limits
-reads under `~/.ssh` to `config`, and blocks direct TCP and UDP traffic. In a
-POSIX shell, run `shield=container` on Linux or `shield=seatbelt` on macOS. Then
-check the host and policy and write a checksum inside the sandbox:
+reads under `~/.ssh` to `config`, and blocks direct TCP and UDP traffic.
+
+In a POSIX shell, run `shield=container` on Linux or `shield=seatbelt` on macOS.
+Then check the host and policy and write a checksum inside the sandbox:
 
 ```sh
 npx landstrip doctor -s "$shield"
@@ -226,6 +228,7 @@ See [Artwork](ARTWORK.md) for image and diagram licenses and font credits.
 [Jobs reference]: https://landstrip.github.io/landstrip.1.html#Jobs
 [job ownership]:
   https://landstrip.github.io/landstrip.1.html#Job_ownership_and_timeouts
+[policy input]: https://landstrip.github.io/landstrip.1.html#Policy_input
 [path matching]: https://landstrip.github.io/landstrip.1.html#Paths
 [policy merging]: https://landstrip.github.io/landstrip.1.html#POLICY
 [exit codes]: https://landstrip.github.io/landstrip.1.html#EXIT_STATUS
