@@ -1032,7 +1032,6 @@ fn parse_policy_path(path: &str) -> Result<String, String> {
 }
 
 #[cfg(unix)]
-#[derive(Debug)]
 enum SocketTarget {
     Fd(RawFd),
     Path(PathBuf),
@@ -1043,7 +1042,7 @@ fn parse_monitor_socket(value: &OsStr) -> Result<SocketTarget, String> {
     let value = value.as_bytes();
     if let Some(fd) = value.strip_prefix(b"fd:") {
         return std::str::from_utf8(fd)
-            .map_err(|_| "fd must be an integer greater than or equal to 3".to_owned())
+            .map_err(|_| INVALID_FD.to_owned())
             .and_then(parse_fd)
             .map(SocketTarget::Fd);
     }
@@ -1110,13 +1109,13 @@ impl SocketTarget {
 }
 
 #[cfg(unix)]
+const INVALID_FD: &str = "fd must be an integer greater than or equal to 3";
+
+#[cfg(unix)]
 fn parse_fd(value: &str) -> Result<RawFd, String> {
-    let fd = value
-        .parse::<RawFd>()
-        .map_err(|_| "fd must be an integer greater than or equal to 3".to_owned())?;
-    if fd < 3 {
-        return Err("fd must be an integer greater than or equal to 3".to_owned());
-    }
+    let Ok(fd @ 3..) = value.parse::<RawFd>() else {
+        return Err(INVALID_FD.to_owned());
+    };
 
     // SAFETY: F_GETFD only inspects the scalar descriptor number.
     if unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
