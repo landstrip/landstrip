@@ -234,10 +234,7 @@ impl Store {
                     jobs.push(job);
                 }
                 Ok(None) => (),
-                Err(error)
-                    if error
-                        .downcast_ref::<io::Error>()
-                        .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) => {}
+                Err(error) if Self::is_not_found(&error) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -251,11 +248,14 @@ impl Store {
             .map_err(|error| Self::lookup_error(id, error))
     }
 
-    fn lookup_error(id: &JobId, error: anyhow::Error) -> anyhow::Error {
-        if error
+    fn is_not_found(error: &anyhow::Error) -> bool {
+        error
             .downcast_ref::<io::Error>()
             .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
-        {
+    }
+
+    fn lookup_error(id: &JobId, error: anyhow::Error) -> anyhow::Error {
+        if Self::is_not_found(&error) {
             error.context(NoSuchJob(id.clone()))
         } else {
             error
