@@ -231,9 +231,7 @@ impl SandboxContext {
         if let Some(dir) = cwd {
             cmd.current_dir(dir);
         }
-        for &(key, val) in env_overrides {
-            cmd.env(key, val);
-        }
+        cmd.envs(env_overrides.iter().copied());
         Self::collect_child(cmd, None, None, Duration::from_secs(15))
     }
 
@@ -245,10 +243,9 @@ impl SandboxContext {
         };
         let stage = scratch.path();
         let mut cmd = Command::new(&self.exe);
-        cmd.arg("run").args(self.shields.cli_args());
-        for &(key, val) in spec.env_overrides {
-            cmd.env(key, val);
-        }
+        cmd.arg("run")
+            .args(self.shields.cli_args())
+            .envs(spec.env_overrides.iter().copied());
         if let Some(cwd) = spec.cwd {
             let launch = serde_json::json!({"execution": {"cwd": cwd}});
             cmd.arg("--launch").arg(format!("json:{launch}"));
