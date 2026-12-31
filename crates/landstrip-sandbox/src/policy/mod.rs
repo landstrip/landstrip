@@ -271,34 +271,24 @@ impl AccessPolicy {
 
     #[must_use]
     pub fn read_reason(&self, path: &Path) -> Option<DenialReason> {
-        match &self.read_access {
-            ReadAccess::Unrestricted => None,
-            ReadAccess::AllowRoots(roots) => {
-                if self.read_denials.is_denied(path) {
-                    Some(DenialReason::DenyMatch)
-                } else if path.is_under_any(roots)
-                    || self.read_denials.carveouts.matches_pattern(path)
-                {
-                    None
-                } else {
-                    Some(DenialReason::AllowMiss)
-                }
-            }
+        let allow_roots = match &self.read_access {
+            ReadAccess::Unrestricted => return None,
+            _ if self.read_denials.is_denied(path) => return Some(DenialReason::DenyMatch),
+            ReadAccess::AllowRoots(roots) => roots,
             ReadAccess::OutsideDenied {
                 denied_roots,
                 allow_roots,
             } => {
-                if self.read_denials.is_denied(path) {
-                    Some(DenialReason::DenyMatch)
-                } else if !path.is_under_any(denied_roots)
-                    || path.is_under_any(allow_roots)
-                    || self.read_denials.carveouts.matches_pattern(path)
-                {
-                    None
-                } else {
-                    Some(DenialReason::AllowMiss)
+                if !path.is_under_any(denied_roots) {
+                    return None;
                 }
+                allow_roots
             }
+        };
+        if path.is_under_any(allow_roots) || self.read_denials.carveouts.matches_pattern(path) {
+            None
+        } else {
+            Some(DenialReason::AllowMiss)
         }
     }
 
