@@ -162,9 +162,27 @@ prepare_crates() {
 }
 
 registry_state() {
-  local name=$1 sum=$2 state
-  # A 404 or malformed index is not evidence that a version is available.
-  state=$(run "$CURL" -q --fail --silent --show-error "https://index.crates.io/la/nd/$name" |
+  local name=$1 sum=$2 state status index
+  index=$(mktemp "$work/index-XXXXXXXX") || die "cannot stage crates.io index for $name"
+  status=$(command "$CURL" -q --silent --output "$index" --write-out '%{http_code}' \
+    "https://index.crates.io/la/nd/$name" 2>/dev/null) ||
+    die "crates.io index request failed for $name (curl $?)"
+  [[ $status =~ ^[0-9]{3}$ ]] || die "invalid crates.io index status for $name"
+  if [[ $status == 404 ]]; then
+    status=$(command "$CURL" -q --silent --output "$index.api" --write-out '%{http_code}' \
+      --user-agent "landstrip-release/$version (https://github.com/landstrip/landstrip)" \
+      "https://crates.io/api/v1/crates/$name" 2>/dev/null) ||
+      die "crates.io API request failed for $name (curl $?)"
+    [[ $status =~ ^[0-9]{3}$ ]] || die "invalid crates.io API status for $name"
+    [[ $status == 404 ]] || die "crates.io index missing for $name but API returned HTTP $status"
+    json 'parse == {errors: [{detail: "crate `\($name)` does not exist"}]}' \
+      --arg name "$name" <"$index.api" >/dev/null ||
+      die "crates.io API did not confirm that $name is missing"
+    printf 'pending\n'
+    return
+  fi
+  [[ $status == 200 ]] || die "crates.io index returned HTTP $status for $name"
+  state=$(
     json '
       rtrimstr("\n") | split("\n") | map(parse) |
       select(length > 0 and all(.[]; .name == $name and (.vers | type == "string") and
@@ -173,8 +191,8 @@ registry_state() {
       if length == 0 then "pending"
       elif length == 1 and .[0].yanked == false and .[0].cksum == $sum then "published"
       else "conflict" end
-    ' --arg name "$name" --arg version "$version" --arg sum "$sum") ||
-    die "invalid crates.io index for $name"
+    ' --arg name "$name" --arg version "$version" --arg sum "$sum" <"$index"
+  ) || die "invalid crates.io index for $name"
   [[ $state == pending || $state == published ]] ||
     die "crates.io has different or yanked content for $name@$version"
   printf '%s\n' "$state"

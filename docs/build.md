@@ -111,6 +111,9 @@ The directory must contain only those 18 files. The check uses Bash, Git,
 `cargo owner --list` to check credential lookup, not permission to publish.
 It does not create a release or upload files.
 
+If the crates.io index returns 404, both targets allow a first publication
+only if the crates.io API also returns 404 and names that crate as missing.
+
 The signed tag `X.Y.Z` must point to `HEAD`. Include `landstrip: <full SHA>`
 and the output of `LC_ALL=C shasum -a 256 *` from the asset directory in its
 message. Once the same tag is on `origin` and verified by GitHub, run
