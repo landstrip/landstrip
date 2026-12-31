@@ -474,9 +474,8 @@ impl SysCheck {
     /// reports it. The C library substitutes its own hardware capabilities.
     fn auxv() -> ProbeResult<Vec<u8>> {
         let bytes = std::fs::read("/proc/self/auxv")?;
-        let mut words = bytes
-            .chunks_exact(size_of::<u64>())
-            .map(|word| u64::from_ne_bytes(word.try_into().unwrap_or_default()));
+        let (words, _) = bytes.as_chunks();
+        let mut words = words.iter().copied().map(u64::from_ne_bytes);
         loop {
             let (Some(key), Some(value)) = (words.next(), words.next()) else {
                 return Err(ProbeError::broken("auxv ends without AT_NULL"));
