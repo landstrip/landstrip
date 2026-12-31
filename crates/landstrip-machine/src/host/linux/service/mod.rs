@@ -291,25 +291,10 @@ impl VforkSync {
         let stream = rx.get_mut();
         let mut header = [0_u8; 8];
         let mut page = vec![0_u8; usize::try_from(PAGE_BYTES).unwrap_or(4096)];
-        while Self::read_frame_part(stream, &mut header) {
-            if !Self::read_frame_part(stream, &mut page) {
-                break;
-            }
+        while stream.read_exact(&mut header).is_ok() && stream.read_exact(&mut page).is_ok() {
             let guest_addr = u64::from_le_bytes(header);
             let _ = memory.write(guest_addr, &page);
         }
-    }
-
-    fn read_frame_part(stream: &mut UnixStream, mut buf: &mut [u8]) -> bool {
-        while !buf.is_empty() {
-            match stream.read(buf) {
-                Ok(0) => return false,
-                Ok(n) => buf = &mut buf[n..],
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => return false,
-            }
-        }
-        true
     }
 
     fn send_all(fd: RawFd, mut bytes: &[u8]) -> bool {
