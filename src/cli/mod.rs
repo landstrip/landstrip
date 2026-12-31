@@ -5,6 +5,9 @@ mod args;
 #[cfg(linux_supported)]
 #[path = "../host/linux/env_fd.rs"]
 mod env_fd;
+#[cfg(linux_supported)]
+#[path = "../host/linux/monitor.rs"]
+mod monitor;
 #[cfg(target_os = "windows")]
 #[path = "../host/windows/monitor_pipe.rs"]
 mod monitor_pipe;
@@ -97,8 +100,12 @@ impl Invocation {
         match &mut self.command {
             Command::Run(shields, command, options) => {
                 let program = command.tool.to_string_lossy().into_owned();
-                JobControl::supervise(options, program, |control| command.run(*shields, control))
-                    .map(CommandOutcome::Exit)
+                let code = JobControl::supervise(options, program, |control| {
+                    command.run(*shields, control)
+                })?;
+                #[cfg(linux_supported)]
+                command.finish_monitor();
+                Ok(CommandOutcome::Exit(code))
             }
             Command::Job(endpoint, request) => request.call(endpoint.as_deref()),
             Command::Check(endpoint, shields, request) => PolicyRequest::Check {
@@ -162,6 +169,8 @@ impl Invocation {
                 #[cfg(unix)]
                 MonitorLink::new(&Varlink, command.monitor_stream.as_ref().map(AsFd::as_fd))
                     .emit(&event);
+                #[cfg(linux_supported)]
+                command.finish_monitor();
                 #[cfg(target_os = "windows")]
                 monitor_pipe::MonitorPipe::emit(command.monitor_pipe.as_ref(), &event);
             }
