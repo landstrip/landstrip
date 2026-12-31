@@ -342,7 +342,7 @@ dependencies = [
 
 [[package]]
 name = "landstrip"
-version = "0.28.1"
+version = "0.28.2"
 dependencies = [
  "anyhow",
  "argh",
@@ -379,7 +379,7 @@ dependencies = [
 
 [[package]]
 name = "landstrip-container"
-version = "0.28.1"
+version = "0.28.2"
 dependencies = [
  "anyhow",
  "goblin",
@@ -402,7 +402,7 @@ dependencies = [
 
 [[package]]
 name = "landstrip-linux"
-version = "0.28.1"
+version = "0.28.2"
 dependencies = [
  "anyhow",
  "bitflags 2.13.2",
@@ -425,7 +425,7 @@ dependencies = [
 
 [[package]]
 name = "landstrip-machine"
-version = "0.28.1"
+version = "0.28.2"
 dependencies = [
  "anyhow",
  "clear-cache",
@@ -454,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "landstrip-macos"
-version = "0.28.1"
+version = "0.28.2"
 dependencies = [
  "anyhow",
  "landstrip-sandbox",
@@ -465,7 +465,7 @@ dependencies = [
 
 [[package]]
 name = "landstrip-protocol"
-version = "0.28.1"
+version = "0.28.2"
 dependencies = [
  "anyhow",
  "getrandom",
@@ -482,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "landstrip-sandbox"
-version = "0.28.1"
+version = "0.28.2"
 dependencies = [
  "anyhow",
  "dirs",
@@ -506,7 +506,7 @@ dependencies = [
 
 [[package]]
 name = "landstrip-windows"
-version = "0.28.1"
+version = "0.28.2"
 dependencies = [
  "anyhow",
  "chacha20",
