@@ -174,9 +174,9 @@ Unavailable limits do not prevent launch. See the manual for
 
 ## Monitoring and diagnostics
 
-`run --monitor ENDPOINT` sends sandbox failures to a [monitor]. On Linux, a
-shielded run with a policy can also ask the monitor to approve an operation.
-Use a monitor client from the same release as `landstrip`.
+Use `run --monitor ENDPOINT` to send sandbox failures and denial reports to a
+[monitor] from the same release as `landstrip`. On Linux, a shielded run with
+a policy can also ask the monitor to approve an operation.
 
 `check`, `resolve`, `doctor`, `windows status`, and the job commands print one
 NUL-terminated JSON reply. They start `serve --stdio` by default. To use a

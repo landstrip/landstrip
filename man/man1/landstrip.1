@@ -425,9 +425,8 @@ policies (default 60080\-60111).
 Choose up to 65 consecutive ports between 1 and 65535.
 .SH SHIELDS
 .SS Linux
-Policy runs check file and network operations, block
-.BR io_uring ,
-and can ask a monitor for a decision on a pending system call.
+Policy runs check file and network operations and block
+.BR io_uring .
 .TP
 .B container
 Run the program as a host process under Landlock and seccomp.
@@ -956,26 +955,25 @@ respective Varlink interfaces.
 System errors include the operating system and error code.
 Help, version information, and command-line errors use plain text.
 .SS Monitor protocol
-By default,
 .B landstrip run
-writes denial reports and sandbox failures to standard error.
+sends denials and sandbox failures to standard error unless
 .B \-\-monitor
-sends these messages to the caller over a dedicated connection.
+selects a dedicated connection.
 On macOS the connection closes when the program starts.
 .P
 The
 .B io.github.landstrip.Monitor
-interface uses NUL-terminated UTF-8 JSON messages:
+interface uses NUL-terminated UTF-8 JSON.
+Only the Ask methods expect replies.
 .TP
 .B Fail
-One-way notification with a sandbox error name and parameters.
+Sandbox error name and parameters.
 .TP
 .BR ReportFilesystem ", " ReportNetwork
-One-way notification of a denied Linux file or network operation and the
-process that attempted it.
+Denied Linux file or network operation and the process that attempted it.
 .TP
 .BR AskFilesystem ", " AskNetwork
-A Linux policy run requests a decision on a pending operation.
+A Linux policy run asks whether to allow a pending system call.
 Reply with the request's decimal string
 .B id
 (a nonzero unsigned 64-bit integer) and a verdict of
@@ -997,11 +995,9 @@ operation denied.
 A Varlink error reply ends further questions for this run.
 .P
 .B landstrip
-remembers the decision for the same operation and target until the run ends.
-It reports write and network denials and reads blocked by explicit deny
-rules immediately.
-It reports denied reads of unlisted paths when the program exits with a
-nonzero status.
+remembers each decision for the same operation and target until the run ends.
+It reports write and network denials and explicitly denied reads immediately,
+but denied reads of unlisted paths only on nonzero exit.
 .SS Varlink service
 .B landstrip serve
 provides Jobs, Policy and Diagnostics over standard I/O and local listeners.
