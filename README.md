@@ -76,8 +76,9 @@ npx landstrip run -- node --version
 
 ### Background jobs
 
-`start` returns a job ID in `parameters.job.id` without confirming startup.
-To capture standard output and error in a new file, save this as `build.json`:
+`start` registers a background job without confirming that the command started.
+To capture standard output and error, save this as `build.json`. The output file
+`build.log` must not already exist.
 
 ```json
 {
@@ -93,8 +94,9 @@ npx landstrip get JOB_ID
 npx landstrip wait --timeout-ms 5000 JOB_ID
 ```
 
-Replace `JOB_ID` with the returned ID. The five-second `wait` timeout leaves the
-job's one-minute deadline unchanged. Use `stop JOB_ID` to request cancellation.
+Replace `JOB_ID` with the value of `parameters.job.id` in the `start` reply.
+The five-second `wait` timeout leaves the job's one-minute deadline unchanged.
+Use `stop JOB_ID` to request cancellation.
 
 If the state is `exited`, check `parameters.job.exitCode` for the command's
 result. See the [Jobs reference] for states and wait errors, and [job ownership]
