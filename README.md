@@ -67,17 +67,16 @@ See the [source build instructions](docs/build.md#build). Run
 
 ## Usage
 
-`run` tracks the command and its child processes and returns the command's
-exit status. By default, it runs without a shield and enforces no file or
-network rules.
+`run` tracks a command and its children and returns the command's exit status.
+By default, it runs without a shield and enforces no file or network rules.
 
 ```sh
 npx landstrip run -- node --version
 ```
 
-`start` registers a background job and returns its ID in `parameters.job.id`
-before confirming startup. To capture standard output and error in a new
-file, save this as `build.json`:
+`start` returns a background job ID in `parameters.job.id` without confirming
+startup. To capture standard output and error in a new file, save this as
+`build.json`:
 
 ```json
 {
