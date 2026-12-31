@@ -1206,14 +1206,14 @@ impl PolicyInput {
         Ok(self.format.unwrap_or_default())
     }
 
-    pub(super) fn resolve(&self, cwd: &Path, tool: Option<&OsStr>) -> Result<AccessPolicy, Error> {
+    pub(super) fn resolve(&self, cwd: &Path, tool: &OsStr) -> Result<AccessPolicy, Error> {
         self.load(cwd, tool)?
             .resolve(cwd, self.filesystem_root.as_deref())
     }
 
-    pub(super) fn load(&self, cwd: &Path, tool: Option<&OsStr>) -> Result<Settings, Error> {
+    pub(super) fn load(&self, cwd: &Path, tool: &OsStr) -> Result<Settings, Error> {
         let format = self.format()?;
         tracing::debug!(cwd = %cwd.display(), "load policy");
-        Settings::load(&self.paths, format, tool, cwd)
+        Settings::load(&self.paths, format, Some(tool), cwd)
     }
 }

@@ -226,10 +226,10 @@ impl RunCommand {
             environment,
         };
         if shields.is_empty() {
-            self.policy.load(launch.cwd, Some(launch.tool))?;
+            self.policy.load(launch.cwd, launch.tool)?;
             return Native::execute(launch);
         }
-        let policy = self.policy.resolve(launch.cwd, Some(launch.tool))?;
+        let policy = self.policy.resolve(launch.cwd, launch.tool)?;
         let sandbox = Host::sandbox(shields)?;
         sandbox.validate(&policy)?;
         sandbox.execute(&policy, launch)
