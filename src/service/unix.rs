@@ -4,11 +4,16 @@
 //! Private Unix stream listener. Wait for shutdown both between clients and
 //! during reads, so an idle or continuously writing client cannot pin it.
 
+#[cfg_attr(linux_supported, path = "../host/linux/shutdown.rs")]
+#[cfg_attr(target_os = "macos", path = "../host/apple/shutdown.rs")]
+mod shutdown;
+
 use super::MAX_CLIENTS;
 use anyhow::{Context, Result};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::signal::Signal;
 use nix::sys::stat::{Mode, umask};
+use shutdown::Shutdown;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
@@ -256,79 +261,5 @@ impl Write for Client {
 
     fn flush(&mut self) -> io::Result<()> {
         self.stream.flush()
-    }
-}
-
-#[cfg(linux_supported)]
-struct Shutdown {
-    signal: nix::sys::signalfd::SignalFd,
-    mask: nix::sys::signal::SigSet,
-}
-
-#[cfg(linux_supported)]
-impl Shutdown {
-    fn new() -> nix::Result<Self> {
-        use nix::sys::signal::{SigSet, SigmaskHow};
-        use nix::sys::signalfd::{SfdFlags, SignalFd};
-        let signals = SIGNALS.into_iter().collect::<SigSet>();
-        let signal = SignalFd::with_flags(&signals, SfdFlags::SFD_CLOEXEC)?;
-        let mask = signals.thread_swap_mask(SigmaskHow::SIG_BLOCK)?;
-        Ok(Self { signal, mask })
-    }
-}
-
-#[cfg(linux_supported)]
-impl Drop for Shutdown {
-    fn drop(&mut self) {
-        if let Err(error) = self.mask.thread_set_mask() {
-            tracing::warn!(%error, "restore signal mask");
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-struct Shutdown {
-    signal: nix::sys::event::Kqueue,
-    previous: Vec<(Signal, nix::sys::signal::SigAction)>,
-}
-
-#[cfg(target_os = "macos")]
-impl Shutdown {
-    fn new() -> nix::Result<Self> {
-        use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent, Kqueue};
-        use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, sigaction};
-        let mut shutdown = Self {
-            signal: Kqueue::new()?,
-            previous: Vec::with_capacity(SIGNALS.len()),
-        };
-        let events = SIGNALS.map(|signal| {
-            KEvent::new(
-                signal as usize,
-                EventFilter::EVFILT_SIGNAL,
-                EvFlags::EV_ADD,
-                FilterFlag::empty(),
-                0,
-                0,
-            )
-        });
-        shutdown.signal.kevent(&events, &mut [], None)?;
-        let action = SigAction::new(SigHandler::SigIgn, SaFlags::empty(), SigSet::empty());
-        for signal in SIGNALS {
-            let old = unsafe { sigaction(signal, &action) }?;
-            shutdown.previous.push((signal, old));
-        }
-        Ok(shutdown)
-    }
-}
-
-#[cfg(target_os = "macos")]
-impl Drop for Shutdown {
-    fn drop(&mut self) {
-        for (signal, action) in &self.previous {
-            // SAFETY: restore the disposition saved for this signal at startup.
-            if let Err(error) = unsafe { nix::sys::signal::sigaction(*signal, action) } {
-                tracing::warn!(%signal, %error, "restore signal disposition");
-            }
-        }
     }
 }
