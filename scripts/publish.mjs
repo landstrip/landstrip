@@ -16,7 +16,7 @@ const {
 const repo = 'landstrip/landstrip';
 const crates = [
   'landstrip-sandbox', 'landstrip-protocol', 'landstrip-linux',
-  'landstrip-container', 'landstrip-machine', 'landstrip-macos',
+  'landstrip-container', 'landstrip-machine', 'landstrip-apple',
   'landstrip-windows', 'landstrip',
 ];
 
@@ -122,8 +122,8 @@ function prepareCrates(work, head) {
 }
 
 function published(name, sum) {
-  // All eight crates already have index entries. Neither a 404 nor malformed
-  // index data is evidence that the requested version is available to publish.
+  // Neither a 404 nor malformed index data is evidence that the requested
+  // version is available to publish.
   const index = run(CURL, '-q', '--fail', '--silent', '--show-error',
     `https://index.crates.io/la/nd/${name}`);
   const entries = index.split('\n').map(line => JSON.parse(line));

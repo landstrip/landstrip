@@ -39,7 +39,7 @@ The workspace has seven supporting crates under `crates/`:
   `src/host/linux/`, plus a payload loader. `src/host/linux/arch/<cpu>/` holds
   KVM, ptrace, and syscall ABI code. Host-independent ELF machine IDs live in
   `src/arch/<cpu>/elf.rs` for `arm64` (AArch64) and `x64` (x86-64).
-- `landstrip-macos/`: Seatbelt profiles and native process supervision in
+- `landstrip-apple/`: Seatbelt profiles and native process supervision in
   `src/host/apple/`, shared across both CPUs.
 - `landstrip-windows/`: `AppContainer` and restricted-user backends, plus Win32
   support, in `src/host/windows/`, shared across both CPUs.
