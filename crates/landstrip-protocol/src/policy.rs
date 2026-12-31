@@ -4,7 +4,7 @@
 //! The policy interface.
 
 use crate::Endpoint;
-use crate::client::{Client, Reply};
+use crate::client::Client;
 use crate::failure::Diagnostic;
 use crate::frame::{Empty, Frame, MAX_REPLY_BYTES};
 use crate::outcome::CommandOutcome;
@@ -156,11 +156,11 @@ impl Request {
         .call(endpoint, self, |body| {
             match self {
                 Self::Check { .. } => {
-                    serde_json::from_slice::<Reply<Empty>>(body)?;
+                    Frame::decode_success::<Empty>(body)?;
                 }
                 Self::Resolve { .. } => {
-                    let reply: Reply<Resolved<PolicyFields<'_>>> = serde_json::from_slice(body)?;
-                    reply.parameters.policy.validate()?;
+                    let reply = Frame::decode_success::<Resolved<PolicyFields<'_>>>(body)?;
+                    reply.policy.validate()?;
                 }
             }
             Ok(true)

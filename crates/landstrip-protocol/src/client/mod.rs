@@ -47,11 +47,6 @@ pub(crate) struct Client {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct Reply<T> {
-    pub(crate) parameters: T,
-}
-
-#[derive(Deserialize)]
 struct Header {
     error: Option<String>,
     continues: Option<bool>,

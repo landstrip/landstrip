@@ -19,47 +19,52 @@ pub const MAX_REPLY_BYTES: u64 = MAX_REPLY_CAPACITY as u64;
 #[serde(deny_unknown_fields)]
 pub struct Empty {}
 
-#[derive(Serialize)]
-struct Success<T> {
+#[derive(Deserialize, Serialize)]
+struct Reply<T> {
     parameters: T,
 }
 
-/// Encodes complete messages, each with its terminator.
+/// NUL-terminated JSON messages.
 pub struct Frame;
 
 impl Frame {
-    /// Encodes a whole message.
+    /// Encodes any Varlink message.
     ///
     /// # Errors
     ///
-    /// Returns an error if `message` has no JSON representation.
+    /// Fails if `message` has no JSON representation.
     pub fn encode(message: impl Serialize) -> serde_json::Result<Vec<u8>> {
         let mut frame = serde_json::to_vec(&message)?;
         frame.push(0);
         Ok(frame)
     }
 
-    /// Encodes typed reply parameters without building a JSON value tree.
+    /// Encodes a success reply without building a JSON value tree.
     ///
     /// # Errors
     ///
-    /// Returns an error if `parameters` has no JSON representation.
+    /// Fails if `parameters` has no JSON representation.
     pub fn success(parameters: impl Serialize) -> serde_json::Result<Vec<u8>> {
-        Self::encode(Success { parameters })
+        Self::encode(Reply { parameters })
     }
 
     /// Encodes a reply in at most `limit` bytes, including the NUL.
     ///
     /// # Errors
     ///
-    /// Returns an error of kind [`io::ErrorKind::FileTooLarge`] if the frame
-    /// would exceed `limit`, or an error if `parameters` has no JSON
-    /// representation.
+    /// Returns the same errors as [`Self::success`], plus
+    /// [`io::ErrorKind::FileTooLarge`] if the frame would exceed `limit`.
     pub fn bounded_success(
         parameters: impl Serialize,
         limit: usize,
     ) -> serde_json::Result<Vec<u8>> {
-        Self::bounded(Success { parameters }, limit)
+        Self::bounded(Reply { parameters }, limit)
+    }
+
+    pub(crate) fn decode_success<'de, T: Deserialize<'de>>(
+        body: &'de [u8],
+    ) -> serde_json::Result<T> {
+        Ok(serde_json::from_slice::<Reply<T>>(body)?.parameters)
     }
 
     pub(crate) fn bounded(message: impl Serialize, limit: usize) -> serde_json::Result<Vec<u8>> {

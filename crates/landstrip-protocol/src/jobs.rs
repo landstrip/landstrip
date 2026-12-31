@@ -4,8 +4,8 @@
 //! The job interface.
 
 use crate::Endpoint;
-use crate::client::{Client, Reply};
-use crate::frame::{Empty, MAX_REPLY_BYTES};
+use crate::client::Client;
+use crate::frame::{Empty, Frame, MAX_REPLY_BYTES};
 use crate::launch::{Launch, Ownership};
 use crate::outcome::CommandOutcome;
 use crate::parameters::Parameters;
@@ -301,18 +301,14 @@ impl Request {
     fn validate(&self, body: &[u8]) -> Result<bool> {
         match self {
             Self::List => {
-                let reply: Reply<ListReply<ListStatus>> = serde_json::from_slice(body)?;
-                ensure!(
-                    reply.parameters.jobs.all_running,
-                    "list returned a terminal job"
-                );
+                let jobs = Frame::decode_success::<ListReply<ListStatus>>(body)?.jobs;
+                ensure!(jobs.all_running, "list returned a terminal job");
             }
             Self::Stop { .. } => {
-                serde_json::from_slice::<Reply<Empty>>(body)?;
+                Frame::decode_success::<Empty>(body)?;
             }
             Self::Start(_) | Self::Get { .. } | Self::Wait { .. } => {
-                let reply: Reply<JobReply> = serde_json::from_slice(body)?;
-                let job = reply.parameters.job;
+                let job = Frame::decode_success::<JobReply>(body)?.job;
                 if let Self::Get { id } | Self::Wait { id, .. } = self {
                     ensure!(*id == job.id, "unexpected job id");
                 }

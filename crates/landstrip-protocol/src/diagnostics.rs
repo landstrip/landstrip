@@ -4,7 +4,8 @@
 //! The host probe.
 
 use crate::Endpoint;
-use crate::client::{Client, Reply};
+use crate::client::Client;
+use crate::frame::Frame;
 use crate::outcome::{CommandOutcome, DoctorReport};
 use anyhow::Result;
 use landstrip_sandbox::shield::ShieldOrder;
@@ -51,8 +52,8 @@ impl Probe {
     ///
     /// Returns an error if `body` is no reply or answers another probe.
     pub fn decode(&self, body: &[u8]) -> Result<DoctorReport> {
-        let reply: Reply<DoctorReport> = serde_json::from_slice(body)?;
-        reply.parameters.validate(self.shields)?;
-        Ok(reply.parameters)
+        let report = Frame::decode_success::<DoctorReport>(body)?;
+        report.validate(self.shields)?;
+        Ok(report)
     }
 }

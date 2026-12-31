@@ -4,7 +4,8 @@
 //! The Windows installation status.
 
 use crate::Endpoint;
-use crate::client::{Client, Reply};
+use crate::client::Client;
+use crate::frame::Frame;
 use crate::outcome::CommandOutcome;
 use anyhow::{Result, ensure};
 use landstrip_sandbox::windows::Status;
@@ -35,8 +36,7 @@ impl StatusRequest {
     ///
     /// Returns an error if the reply is malformed or contradicts itself.
     pub fn validate_reply(body: &[u8]) -> Result<bool> {
-        let reply: Reply<Status> = serde_json::from_slice(body)?;
-        let status = reply.parameters;
+        let status = Frame::decode_success::<Status>(body)?;
         if let Some(error) = status.error() {
             ensure!(!error.is_empty(), "empty Windows status error");
             return Ok(false);
