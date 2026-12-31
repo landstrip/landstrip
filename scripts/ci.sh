@@ -24,16 +24,7 @@ repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" \
 cd "$repo_root"
 printf '==> check artwork licensing\n'
 ./scripts/check-artwork.sh
-
-host_platform="$(
-  "$NODE" -e 'process.stdout.write(process.platform + "-" + process.arch)'
-)"
-case "$host_platform" in
-  darwin-arm64|darwin-x64|linux-x64|linux-arm64|win32-x64|win32-arm64) ;;
-  *)
-    die "unsupported host platform for local CI: $host_platform"
-    ;;
-esac
+host_platform=$(./scripts/host-platform.sh)
 
 (
   # A concurrent cargo build can replace the executable between worker launches.

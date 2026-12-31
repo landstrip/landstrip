@@ -168,15 +168,13 @@ set_artifact_names() {
   fi
 }
 
-host_platform() {
-  "$NODE" -e 'process.stdout.write(process.platform + "-" + process.arch)'
-}
+host_platform=$("$script_dir/host-platform.sh")
 
 smoke_host_binary() {
   local platform="$1"
   local bin="$2"
 
-  if [[ "$platform" == "$(host_platform)" ]]; then
+  if [[ "$platform" == "$host_platform" ]]; then
     # Fresh cp of an adhoc-signed Mach-O can fail Gatekeeper (SIGKILL) until re-signed.
     if [[ "$platform" == darwin-* ]] && command -v codesign >/dev/null 2>&1; then
       codesign --force -s - "$bin" >/dev/null 2>&1 || true
