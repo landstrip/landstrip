@@ -376,14 +376,15 @@ Pass after
 or a job command to connect to a running
 .B landstrip serve \-\-listen
 service.
-Only clients without this option start
+There is no fallback on connection failure.
+Without this option, clients start
 .B landstrip serve \-\-stdio
 with their own environment and working directory.
-There is no fallback on connection failure.
 Jobs inherit the service's environment.
-The service resolves relative launch paths from its working directory.
 See
-.BR "Endpoint syntax" .
+.B "Endpoint syntax"
+and
+.BR Execution .
 .TP
 .B \-\-stdio
 Read Varlink requests from standard input and write replies to standard output.
@@ -876,14 +877,11 @@ Use the PID namespace alone when cgroup allocation fails.
 In every Linux tier, the kernel terminates all processes in the PID
 namespace when its init process exits.
 .SS Private application tree
-On Linux,
-.B landstrip run \-s container
-accepts a pair of directories instead of policy files.
-This mode rejects resource limits in the launch settings.
-Use absolute host paths to disjoint directory trees for
+On Linux, pass absolute host paths to disjoint directory trees with
 .B \-\-runtime
 and
 .BR \-\-app .
+This mode rejects resource limits in the launch settings.
 .B landstrip
 rejects symbolic links in the source paths and bind aliases on the same
 filesystem.
@@ -919,16 +917,8 @@ The socket supports byte-stream I/O only.
 .B \-\-monitor
 reports startup failures over a separate connection.
 .SH OUTPUT
-.BR check ,
-.BR resolve ,
-.BR doctor ,
-.BR start ,
-.BR list ,
-.BR get ,
-.BR stop ,
-.BR wait ,
-and Windows management commands write one Varlink reply to standard output.
-Each reply consists of UTF-8 JSON followed by a NUL byte.
+Each command below writes one Varlink reply to standard output:
+UTF-8 JSON followed by a NUL byte.
 .TP
 .BR check ", " stop
 Success returns an empty
@@ -962,7 +952,7 @@ for record fields and states.
 Return an array of job records in
 .BR parameters.jobs .
 .TP
-.B windows
+.B windows \fIcommand\fR
 Return the status after the operation in exactly one of
 .B parameters.appContainer
 or
