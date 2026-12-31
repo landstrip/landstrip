@@ -31,7 +31,7 @@ clippy: ## Lint with clippy
 	$(CARGO) clippy --workspace --all-targets
 
 check-artwork: ## Lint artwork copyright and license notices
-	$(NODE) scripts/check-artwork.mjs
+	./scripts/check-artwork.sh
 
 check-man: man/man1/landstrip.1 ## Lint landstrip(1)
 	$(LEXGROG) $<

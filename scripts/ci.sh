@@ -23,7 +23,7 @@ repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" \
   || die "not inside a Git repository"
 cd "$repo_root"
 printf '==> check artwork licensing\n'
-"$NODE" scripts/check-artwork.mjs
+./scripts/check-artwork.sh
 
 host_platform="$(
   "$NODE" -e 'process.stdout.write(process.platform + "-" + process.arch)'
