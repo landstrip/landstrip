@@ -77,16 +77,15 @@ impl Socket<'_> {
         }
     }
 
-    /// Writes one whole record within a bounded time. A failure shuts the
-    /// socket down.
+    /// Writes one record.
     ///
     /// # Errors
     ///
-    /// Returns an error if the peer does not accept the whole record in time.
+    /// On timeout or write failure, returns an error and shuts down the
+    /// socket so no record follows a partial one.
     pub fn write_record(self, record: &str) -> io::Result<()> {
         let result = self.write_socket(record.as_bytes());
         if result.is_err() {
-            // A partial frame must never be followed by another message.
             unsafe { libc::shutdown(self.0.as_raw_fd(), libc::SHUT_RDWR) };
         }
         result
@@ -97,10 +96,7 @@ impl Socket<'_> {
         let started = Instant::now();
         while !line.is_empty() {
             if started.elapsed() >= SOCKET_WRITE_TIMEOUT {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "monitor socket write timed out",
-                ));
+                return Err(Self::write_timeout());
             }
             let written = unsafe {
                 libc::send(
@@ -135,12 +131,9 @@ impl Socket<'_> {
     fn wait_socket_writable(self, started: Instant) -> io::Result<()> {
         let fd = self.0.as_raw_fd();
         loop {
-            let Some(remaining) = SOCKET_WRITE_TIMEOUT.checked_sub(started.elapsed()) else {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "monitor socket write timed out",
-                ));
-            };
+            let remaining = SOCKET_WRITE_TIMEOUT
+                .checked_sub(started.elapsed())
+                .ok_or_else(Self::write_timeout)?;
             let timeout =
                 i32::try_from(remaining.as_millis()).map_or(i32::MAX, |value| value.max(1));
             let mut poll_fd = libc::pollfd {
@@ -159,10 +152,7 @@ impl Socket<'_> {
                 ));
             }
             if ready == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "monitor socket write timed out",
-                ));
+                return Err(Self::write_timeout());
             }
 
             let error = io::Error::last_os_error();
@@ -170,5 +160,9 @@ impl Socket<'_> {
                 return Err(error);
             }
         }
+    }
+
+    fn write_timeout() -> io::Error {
+        io::Error::new(io::ErrorKind::TimedOut, "monitor socket write timed out")
     }
 }
