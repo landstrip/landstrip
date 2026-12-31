@@ -74,9 +74,10 @@ By default, it runs without a shield and enforces no file or network rules.
 npx landstrip run -- node --version
 ```
 
-`start` returns a background job ID in `parameters.job.id` without confirming
-startup. To capture standard output and error in a new file, save this as
-`build.json`:
+### Background jobs
+
+`start` returns a job ID in `parameters.job.id` without confirming startup.
+To capture standard output and error in a new file, save this as `build.json`:
 
 ```json
 {
@@ -95,18 +96,20 @@ npx landstrip wait --timeout-ms 5000 JOB_ID
 Replace `JOB_ID` with the returned ID. The five-second `wait` timeout leaves the
 job's one-minute deadline unchanged. Use `stop JOB_ID` to request cancellation.
 
-Check the exit code even when the job state is `exited`. See the [Jobs
-reference] for states and wait errors and [job ownership] for what happens when
-the client exits.
+If the state is `exited`, check `parameters.job.exitCode` for the command's
+result. See the [Jobs reference] for states and wait errors, and [job ownership]
+for what happens when the client exits.
 
 ![A running job ends as exited when the command exits, stopped on request or
 owner exit, timedOut at the deadline, or failed on a Landstrip
 error.][job-lifecycle]
 
-Load a **policy** with `--policy` (`-p`) and select a **shield** with
-`--shield` (`-s`) to enforce its file and network rules. Without a shield,
-`check` validates syntax only. Policy files default to JSON. For YAML, use
-`--policy-format yaml`. For standard input (`-p -`), specify the format.
+### File and network access
+
+Load a **policy** with `--policy` (`-p`) and enforce it with a **shield**
+(`--shield` or `-s`). Without a shield, `check` validates syntax only.
+Policy files default to JSON. Use `--policy-format yaml` for YAML. When reading
+from standard input (`-p -`), specify the format explicitly.
 
 | Platform | Shield            | Execution environment                    |
 | -------- | ----------------- | ---------------------------------------- |
@@ -118,7 +121,7 @@ Load a **policy** with `--policy` (`-p`) and select a **shield** with
 
 See [Linux shields] for prerequisites and layering order.
 
-### Linux and macOS
+#### Linux and macOS
 
 Save this policy as `policy.json` in a project directory:
 
@@ -147,7 +150,7 @@ npx landstrip run -s "$shield" -p policy.json -- sh -c 'cksum policy.json > sum'
 
 See the manual for [path matching], [policy merging], and [exit codes].
 
-### Windows
+#### Windows
 
 See the [Windows walkthrough] and the manual's [Windows file access] rules.
 
@@ -171,9 +174,9 @@ Unavailable limits do not prevent launch. See the manual for
 
 ## Monitoring and diagnostics
 
-`run --monitor ENDPOINT` reports failures for one run. On Linux, a shielded run
-with a policy can also ask the monitor to approve an operation. Use a monitor
-client from the same release as `landstrip`.
+`run --monitor ENDPOINT` sends sandbox failures to a [monitor]. On Linux, a
+shielded run with a policy can also ask the monitor to approve an operation.
+Use a monitor client from the same release as `landstrip`.
 
 `check`, `resolve`, `doctor`, `windows status`, and the job commands print one
 NUL-terminated JSON reply. They start `serve --stdio` by default. To use a
@@ -228,5 +231,6 @@ See [Artwork](ARTWORK.md) for image and diagram licenses and font credits.
 [Linux shields]: https://landstrip.github.io/landstrip.1.html#Linux
 [platform support]: https://landstrip.github.io/landstrip.1.html#Resource_limits
 [launch settings]: https://landstrip.github.io/landstrip.1.html#LAUNCH
+[monitor]: https://landstrip.github.io/landstrip.1.html#Monitor_protocol
 [service options]: https://landstrip.github.io/landstrip.1.html#Service_options
 [Varlink service]: https://landstrip.github.io/landstrip.1.html#Varlink_service
