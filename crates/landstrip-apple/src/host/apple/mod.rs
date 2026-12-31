@@ -435,34 +435,33 @@ impl ProfileBuilder {
     }
 
     fn read_rules(&mut self, policy: &AccessPolicy) -> fmt::Result {
-        match &policy.read_access {
-            ReadAccess::Unrestricted => self.sb.push_str("(allow file-read*)\n"),
-            ReadAccess::AllowRoots(roots) => {
-                writeln!(self.sb, "(deny file-read*{})", self.message)?;
-                writeln!(self.sb, "(allow file-read* (literal \"/\"))")?;
-                for filter in path_filters(roots, &policy.read_denials.carveouts.patterns) {
-                    writeln!(self.sb, "(allow file-read* {filter})")?;
-                }
-                if policy.macos.seatbelt.allow_pty {
-                    writeln!(
-                        self.sb,
-                        "(allow file-read* (literal \"/dev/ptmx\") (regex #\"^/dev/ttys\"))"
-                    )?;
-                }
+        let roots = match &policy.read_access {
+            ReadAccess::Unrestricted => {
+                self.sb.push_str("(allow file-read*)\n");
+                return self.denial_rules("file-read*", &policy.read_denials);
             }
+            ReadAccess::AllowRoots(roots) => roots,
+        };
+        let carveouts = &policy.read_denials.carveouts;
+        writeln!(self.sb, "(deny file-read*{})", self.message)?;
+        writeln!(self.sb, "(allow file-read* (literal \"/\"))")?;
+        for filter in path_filters(roots, &carveouts.patterns) {
+            writeln!(self.sb, "(allow file-read* {filter})")?;
+        }
+        if policy.macos.seatbelt.allow_pty {
+            writeln!(
+                self.sb,
+                "(allow file-read* (literal \"/dev/ptmx\") (regex #\"^/dev/ttys\"))"
+            )?;
         }
         self.soft_denial_rules("file-read*", &policy.read_denials)?;
-        if let ReadAccess::AllowRoots(roots) = &policy.read_access {
-            let carveouts = &policy.read_denials.carveouts;
-            let parent_roots = roots
-                .iter()
-                .chain(&carveouts.roots)
-                .map(PathBuf::as_path)
-                .chain(carveouts.patterns.iter().map(GlobPattern::base));
-            self.parent_dir_rules(parent_roots)?;
-        }
-        self.hard_denial_rules("file-read*", &policy.read_denials)?;
-        Ok(())
+        let parent_roots = roots
+            .iter()
+            .chain(&carveouts.roots)
+            .map(PathBuf::as_path)
+            .chain(carveouts.patterns.iter().map(GlobPattern::base));
+        self.parent_dir_rules(parent_roots)?;
+        self.hard_denial_rules("file-read*", &policy.read_denials)
     }
 
     fn parent_dir_rules<'a>(&mut self, roots: impl Iterator<Item = &'a Path>) -> fmt::Result {
