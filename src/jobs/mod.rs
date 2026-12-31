@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 mod launch;
+#[cfg_attr(windows, path = "../host/windows/owner.rs")]
 mod owner;
 mod store;
 
