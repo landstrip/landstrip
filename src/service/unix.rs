@@ -31,8 +31,11 @@ const SIGNALS: [Signal; 3] = [Signal::SIGINT, Signal::SIGTERM, Signal::SIGHUP];
 impl Connection {
     pub(super) fn stdout_closed() -> io::Result<bool> {
         let stdout = io::stdout();
-        let mut fd = [PollFd::new(stdout.as_fd(), PollFlags::empty())];
-        Ok(poll(&mut fd, 0u8)? != 0)
+        let mut fd = [PollFd::new(stdout.as_fd(), PollFlags::POLLOUT)];
+        poll(&mut fd, PollTimeout::ZERO)?;
+        Ok(fd[0].revents().is_some_and(|events| {
+            events.intersects(PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL)
+        }))
     }
 }
 
