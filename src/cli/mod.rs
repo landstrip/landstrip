@@ -129,10 +129,7 @@ impl Invocation {
                 Ok(CommandOutcome::report(true, report)?)
             }
             #[cfg(not(any(linux_supported, target_os = "macos", windows)))]
-            Command::ProbeWorker(probe) => {
-                let _ = probe;
-                Err(Error::PlatformUnsupported.into())
-            }
+            Command::ProbeWorker(_) => Err(Error::PlatformUnsupported.into()),
             #[cfg(any(linux_supported, target_os = "macos", windows))]
             Command::Serve(endpoint) => {
                 Service::serve(endpoint.as_deref()).map(|()| CommandOutcome::Exit(0))
