@@ -35,7 +35,7 @@ host_platform=$(./scripts/host-platform.sh)
   [[ "$host_platform" == linux-* ]] && features+=,appimage
   printf '==> cargo build --features %s\n' "$features"
   "$CARGO" build --features "$features" --target-dir "$test_dir" \
-    --config 'build.build-dir="target"' --bin landstrip --example varlink_peer \
+    --config 'build.build-dir="target"' --bins --example varlink_peer \
     --message-format=json-render-diagnostics >"$test_dir/build.json"
   test_binary=$(scripts/landstrip-executable.sh <"$test_dir/build.json")
   peer=$(scripts/landstrip-executable.sh varlink_peer example <"$test_dir/build.json")
