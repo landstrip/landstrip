@@ -149,8 +149,7 @@ See the manual for [path matching], [policy merging], and [exit codes].
 
 ### Windows
 
-For `appcontainer` and `restricted-user`, see the
-[Windows walkthrough] and the manual's [Windows file access] rules.
+See the [Windows walkthrough] and the manual's [Windows file access] rules.
 
 ## Resource limits
 
