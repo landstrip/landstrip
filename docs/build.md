@@ -103,6 +103,10 @@ contain one executable. Linux ships an AppImage.
 
 ### Publish
 
+For a coordinated release of all five repositories, follow the
+[Landstrip release guide](../release/README.md). The targets below apply
+only to the native repository.
+
 Run `make publish-check VERSION=X.Y.Z` at the clean release commit before
 creating the tag. Put the six packages and their twelve receipts in
 `.git/releases/X.Y.Z/` or pass `ASSETS=/absolute/path` to both targets.

@@ -15,15 +15,26 @@ extensions=(pi-landstrip opencode-landstrip)
 repos=(landstrip landstrip-node "${extensions[@]}")
 CARGO=${CARGO:-cargo}
 site=landstrip.github.io
+GH=${GH:-gh}
 export LC_ALL=C
 tools=()
+if [[ $target == integration || $target == release ]]; then
+  tools+=("$NODE" "$MAKE" bun "$TAR" "${FILE:-file}")
+fi
 case "$target" in
-  integration)
-    tools+=("$NODE" "$MAKE" bun "$TAR" "${FILE:-file}")
-    ;;
-  check-release)
+  integration) ;;
+  release|publish|push|check-release)
     repos+=("$site")
-    tools+=(jq "$CARGO" "${MANDOC:-mandoc}" grep)
+    tools+=(jq)
+    if [[ $target != check-release ]]; then
+      tools+=("$GH" "$MAKE" shasum sort "$TAR")
+    fi
+    if [[ $target == check-release || $target == release ]]; then
+      tools+=("$CARGO" "${MANDOC:-mandoc}" grep)
+    fi
+    if [[ $target == release ]]; then
+      tools+=(openssl)
+    fi
     ;;
   *)
     printf 'Unknown check: %s\n' "$target" >&2
@@ -47,6 +58,28 @@ trap 'exit 143' TERM
 scripts=$(cd -P -- "$(dirname -- "$0")" && pwd -P)
 cd -P -- "${WORKSPACE:-$scripts/../../..}"
 root=$PWD
+version=${VERSION:-}
+if [[ $target == release || $target == publish || $target == push ]]; then
+  "${ORGWIDE:-orgwide}" -C "$root" verify
+  if [[ $target == publish && -z $version ]]; then
+    tags=$(git -C landstrip tag --merged HEAD --sort=-v:refname --list '[0-9]*.[0-9]*.[0-9]*')
+    version=${tags%%$'\n'*}
+  fi
+  number='(0|[1-9][0-9]*)'
+  version_pattern="^$number\.$number\.$number$"
+  if [[ ! $version =~ $version_pattern ]]; then
+    printf 'usage: make %s VERSION=X.Y.Z\n' "$target" >&2
+    exit 1
+  fi
+  tag=refs/tags/$version
+  # shellcheck source=publish.sh
+  source "$scripts/publish.sh"
+  validate_peers
+  if [[ $target != release ]]; then
+    coordinate_release
+    exit 0
+  fi
+fi
 for repo in "${repos[@]}"; do
   if [[ ! -e $repo && ! -L $repo ]]; then
     printf '%s: missing %s; run orgwide -C %q init\n' "$target" "$repo" "$root" >&2
@@ -76,8 +109,18 @@ check_version() {
   bash "$scripts/check-release.sh" "${extensions[@]}" <metadata.json
 }
 
-if [[ $target == check-release ]]; then
+if [[ $target == release ]]; then
+  # shellcheck source=release.sh
+  source "$scripts/release.sh"
+  prepare_release
+fi
+
+if [[ $target != integration ]]; then
   LANDSTRIP_VERSION=$(check_version)
+  if [[ $target != check-release && $LANDSTRIP_VERSION != "$version" ]]; then
+    printf 'expected %s, found %s\n' "$version" "$LANDSTRIP_VERSION" >&2
+    exit 1
+  fi
   export LANDSTRIP_VERSION
   export LANDSTRIP_MANPAGE="$work/landstrip/man/man1/landstrip.1"
   export LANDSTRIP_SHIELD="$work/landstrip/artwork/landstrip-shield.png"
@@ -93,17 +136,24 @@ if [[ $target == check-release ]]; then
     fi
   done
   printf 'Verified Landstrip %s release inputs\n' "$LANDSTRIP_VERSION"
-  exit 0
+  [[ $target == release ]] || exit 0
 fi
 
 host=$("$NODE" -p 'process.platform + "-" + process.arch')
 commit=$(git -C "$work/landstrip" rev-parse HEAD)
-"$MAKE" -C "$work/landstrip" package PLATFORMS="$host" CARGO_TARGET_DIR=target/package
-"$NPM" --prefix "$work/landstrip-node" run pack:local -- ../landstrip/artifacts "$commit" dist
-tarballs=("$work"/landstrip-node/dist/*.tgz)
-if ((${#tarballs[@]} != 3)); then
-  printf 'integration: expected platform, CLI and API packages\n' >&2
-  exit 1
+if [[ $target == release ]]; then
+  package_release
+  tarballs=("$work/assets/landstrip-node/landstrip-landstrip-$host-$version.tgz"
+            "$work/assets/landstrip-node/landstrip-landstrip-$version.tgz"
+            "$work/assets/landstrip-node/landstrip-landstrip-api-$version.tgz")
+else
+  "$MAKE" -C "$work/landstrip" package PLATFORMS="$host" CARGO_TARGET_DIR=target/package
+  "$NPM" --prefix "$work/landstrip-node" run pack:local -- ../landstrip/artifacts "$commit" dist
+  tarballs=("$work"/landstrip-node/dist/*.tgz)
+  if ((${#tarballs[@]} != 3)); then
+    printf 'integration: expected platform, CLI and API packages\n' >&2
+    exit 1
+  fi
 fi
 if [[ $host == linux-* ]]; then
   cp "$work"/landstrip/artifacts/*-"$host".AppImage "$work/native"
@@ -124,4 +174,11 @@ for extension in "${extensions[@]}"; do
   for check in ci:fmt ci:lint ci:check ci:test; do
     "$NPM" --prefix "$dir" run "$check"
   done
+  if [[ $target == release ]]; then
+    (cd "$dir" && "$NPM" pack --pack-destination "$work/assets/$extension")
+  fi
 done
+
+if [[ $target == release ]]; then
+  finish_release
+fi

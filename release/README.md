@@ -8,6 +8,10 @@ root. Run the release targets from `landstrip/release/`:
 orgwide verify
 cd landstrip/release
 make check-release
+make release VERSION=X.Y.Z
+# Review the commits and tags before pushing.
+make push VERSION=X.Y.Z
+make publish VERSION=X.Y.Z
 ```
 
 Each peer uses branch `main` and the matching Landstrip GitHub remote:
@@ -48,6 +52,58 @@ and dependency versions in the lockfiles against that version.
 It builds the site in a temporary clone, compares the man page and shield
 image with the originals and checks the release and usage links. On
 success, it prints the verified version.
+
+## Prepare a release
+
+Use the tools above and the [native packaging tools] for all six targets.
+Configure Git with your name, email and a signing key that both Git and
+GitHub can verify. Install `shasum`, `sort`, `openssl`, `curl` and a GitHub
+CLI that returns the run URL from `gh workflow run`. Authenticate Cargo for
+crates.io and GitHub CLI for release management and Actions in each peer.
+
+Configure npm trusted publishing for `publish-npm.yml` in [landstrip-node]
+for the eight scoped packages and in each extension for its own package.
+The workflows authenticate to npm with GitHub Actions OIDC. No local npm
+login is required. Each workflow uses its own repository token to read
+its draft. In [landstrip.github.io], enable Pages from Actions and allow
+deployments from release tags.
+
+In each peer, make sure the previous version tag exists locally and its
+commit is an ancestor of `HEAD`. Keep these tags until publication finishes
+so the release scripts can reconstruct the signed notes.
+
+Run `make release VERSION=X.Y.Z` here with a version higher than the current
+one. This runs native CI, builds all six binaries and the site, packs
+ten npm tarballs and tests the extensions with the host package. It records
+the tarballs' integrity hashes in the three lockfiles before signing.
+All five peers must pass their publication checks in temporary checkouts.
+
+Review five signed-off release commits and five signed tags. The site gets
+an empty commit so Pages sees a new commit ID even when only generated
+files change. Each tag lists all five revisions, non-merge changes by peer
+since the previous release, the authors and the checksums of that peer's
+files. Keep each peer's `.git/releases/X.Y.Z/` directory until publication
+finishes. No separate packaging step is needed.
+
+## Push and publish
+
+`make push VERSION=X.Y.Z` checks the signed inputs and dry-runs all five
+updates before sending anything. Each branch and tag move together. Git
+cannot update all five repositories atomically. After an interruption,
+retry with the same version. A conflicting tag stops the operation.
+
+`make publish VERSION=X.Y.Z` verifies the pushed tags on GitHub and calls
+each peer's `make publish` from its tagged revision. Without a version it
+selects the latest reachable version tag in [landstrip]. The native peer
+publishes the crates and binaries. [landstrip-node] publishes the platform
+packages, CLI and API before the extensions publish. The site deploys last.
+The site publisher checks the public homepage and manual against the
+signed archive before making its draft public.
+
+Retry publication with the same version and assets. The publishers check
+existing files and registry entries, skip completed work and reject
+conflicting bytes. Investigate mismatches before continuing. Do not move
+tags or rewrite branches to retry.
 
 [landstrip]: https://github.com/landstrip/landstrip
 [landstrip-node]: https://github.com/landstrip/landstrip-node
