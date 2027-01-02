@@ -241,7 +241,7 @@ pub enum SyscallClass {
 
 macro_rules! notification_groups {
     (@groups $($group:ident { $($nr:ident => $class:ident,)+ })+) => {
-        impl crate::supervise::SyscallClass {
+        impl SyscallClass {
             $(pub(in crate::host::linux) const $group: &[i64] = &[$(libc::$nr,)+];)+
 
             #[deny(unreachable_patterns)]
@@ -249,14 +249,13 @@ macro_rules! notification_groups {
             pub fn classify(syscall: i64) -> Option<Self> {
                 match syscall {
                     $($(libc::$nr => Some(Self::$class),)+)+
-                    _ => landstrip_linux::mutations::MutationSpec::for_container(syscall)
-                        .map(Self::Mutation),
+                    _ => MutationSpec::for_container(syscall).map(Self::Mutation),
                 }
             }
         }
     };
     (ACCESS { $($access:tt)* } FILESYSTEM { $($filesystem:tt)* }) => {
-        crate::supervise::notification_groups! {
+        notification_groups! {
             @groups
             ENDPOINTS {
                 SYS_bind => Bind,
@@ -289,7 +288,12 @@ macro_rules! notification_groups {
     };
 }
 
-pub(super) use notification_groups;
+#[cfg(target_arch = "aarch64")]
+notification_groups! { ACCESS {} FILESYSTEM {} }
+
+#[cfg(target_arch = "x86_64")]
+#[path = "../arch/x64/supervise.rs"]
+mod x64;
 
 impl SyscallClass {
     /// Returns notified syscall numbers for the given policy and mediation mode.

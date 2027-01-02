@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::fs::{FilesystemAbi, Open, SyscallArg};
-use super::supervise::notification_groups;
 pub(super) use goblin::elf::header::EM_X86_64 as NATIVE_MACHINE;
 pub(super) use linux_raw_sys::ptrace::AUDIT_ARCH_X86_64 as AUDIT_ARCH;
 use seccompiler::TargetArch;
@@ -19,11 +18,6 @@ pub(super) const EPERM_SYSCALLS: &[Sysno] = &[
     Sysno::futimesat,
 ];
 pub(super) const STATIC_EPERM_SYSCALLS: &[Sysno] = &[Sysno::chmod, Sysno::chown, Sysno::lchown];
-
-notification_groups! {
-    ACCESS { SYS_access => Access, }
-    FILESYSTEM { SYS_open => Open, }
-}
 
 impl FilesystemAbi for Sysno {
     fn path_args(self, args: &[u64; 6]) -> (RawFd, usize) {
