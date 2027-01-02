@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0 AND LGPL-2.1-or-later
+# SPDX-License-Identifier: LGPL-2.1-or-later
 # Copyright (C) Landstrip Contributors
 
 export MAKE WORKSPACE VERSION ORGWIDE ORGWIDE_CONFIG ORGWIDE_PUBLISHERS

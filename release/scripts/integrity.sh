@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0 OR MIT
+# SPDX-License-Identifier: LGPL-2.1-or-later
 # Copyright (c) 2026 Orgwide Contributors
 
 set -euo pipefail

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0 OR MIT
+// SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2027 Landstrip Contributors
 
 peer "landstrip" {
