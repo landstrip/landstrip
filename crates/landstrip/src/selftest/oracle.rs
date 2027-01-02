@@ -667,26 +667,13 @@ impl FsOracle {
         if self.read.always.covers(link) {
             return false;
         }
-        let ancestor_of_grant = || {
-            self.read
-                .grants
-                .iter()
-                .chain(&self.read.carveouts)
-                .any(|rule| rule.base().is_strictly_under(link))
-        };
-        if ancestor_of_grant() {
-            return true;
-        }
-        if self.read.denial(link).is_some() {
-            return false;
-        }
-        match self.read_scope {
-            ReadScope::Everything => true,
-            ReadScope::OutsideDenied => {
-                !self.read.denied_roots().any(|rule| rule.covers(link)) || self.read.granted(link)
-            }
-            ReadScope::GrantedOnly => self.read.granted(link),
-        }
+        let ancestor_of_grant = self
+            .read
+            .grants
+            .iter()
+            .chain(&self.read.carveouts)
+            .any(|rule| rule.base().is_strictly_under(link));
+        ancestor_of_grant || self.read(link, link) == Decision::Allow
     }
 
     /// Writes are decided on `canonical`. A hard deny of the requested
