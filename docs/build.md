@@ -47,14 +47,14 @@ All workspace packages live under `crates/`. From the repository root,
 
 ## Install on Unix
 
-`make install` uses `jq` to find the executable in Cargo's JSON output.
+`make install` builds in release mode and uses `jq` to find the executable
+in Cargo's JSON output.
 
 ```sh
 make install PREFIX="$HOME/.local"
 ```
 
-`make install` builds the release executable and installs these files under
-`PREFIX` (default `/usr/local`):
+It installs these files under `PREFIX` (default `/usr/local`):
 
 - `bin/landstrip`
 - `share/man/man1/landstrip.1`
@@ -109,12 +109,11 @@ For a coordinated release of all five repositories, follow the
 only to the native repository.
 
 Run `make publish-check VERSION=X.Y.Z` at the clean release commit before
-creating the tag. Put the six packages and their twelve receipts in
-`.git/releases/X.Y.Z/` or pass `ASSETS=/absolute/path` to both targets.
-The directory must contain only those 18 files. The check uses Bash, Git,
-`jq`, `gh`, Cargo, tar, curl and `sha256sum` or `shasum`. It runs
-`cargo owner --list` to check credential lookup, not permission to publish.
-It does not create a release or upload files.
+creating the tag. Use `.git/releases/X.Y.Z/` or pass `ASSETS=/absolute/path`
+to both targets. The directory must contain only the six packages and their
+twelve receipts. The check uses Bash, Git, `jq`, `gh`, Cargo, tar, curl and
+`sha256sum` or `shasum`. It runs `cargo owner --list` to check credential
+lookup, not permission to publish. It creates no release and uploads nothing.
 
 If the crates.io index returns 404, both targets allow a first publication
 only if the crates.io API also returns 404 and names that crate as missing.
@@ -147,8 +146,8 @@ make package PLATFORMS=linux-x64
 Packaging requires a clean checkout and either Docker with BuildKit or Apple
 `container`. The Debian 12 builder runs natively on the host CPU. For other
 architectures, it uses a GNU cross-compiler and runs smoke tests under QEMU.
-Both `landstrip` and the KVM broker link with mold. AppImages are in
-`artifacts/`; see the [launcher guide] for runtime requirements.
+Both `landstrip` and the KVM broker link with mold. See the [launcher guide]
+for runtime requirements.
 
 ## Tests
 
