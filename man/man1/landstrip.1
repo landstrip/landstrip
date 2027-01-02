@@ -434,7 +434,7 @@ Requires Landlock ABI 6 or later (upstream Linux 6.12).
 .TP
 .B machine
 Run the program in a KVM guest on x86-64 or AArch64.
-A broker on the host handles Linux system calls from the guest.
+A host broker handles guest Linux system calls before they reach the kernel.
 Requires read and write access to
 .IR /dev/kvm .
 .TP
@@ -446,7 +446,6 @@ the program.
 Apply Landlock and seccomp to the broker after it loads the program.
 .P
 With either pair, both shields are active before the first guest instruction.
-Guest system calls reach the broker first and the host kernel second.
 .P
 For a FIFO open handled by the container broker, use
 .B O_NONBLOCK
@@ -895,9 +894,7 @@ and
 Use regular files, character devices, or pipes for the three standard streams.
 The sandbox blocks socket creation.
 .B \-\-inherit
-can pass one connected Unix stream socket at its original descriptor
-number (3 or greater).
-The socket supports byte-stream I/O only.
+can pass one connected Unix stream socket for byte-stream I/O only.
 .B \-\-monitor
 reports startup failures over a separate connection.
 .SH OUTPUT
@@ -1034,13 +1031,13 @@ to list interfaces and
 to retrieve an interface definition.
 .P
 .B io.github.landstrip.Diagnostics.Probe
-requires a
+requires the
 .B shields
-array in activation order (empty for an unshielded check).
-It returns the same report as
+array described under
+.B OUTPUT
+and returns the corresponding
 .B doctor
-for that selection (see
-.BR OUTPUT ).
+report.
 A 5-second timeout or other failure to produce a report returns
 .BR \%io.github.landstrip.Diagnostics.ProbeFailed .
 .SS Windows status
