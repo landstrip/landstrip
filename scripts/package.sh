@@ -265,7 +265,7 @@ build_appimage() {
   esac
 
   mkdir -p "$context" || return 1
-  git archive "$head_commit" -- Cargo.toml Cargo.lock build.rs LICENSE README.md crates src scripts \
+  git archive "$head_commit" -- Cargo.toml Cargo.lock LICENSE README.md crates scripts \
     | "$TAR" -xf - -C "$context" || return 1
   if [[ -z "$runtime" && -f "$cache/runtime-20251108-$arch" ]]; then
     runtime="$cache/runtime-20251108-$arch"

@@ -22,9 +22,10 @@ On Windows, use `target/debug/landstrip.exe`.
 
 ## Source layout
 
-The CLI, jobs, Varlink service, selftest and host dispatcher live in `src/`.
-The workspace has seven supporting crates under `crates/`:
+All workspace packages live under `crates/`. From the repository root,
+`cargo build` and `cargo run` select `landstrip` by default.
 
+- `landstrip/`: CLI, jobs, Varlink service, selftest and host dispatcher.
 - `landstrip-sandbox/`: policies, access rules, and common backend traits.
 - `landstrip-protocol/`: Varlink interfaces, wire types, launch document, and
   monitor encoding.
