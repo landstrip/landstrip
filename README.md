@@ -84,20 +84,21 @@ To restrict file and network access,
 
 `start` returns a job record before startup is confirmed.
 
-Save this launch file as `build.json` to capture standard output and error in
-`build.log`. The log file must not already exist.
+Save this policy as `sandbox.json` to give the build a one-minute deadline.
 
 ```json
 {
-  "execution": { "output": "build.log" },
-  "supervision": { "timeoutMs": 60000 }
+  "linux": { "limits": { "timeoutMs": 60000 } },
+  "apple": { "limits": { "timeoutMs": 60000 } },
+  "windows": { "limits": { "timeoutMs": 60000 } }
 }
 ```
 
-Replace `JOB_ID` with `parameters.job.id` from the `start` reply.
+Start the build and capture its output in `build.log`. The file must not
+already exist. Replace `JOB_ID` with `parameters.job.id` from the `start` reply.
 
 ```sh
-npx landstrip start --launch build.json -- npm run build
+npx landstrip start -p sandbox.json --output build.log -- npm run build
 npx landstrip list
 npx landstrip get JOB_ID
 npx landstrip wait --timeout-ms 5000 JOB_ID
@@ -118,9 +119,9 @@ error.][job-lifecycle]
 
 ### File and network access
 
-Load a policy with `--policy` (`-p`) and enforce it with `--shield` (`-s`).
-Use the same shield with `check` and `run` to verify host and policy
-compatibility before launch. Without a shield, `check` validates syntax only.
+Load a policy with `--policy` (`-p`). Use `--shield` (`-s`) to enforce its file
+and network rules. Pass the same shield to `check` and `run`. Without a shield,
+`check` validates syntax only.
 
 Policy files default to JSON. See [policy input] for YAML and standard input.
 
@@ -136,7 +137,7 @@ See [Linux shields] for prerequisites and layering order.
 
 #### Linux and macOS
 
-Save this policy as `policy.json` in a project directory:
+Save this policy as `sandbox.json` in a project directory:
 
 ```json
 {
@@ -158,8 +159,8 @@ Check the host and policy, then write a checksum inside the sandbox:
 
 ```sh
 npx landstrip doctor -s "$shield"
-npx landstrip check -s "$shield" -p policy.json
-npx landstrip run -s "$shield" -p policy.json -- sh -c 'cksum policy.json > sum'
+npx landstrip check -s "$shield" -p sandbox.json
+npx landstrip run -s "$shield" -p sandbox.json -- sh -c 'cksum sandbox.json > sum'
 ```
 
 See the manual for [path matching], [policy merging], and [exit codes].
@@ -170,21 +171,30 @@ See the [Windows walkthrough] and the manual's [Windows file access] rules.
 
 ## Resource limits
 
-Save this launch file as `limits.json` to request 2 GiB of memory, half a CPU
-and up to 64 processes:
+Save this policy as `sandbox.json` to set a one-minute deadline on all three
+platforms. On Linux and Windows it also limits the job to 2 GiB of memory,
+half a CPU and 64 processes. Linux counts threads toward that limit.
 
 ```json
 {
-  "resources": { "memory": "2G", "cpu": 0.5, "pids": 64 }
+  "linux": {
+    "limits": { "memory": "2G", "cpu": 0.5, "pids": 64, "timeoutMs": 60000 }
+  },
+  "apple": { "limits": { "timeoutMs": 60000 } },
+  "windows": {
+    "limits": { "memory": "2G", "cpu": 0.5, "pids": 64, "timeoutMs": 60000 }
+  }
 }
 ```
 
 ```sh
-npx landstrip run -l limits.json -- node --version
+npx landstrip run -p sandbox.json -- node --version
 ```
 
-On Linux, unavailable limits prevent launch. See the manual for
-[platform support] and other [launch settings].
+Landstrip enforces the host's limits with or without a shield. If the host
+cannot enforce a requested limit, the command does not start. See
+[platform support] for available fields and [policy merging] for how
+Landstrip combines limits.
 
 ## Monitoring and diagnostics
 
@@ -245,7 +255,6 @@ See [Artwork](ARTWORK.md) for image and diagram licenses and font credits.
 [Windows file access]: https://landstrip.github.io/landstrip.1.html#File_access
 [Linux shields]: https://landstrip.github.io/landstrip.1.html#Linux
 [platform support]: https://landstrip.github.io/landstrip.1.html#Resource_limits
-[launch settings]: https://landstrip.github.io/landstrip.1.html#LAUNCH
 [monitor]: https://landstrip.github.io/landstrip.1.html#Monitor_protocol
 [NUL-terminated JSON reply]: https://landstrip.github.io/landstrip.1.html#OUTPUT
 [service options]: https://landstrip.github.io/landstrip.1.html#Service_options

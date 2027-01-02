@@ -3,11 +3,15 @@
 
 use crate::error::{Error, PolicyViolation, Result};
 use crate::paths::PathExt;
-use serde::{Deserialize, Serialize};
+use crate::resources::{CpuLimit, MemoryLimit, ResourceLimits, TaskLimit};
+use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 use std::ffi::OsStr;
+use std::fmt;
 use std::io::{self, Read};
+use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Component, Path, PathBuf};
 
 const MAX_POLICY_BYTES: usize = 1024 * 1024;
@@ -23,25 +27,67 @@ pub enum PolicyFormat {
 }
 
 impl PolicyFormat {
-    /// Parses a document into its merged JSON form.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::PolicyParseFailed`] when the document is not a policy.
-    pub fn parse_document(self, document: &str) -> Result<Value> {
-        let mut value: Value = match self {
+    fn parse(self, document: &str) -> Result<(Value, Limits)> {
+        // Decode every platform before a JSON Value can discard duplicate
+        // fields or turn non-finite YAML numbers into null.
+        #[derive(Default, Deserialize)]
+        struct Platform<L: Default> {
+            #[serde(
+                default,
+                deserialize_with = "limits_map",
+                bound(deserialize = "L: Deserialize<'de>")
+            )]
+            limits: L,
+            #[serde(flatten)]
+            access: Map<String, Value>,
+        }
+
+        #[derive(Default, Deserialize)]
+        #[serde(default, expecting = "a policy object")]
+        struct Document {
+            linux: Platform<LinuxLimits>,
+            apple: Platform<AppleLimits>,
+            windows: Platform<WindowsLimits>,
+            #[serde(flatten)]
+            sections: Map<String, Value>,
+        }
+
+        let mut input: Document = match self {
             Self::Json => serde_json::from_str(document).map_err(Error::parse_failed)?,
             Self::Yaml => serde_norway::from_str(document).map_err(Error::parse_failed)?,
         };
-        if !value.is_object()
-            || value
-                .get("filesystem")
-                .is_some_and(|filesystem| !filesystem.is_object())
-        {
+        if let Some(key) = input.linux.access.keys().next() {
             return Err(Error::parse_failed(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "policy root and filesystem must be objects",
+                format!("unknown field linux.{key}"),
             )));
+        }
+        let linux = Limits::from(input.linux.limits).validate()?;
+        let apple = Limits::from(input.apple.limits).validate()?;
+        let windows = Limits::from(input.windows.limits).validate()?;
+        let limits = if cfg!(target_os = "linux") {
+            linux
+        } else if cfg!(target_os = "macos") {
+            apple
+        } else if cfg!(windows) {
+            windows
+        } else {
+            Limits::default()
+        };
+        input
+            .sections
+            .insert("apple".into(), Value::Object(input.apple.access));
+        input
+            .sections
+            .insert("windows".into(), Value::Object(input.windows.access));
+        let mut value = Value::Object(input.sections);
+        for section in ["filesystem", "network"] {
+            if value.get(section).is_some_and(|s| !s.is_object()) {
+                return Err(Error::parse_failed(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{section} must be an object"),
+                )));
+            }
         }
         for pointer in [
             "/filesystem/allowWrite",
@@ -74,8 +120,8 @@ impl PolicyFormat {
         {
             *services = Value::Array(Vec::new());
         }
-        Settings::deserialize(&value).map_err(Error::parse_failed)?;
-        Ok(value)
+        AccessSettings::deserialize(&value).map_err(Error::parse_failed)?;
+        Ok((value, limits))
     }
 }
 
@@ -105,13 +151,190 @@ impl Source {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields)]
+/// Limits supervise the job even when no shield consumes its access rules.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Settings {
+    pub access: AccessSettings,
+    pub limits: Limits,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct AccessSettings {
     pub filesystem: SandboxFilesystem,
     pub network: SandboxNetwork,
     pub apple: SandboxApple,
     pub windows: SandboxWindows,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Limits {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<NonZeroU64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grace_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory: Option<MemoryLimit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<CpuLimit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pids: Option<TaskLimit>,
+}
+
+impl Limits {
+    #[must_use]
+    pub fn resources(&self) -> Option<ResourceLimits> {
+        let resources = ResourceLimits {
+            memory: self.memory,
+            cpu: self.cpu,
+            pids: self.pids,
+        };
+        (!resources.is_empty()).then_some(resources)
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.timeout_ms.is_none() && self.grace_ms.is_none() && self.resources().is_none()
+    }
+
+    fn merge(&mut self, other: Self) {
+        fn minimum<T: Ord>(left: Option<T>, right: Option<T>) -> Option<T> {
+            left.into_iter().chain(right).min()
+        }
+
+        self.timeout_ms = minimum(self.timeout_ms, other.timeout_ms);
+        self.grace_ms = minimum(self.grace_ms, other.grace_ms);
+        self.memory = minimum(self.memory, other.memory);
+        self.cpu = minimum(self.cpu, other.cpu);
+        self.pids = minimum(self.pids, other.pids);
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+struct LinuxLimits {
+    #[serde(deserialize_with = "present")]
+    timeout_ms: Option<NonZeroU64>,
+    #[serde(deserialize_with = "present")]
+    grace_ms: Option<u64>,
+    #[serde(deserialize_with = "present")]
+    memory: Option<MemoryLimit>,
+    #[serde(deserialize_with = "present")]
+    cpu: Option<CpuLimit>,
+    #[serde(deserialize_with = "present")]
+    pids: Option<TaskLimit>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+struct AppleLimits {
+    #[serde(deserialize_with = "present")]
+    timeout_ms: Option<NonZeroU64>,
+    #[serde(deserialize_with = "present")]
+    grace_ms: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+struct WindowsLimits {
+    #[serde(deserialize_with = "present")]
+    timeout_ms: Option<NonZeroU64>,
+    #[serde(deserialize_with = "present")]
+    memory: Option<MemoryLimit>,
+    #[serde(deserialize_with = "present")]
+    cpu: Option<CpuLimit>,
+    #[serde(deserialize_with = "present")]
+    pids: Option<NonZeroU32>,
+}
+
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    input: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(input).map(Some)
+}
+
+fn limits_map<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    input: D,
+) -> std::result::Result<T, D::Error> {
+    struct LimitsVisitor<T>(std::marker::PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for LimitsVisitor<T> {
+        type Value = T;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a limits object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> std::result::Result<T, A::Error> {
+            T::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+
+    input.deserialize_map(LimitsVisitor(std::marker::PhantomData))
+}
+
+impl From<LinuxLimits> for Limits {
+    fn from(input: LinuxLimits) -> Self {
+        Self {
+            timeout_ms: input.timeout_ms,
+            grace_ms: input.grace_ms,
+            memory: input.memory,
+            cpu: input.cpu,
+            pids: input.pids,
+        }
+    }
+}
+
+impl From<AppleLimits> for Limits {
+    fn from(input: AppleLimits) -> Self {
+        Self {
+            timeout_ms: input.timeout_ms,
+            grace_ms: input.grace_ms,
+            ..Self::default()
+        }
+    }
+}
+
+impl From<WindowsLimits> for Limits {
+    fn from(input: WindowsLimits) -> Self {
+        Self {
+            timeout_ms: input.timeout_ms,
+            memory: input.memory,
+            cpu: input.cpu,
+            pids: input.pids.map(TaskLimit::from),
+            ..Self::default()
+        }
+    }
+}
+
+impl Limits {
+    fn validate(self) -> Result<Self> {
+        // Varlink integers are signed, including in Resolve replies.
+        for (field, value) in [
+            ("timeoutMs", self.timeout_ms.map(NonZeroU64::get)),
+            ("graceMs", self.grace_ms),
+            ("memory", self.memory.map(MemoryLimit::bytes)),
+            ("pids", self.pids.map(TaskLimit::count)),
+        ] {
+            if value.is_some_and(|n| i64::try_from(n).is_err()) {
+                return Err(Error::parse_failed(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("limits.{field} out of range"),
+                )));
+            }
+        }
+        Ok(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Limits {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> std::result::Result<Self, D::Error> {
+        let fields: LinuxLimits = limits_map(input)?;
+        Self::from(fields)
+            .validate()
+            .map_err(serde::de::Error::custom)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -284,6 +507,7 @@ impl Settings {
 struct Loader {
     remaining: usize,
     merged: Value,
+    limits: Limits,
 }
 
 impl Loader {
@@ -291,6 +515,7 @@ impl Loader {
         Self {
             remaining: MAX_POLICY_BYTES,
             merged: Value::Object(Map::new()),
+            limits: Limits::default(),
         }
     }
 
@@ -301,7 +526,9 @@ impl Loader {
                 "combined policy input exceeds 1 MiB",
             ))
         })?;
-        merge_json(&mut self.merged, format.parse_document(document)?);
+        let (sections, limits) = format.parse(document)?;
+        self.limits.merge(limits);
+        merge_json(&mut self.merged, sections);
         Ok(())
     }
 
@@ -342,8 +569,12 @@ impl Loader {
                 error.with_context(format!("executable policy {}", exe.display()))
             })?;
         }
-        serde_json::from_value(self.merged)
-            .map_err(|source| Error::parse_failed(source).with_context("policy"))
+        let access: AccessSettings = serde_json::from_value(self.merged)
+            .map_err(|source| Error::parse_failed(source).with_context("policy"))?;
+        Ok(Settings {
+            access,
+            limits: self.limits,
+        })
     }
 }
 

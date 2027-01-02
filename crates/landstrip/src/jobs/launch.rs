@@ -3,11 +3,9 @@
 
 use super::{CAPTURE_READY, Store};
 use anyhow::{Context, Result, bail};
-use landstrip_protocol::jobs::{Job, JobId, NoSuchJob, Start};
-use landstrip_protocol::launch::Ownership;
+use landstrip_protocol::jobs::{Job, JobId, NoSuchJob, Ownership, Start};
 #[cfg(unix)]
 use landstrip_sandbox::sync::MutexExt;
-use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -161,31 +159,30 @@ impl Launcher {
         Ok(LaunchSlot(&self.reaper))
     }
 
-    fn command(&self, mut request: Start, id: &JobId) -> Result<(Command, Option<Capture>)> {
+    fn command(&self, request: Start, id: &JobId) -> Result<(Command, Option<Capture>)> {
         let mut command = Command::new(&*self.executable);
         command.args(["run", "--job-id", id.as_str()]);
         for shield in request.shields.layers() {
             command.arg("--shield").arg(shield.as_ref());
         }
-        if let Some(policy) = &request.policy {
-            let mut argument = OsString::from("--policy=");
-            argument.push(policy);
-            command.arg(argument);
+        if let Some(policy) = request.policy {
+            command.arg(format!("--policy={policy}"));
         }
-        let output = request.launch.execution.output.take();
-        request
-            .launch
-            .supervision
-            .owner
-            .get_or_insert(Ownership::Detached {});
-        command
-            .arg("--launch")
-            .arg(format!("json:{}", serde_json::to_string(&request.launch)?));
+        if let Some(cwd) = request.cwd {
+            command.arg(format!("--cwd={cwd}"));
+        }
+        command.arg("--owner");
+        match request.owner {
+            None | Some(Ownership::Detached {}) => command.arg("detached"),
+            Some(Ownership::Pid { pid }) => command.arg(pid.to_string()),
+            Some(Ownership::Parent {}) => bail!("--owner parent requires run"),
+        };
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let capture = output
+        let capture = request
+            .output
             .map(|path| Capture::stage(&mut command, path))
             .transpose()?;
         command.arg("--").arg(&request.program).args(&request.args);

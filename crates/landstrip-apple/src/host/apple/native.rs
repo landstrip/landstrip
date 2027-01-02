@@ -7,7 +7,6 @@ use landstrip_sandbox::control::{Action, Control, POLL_INTERVAL, Unsupervised};
 use landstrip_sandbox::error::Error;
 use landstrip_sandbox::launch::LaunchRequest;
 use landstrip_sandbox::monitor::{Event, Monitor};
-use landstrip_sandbox::resources::ResourceLimits;
 use nix::errno::Errno;
 use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent, Kqueue};
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, kill, killpg, sigaction};
@@ -165,9 +164,6 @@ impl Native {
     ) -> anyhow::Error {
         let result = (|| {
             setsid()?;
-            if let Some(limits) = launch.limits {
-                apply_limits(limits);
-            }
             launch.prepare_fds(writer, inherited_fds)?;
             Ok::<_, anyhow::Error>(())
         })();
@@ -340,22 +336,5 @@ impl ProcessGroup<'_> {
             },
             result => result,
         }
-    }
-}
-
-fn apply_limits(limits: ResourceLimits) {
-    use nix::sys::resource::{Resource, getrlimit, setrlimit};
-
-    if let Some(memory) = limits.memory {
-        let resource = Resource::RLIMIT_DATA;
-        if let Err(error) = getrlimit(resource).and_then(|(soft, hard)| {
-            let cap = memory.bytes().min(hard);
-            setrlimit(resource, soft.min(cap), cap)
-        }) {
-            tracing::warn!(%error, "cannot set process data limit");
-        }
-    }
-    if limits.cpu.is_some() || limits.pids.is_some() {
-        tracing::warn!("macOS has no per-run CPU rate or process count limit");
     }
 }

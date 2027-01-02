@@ -254,8 +254,7 @@ impl SandboxContext {
             .args(self.shields.cli_args())
             .envs(spec.env_overrides.iter().copied());
         if let Some(cwd) = spec.cwd {
-            let launch = serde_json::json!({"execution": {"cwd": cwd}});
-            cmd.arg("--launch").arg(format!("json:{launch}"));
+            cmd.arg("--cwd").arg(cwd);
         }
         for fd in spec.inherited_fds {
             cmd.arg("--inherit").arg(fd.to_string());

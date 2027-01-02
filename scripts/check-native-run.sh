@@ -70,9 +70,9 @@ reply() {
 }
 
 run_with_policy() {
-  local shield=$1 launch=$2 policy=$3
-  shift 3
-  set -- --launch "json:$launch" -p - --policy-format json -- "$@"
+  local shield=$1 policy=$2
+  shift 2
+  set -- -p - --policy-format json "$@"
   if [[ -n $shield ]]; then
     set -- -s "$shield" "$@"
   fi
@@ -96,24 +96,24 @@ jq -e --arg platform "$platform" '
   }
 ' <"$work/doctor" >/dev/null || fail 'unexpected native capabilities'
 
-for memory in 0 '"128M"'; do
-  launch="{\"resources\":{\"memory\":$memory}}"
-  run 1 "$launch" check -p - --policy-format json
-  reply | jq -e '.error == "io.github.landstrip.Policy.ParseFailed"' >/dev/null ||
-    fail 'expected policy parse failure'
-  if [[ $platform == linux && $memory != 0 ]]; then continue; fi
-  expected=0
-  if [[ $memory == 0 ]]; then expected=2; fi
-  run "$expected" '' run -l "json:$launch" -- "$child_binary" --version
-done
+policy='{"linux":{"limits":{"memory":0}}}'
+run 1 "$policy" check -p - --policy-format json
+reply | jq -e '.error == "io.github.landstrip.Policy.ParseFailed"' >/dev/null ||
+  fail 'expected policy parse failure'
+run 1 "$policy" run -p - --policy-format json -- "$child_binary" --version
+
+policy='{"linux":{"limits":{"timeoutMs":15000}},"apple":{"limits":{"timeoutMs":15000}},"windows":{"limits":{"timeoutMs":15000}}}'
+run 0 "$policy" check -p - --policy-format json
+reply | jq -e '.parameters == {}' >/dev/null || fail 'expected valid policy'
+run_with_policy '' "$policy" -- "$child_binary" --version
 
 check_limit() {
-  local controller=$1 launch=$2 limit=$3 shield=$4 available
+  local controller=$1 policy=$2 limit=$3 shield=$4 available
   available=$(jq -r --arg name "$controller" '
     .parameters.placement.controllers | index($name) != null
   ' <"$work/doctor")
   if [[ $available == true ]]; then
-    run_with_policy "$shield" "$launch" '{}' /bin/sh -eu -c '
+    run_with_policy "$shield" "$policy" -- /bin/sh -eu -c '
       IFS=: read -r _ _ group < /proc/self/cgroup
       read -r limit < "/sys/fs/cgroup$group/$1.max"
       printf "%s" "$limit"
@@ -121,21 +121,19 @@ check_limit() {
     check_stdout "$limit"
     [[ ! -s $stderr ]] || fail 'unexpected stderr'
   else
-    set -- -l "json:$launch" -- /bin/echo native
+    set -- -p - --policy-format json -- /bin/echo native
     if [[ -n $shield ]]; then set -- -s "$shield" "$@"; fi
-    run optional '' run "$@"
+    run optional "$policy" run "$@"
     (( status != 0 )) || fail "accepted an unavailable $controller controller"
     check_stdout ''
   fi
 }
 
 commit_memory() {
-  local shield=$1 policy=$2 resources=$3 mib=$4 outcome=$5 launch probe
-  launch=$(jq -ncj --arg cwd "$cwd" --argjson resources "$resources" '
-    {execution: {cwd: $cwd}, resources: $resources}
-  ')
+  local shield=$1 policy=$2 limits=$3 mib=$4 outcome=$5 probe
+  policy=$(jq -cj --argjson limits "$limits" '.windows.limits = $limits' <<<"$policy")
   probe=$(jq -ncj --argjson mib "$mib" '{CommitMemory: {bytes: ($mib * 1024 * 1024)}}')
-  run_with_policy "$shield" "$launch" "$policy" "$cwd\\probe.exe" __worker "$probe"
+  run_with_policy "$shield" "$policy" --cwd "$cwd" -- "$cwd\\probe.exe" __worker "$probe"
   jq -Rse --arg outcome "$outcome" '
     fromjson | if $outcome == "Allowed" then . == {Allowed: {output: []}}
     else .Denied != null and .Denied != false and .Denied != 0 and .Denied != "" end
@@ -149,15 +147,15 @@ case "$platform" in
       (.tier == "systemd" or .tier == "cgroup") and
       (.controllers | type == "array")
     ' <"$work/doctor" >/dev/null || fail 'unexpected native placement'
-    check_limit pids '{"resources":{"pids":2}}' 2 ''
+    check_limit pids '{"linux":{"limits":{"pids":2}}}' 2 ''
     for shield in '' container; do
-      check_limit memory '{"resources":{"memory":"128M"}}' 134217728 "$shield"
+      check_limit memory '{"linux":{"limits":{"memory":"128M"}}}' 134217728 "$shield"
     done
     ;;
   darwin)
     for shield in '' seatbelt; do
-      run_with_policy "$shield" '{"resources":{"memory":"128M","cpu":0.5,"pids":64}}' \
-        '{}' /bin/echo native
+      run_with_policy "$shield" '{"apple":{"limits":{"timeoutMs":15000,"graceMs":0}}}' \
+        -- /bin/echo native
       check_stdout $'native\n'
     done
     ;;

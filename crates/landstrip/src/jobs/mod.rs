@@ -7,13 +7,13 @@ mod owner;
 mod store;
 
 use anyhow::{Context, Result, ensure};
-use landstrip_protocol::jobs::{Job, JobId, State};
-use landstrip_protocol::launch::{Ownership, Supervision};
+use landstrip_protocol::jobs::{Job, JobId, Ownership, State};
 use landstrip_sandbox::control::{Action, Control, POLL_INTERVAL};
 pub(crate) use launch::Launcher;
 use owner::Owner;
 use std::cell::Cell;
 use std::io;
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 pub(crate) use store::{Store, WaitSlots};
@@ -22,7 +22,7 @@ const CAPTURE_READY: u8 = 1;
 
 pub(crate) struct Options {
     pub(crate) id: Option<JobId>,
-    pub(crate) supervision: Supervision,
+    pub(crate) owner: Option<Ownership>,
     pub(crate) output: Option<String>,
 }
 
@@ -54,6 +54,8 @@ impl JobControl {
     pub(crate) fn supervise(
         options: &mut Options,
         program: String,
+        timeout_ms: Option<NonZeroU64>,
+        grace_ms: Option<u64>,
         execute: impl FnOnce(&dyn Control) -> Result<i32>,
     ) -> Result<i32> {
         if options.output.is_some() {
@@ -70,7 +72,7 @@ impl JobControl {
                 "invalid job output acknowledgement"
             );
         }
-        let owner_pid = match options.supervision.owner {
+        let owner_pid = match options.owner {
             None | Some(Ownership::Parent {}) => Some(Owner::parent()?),
             Some(Ownership::Detached {}) => None,
             Some(Ownership::Pid { pid }) => Some(pid.get()),
@@ -94,12 +96,10 @@ impl JobControl {
             output: options.output.take(),
         };
         let now = Instant::now();
-        let grace = Duration::from_millis(options.supervision.grace_ms.unwrap_or(1000));
+        let grace = Duration::from_millis(grace_ms.unwrap_or(1000));
         now.checked_add(grace)
             .context("grace period out of range")?;
-        let deadline = options
-            .supervision
-            .timeout_ms
+        let deadline = timeout_ms
             .map(|ms| {
                 now.checked_add(Duration::from_millis(ms.get()))
                     .context("timeout out of range")

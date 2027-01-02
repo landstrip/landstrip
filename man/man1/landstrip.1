@@ -13,7 +13,8 @@ landstrip \- run a command with restricted file and network access
 .IR file ]...\&
 .OP \-\-policy\-format format
 .OP \-\-policy\-root dir
-.OP \-l file
+.OP \-\-cwd dir
+.OP \-\-owner owner
 .OP \-\-monitor endpoint
 .OP \-\-job\-id id
 .RB [ \-\-inherit
@@ -29,7 +30,9 @@ landstrip \- run a command with restricted file and network access
 .RB [ \-s
 .IR shield ]...\&
 .OP \-p file
-.OP \-l file
+.OP \-\-cwd dir
+.OP \-\-owner owner
+.OP \-\-output file
 .RB [ \-\- ]
 .I program
 .RI [ arg ...]\&
@@ -54,7 +57,8 @@ landstrip \- run a command with restricted file and network access
 .B run \-s container
 .BI "\-\-runtime " dir
 .BI "\-\-app " dir
-.OP \-l file
+.OP \-\-cwd dir
+.OP \-\-owner owner
 .OP \-\-monitor endpoint
 .OP \-\-inherit fd
 .RB [ \-\- ]
@@ -113,15 +117,13 @@ landstrip \- run a command with restricted file and network access
 .YS
 .SH DESCRIPTION
 .B landstrip
-manages a command's process tree and applies the resource limits you set.
-Commands run without shields by default.
+manages a command's process tree.
 Use
-.B \-\-launch
-to configure execution and supervision,
 .B \-\-policy
-to load an access policy, and
+to set resource limits.
+Add
 .B \-\-shield
-to enforce its file and network rules.
+to enforce file and network rules. Shields are off by default.
 .SS Commands
 .TP
 .BI "run " program
@@ -142,7 +144,7 @@ under the caller's account.
 .BI "start " program
 Register a background job and return its record without confirming startup.
 The job has no standard input. Output is discarded unless redirected with
-.BR execution.output .
+.BR \-\-output .
 .TP
 .B list
 List running jobs, oldest first.
@@ -276,13 +278,9 @@ Include the policy attached to
 accepts one JSON policy file with
 .BR \-p .
 .TP
-.BR \-l ", " \-\-launch " " \fIfile\fR
-Specify at most once for
-.B run
-or
-.B start
-(see
-.BR LAUNCH ).
+.BR \-\-cwd ", " \-\-owner ", " \-\-output
+See
+.BR "JOB SETTINGS" .
 .TP
 .BI "\-\-job\-id " id
 Reserve an unused job ID of 32 lowercase hexadecimal digits for
@@ -527,10 +525,11 @@ Set
 .B windows.allowAdditiveGrants
 to true to accept this behavior.
 .SH POLICY
-An access policy is a JSON or YAML object.
+A sandbox policy is a JSON or YAML object.
 .B landstrip
 merges nested objects, appends unique list entries, and uses the last
-value of each scalar.
+value of each scalar except for job limits.
+The lowest value of each limit wins within each platform.
 The executable's policy comes last.
 Linux and macOS store it in the
 .B user.landstrip.policy
@@ -538,11 +537,10 @@ extended attribute; Windows uses the
 .B landstrip.policy
 alternate data stream.
 .P
-Set resource limits in the launch file.
-.B landstrip
-rejects
-.B resources
-in any policy, including one attached to an executable.
+Landstrip validates all platform sections and enforces the current platform's
+limits with or without a shield. See
+.B JOB SETTINGS
+for the supported fields.
 .P
 This policy permits writes in the working directory except to files named
 .I .env
@@ -713,29 +711,25 @@ installed, granting the user session bus through
 .B allowUnixSockets
 or the monitor opens a proxy connection limited to
 .BR org.freedesktop.secrets .
-.SH LAUNCH
-.B \-\-launch
-accepts a regular file path or inline JSON prefixed with
-.BR json: .
-Both require a strict JSON object of at most 64 KiB.
-Omit the option or individual fields to use defaults.
-Save this example as
-.I build.json
-to capture a background job's output and set a one-minute time limit:
+.SH JOB SETTINGS
+Save this policy as
+.I sandbox.json
+to limit a build to one minute on all platforms and to 2 GiB of memory on
+Linux and Windows:
 .P
 .in +4n
 .EX
 {
-  "execution": { "cwd": "src", "output": "build.log" },
-  "supervision": { "timeoutMs": 60000, "graceMs": 2000 },
-  "resources": { "memory": "2G", "cpu": 0.5, "pids": 64 }
+  "linux": {"limits":{"timeoutMs":60000,"memory":"2G"}},
+  "apple": {"limits":{"timeoutMs":60000}},
+  "windows": {"limits":{"timeoutMs":60000,"memory":"2G"}}
 }
 .EE
 .in
 .P
 .in +4n
 .EX
-$ \fBlandstrip start \-l build.json \-\- make\fR
+$ \fBlandstrip start \-p sandbox.json \-\-cwd src \-\-output build.log \-\- make\fR
 .EE
 .in
 .SS Execution
@@ -748,7 +742,7 @@ In the example, the service creates
 alongside
 .IR src .
 .TP
-.B execution.cwd
+.BI "\-\-cwd " dir
 Set the program's working directory (default: the launcher's or service's).
 On Unix, this directory is also the base for relative program paths,
 relative or empty entries in
@@ -757,43 +751,41 @@ and relative Unix socket selectors in the policy.
 For a private application tree, see
 .BR "Private application tree" .
 .TP
-.B execution.output
+.BI "\-\-output " file
 Capture standard output and error in one new file
 .RB ( start
 only).
 An existing file is an error.
 .SS Job ownership and timeouts
 .TP
-.B supervision.owner
+.BI "\-\-owner " owner
 Stop the job when its owner exits.
 .B run
 defaults to
-.BR {\[dq]mode\[dq]:\[dq]parent\[dq]} ,
+.BR parent ,
 which tracks the launcher's parent.
 .B start
 rejects this mode and defaults to
-.BR {\[dq]mode\[dq]:\[dq]detached\[dq]} ,
+.BR detached ,
 which tracks no owner.
 A detached
 .B run
 still forwards standard streams and waits for exit.
 To track a specific process with either command, supply its PID, for example
-.BR {\[dq]mode\[dq]:\[dq]pid\[dq],\[dq]pid\[dq]:1234} .
+.BR "\-\-owner 1234" .
 .TP
-.B supervision.timeoutMs
+.BR linux.limits.timeoutMs ", " apple.limits.timeoutMs ", " windows.limits.timeoutMs
 Request cancellation after this many milliseconds (a positive integer).
 By default the job has no time limit.
 .TP
-.B supervision.graceMs
+.BR linux.limits.graceMs ", " apple.limits.graceMs
 Allow this many milliseconds after a termination request before forcing exit
 on Unix (a nonnegative integer, default: 1000).
 Windows terminates the job directly.
 .SS Resource limits
-For host-root jobs, the host enforces each supported limit with or
-without shields.
-On Linux, unavailable limits prevent launch.
+If the host cannot enforce a requested limit, the command does not start.
 .TP
-.B resources.memory
+.BR linux.limits.memory ", " windows.limits.memory
 Specify bytes, or a string ending in
 .BR K ,
 .BR M ,
@@ -803,15 +795,12 @@ or
 (powers of 1024).
 On Linux the cap applies to memory charged to the cgroup.
 On Windows it applies to committed memory in the Job Object.
-On macOS it limits the data segment of each process using
-.BR RLIMIT_DATA .
-This is the only resource limit available on macOS.
 .TP
-.B resources.cpu
+.BR linux.limits.cpu ", " windows.limits.cpu
 CPU seconds per second of elapsed time (minimum 0.001).
 A value of 1.5 allows the equivalent of one and a half CPUs.
 .TP
-.B resources.pids
+.BR linux.limits.pids ", " windows.limits.pids
 Maximum number of concurrent processes.
 Linux also counts threads.
 .P
@@ -850,7 +839,9 @@ On Linux, pass absolute host paths to disjoint directory trees with
 .B \-\-runtime
 and
 .BR \-\-app .
-This mode rejects resource limits in the launch settings.
+In this mode,
+.B \-\-policy
+can set job limits but cannot change file or network access.
 .B landstrip
 rejects symbolic links in the source paths and bind aliases on the same
 filesystem.
@@ -861,7 +852,7 @@ Supported filesystems are Btrfs, EROFS, ext2/3/4, F2FS, NFS, OverlayFS,
 SquashFS, tmpfs, and XFS.
 .P
 Use absolute guest paths for the program and
-.BR execution.cwd .
+.BR \-\-cwd .
 .B landstrip
 accepts native ELF executables and rejects attached policies.
 The working directory defaults to
@@ -1101,20 +1092,19 @@ appear only when set.
 is a required string.
 Optional fields are
 .BR args ", " shields ", " policy
-(a JSON policy file path), and
-.BR launch .
-Use the
-.B start \-\-launch
-settings, but specify
-.B launch.resources.memory
-as an integer number of bytes.
+(a JSON policy file path),
+.BR cwd ", " output " and " owner .
+Use
+.B {\[dq]mode\[dq]:\[dq]detached\[dq]}
+or
+.B {\[dq]mode\[dq]:\[dq]pid\[dq],\[dq]pid\[dq]:1234}
+for the owner.
 Append a NUL byte to this example request:
 .IP
 .EX
 {"method":"io.github.landstrip.Jobs.Start",
  "parameters":{"program":"uname","args":["-s"],
-   "launch":{"execution":{"output":"host.log"},
-             "resources":{"memory":134217728}}}}
+   "output":"host.log","policy":"sandbox.json"}}
 .EE
 .IP
 Registration returns before startup is confirmed.
@@ -1139,8 +1129,8 @@ Set
 in milliseconds (0 to check immediately, omitted to wait indefinitely).
 A job becomes
 .B timedOut
-when it exceeds its own
-.BR supervision.timeoutMs .
+when it exceeds the host platform's
+.BR timeoutMs .
 .P
 These errors include a string in
 .BR parameters.message :

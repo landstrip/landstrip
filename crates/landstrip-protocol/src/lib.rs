@@ -10,7 +10,6 @@ pub mod failure;
 pub mod frame;
 pub mod interfaces;
 pub mod jobs;
-pub mod launch;
 pub mod monitor;
 pub mod outcome;
 pub mod parameters;

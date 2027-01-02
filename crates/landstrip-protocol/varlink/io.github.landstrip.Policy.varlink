@@ -18,9 +18,32 @@ type Input (
   tool: ?Tool
 )
 
+# Each field is the smallest specified value across all policy sources.
+# Memory is in bytes and CPU is in units of one processor.
+type Limits (
+  timeoutMs: ?int,
+  graceMs: ?int,
+  memory: ?int,
+  cpu: ?float,
+  pids: ?int
+)
+
+type AccessPolicy (
+  writeRoots: []string,
+  writeDenials: object,
+  writeDeniedLinks: []object,
+  readAccess: object,
+  readDenials: object,
+  networkAccess: object,
+  limits: ?Limits,
+  supervisorSockets: ?[]string,
+  apple: ?object,
+  windows: ?object
+)
+
 # An empty shield list checks policy syntax without probing the host.
 method Check(input: Input, shields: []string) -> ()
-method Resolve(input: Input) -> (policy: object)
+method Resolve(input: Input) -> (policy: AccessPolicy)
 
 type SystemError (origin: (linux, apple, windows, other), code: int)
 type Diagnostic (message: string, system: ?SystemError)

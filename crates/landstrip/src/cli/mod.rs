@@ -34,6 +34,7 @@ use landstrip_sandbox::launch::LaunchRequest;
 use landstrip_sandbox::monitor::Event;
 #[cfg(unix)]
 use landstrip_sandbox::monitor::MonitorLink;
+use landstrip_sandbox::policy::settings::Settings;
 use landstrip_sandbox::shield::ShieldOrder;
 use std::io::{self, Write};
 #[cfg(unix)]
@@ -100,9 +101,15 @@ impl Invocation {
         match &mut self.command {
             Command::Run(shields, command, options) => {
                 let program = command.tool.to_string_lossy().into_owned();
-                let code = JobControl::supervise(options, program, |control| {
-                    command.run(*shields, control)
-                })?;
+                let settings = command.settings();
+                let limits = settings.as_ref().map(|s| s.limits).unwrap_or_default();
+                let code = JobControl::supervise(
+                    options,
+                    program,
+                    limits.timeout_ms,
+                    limits.grace_ms,
+                    |control| command.run(*shields, control, settings?),
+                )?;
                 #[cfg(linux_supported)]
                 command.finish_monitor();
                 Ok(CommandOutcome::Exit(code))
@@ -205,10 +212,23 @@ fn write_failure(kind: &str, write: impl FnOnce(&mut io::StdoutLock<'_>) -> io::
 }
 
 impl RunCommand {
-    fn run(&mut self, shields: ShieldOrder, control: &dyn Control) -> Result<i32> {
+    fn settings(&self) -> Result<Settings, Error> {
         #[cfg(linux_supported)]
         if !matches!(self.roots, args::RunRoots::Host) {
-            return self.run_private(shields, control);
+            return self.policy.private_settings(&self.cwd);
+        }
+        self.policy.load(&self.cwd, &self.tool)
+    }
+
+    fn run(
+        &mut self,
+        shields: ShieldOrder,
+        control: &dyn Control,
+        settings: Settings,
+    ) -> Result<i32> {
+        #[cfg(linux_supported)]
+        if !matches!(self.roots, args::RunRoots::Host) {
+            return self.run_private(shields, control, settings.limits.resources());
         }
         #[cfg(linux_supported)]
         let environment = if let Some(fd) = self.env_fd.take() {
@@ -223,7 +243,7 @@ impl RunCommand {
             cwd: &self.cwd,
             tool: &self.tool,
             args: &self.tool_args,
-            limits: self.limits,
+            limits: settings.limits.resources(),
             control,
             #[cfg(unix)]
             monitor: &Varlink,
@@ -235,17 +255,21 @@ impl RunCommand {
             environment,
         };
         if shields.is_empty() {
-            self.policy.load(launch.cwd, launch.tool)?;
             return Native::execute(launch);
         }
-        let policy = self.policy.resolve(launch.cwd, launch.tool)?;
+        let policy = self.policy.resolve(&self.cwd, settings.access)?;
         let sandbox = Host::sandbox(shields)?;
         sandbox.validate(&policy)?;
         sandbox.execute(&policy, launch)
     }
 
     #[cfg(linux_supported)]
-    fn run_private(&mut self, shields: ShieldOrder, control: &dyn Control) -> Result<i32> {
+    fn run_private(
+        &mut self,
+        shields: ShieldOrder,
+        control: &dyn Control,
+        limits: Option<landstrip_sandbox::resources::ResourceLimits>,
+    ) -> Result<i32> {
         use landstrip_container::PrivateLaunch;
         use landstrip_sandbox::shield::Shield;
         use std::path::Path;
@@ -256,15 +280,6 @@ impl RunCommand {
         if shields.layers() != [Shield::Container] {
             return Err(Error::usage("--runtime and --app require the container shield").into());
         }
-        if !self.policy.is_empty() {
-            return Err(Error::usage(
-                "--runtime and --app do not support --policy, --policy-format, or --policy-root",
-            )
-            .into());
-        }
-        if self.limits.is_some() {
-            return Err(Error::usage("--runtime and --app do not support resource limits").into());
-        }
         if self.inherited_fds.len() > 1 {
             return Err(
                 Error::usage("--runtime and --app allow at most one --inherit descriptor").into(),
@@ -274,14 +289,12 @@ impl RunCommand {
             return Err(Error::usage("--runtime and --app require absolute source paths").into());
         }
         if !self.cwd.is_absolute() || !Path::new(&self.tool).is_absolute() {
-            return Err(
-                Error::usage("execution.cwd and PROGRAM must be absolute guest paths").into(),
-            );
+            return Err(Error::usage("--cwd and PROGRAM must be absolute guest paths").into());
         }
         PrivateLaunch {
-            limits: None,
             runtime,
             app,
+            limits,
             cwd: &self.cwd,
             tool: &self.tool,
             args: &self.tool_args,

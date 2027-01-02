@@ -6,7 +6,6 @@
 use crate::Endpoint;
 use crate::client::Client;
 use crate::frame::{Empty, Frame, MAX_REPLY_BYTES};
-use crate::launch::{Launch, Ownership};
 use crate::outcome::CommandOutcome;
 use crate::parameters::Parameters;
 use anyhow::{Result, ensure};
@@ -15,6 +14,7 @@ use serde::de::{SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::fmt;
+use std::num::NonZeroU32;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -122,6 +122,14 @@ pub struct Job {
     pub output: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(tag = "mode", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Ownership {
+    Parent {},
+    Detached {},
+    Pid { pid: NonZeroU32 },
+}
+
 /// A job to start.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -133,8 +141,12 @@ pub struct Start {
     pub shields: ShieldOrder,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub policy: Option<String>,
-    #[serde(default, deserialize_with = "Launch::object")]
-    pub launch: Launch,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Ownership>,
 }
 
 impl Start {
@@ -142,6 +154,8 @@ impl Start {
         for (name, value) in [
             ("program", Some(&self.program)),
             ("policy", self.policy.as_ref()),
+            ("cwd", self.cwd.as_ref()),
+            ("output", self.output.as_ref()),
         ] {
             if value.is_some_and(|v| v.is_empty() || v.contains('\0')) {
                 return Err(name);
@@ -153,10 +167,10 @@ impl Start {
         if self.policy.as_deref() == Some("-") {
             return Err("policy");
         }
-        if matches!(self.launch.supervision.owner, Some(Ownership::Parent {})) {
-            return Err("launch");
+        if matches!(self.owner, Some(Ownership::Parent {})) {
+            return Err("owner");
         }
-        self.launch.validate().map_err(|_| "launch")
+        Ok(())
     }
 }
 
@@ -240,11 +254,8 @@ impl Request {
         Ok(Some(match method {
             ".Start" => {
                 let params = parameters.filter(|p| p.is_object()).ok_or("parameters")?;
-                if params
-                    .pointer("/launch/resources/memory")
-                    .is_some_and(|v| !v.is_u64())
-                {
-                    return Err("launch");
+                if params.get("owner").is_some_and(|owner| !owner.is_object()) {
+                    return Err("owner");
                 }
                 let request = Start::deserialize(params).map_err(|_| "parameters")?;
                 request.validate()?;

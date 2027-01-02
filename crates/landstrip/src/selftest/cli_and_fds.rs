@@ -407,9 +407,8 @@ impl CliAndFds {
         let (tool, path_env) = *rng
             .choice(Self::EXEC_POLICY_CASES)
             .context("empty EXEC_POLICY_CASES")?;
-        let launch = format!("json:{}", json!({"execution": {"cwd": target_s}}));
         let run_res = state.ctx.run_subcommand(
-            &["run", "--launch", &launch, "--", tool],
+            &["run", "--cwd", &target_s, "--", tool],
             Some(&caller),
             &[("PATH", path_env)],
         )?;

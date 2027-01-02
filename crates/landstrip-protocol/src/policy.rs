@@ -11,7 +11,7 @@ use crate::outcome::CommandOutcome;
 use crate::parameters::Parameters;
 use anyhow::{Result, ensure};
 use landstrip_sandbox::error::{Error, PolicyViolation};
-use landstrip_sandbox::policy::settings::{PolicyFormat, Settings, Source};
+use landstrip_sandbox::policy::settings::{Limits, PolicyFormat, Settings, Source};
 use landstrip_sandbox::shield::ShieldOrder;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
@@ -96,6 +96,16 @@ struct PolicyFields<'a> {
     read_access: &'a RawValue,
     #[serde(borrow)]
     network_access: &'a RawValue,
+    #[serde(default)]
+    limits: ResolvedLimits,
+}
+
+// Only input documents accept memory strings. Resolve returns a byte count.
+#[derive(Default, Deserialize)]
+struct ResolvedLimits {
+    memory: Option<i64>,
+    #[serde(flatten)]
+    _other: Limits,
 }
 
 impl PolicyFields<'_> {
@@ -111,6 +121,10 @@ impl PolicyFields<'_> {
         ensure!(
             self.network_access.get().starts_with('{'),
             "networkAccess must be an object"
+        );
+        ensure!(
+            self.limits.memory.is_none_or(|bytes| bytes > 0),
+            "limits.memory must be a positive byte count"
         );
         Ok(())
     }

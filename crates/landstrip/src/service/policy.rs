@@ -9,24 +9,40 @@ use landstrip_protocol::frame::{Empty, Frame, MAX_REPLY_CAPACITY};
 use landstrip_protocol::policy::{Failure, Input, Request, Resolved};
 use landstrip_sandbox::error::Error;
 use landstrip_sandbox::policy::AccessPolicy;
+use landstrip_sandbox::policy::settings::Limits;
+use serde::Serialize;
 use std::io::ErrorKind;
 use varlink::{Call, CallTrait, Interface};
 
 pub(super) struct Policy;
 
+#[derive(Serialize)]
+struct ResolvedPolicy {
+    #[serde(flatten)]
+    access: AccessPolicy,
+    #[serde(skip_serializing_if = "Limits::is_empty")]
+    limits: Limits,
+}
+
 impl Policy {
-    fn resolve(input: &Input) -> Result<AccessPolicy, Error> {
+    fn resolve(input: &Input) -> Result<ResolvedPolicy, Error> {
         let settings = input.load()?;
-        settings.resolve(&input.cwd, input.policy_root.as_deref())
+        Ok(ResolvedPolicy {
+            access: settings
+                .access
+                .resolve(&input.cwd, input.policy_root.as_deref())?,
+            limits: settings.limits,
+        })
     }
 
     fn execute(request: Request) -> Result<Vec<u8>> {
         match request {
             Request::Check { input, shields } => {
-                if shields.is_empty() {
-                    input.load()?;
-                } else {
-                    let policy = Self::resolve(&input)?;
+                let settings = input.load()?;
+                if !shields.is_empty() {
+                    let policy = settings
+                        .access
+                        .resolve(&input.cwd, input.policy_root.as_deref())?;
                     Host::sandbox(shields)?.validate(&policy)?;
                     let (_, report) = Diagnostics::probe(&Probe { shields })
                         .map_err(|error| Error::sandbox_setup(error.into_boxed_dyn_error()))?;

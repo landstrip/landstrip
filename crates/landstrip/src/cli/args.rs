@@ -11,15 +11,13 @@ use crate::selftest::{SelftestArgs, WorkerArgs};
 use argh::{EarlyExit, FromArgs};
 use landstrip_protocol::Endpoint;
 use landstrip_protocol::diagnostics::Probe;
-use landstrip_protocol::jobs::{JobId, Request, Start};
-use landstrip_protocol::launch::{Launch, Ownership};
+use landstrip_protocol::jobs::{JobId, Ownership, Request, Start};
 use landstrip_protocol::policy::{Input, Tool};
 #[cfg(unix)]
 use landstrip_protocol::socket::Socket;
 use landstrip_sandbox::error::Error;
 use landstrip_sandbox::policy::AccessPolicy;
-use landstrip_sandbox::policy::settings::{PolicyFormat, Settings, Source};
-use landstrip_sandbox::resources::ResourceLimits;
+use landstrip_sandbox::policy::settings::{AccessSettings, PolicyFormat, Settings, Source};
 use landstrip_sandbox::shield::{Shield, ShieldOrder};
 use std::borrow::Cow;
 use std::env;
@@ -79,7 +77,6 @@ pub(super) enum RunRoots {
 
 pub(super) struct RunCommand {
     pub(super) policy: PolicyInput,
-    pub(super) limits: Option<ResourceLimits>,
     pub(super) cwd: PathBuf,
     #[cfg(linux_supported)]
     pub(super) roots: RunRoots,
@@ -163,13 +160,15 @@ struct StartArgs {
     shield: Vec<String>,
     #[argh(option, short = 'p', description = "JSON policy file")]
     policy: Option<String>,
-    #[argh(
-        option,
-        short = 'l',
-        arg_name = "file",
-        description = "launch settings (JSON file or json:OBJECT)"
-    )]
-    launch: Option<String>,
+    /// working directory
+    #[argh(option, arg_name = "path", from_str_fn(parse_path))]
+    cwd: Option<String>,
+    /// capture stdout and stderr in a new file
+    #[argh(option, arg_name = "path", from_str_fn(parse_path))]
+    output: Option<String>,
+    /// stop when the owner exits (default: detached)
+    #[argh(option, arg_name = "detached|PID", from_str_fn(parse_owner))]
+    owner: Option<Ownership>,
     #[argh(positional, greedy)]
     program: Vec<String>,
 }
@@ -224,13 +223,12 @@ struct WaitArgs {
 struct RunArgs {
     #[argh(option, description = "job id (32 lowercase hex digits)")]
     job_id: Option<JobId>,
-    #[argh(
-        option,
-        short = 'l',
-        arg_name = "file",
-        description = "launch settings (JSON file or json:OBJECT)"
-    )]
-    launch: Option<String>,
+    /// working directory
+    #[argh(option, arg_name = "path", from_str_fn(parse_path))]
+    cwd: Option<String>,
+    /// stop when the parent (default) or PID exits, or use detached
+    #[argh(option, arg_name = "parent|detached|PID", from_str_fn(parse_owner))]
+    owner: Option<Ownership>,
     #[argh(option, hidden_help, description = "background output file")]
     capture_path: Option<String>,
     /// enforce file and network rules (repeat in activation order)
@@ -243,7 +241,7 @@ struct RunArgs {
     shield: Vec<Shield>,
 
     /// policy file (repeat to merge, - for stdin)
-    #[argh(option, short = 'p', arg_name = "file", from_str_fn(parse_policy_path))]
+    #[argh(option, short = 'p', arg_name = "file", from_str_fn(parse_path))]
     policy: Vec<String>,
 
     /// json (default for files) or yaml; required for stdin
@@ -309,7 +307,7 @@ struct CheckArgs {
     shield: Vec<Shield>,
 
     /// policy file (repeat to merge, - for stdin)
-    #[argh(option, short = 'p', arg_name = "file", from_str_fn(parse_policy_path))]
+    #[argh(option, short = 'p', arg_name = "file", from_str_fn(parse_path))]
     policy: Vec<String>,
 
     /// json (default for files) or yaml; required for stdin
@@ -341,7 +339,7 @@ struct ResolveArgs {
     #[argh(option, description = "connect to a running Varlink service")]
     endpoint: Option<String>,
     /// policy file (repeat to merge, - for stdin)
-    #[argh(option, short = 'p', arg_name = "file", from_str_fn(parse_policy_path))]
+    #[argh(option, short = 'p', arg_name = "file", from_str_fn(parse_path))]
     policy: Vec<String>,
 
     /// json (default for files) or yaml; required for stdin
@@ -628,7 +626,7 @@ impl<'a> Argv<'a> {
 
     fn attached_value(flag: &OsStr) -> Option<(&str, &OsStr)> {
         let bytes = flag.as_encoded_bytes();
-        let short = ["-p", "-s", "-l"].into_iter().find_map(|key| {
+        let short = ["-p", "-s"].into_iter().find_map(|key| {
             let value = bytes
                 .strip_prefix(key.as_bytes())
                 .filter(|v| !v.is_empty())?;
@@ -702,17 +700,9 @@ impl<'a> Argv<'a> {
             .transpose()
     }
 
-    fn launch(&self, value: Option<String>) -> Result<Launch, Error> {
-        let Some(value) = value else {
-            return Ok(Launch::default());
-        };
-        Launch::read(&self.native(value))
-            .map_err(|error| Error::usage(format!("--launch: {error:#}")))
-    }
-
-    fn cwd(value: Option<&OsStr>, field: &str) -> Result<PathBuf, Error> {
+    fn cwd(value: Option<&OsStr>) -> Result<PathBuf, Error> {
         std::path::absolute(value.unwrap_or(OsStr::new(".")))
-            .map_err(|error| Error::usage(format!("{field}: {error}")))
+            .map_err(|error| Error::usage(format!("--cwd: {error}")))
     }
 }
 
@@ -724,19 +714,20 @@ impl StartArgs {
             .iter()
             .chain(&self.shield)
             .chain(&self.policy)
+            .chain(&self.cwd)
+            .chain(&self.output)
             .any(|value| value.starts_with('\0'))
         {
             return Err(Error::usage(
-                "start requires UTF-8 for the program, its arguments, --shield and --policy",
+                "start requires UTF-8 for the program, its arguments, --shield, --policy, --cwd and --output",
             ));
         }
         let mut words = self.program.into_iter();
         let program = words
             .next()
             .ok_or_else(|| Error::usage("start requires a program"))?;
-        let launch = input.launch(self.launch)?;
-        if matches!(launch.supervision.owner, Some(Ownership::Parent {})) {
-            return Err(Error::usage("supervision.owner mode parent requires run"));
+        if matches!(self.owner, Some(Ownership::Parent {})) {
+            return Err(Error::usage("--owner parent requires run"));
         }
         let layers = self
             .shield
@@ -750,9 +741,11 @@ impl StartArgs {
             Request::Start(Box::new(Start {
                 program,
                 args: words.collect(),
-                launch,
                 shields,
                 policy: self.policy,
+                cwd: self.cwd,
+                output: self.output,
+                owner: self.owner,
             })),
         ))
     }
@@ -764,7 +757,7 @@ impl CliCommand {
             |paths, format, root, cwd: Option<String>, tool: Option<String>| -> Result<_, Error> {
                 Ok(PolicyRequest {
                     policy: input.policy(paths, format, root)?,
-                    cwd: Argv::cwd(cwd.map(|s| input.native(s)).as_deref(), "--cwd")?,
+                    cwd: Argv::cwd(cwd.map(|s| input.native(s)).as_deref())?,
                     tool: tool.map(|tool| input.native(tool)),
                 })
             };
@@ -851,10 +844,6 @@ impl WindowsAction {
 
 impl RunArgs {
     fn into_command(self, input: &Argv<'_>) -> Result<Command, Error> {
-        let launch = input.launch(self.launch)?;
-        if launch.execution.output.is_some() {
-            return Err(Error::usage("execution.output requires start"));
-        }
         let shields = ShieldOrder::from_layers(&self.shield)?;
         let mut program = self.program.into_iter().map(|arg| input.native(arg));
         let tool = program
@@ -869,16 +858,16 @@ impl RunArgs {
             },
             _ => RunRoots::Incomplete,
         };
-        let cwd = launch.execution.cwd.as_deref().map(OsStr::new);
+        let cwd = self.cwd.map(|s| input.native(s));
         #[cfg(linux_supported)]
         let cwd = match roots {
-            RunRoots::Host => Argv::cwd(cwd, "execution.cwd")?,
+            RunRoots::Host => Argv::cwd(cwd.as_deref())?,
             RunRoots::Private { .. } | RunRoots::Incomplete => {
                 cwd.map_or_else(|| PathBuf::from("/app"), PathBuf::from)
             }
         };
         #[cfg(not(linux_supported))]
-        let cwd = Argv::cwd(cwd, "execution.cwd")?;
+        let cwd = Argv::cwd(cwd.as_deref())?;
         #[cfg(unix)]
         let monitor = self
             .monitor
@@ -913,7 +902,6 @@ impl RunArgs {
             .transpose()?;
         let command = RunCommand {
             policy: input.policy(self.policy, self.policy_format, self.policy_root)?,
-            limits: (!launch.resources.is_empty()).then_some(launch.resources),
             cwd,
             #[cfg(linux_supported)]
             roots,
@@ -930,7 +918,7 @@ impl RunArgs {
         };
         let options = Options {
             id: self.job_id,
-            supervision: launch.supervision,
+            owner: self.owner,
             output: self.capture_path,
         };
         Ok(Command::Run(shields, Box::new(command), options))
@@ -1016,9 +1004,20 @@ impl Invocation {
     }
 }
 
-fn parse_policy_path(path: &str) -> Result<String, String> {
+fn parse_owner(value: &str) -> Result<Ownership, String> {
+    match value {
+        "parent" => Ok(Ownership::Parent {}),
+        "detached" => Ok(Ownership::Detached {}),
+        _ => value
+            .parse()
+            .map(|pid| Ownership::Pid { pid })
+            .map_err(|_| "expected parent, detached or a positive PID".to_owned()),
+    }
+}
+
+fn parse_path(path: &str) -> Result<String, String> {
     if path.is_empty() {
-        return Err("policy path cannot be empty".to_owned());
+        return Err("path cannot be empty".to_owned());
     }
     Ok(path.to_owned())
 }
@@ -1179,8 +1178,20 @@ impl PolicyRequest {
 
 impl PolicyInput {
     #[cfg(linux_supported)]
-    pub(super) fn is_empty(&self) -> bool {
-        self.paths.is_empty() && self.format.is_none() && self.filesystem_root.is_none()
+    pub(super) fn private_settings(&self, cwd: &Path) -> Result<Settings, Error> {
+        if self.filesystem_root.is_some() {
+            return Err(Error::usage(
+                "--runtime and --app do not support --policy-root",
+            ));
+        }
+        // Guest paths must never select a host executable's policy.
+        let settings = Settings::load(&self.paths, self.format()?, None, cwd)?;
+        if settings.access != AccessSettings::default() {
+            return Err(Error::usage(
+                "--runtime and --app accept only resource limits",
+            ));
+        }
+        Ok(settings)
     }
 
     fn format(&self) -> Result<PolicyFormat, Error> {
@@ -1202,9 +1213,12 @@ impl PolicyInput {
         Ok(self.format.unwrap_or_default())
     }
 
-    pub(super) fn resolve(&self, cwd: &Path, tool: &OsStr) -> Result<AccessPolicy, Error> {
-        self.load(cwd, tool)?
-            .resolve(cwd, self.filesystem_root.as_deref())
+    pub(super) fn resolve(
+        &self,
+        cwd: &Path,
+        access: AccessSettings,
+    ) -> Result<AccessPolicy, Error> {
+        access.resolve(cwd, self.filesystem_root.as_deref())
     }
 
     pub(super) fn load(&self, cwd: &Path, tool: &OsStr) -> Result<Settings, Error> {

@@ -6,8 +6,7 @@
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU64;
 
-/// Requested per-run limits. The host determines which limits it can enforce
-/// and whether they apply to the process tree or to individual processes.
+/// Per-job limits enforced by a Linux cgroup or Windows Job Object.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ResourceLimits {
@@ -26,11 +25,9 @@ impl ResourceLimits {
     }
 }
 
-/// Requested memory limit, in bytes. On macOS it caps each process's data
-/// segment rather than the process tree's total memory.
-/// Launch files accept an integer or a string with a `K`, `M`, `G`, or `T` suffix
-/// (powers of 1024).
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+/// Job memory in bytes. Policies also accept a `K`, `M`, `G` or `T` suffix
+/// for powers of 1024.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(try_from = "MemoryInput", into = "u64")]
 pub struct MemoryLimit(NonZeroU64);
 
@@ -75,7 +72,7 @@ impl TryFrom<MemoryInput> for MemoryLimit {
 
 /// CPU time the sandbox may use, in CPUs: `1.5` is one and a half CPUs'
 /// worth of time per second across all of its threads.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(try_from = "f64", into = "f64")]
 pub struct CpuLimit {
     quota_per_second_us: NonZeroU64,
@@ -127,9 +124,15 @@ impl From<CpuLimit> for f64 {
 }
 
 /// The number of processes and threads the sandbox may have at once.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(transparent)]
 pub struct TaskLimit(NonZeroU64);
+
+impl From<std::num::NonZeroU32> for TaskLimit {
+    fn from(count: std::num::NonZeroU32) -> Self {
+        Self(count.into())
+    }
+}
 
 impl TaskLimit {
     #[must_use]

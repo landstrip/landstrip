@@ -6,8 +6,8 @@ use super::ApplePolicy;
 #[cfg(target_os = "linux")]
 use super::SupervisorSocketSet;
 use super::settings::{
-    PathSelector, SandboxApple, SandboxFilesystem, SandboxNetwork, SelectorMode, SelectorPath,
-    Settings,
+    AccessSettings, PathSelector, SandboxApple, SandboxFilesystem, SandboxNetwork, SelectorMode,
+    SelectorPath,
 };
 use super::{
     AccessPolicy, Carveouts, DenialScope, DenialTier, DeniedLink, DeniedLinks, DenyRuleSet,
@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 #[path = "../host/windows/policy/lowering.rs"]
 mod windows;
 
-impl Settings {
+impl AccessSettings {
     /// Lowers settings to rules, resolving relative paths against `cwd` and
     /// filesystem paths inside `filesystem_root` when given.
     ///

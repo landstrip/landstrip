@@ -1,7 +1,7 @@
 # landstrip
 
 Native Landstrip CLI for Linux, macOS and Windows. See [landstrip(1)] for
-commands, launch settings, policies, and protocols.
+commands, sandbox policies and protocols.
 
 ## Build
 
@@ -27,8 +27,7 @@ All workspace packages live under `crates/`. From the repository root,
 
 - `landstrip/`: CLI, jobs, Varlink service, selftest and host dispatcher.
 - `landstrip-sandbox/`: policies, access rules, and common backend traits.
-- `landstrip-protocol/`: Varlink interfaces, wire types, launch document, and
-  monitor encoding.
+- `landstrip-protocol/`: Varlink interfaces, wire types and monitor encoding.
 - `landstrip-linux/`: shared kernel interfaces for path resolution, mediation,
   namespaces, supervision, and placement in `src/host/linux/`. Both brokers use
   `landstrip_linux::mutations`: `mutations.rs` declares the common filesystem
