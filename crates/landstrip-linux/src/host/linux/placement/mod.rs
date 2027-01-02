@@ -21,21 +21,12 @@ use systemd::ServiceManager;
 /// How long removing a delegated cgroup waits for stray processes to die.
 const DISPOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// The [`Tier`] one sandbox got, with its cgroup.
+/// The sandbox's [resource tier][Tier] and its cgroup, if any.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "tier", rename_all = "lowercase", deny_unknown_fields)]
 pub enum PlacementRecord {
-    /// A transient scope that the systemd service manager owns.
-    Systemd {
-        /// Cgroup of the transient scope.
-        cgroup: Cgroup,
-    },
-    /// A cgroup that Landstrip creates under one delegated to it.
-    Cgroup {
-        /// Cgroup created for the sandbox.
-        cgroup: Cgroup,
-    },
-    /// The PID namespace alone, without accounting or limits.
+    Systemd { cgroup: Cgroup },
+    Cgroup { cgroup: Cgroup },
     Pid {},
 }
 
