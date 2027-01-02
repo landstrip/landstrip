@@ -256,10 +256,7 @@ impl RunCommand {
         if shields.layers() != [Shield::Container] {
             return Err(Error::usage("--runtime and --app require the container shield").into());
         }
-        if !self.policy.paths.is_empty()
-            || self.policy.format.is_some()
-            || self.policy.filesystem_root.is_some()
-        {
+        if !self.policy.is_empty() {
             return Err(Error::usage(
                 "--runtime and --app do not support --policy, --policy-format, or --policy-root",
             )

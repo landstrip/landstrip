@@ -102,9 +102,9 @@ pub(super) struct PolicyRequest {
 }
 
 pub(super) struct PolicyInput {
-    pub(super) paths: Vec<PathBuf>,
-    pub(super) format: Option<PolicyFormat>,
-    pub(super) filesystem_root: Option<PathBuf>,
+    paths: Vec<PathBuf>,
+    format: Option<PolicyFormat>,
+    filesystem_root: Option<PathBuf>,
 }
 
 /// Run a command with restricted file and network access.
@@ -1178,6 +1178,11 @@ impl PolicyRequest {
 }
 
 impl PolicyInput {
+    #[cfg(linux_supported)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.paths.is_empty() && self.format.is_none() && self.filesystem_root.is_none()
+    }
+
     fn format(&self) -> Result<PolicyFormat, Error> {
         let stdin_count = self
             .paths
