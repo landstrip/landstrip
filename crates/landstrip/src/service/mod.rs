@@ -85,8 +85,12 @@ struct RequestFlags {
     oneway: Option<bool>,
 }
 
-/// Writes complete replies past the untyped replies of the varlink crate.
-trait CallExt {
+trait CallExt: varlink::CallTrait {
+    /// Skip one-way calls only for methods without side effects.
+    fn request_for_reply(&self) -> Option<&varlink::Request<'_>> {
+        self.get_request().filter(|_| !self.is_oneway())
+    }
+
     fn write_frame(&mut self, frame: &[u8]) -> varlink::Result<()>;
 
     fn write_outcome(

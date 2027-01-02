@@ -15,10 +15,7 @@ pub(super) struct Windows;
 
 impl Windows {
     pub(super) fn dispatch(&self, call: &mut Call) -> varlink::Result<()> {
-        if call.is_oneway() {
-            return Ok(());
-        }
-        let Some(request) = call.get_request() else {
+        let Some(request) = call.request_for_reply() else {
             return Ok(());
         };
         if request.method.strip_prefix(self.get_name()) != Some(".Status") {
