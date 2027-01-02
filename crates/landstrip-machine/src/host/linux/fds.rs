@@ -624,11 +624,7 @@ impl GuestFd {
     }
 
     pub(crate) fn syscall_dirfd(self) -> u64 {
-        if self.is_broker() {
-            u64::MAX
-        } else {
-            i64::from(self.0).cast_unsigned()
-        }
+        self.policy_dirfd().cast_unsigned()
     }
 
     pub(crate) fn policy_dirfd(self) -> i64 {
