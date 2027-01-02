@@ -10,7 +10,7 @@ use landstrip_sandbox::error::{Error, PolicyViolation};
 use landstrip_sandbox::launch::{LaunchRequest, Sandbox};
 use landstrip_sandbox::monitor::Monitor;
 use landstrip_sandbox::paths::{GlobPattern, OverridesDeny, PathExt};
-use landstrip_sandbox::policy::settings::SandboxDarwin;
+use landstrip_sandbox::policy::settings::SandboxApple;
 use landstrip_sandbox::policy::{
     AccessPolicy, Carveouts, DenialScope, NetworkAccess, ReadAccess, UnixSocketAccess,
 };
@@ -229,7 +229,7 @@ fn path_filters<'a>(
 impl ProfileBuilder {
     fn render(policy: &AccessPolicy) -> std::result::Result<String, fmt::Error> {
         let message = policy
-            .macos
+            .apple
             .seatbelt
             .log_tag
             .as_deref()
@@ -244,7 +244,7 @@ impl ProfileBuilder {
         writeln!(builder.sb, "(deny default{})", builder.message)?;
 
         builder.sb.push_str(PROCESS_RULES);
-        builder.mach_rules(&policy.macos.seatbelt)?;
+        builder.mach_rules(&policy.apple.seatbelt)?;
         builder.write_rules(policy)?;
         builder.read_rules(policy)?;
         builder.network_rules(&policy.network_access)?;
@@ -259,28 +259,28 @@ impl ProfileBuilder {
         writeln!(self.sb, "  ({kind} {})", SbplString::Literal(name))
     }
 
-    fn mach_rules(&mut self, macos: &SandboxDarwin) -> fmt::Result {
+    fn mach_rules(&mut self, settings: &SandboxApple) -> fmt::Result {
         self.sb.push_str("(allow mach-lookup\n");
         self.mach_service("com.apple.SecurityServer")?;
-        if macos.allow_trustd {
+        if settings.allow_trustd {
             self.mach_service("com.apple.trustd.agent")?;
         }
-        if macos.allow_metal {
+        if settings.allow_metal {
             self.mach_service("com.apple.MTLCompilerService")?;
         }
-        if macos.allow_apple_events {
+        if settings.allow_apple_events {
             for service in APPLE_EVENT_SERVICES {
                 self.mach_service(service)?;
             }
         }
-        for service in &macos.allow_mach_lookup {
+        for service in &settings.allow_mach_lookup {
             self.mach_service(service)?;
         }
         for service in MACH_SERVICES {
             self.mach_service(service)?;
         }
         self.sb.push_str(")\n");
-        if macos.allow_metal {
+        if settings.allow_metal {
             self.sb.push_str(
                 "(allow iokit-open-user-client (iokit-user-client-class \"AGXDeviceUserClient\"))\n",
             );
@@ -288,7 +288,7 @@ impl ProfileBuilder {
         self.sb.push_str(
             "(allow ipc-posix-shm-read-data (ipc-posix-name \"apple.shm.notification_center\"))\n",
         );
-        if macos.allow_apple_events {
+        if settings.allow_apple_events {
             self.sb
                 .push_str("(allow appleevent-send)\n(allow lsopen)\n");
         }
@@ -367,7 +367,7 @@ impl ProfileBuilder {
         ) {
             writeln!(self.sb, "(allow file-write* {filter})")?;
         }
-        if policy.macos.seatbelt.allow_pty {
+        if policy.apple.seatbelt.allow_pty {
             writeln!(self.sb, "(allow pseudo-tty)")?;
             writeln!(
                 self.sb,
@@ -448,7 +448,7 @@ impl ProfileBuilder {
         for filter in path_filters(roots, &carveouts.patterns) {
             writeln!(self.sb, "(allow file-read* {filter})")?;
         }
-        if policy.macos.seatbelt.allow_pty {
+        if policy.apple.seatbelt.allow_pty {
             writeln!(
                 self.sb,
                 "(allow file-read* (literal \"/dev/ptmx\") (regex #\"^/dev/ttys\"))"

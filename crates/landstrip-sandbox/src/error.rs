@@ -36,9 +36,7 @@ pub enum PolicyViolation {
     EmptyPath,
     #[error("Mach service lookup names must not be empty or bare wildcards")]
     InvalidMachLookup,
-    #[error(
-        "Darwin logTag must not be empty or contain quotes, backslashes, or control characters"
-    )]
+    #[error("apple.logTag must not be empty or contain quotes, backslashes, or control characters")]
     InvalidLogTag,
     #[error("the home directory is unavailable for a tilde-prefixed policy path")]
     HomeUnavailable,

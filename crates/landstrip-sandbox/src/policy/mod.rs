@@ -20,7 +20,7 @@ use crate::paths::{GlobPattern, OverridesDeny, PathExt};
 use nix::sys::stat::fstat;
 use serde::Serialize;
 #[cfg(target_os = "macos")]
-use settings::SandboxDarwin;
+use settings::SandboxApple;
 #[cfg(target_os = "windows")]
 use settings::SandboxWindows;
 #[cfg(target_os = "linux")]
@@ -51,7 +51,7 @@ pub struct AccessPolicy {
     #[cfg(target_os = "linux")]
     pub supervisor_sockets: SupervisorSocketSet,
     #[cfg(target_os = "macos")]
-    pub macos: MacosPolicy,
+    pub apple: ApplePolicy,
     #[cfg(target_os = "windows")]
     pub windows: SandboxWindows,
 }
@@ -60,11 +60,11 @@ pub struct AccessPolicy {
 #[cfg(target_os = "macos")]
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MacosPolicy {
+pub struct ApplePolicy {
     /// Retain the empty `readSymlinks` array in serialized policies.
     pub read_symlinks: Vec<PathBuf>,
     #[serde(flatten)]
-    pub seatbelt: SandboxDarwin,
+    pub seatbelt: SandboxApple,
 }
 
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq, Serialize)]

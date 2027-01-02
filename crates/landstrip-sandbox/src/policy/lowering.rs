@@ -2,11 +2,11 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 #[cfg(target_os = "macos")]
-use super::MacosPolicy;
+use super::ApplePolicy;
 #[cfg(target_os = "linux")]
 use super::SupervisorSocketSet;
 use super::settings::{
-    PathSelector, SandboxDarwin, SandboxFilesystem, SandboxNetwork, SelectorMode, SelectorPath,
+    PathSelector, SandboxApple, SandboxFilesystem, SandboxNetwork, SelectorMode, SelectorPath,
     Settings,
 };
 use super::{
@@ -52,9 +52,9 @@ impl Settings {
             self.network.supervisor_sockets.as_deref(),
             &unix_socket_paths,
         )?;
-        // A policy file is portable, so reject invalid macOS settings on
+        // A policy file is portable, so reject invalid Apple settings on
         // every host rather than only where Seatbelt lowers them.
-        self.macos.validate()?;
+        self.apple.validate()?;
         Ok(AccessPolicy {
             write_roots: write.roots,
             write_denials: write.denials,
@@ -65,9 +65,9 @@ impl Settings {
             #[cfg(target_os = "linux")]
             supervisor_sockets,
             #[cfg(target_os = "macos")]
-            macos: MacosPolicy {
+            apple: ApplePolicy {
                 read_symlinks: Vec::new(),
-                seatbelt: self.macos.normalize(),
+                seatbelt: self.apple.normalize(),
             },
             #[cfg(target_os = "windows")]
             windows: self.windows,
@@ -438,7 +438,7 @@ impl ReadAccess {
     }
 }
 
-impl SandboxDarwin {
+impl SandboxApple {
     fn validate(&self) -> Result<()> {
         for service in &self.allow_mach_lookup {
             if service.strip_suffix('*').unwrap_or(service).is_empty() {

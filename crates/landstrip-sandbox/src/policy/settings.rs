@@ -69,7 +69,7 @@ impl PolicyFormat {
                 }
             }
         }
-        if let Some(services) = value.pointer_mut("/macos/allowMachLookup")
+        if let Some(services) = value.pointer_mut("/apple/allowMachLookup")
             && services.is_null()
         {
             *services = Value::Array(Vec::new());
@@ -110,7 +110,7 @@ impl Source {
 pub struct Settings {
     pub filesystem: SandboxFilesystem,
     pub network: SandboxNetwork,
-    pub macos: SandboxDarwin,
+    pub apple: SandboxApple,
     pub windows: SandboxWindows,
 }
 
@@ -202,7 +202,7 @@ pub struct SandboxNetwork {
     clippy::struct_excessive_bools,
     reason = "each Seatbelt permission can be granted independently"
 )]
-pub struct SandboxDarwin {
+pub struct SandboxApple {
     pub allow_trustd: bool,
     pub allow_mach_lookup: Vec<String>,
     pub allow_apple_events: bool,

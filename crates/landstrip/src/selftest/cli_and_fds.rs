@@ -106,7 +106,7 @@ impl CliAndFds {
                 json!({ "filesystem": { "allowWrite": [""] } }),
                 Some("emptyPath"),
             ),
-            (json!({ "macos": { "logTag": "" } }), Some("invalidLogTag")),
+            (json!({ "apple": { "logTag": "" } }), Some("invalidLogTag")),
             (
                 json!({ "filesystem": { "allowWrite": [{ "glob": long_glob }] } }),
                 Some("globTooLong"),
@@ -217,7 +217,7 @@ impl CliAndFds {
                 let bad_tag = *rng
                     .choice(Self::BAD_LOG_TAGS)
                     .context("empty BAD_LOG_TAGS")?;
-                let tag_pol = [json!({ "macos": { "logTag": bad_tag } })];
+                let tag_pol = [json!({ "apple": { "logTag": bad_tag } })];
                 let tag_spec = RunSpec::worker(state.root(), &tag_pol, &Probe::Noop, &state.ctx)?;
                 let tag_res = state.ctx.execute(&tag_spec)?;
                 ensure!(!tag_res.status.success());
@@ -380,7 +380,7 @@ impl CliAndFds {
                 "denyRead": [secret],
                 "allowWrite": ["/dev/null"]
             },
-            "macos": { "allowPty": true }
+            "apple": { "allowPty": true }
         });
         let invalid_pol = json!({ "unknownFieldShouldFail": true });
         let script = format!(

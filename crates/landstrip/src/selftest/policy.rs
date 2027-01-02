@@ -136,7 +136,7 @@ fn verify_first_document_dedup(ctx: &SandboxContext) -> Result<()> {
     let doc = json!({
         "filesystem": {"allowWrite": ["a.txt", "a.txt", "b.txt", "a.txt"]},
         "network": {"supervisorSockets": ["supervisor.sock", "supervisor.sock"]},
-        "macos": {"allowMachLookup": ["com.example.svc", "com.example.svc"]}
+        "apple": {"allowMachLookup": ["com.example.svc", "com.example.svc"]}
     });
     fs::write(cwd.join("policy.json"), doc.to_string()).context("write policy")?;
 
@@ -158,7 +158,7 @@ fn verify_first_document_dedup(ctx: &SandboxContext) -> Result<()> {
     );
     #[cfg(target_os = "macos")]
     ensure!(
-        single["macos"]["allowMachLookup"] == json!(["com.example.svc"]),
+        single["apple"]["allowMachLookup"] == json!(["com.example.svc"]),
         "wrong deduplicated Mach services"
     );
     Ok(())
@@ -310,7 +310,7 @@ impl Policy {
                 "httpProxyPort": rng.bool().then(|| rng.u16(1..)),
                 "socksProxyPort": rng.bool().then(|| rng.u16(1..)),
             },
-            "macos": {
+            "apple": {
                 "allowMachLookup": services,
                 "allowAppleEvents": rng.bool(),
                 "allowMetal": rng.bool(),
@@ -324,7 +324,7 @@ impl Policy {
             },
         });
         if rng.bool() {
-            doc["macos"]["logTag"] = json!(tag);
+            doc["apple"]["logTag"] = json!(tag);
         }
         fs::write(cwd.join("policy.json"), doc.to_string()).context("write JSON policy")?;
         fs::write(cwd.join("policy.yaml"), serde_norway::to_string(&doc)?)
@@ -359,13 +359,13 @@ impl Policy {
             let mut services = services;
             services.sort_unstable();
             services.dedup();
-            doc["macos"]["allowMachLookup"] = json!(services);
-            let mut macos = from_json["macos"].clone();
-            macos
+            doc["apple"]["allowMachLookup"] = json!(services);
+            let mut apple = from_json["apple"].clone();
+            apple
                 .as_object_mut()
-                .context("missing macOS policy")?
+                .context("missing Apple policy")?
                 .remove("readSymlinks");
-            ensure!(macos == doc["macos"], "wrong resolved macOS policy");
+            ensure!(apple == doc["apple"], "wrong resolved Apple policy");
         }
         #[cfg(target_os = "windows")]
         ensure!(
@@ -723,7 +723,7 @@ impl Policy {
             "policy.json",
             &json!({
                 "network": {"allowLocalBinding": local_bind, "httpProxyPort": p1, "socksProxyPort": p2},
-                "macos": {"allowMachLookup": services},
+                "apple": {"allowMachLookup": services},
                 "filesystem": {"allowWrite": [base, extra, file], "denyWrite": [{"literal": rel_deny}]}
             }),
         )?;

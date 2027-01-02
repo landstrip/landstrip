@@ -22,8 +22,8 @@ block-beta
     supervisor["Job control"]:2
     resources["Resources"]:2
     shieldsTitle["Shields"]:6
-    linux["Linux"]:2 macos["macOS"]:2 windows["Windows"]:2
-    linuxShields["container<br/>machine"]:2 macosShields["seatbelt"]:2
+    linux["Linux"]:2 apple["Apple"]:2 windows["Windows"]:2
+    linuxShields["container<br/>machine"]:2 appleShields["seatbelt"]:2
     windowsShields["appcontainer<br/>restricted-user"]:2
 
     classDef heading font-weight:bold,font-size:18px
@@ -45,8 +45,8 @@ block-beta
     class coreTitle sunset
     class policy,supervisor,resources moon
     class shieldsTitle lake
-    class linux,macos,windows fish
-    class linuxShields,macosShields,windowsShields splash
+    class linux,apple,windows fish
+    class linuxShields,appleShields,windowsShields splash
 ```
 
 Landstrip is experimental. Use an additional isolation boundary for untrusted
