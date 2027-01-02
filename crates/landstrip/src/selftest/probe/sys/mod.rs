@@ -268,7 +268,7 @@ impl SysCheck {
             Self::MembarrierState => membarrier::run(),
             Self::Trace => Self::trace(),
             Self::FileLimit => Self::file_limit(),
-            Self::ProcessName => Self::process_name(dir),
+            Self::ProcessName => names::run(dir),
             Self::Auxv => Self::auxv(),
         }
     }
@@ -505,10 +505,6 @@ impl SysCheck {
             limit.rlim_cur, limit.rlim_max
         )
         .into_bytes())
-    }
-
-    fn process_name(dir: &Path) -> ProbeResult<Vec<u8>> {
-        names::run(dir)
     }
 }
 
