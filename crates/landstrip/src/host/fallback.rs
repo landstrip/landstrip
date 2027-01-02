@@ -6,9 +6,17 @@
 //! Returns an error to communicate that the current operating system is not yet
 //! supported by landstrip.
 
+use super::Host;
 use anyhow::Result;
-use landstrip_sandbox::error::Error;
-use landstrip_sandbox::launch::LaunchRequest;
+use landstrip_sandbox::error::{self, Error};
+use landstrip_sandbox::launch::{LaunchRequest, Sandbox};
+use landstrip_sandbox::shield::ShieldOrder;
+
+impl Host {
+    pub(crate) fn sandbox(_shields: ShieldOrder) -> error::Result<&'static dyn Sandbox> {
+        Err(Error::PlatformUnsupported)
+    }
+}
 
 pub(crate) struct Native;
 
