@@ -20,6 +20,7 @@ use syscalls::Sysno;
 mod exec;
 mod futex;
 mod groups;
+#[path = "../../../host/linux/inotify.rs"]
 mod inotify;
 pub(super) mod ioprio;
 mod membarrier;
@@ -355,34 +356,6 @@ impl SysCheck {
         unsafe { libc::madvise(page.ptr, PAGE, libc::MADV_DONTNEED) }.os_result()?;
         let byte = unsafe { std::ptr::read_volatile(page.ptr.cast::<u8>()) };
         Ok(format!("page reads {byte:#04x} after MADV_DONTNEED").into_bytes())
-    }
-
-    fn inotify(dir: &Path) -> ProbeResult<Vec<u8>> {
-        use std::os::fd::{FromRawFd, OwnedFd};
-        const HEADER: usize = size_of::<libc::inotify_event>();
-        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) }.os_result()?;
-        let mut watcher = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-        let path = dir.c_path()?;
-        unsafe { libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_CREATE) }.os_result()?;
-        let created = dir.join("watched");
-        std::fs::write(&created, b"")?;
-        let mut poll_fd = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let ready = unsafe { libc::poll(&raw mut poll_fd, 1, 2000) }.os_result();
-        std::fs::remove_file(&created)?;
-        if ready? == 0 {
-            return Err(ProbeError::broken("no inotify event arrived"));
-        }
-        let mut event = [0_u8; 256];
-        let length = watcher.read(&mut event)?;
-        let name = event
-            .get(HEADER..length)
-            .ok_or_else(|| ProbeError::broken("short inotify event"))?;
-        let name = name.split(|byte| *byte == 0).next().unwrap_or_default();
-        Ok([b"created ", name].concat())
     }
 
     fn shared_memory() -> ProbeResult<Vec<u8>> {

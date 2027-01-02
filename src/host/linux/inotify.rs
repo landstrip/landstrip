@@ -8,13 +8,17 @@ use nix::sys::wait::{WaitStatus, waitpid};
 use nix::unistd::Pid;
 use std::ffi::{CStr, OsStr};
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
+
+#[cfg(target_arch = "x86_64")]
+#[path = "../arch/x64/inotify.rs"]
+mod arch;
 
 struct Watcher(Inotify);
 
@@ -129,6 +133,35 @@ fn fd_flags(fd: i32, command: FlagQuery) -> io::Result<i32> {
 enum FlagQuery {
     Status,
     Descriptor,
+}
+
+impl SysCheck {
+    pub(super) fn inotify(dir: &Path) -> ProbeResult<Vec<u8>> {
+        const HEADER: usize = size_of::<libc::inotify_event>();
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) }.os_result()?;
+        let mut watcher = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        let path = dir.c_path()?;
+        unsafe { libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_CREATE) }.os_result()?;
+        let created = dir.join("watched");
+        fs::write(&created, b"")?;
+        let mut poll_fd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ready = unsafe { libc::poll(&raw mut poll_fd, 1, 2000) }.os_result();
+        fs::remove_file(&created)?;
+        if ready? == 0 {
+            return Err(ProbeError::broken("no inotify event arrived"));
+        }
+        let mut event = [0_u8; 256];
+        let length = watcher.read(&mut event)?;
+        let name = event
+            .get(HEADER..length)
+            .ok_or_else(|| ProbeError::broken("short inotify event"))?;
+        let name = name.split(|byte| *byte == 0).next().unwrap_or_default();
+        Ok([b"created ", name].concat())
+    }
 }
 
 pub(super) fn run(check: SysCheck, dir: &Path) -> ProbeResult<Vec<u8>> {
@@ -346,15 +379,6 @@ fn expect_errno<T: std::fmt::Debug>(result: io::Result<T>, expected: i32) -> Pro
     }
 }
 
-#[cfg(target_arch = "x86_64")]
-fn legacy_init() -> io::Result<OwnedFd> {
-    // SAFETY: the legacy inotify_init takes no arguments.
-    let fd = unsafe { libc::syscall(libc::SYS_inotify_init) }.os_result()?;
-    let fd = i32::try_from(fd).map_err(io::Error::other)?;
-    // SAFETY: the successful call returns a newly owned descriptor.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-}
-
 fn descriptor_limit() -> io::Result<libc::rlim_t> {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
@@ -372,16 +396,7 @@ fn errors(dir: &Path) -> ProbeResult<()> {
         libc::EINVAL,
     )?;
     #[cfg(target_arch = "x86_64")]
-    {
-        let file = legacy_init()?;
-        if fd_flags(file.as_raw_fd(), FlagQuery::Descriptor)? != 0
-            || fd_flags(file.as_raw_fd(), FlagQuery::Status)? & libc::O_NONBLOCK != 0
-        {
-            return Err(ProbeError::broken(
-                "legacy inotify_init set unexpected flags",
-            ));
-        }
-    }
+    arch::legacy_init()?;
     let watcher = Watcher::new(libc::IN_CLOEXEC)?;
     let path = dir.c_path()?;
     let fd = watcher.fd();
