@@ -233,17 +233,14 @@ impl SysCheck {
             }
         });
         let mut errors = Vec::new();
-        for path in [
-            dir.join("exec-missing"),
-            noexec.clone(),
-            malformed.clone(),
-            Path::new(SysProbe::SELF_EXE).to_path_buf(),
-        ] {
+        let missing = dir.join("exec-missing");
+        let executable = Path::new(SysProbe::SELF_EXE);
+        for path in [missing.as_path(), &noexec, &malformed, executable] {
             use std::os::unix::ffi::OsStrExt;
             let name = std::ffi::CString::new(path.as_os_str().as_bytes())
                 .map_err(|_| ProbeError::broken("NUL in exec path"))?;
             let arguments = [name.as_ptr(), std::ptr::null()];
-            let argv = if path == Path::new(SysProbe::SELF_EXE) {
+            let argv = if path == executable {
                 std::ptr::dangling::<*const libc::c_char>()
             } else {
                 arguments.as_ptr()
