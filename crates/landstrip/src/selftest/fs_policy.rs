@@ -192,7 +192,8 @@ impl FsPolicy {
             PolicyModel::default()
         };
         let mut paths = state.lexical_paths();
-        paths.extend(Self::fresh_paths(state));
+        let (dirs, _) = Self::split_dirs(state);
+        paths.extend(Self::fresh_paths(dirs));
         let mut history: Vec<_> = PolicyList::VARIANTS
             .iter()
             .flat_map(|&list| {
@@ -707,12 +708,11 @@ impl FsPolicy {
         shape: SelectorShape,
         nested: bool,
     ) -> anyhow::Result<(PolicyList, String)> {
-        let inside = |dir: &str| -> Vec<String> {
+        let inside = |dir: &str| {
             paths
                 .iter()
                 .filter(|rel| rel.is_strictly_under(dir))
-                .cloned()
-                .collect()
+                .collect::<Vec<_>>()
         };
         let carve = history
             .iter()
@@ -737,12 +737,13 @@ impl FsPolicy {
             }
             None => Vec::new(),
         };
-        let pool = if nested_paths.is_empty() {
-            paths
+        let rel = if nested_paths.is_empty() {
+            rng.choice(paths)
         } else {
-            &nested_paths
-        };
-        let rel = rng.choice(pool).context("empty selector pool")?.clone();
+            rng.choice(nested_paths)
+        }
+        .context("empty selector pool")?
+        .clone();
         let selector = shape.selector(list, &rel);
         policy[list].insert(selector);
         Ok((list, rel))
@@ -763,17 +764,15 @@ impl FsPolicy {
 
     /// A fresh `.txt` and `.pem` name in every directory, so selectors and
     /// writes can name paths that do not exist yet.
-    fn fresh_paths(state: &SandboxState) -> Vec<String> {
-        let (dirs, _) = Self::split_dirs(state);
+    fn fresh_paths(dirs: Vec<String>) -> impl Iterator<Item = String> {
         dirs.into_iter()
             .flat_map(|rel| [format!("{rel}/fresh.txt"), format!("{rel}/fresh.pem")])
-            .collect()
     }
 
     /// Existing non-directories, plus the names from [`Self::fresh_paths`].
     fn write_candidates(state: &SandboxState) -> Vec<String> {
-        let (_, mut candidates) = Self::split_dirs(state);
-        candidates.extend(Self::fresh_paths(state));
+        let (dirs, mut candidates) = Self::split_dirs(state);
+        candidates.extend(Self::fresh_paths(dirs));
         candidates
     }
 
