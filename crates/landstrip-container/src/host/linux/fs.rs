@@ -19,7 +19,11 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use syscalls::{Errno, Sysno};
 
-pub(super) trait SyscallArg {
+#[cfg_attr(target_arch = "aarch64", path = "../arch/arm64/fs.rs")]
+#[cfg_attr(target_arch = "x86_64", path = "../arch/x64/fs.rs")]
+mod arch;
+
+trait SyscallArg {
     fn to_u32(self) -> u32;
     fn to_i32(self) -> i32;
 }
@@ -83,8 +87,9 @@ impl MutationSpecExt for MutationSpec {
         let mut paths = paths.into_iter();
         let (mut resolved, _) = paths.next().ok_or(BrokerError::InvalidAddress)?;
         let args = &request.data.args;
-        if let Some(open) = self.syscall.open_mutation(args) {
-            return OpenGrant::new(resolved, open.flags, open.mode, open.resolve).map(Grant::Open);
+        if let Some(mode) = self.syscall.creat_mode(args) {
+            let flags = libc::O_CREAT | libc::O_WRONLY | libc::O_TRUNC;
+            return OpenGrant::new(resolved, flags, mode, 0).map(Grant::Open);
         }
         let at = resolved
             .anchor
@@ -215,17 +220,17 @@ impl MutationSpecExt for MutationSpec {
     }
 }
 
-pub(super) trait FilesystemAbi: Sized {
+trait FilesystemAbi: Sized {
     fn path_args(self, args: &[u64; 6]) -> (RawFd, usize);
     fn grant_syscall(self) -> Self;
-    fn open_mutation(self, args: &[u64; 6]) -> Option<Open>;
+    fn creat_mode(self, args: &[u64; 6]) -> Option<u32>;
     fn unlink_flags(self, args: &[u64; 6]) -> i32;
 }
 
-pub(super) struct Open {
-    pub(super) flags: i32,
-    pub(super) mode: u32,
-    pub(super) resolve: u64,
+struct Open {
+    flags: i32,
+    mode: u32,
+    resolve: u64,
 }
 
 impl Open {
