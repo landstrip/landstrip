@@ -62,7 +62,7 @@ AppImage requires glibc 2.36 or later and uses FUSE by default. See the
 npm install --save-dev @landstrip/landstrip
 ```
 
-See the [source build instructions](docs/build.md#build). Run
+To build from source, follow the [build guide](docs/build.md#build). Run
 `make help` in the repository root to list targets.
 
 ## Usage
@@ -76,8 +76,8 @@ npx landstrip run -- node --version
 
 ### Background jobs
 
-`start` registers a background job without confirming that the command started.
-To capture standard output and error, save this as `build.json`. The output file
+`start` returns a job record without confirming that the command started.
+To capture standard output and error in `build.log`, save this as `build.json`.
 `build.log` must not already exist.
 
 ```json
@@ -87,6 +87,8 @@ To capture standard output and error, save this as `build.json`. The output file
 }
 ```
 
+Replace `JOB_ID` with the value of `parameters.job.id` from the `start` reply.
+
 ```sh
 npx landstrip start --launch build.json -- npm run build
 npx landstrip list
@@ -94,13 +96,13 @@ npx landstrip get JOB_ID
 npx landstrip wait --timeout-ms 5000 JOB_ID
 ```
 
-Replace `JOB_ID` with the value of `parameters.job.id` in the `start` reply.
-The five-second `wait` timeout leaves the job's one-minute deadline unchanged.
-Use `stop JOB_ID` to request cancellation.
+`--timeout-ms 5000` limits the wait to five seconds. The job still has a
+one-minute deadline.
+If the state is `exited`, read `parameters.job.exitCode` for the command's exit
+status. Use `stop JOB_ID` to request cancellation.
 
-If the state is `exited`, check `parameters.job.exitCode` for the command's
-result. See the [Jobs reference] for states and wait errors, and [job ownership]
-for what happens when the client exits.
+See the [Jobs reference] for states and wait errors. [Job ownership] explains
+what happens when the client exits.
 
 ![A running job ends as exited when the command exits, stopped on request or
 owner exit, timedOut at the deadline, or failed on a Landstrip
@@ -108,7 +110,7 @@ error.][job-lifecycle]
 
 ### File and network access
 
-Use `--policy` (`-p`) to load a policy and `--shield` (`-s`) to enforce it.
+Load a policy with `--policy` (`-p`) and enforce it with `--shield` (`-s`).
 Pass the same shield to `check` to verify that the host and shield support the
 policy. Without a shield, `check` validates syntax only.
 
@@ -143,8 +145,8 @@ Save this policy as `policy.json` in a project directory:
 The policy permits project writes except to `.env` and `*.pem` files, limits
 reads under `~/.ssh` to `config`, and blocks direct TCP and UDP traffic.
 
-In a POSIX shell, run `shield=container` on Linux or `shield=seatbelt` on macOS.
-Then check the host and policy and write a checksum inside the sandbox:
+In a POSIX shell, set `shield=container` on Linux or `shield=seatbelt` on macOS.
+Check the host and policy, then write a checksum inside the sandbox:
 
 ```sh
 npx landstrip doctor -s "$shield"
