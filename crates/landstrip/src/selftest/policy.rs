@@ -324,7 +324,7 @@ impl Policy {
             },
         });
         if rng.bool() {
-            doc["apple"]["logTag"] = json!(tag);
+            doc["apple"]["logTag"] = tag.into();
         }
         fs::write(cwd.join("policy.json"), doc.to_string()).context("write JSON policy")?;
         fs::write(cwd.join("policy.yaml"), serde_norway::to_string(&doc)?)
@@ -359,13 +359,16 @@ impl Policy {
             let mut services = services;
             services.sort_unstable();
             services.dedup();
-            doc["apple"]["allowMachLookup"] = json!(services);
-            let mut apple = from_json["apple"].clone();
-            apple
+            doc["apple"]["allowMachLookup"] = services.into();
+            let mut resolved = from_json;
+            resolved["apple"]
                 .as_object_mut()
                 .context("missing Apple policy")?
                 .remove("readSymlinks");
-            ensure!(apple == doc["apple"], "wrong resolved Apple policy");
+            ensure!(
+                resolved["apple"] == doc["apple"],
+                "wrong resolved Apple policy"
+            );
         }
         #[cfg(target_os = "windows")]
         ensure!(
