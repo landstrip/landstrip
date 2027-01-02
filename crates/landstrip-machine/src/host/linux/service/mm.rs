@@ -47,7 +47,7 @@ impl MemoryCall<'_> {
                 process.mlock_range(registers, memory, syscall)
             }
             Sysno::mlockall => process.mlockall(registers),
-            Sysno::munlockall => SyscallArgs::invoke(syscall, &SyscallArgs::raw(registers)),
+            Sysno::munlockall => SyscallArgs::invoke(syscall, &registers.arguments()),
             Sysno::mseal => Process::mseal(registers),
             Sysno::remap_file_pages => Process::remap_file_pages(registers),
             Sysno::map_shadow_stack => Process::map_shadow_stack(registers),

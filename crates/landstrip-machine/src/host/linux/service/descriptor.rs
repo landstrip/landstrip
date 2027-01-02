@@ -316,7 +316,7 @@ impl DescriptorCall<'_> {
         memory: &GuestMemory,
         cmd: u32,
     ) -> Result<u64, Errno> {
-        let args = SyscallArgs::raw(registers);
+        let args = registers.arguments();
         let dest = GuestFd::from_reg(args[0]).pin()?;
         if cmd == FICLONE {
             let src = GuestFd::from_reg(args[2]).pin()?;

@@ -248,9 +248,9 @@ impl TaskCall<'_> {
             | Sysno::setresgid
             | Sysno::setfsuid
             | Sysno::setfsgid
-            | Sysno::umask => SyscallArgs::invoke(syscall, &SyscallArgs::raw(registers)),
+            | Sysno::umask => SyscallArgs::invoke(syscall, &registers.arguments()),
             Sysno::getresuid | Sysno::getresgid => {
-                let mut arguments = SyscallArgs::raw(registers);
+                let mut arguments = registers.arguments();
                 for slot in &mut arguments[..3] {
                     *slot = memory.translated_address(*slot, 4);
                 }
@@ -341,7 +341,7 @@ impl TaskCall<'_> {
             membarrier_cmd::MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_RSEQ as u32;
         const GET_REGISTRATIONS: u32 = membarrier_cmd::MEMBARRIER_CMD_GET_REGISTRATIONS as u32;
         const FLAG_CPU: u32 = membarrier_cmd_flag::MEMBARRIER_CMD_FLAG_CPU as u32;
-        let arguments = SyscallArgs::raw(registers);
+        let arguments = registers.arguments();
         let command = GuestReg(arguments[0]).as_u32();
         let flags = GuestReg(arguments[1]).as_u32();
         let forward = || SyscallArgs::invoke(Sysno::membarrier, &arguments);

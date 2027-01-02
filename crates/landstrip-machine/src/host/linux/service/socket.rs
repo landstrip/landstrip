@@ -31,7 +31,7 @@ impl SocketCall<'_> {
             }
             Sysno::socket => {
                 let [domain, ty, proto, ..] =
-                    SyscallArgs::raw(registers).map(|reg| GuestReg(reg).as_i32());
+                    registers.arguments().map(|reg| GuestReg(reg).as_i32());
                 return network::Info::new(domain, ty, proto)
                     .admit(&self.process.policy)
                     .err()
@@ -39,7 +39,7 @@ impl SocketCall<'_> {
             }
             _ => return None,
         };
-        let arguments = SyscallArgs::raw(registers);
+        let arguments = registers.arguments();
         let Some(descriptor) = GuestFd::from_reg(arguments[0]).valid() else {
             return Some(Err(Errno::EBADF));
         };
@@ -102,7 +102,7 @@ impl SocketCall<'_> {
     }
 
     fn listen_syscall(&self, registers: &Regs, memory: &GuestMemory) -> Result<u64, Errno> {
-        let arguments = SyscallArgs::raw(registers);
+        let arguments = registers.arguments();
         let descriptor = GuestFd::from_reg(arguments[0])
             .valid()
             .ok_or(Errno::EBADF)?;
@@ -204,7 +204,7 @@ impl SocketCall<'_> {
         memory: &GuestMemory,
         syscall: Sysno,
     ) -> Result<u64, Errno> {
-        let arguments = SyscallArgs::raw(registers);
+        let arguments = registers.arguments();
         let descriptor = GuestFd::from_reg(arguments[0])
             .valid()
             .ok_or(Errno::EBADF)?;

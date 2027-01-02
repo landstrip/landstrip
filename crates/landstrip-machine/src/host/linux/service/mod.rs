@@ -1303,7 +1303,7 @@ impl Process {
         registers: &Regs,
     ) -> std::result::Result<PreparedExec, Errno> {
         let memory = &self.machine.memory;
-        let arguments = SyscallArgs::raw(registers);
+        let arguments = registers.arguments();
         let is_at = syscall == Sysno::execveat;
         let index = usize::from(is_at);
         let flags = if is_at {

@@ -142,12 +142,8 @@ impl SocketOutput {
     }
 }
 impl SyscallArgs {
-    pub(super) const fn raw(registers: &Regs) -> [u64; 6] {
-        registers.arguments()
-    }
-
     const fn from_regs(registers: &Regs) -> Self {
-        Self(Self::raw(registers))
+        Self(registers.arguments())
     }
 
     pub(in crate::host::linux) fn invoke(
@@ -255,7 +251,7 @@ impl SyscallArgs {
     pub(super) fn prctl(registers: &Regs, memory: &GuestMemory) -> Result<u64, Errno> {
         match GuestReg(registers.arguments()[0]).as_u32() {
             PR_SET_NAME if registers.arguments()[0] == u64::from(PR_SET_NAME) => {
-                let mut args = Self::raw(registers);
+                let mut args = registers.arguments();
                 let comm = memory.read_comm(args[1]).map_err(|_| Errno::EFAULT)?;
                 args[1] = comm.as_ptr().expose_provenance() as u64;
                 Self::invoke(Sysno::prctl, &args)
@@ -295,7 +291,7 @@ impl SyscallArgs {
     }
 
     fn futex(registers: &Regs, memory: &GuestMemory) -> Result<u64, Errno> {
-        let mut arguments = Self::raw(registers);
+        let mut arguments = registers.arguments();
         let command = GuestReg(arguments[1]).as_u32() & FUTEX_CMD_MASK.cast_unsigned();
         arguments[0] = Self::futex_word(memory, arguments[0]);
         if matches!(
@@ -320,7 +316,7 @@ impl SyscallArgs {
 
     /// `futex_wake`, `futex_wait`, `futex_waitv` and `futex_requeue`.
     fn futex2(registers: &Regs, memory: &GuestMemory, syscall: Sysno) -> Result<u64, Errno> {
-        let mut arguments = Self::raw(registers);
+        let mut arguments = registers.arguments();
         let timeout = match syscall {
             Sysno::futex_wait => Some(4),
             Sysno::futex_waitv => Some(3),
@@ -401,7 +397,7 @@ impl SyscallArgs {
         if targets_init {
             return Err(Errno::EPERM);
         }
-        Self::invoke(syscall, &Self::raw(registers))
+        Self::invoke(syscall, &registers.arguments())
     }
 
     pub(super) fn sigqueue_syscall(
@@ -409,7 +405,7 @@ impl SyscallArgs {
         memory: &GuestMemory,
         syscall: Sysno,
     ) -> Result<u64, Errno> {
-        let mut args = Self::raw(registers);
+        let mut args = registers.arguments();
         let is_tg = syscall == Sysno::rt_tgsigqueueinfo;
         let targets_init =
             GuestReg(args[0]).as_i32() == 1 || (is_tg && GuestReg(args[1]).as_i32() == 1);

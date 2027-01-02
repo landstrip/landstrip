@@ -44,7 +44,7 @@ pub(super) struct Call<'a> {
 
 impl Call<'_> {
     pub(super) fn open_syscall(self) -> Option<Result<u64, Errno>> {
-        let arguments = SyscallArgs::raw(self.registers);
+        let arguments = self.registers.arguments();
         let syscall = self.syscall;
         let status = dispatch_methods! {
             syscall + open(self, arguments);
@@ -60,7 +60,7 @@ impl Call<'_> {
 
     pub(super) fn mutation_syscall(self) -> Option<Result<u64, Errno>> {
         let syscall = self.syscall;
-        let args = SyscallArgs::raw(self.registers);
+        let args = self.registers.arguments();
         let status = match syscall {
             Sysno::ftruncate | Sysno::fallocate => self.check_descriptor(Access::Write, &[]),
             Sysno::flistxattr => {
@@ -194,7 +194,7 @@ impl Call<'_> {
     }
 
     fn check_descriptor(self, access: Access, extra: &[Arg<'_>]) -> Result<u64, Errno> {
-        let args = SyscallArgs::raw(self.registers);
+        let args = self.registers.arguments();
         let pinned = match GuestFd::from_reg(args[0]).pin() {
             Ok(fd) => Some(fd),
             Err(Errno::EBADF) => None,
@@ -303,7 +303,7 @@ impl Call<'_> {
 
     fn open(self, index: usize, flags: i32, mode: u64) -> Result<u64, Errno> {
         let has_dirfd = index != 0;
-        let arguments = SyscallArgs::raw(self.registers);
+        let arguments = self.registers.arguments();
         let path = HostCString::read(self.memory, arguments[index])?;
         let is_abs = path.as_path().is_absolute();
         let non_empty = !path.is_null() && !path.as_path().as_os_str().is_empty();
@@ -375,7 +375,7 @@ impl Call<'_> {
 
     fn openat2(self) -> Result<u64, Errno> {
         const HOW_BYTES: usize = std::mem::size_of::<open_how>();
-        let arguments = SyscallArgs::raw(self.registers);
+        let arguments = self.registers.arguments();
         let size = arguments[3];
         if size < HOW_BYTES as u64 {
             return Err(Errno::EINVAL);
@@ -781,7 +781,7 @@ impl Call<'_> {
         specs: &[PathSpec],
     ) -> std::result::Result<u64, Errno> {
         let syscall = self.syscall;
-        let arguments = SyscallArgs::raw(self.registers);
+        let arguments = self.registers.arguments();
         let copied = specs
             .iter()
             .map(|spec| HostCString::read(self.memory, arguments[spec.path]))
