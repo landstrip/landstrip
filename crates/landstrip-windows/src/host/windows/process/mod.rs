@@ -205,9 +205,13 @@ impl SandboxJob {
         // Job CPU rates are hundredths of a percent of total CPU capacity.
         let cpus =
             u64::try_from(std::thread::available_parallelism()?.get()).map_err(io::Error::other)?;
-        let rate = quota_us.div_ceil(cpus * 100);
-        if rate >= 10_000 {
-            return Ok(());
+        // Round down: a coarser Job Object rate must never relax a cap.
+        let rate = (quota_us / (cpus * 100)).min(10_000);
+        if rate == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "CPU limit is below the minimum Job Object rate",
+            ));
         }
         let info = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
             ControlFlags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
