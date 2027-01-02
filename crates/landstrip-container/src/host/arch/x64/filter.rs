@@ -2,10 +2,9 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 pub(super) use linux_raw_sys::ptrace::AUDIT_ARCH_X86_64 as AUDIT_ARCH;
-use seccompiler::TargetArch;
+pub(super) use seccompiler::TargetArch::x86_64 as TARGET;
 use syscalls::Sysno;
 
-pub(super) const TARGET: TargetArch = TargetArch::x86_64;
 pub(super) const SYSCALL_LIMIT: Option<u32> = Some(linux_raw_sys::general::__X32_SYSCALL_BIT);
 pub(super) const EPERM_SYSCALLS: &[Sysno] = &[
     Sysno::ioperm,

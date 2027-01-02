@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::arch;
 use super::supervise::SyscallClass;
 use anyhow::Result;
 use landstrip_linux::sockaddr;
@@ -17,6 +16,10 @@ use std::io;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::ptr;
 use syscalls::Sysno;
+
+#[cfg_attr(target_arch = "aarch64", path = "../arch/arm64/filter.rs")]
+#[cfg_attr(target_arch = "x86_64", path = "../arch/x64/filter.rs")]
+mod arch;
 
 const SOCK_TYPE_MASK: u64 = sockaddr::SOCK_TYPE_MASK.cast_unsigned() as u64;
 const SECCOMP_DATA_NR_OFFSET: u32 = 0;
