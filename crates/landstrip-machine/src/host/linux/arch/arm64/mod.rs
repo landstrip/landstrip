@@ -15,11 +15,3 @@ pub(super) const FORK_SYSCALLS: &[Sysno] = &[];
 pub(super) const DENIED: &[Sysno] = &[];
 pub(super) const NON_RESTARTABLE: &[Sysno] = &[];
 pub(super) const NULL_PATH_TIMES: &[Sysno] = &[];
-
-macro_rules! syscall_entries {
-    ($group:ident $args:tt $syscall:ident { $($shared:tt)* }) => {
-        dispatch_methods! { $syscall; $($shared)* }
-    };
-}
-
-pub(super) use syscall_entries;

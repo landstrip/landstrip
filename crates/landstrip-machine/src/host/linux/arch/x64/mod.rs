@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-mod broker;
 mod vm;
 
 use syscalls::Sysno;
@@ -18,5 +17,3 @@ pub(super) const DENIED: &[Sysno] = &[Sysno::ioperm, Sysno::iopl];
 pub(super) const NON_RESTARTABLE: &[Sysno] =
     &[Sysno::pause, Sysno::poll, Sysno::select, Sysno::epoll_wait];
 pub(super) const NULL_PATH_TIMES: &[Sysno] = &[Sysno::futimesat];
-
-pub(super) use broker::syscall_entries;

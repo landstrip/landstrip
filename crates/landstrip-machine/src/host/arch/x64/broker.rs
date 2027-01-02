@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::Regs;
 use crate::host::linux::memory::{GuestMemory, HostCString};
 use crate::host::linux::service::{Arg, GuestReg, SyscallArgs};
+use crate::host::linux::vm::Regs;
 use syscalls::{Errno, Sysno};
 
 impl SyscallArgs {
-    pub(crate) fn ustat(self, memory: &GuestMemory) -> Result<u64, Errno> {
+    pub(super) fn ustat(self, memory: &GuestMemory) -> Result<u64, Errno> {
         let [device, output, ..] = self.0;
         let output = memory.translated_address(output, 32);
         Self::invoke(Sysno::ustat, &[device, output, 0, 0, 0, 0])
     }
 
-    pub(crate) fn sysfs(self, memory: &GuestMemory) -> Result<u64, Errno> {
+    pub(super) fn sysfs(self, memory: &GuestMemory) -> Result<u64, Errno> {
         let [option, first, second, ..] = self.0;
         match GuestReg(option).as_i32() {
             1 => {
@@ -30,13 +30,13 @@ impl SyscallArgs {
 }
 
 impl Regs {
-    pub(crate) fn time(&self, memory: &GuestMemory) -> Result<u64, Errno> {
+    pub(super) fn time(&self, memory: &GuestMemory) -> Result<u64, Errno> {
         let size = size_of::<linux_raw_sys::general::__kernel_old_time_t>() as u64;
         let output = memory.translated_address(self.arguments()[0], size);
         SyscallArgs::invoke(Sysno::time, &[output, 0, 0, 0, 0, 0])
     }
 
-    pub(crate) fn modify_ldt(&self, memory: &GuestMemory) -> Result<u64, Errno> {
+    pub(super) fn modify_ldt(&self, memory: &GuestMemory) -> Result<u64, Errno> {
         let args = self.arguments();
         match GuestReg(args[0]).as_i32() {
             0 | 2 => SyscallArgs::forward_translated(
@@ -186,4 +186,4 @@ macro_rules! syscall_entries {
     };
 }
 
-pub(crate) use syscall_entries;
+pub(super) use syscall_entries;

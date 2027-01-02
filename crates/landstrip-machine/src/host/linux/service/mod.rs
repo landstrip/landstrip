@@ -17,17 +17,23 @@ macro_rules! dispatch_methods {
             $($other)*
         }
     };
-    ($syscall:ident + $group:ident $args:tt; $($shared:tt)*) => {
-        $crate::host::linux::arch::syscall_entries! {
-            $group $args $syscall { $($shared)* }
+    ($syscall:ident + $group:ident $context:tt; $($shared:tt)*) => {{
+        #[cfg(target_arch = "x86_64")]
+        $crate::host::linux::service::broker::syscall_entries! {
+            $group $context $syscall { $($shared)* }
         }
-    };
+        #[cfg(target_arch = "aarch64")]
+        dispatch_methods! { $syscall; $($shared)* }
+    }};
     ($syscall:ident; $($arms:tt)*) => {{
         #[deny(unreachable_patterns)]
         match $syscall { $($arms)* }
     }};
 }
 mod args;
+#[cfg(target_arch = "x86_64")]
+#[path = "../../arch/x64/broker.rs"]
+mod broker;
 mod descriptor;
 mod dispatch;
 mod fs;
