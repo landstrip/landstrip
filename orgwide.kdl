@@ -27,6 +27,7 @@ peer "landstrip.github.io" {
 }
 
 release {
+    coordinator "landstrip"
     publish "landstrip"
     publish "landstrip-node"
     publish "pi-landstrip"

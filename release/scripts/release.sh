@@ -56,9 +56,10 @@ finish_release() {
     git -C "$repo" verify-tag "$tag"
   done
 
-  "${ORGWIDE:-orgwide}" -C "$root" verify
+  verify_peers final
   for repo in "${repos[@]}"; do
     dir=$root/$repo
+    check_branch "$repo"
     [[ $(git -C "$dir" rev-parse HEAD) == "$(<"$repo.head")" ]] ||
       die "$repo changed during release preparation"
     mkdir -p "$dir/.git/releases"
@@ -68,10 +69,12 @@ finish_release() {
   for repo in "${repos[@]}"; do
     dir=$root/$repo
     oid=$(git -C "$repo" rev-parse "$tag")
+    check_branch "$repo"
     mv "assets/$repo" "$dir/.git/releases/$version"
     git -C "$dir" update-ref "$tag" "$oid" ""
   done
   for repo in landstrip-node "${extensions[@]}" "$site" landstrip; do
+    check_branch "$repo"
     git -C "$root/$repo" merge --ff-only --no-squash --no-autostash --no-overwrite-ignore "$tag^{commit}"
   done
   printf 'Prepared %s locally in all five peers. Review the commits and signed tags.\n' "$version"

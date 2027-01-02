@@ -7,14 +7,23 @@ die() {
   exit 1
 }
 
-validate_peers() {
+check_branch() {
+  git -C "$root/$1" symbolic-ref HEAD | cmp -s - "$work/$1.branch" ||
+    die "$1: branch changed after verification"
+}
+
+verify_peers() {
   local repo remote branch
+  "${ORGWIDE:-orgwide}" -C "$root" "${ORGWIDE_CONFIG:-landstrip/orgwide.kdl}" verify
   for repo in "${repos[@]}"; do
-    branch=$(git config --file "$root/peers.config" --no-includes --get "peer.$repo.branch")
-    [[ $(git -C "$repo" symbolic-ref HEAD) == "refs/heads/$branch" ]] ||
-      die "$repo: check the configured branch"
-    printf 'refs/heads/%s\n' "$branch" >"$work/$repo.branch"
-    if [[ $target == release ]]; then
+    if [[ $1 == initial ]]; then
+      branch=$(git -C "$root/$repo" symbolic-ref HEAD)
+      [[ $branch == refs/heads/?* ]] || die "$repo: expected a local branch"
+      printf '%s\n' "$branch" >"$work/$repo.branch"
+    else
+      check_branch "$repo"
+    fi
+    if [[ $target == release && $1 == initial ]]; then
       [[ -z $(git -C "$repo" tag --list "$version") ]] || die "$repo: $tag exists"
       remote=$(git -C "$repo" ls-remote --refs origin "$tag")
       [[ -z $remote ]] || die "$repo: origin already has $tag"
@@ -142,11 +151,12 @@ coordinate_release() {
     [[ $actual == "$expected" ]] || die "$repo: signed release inputs differ"
   done
   check_publishers
-  "${ORGWIDE:-orgwide}" -C "$root" verify
+  verify_peers final
   for repo in "${repos[@]}"; do
     if [[ $target == push ]]; then
       push_pair "$repo"
     else
+      check_branch "$repo"
       "$MAKE" -C "$work/$repo" publish VERSION="$version" ASSETS="$work/assets/$repo"
     fi
   done
@@ -158,6 +168,7 @@ push_pair() {
   branch=$(<"$work/$repo.branch")
   oid=$(<"$work/$repo.oid")
   object=$(<"$work/$repo.tag")
+  check_branch "$repo"
   git -C "$root/$repo" -c remote.origin.mirror=false push --atomic --no-force \
     --no-follow-tags --recurse-submodules=no "$@" origin "$oid:$branch" "$object:$tag"
 }

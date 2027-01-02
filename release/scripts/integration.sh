@@ -27,6 +27,10 @@ case "$target" in
     repos+=("$site")
     tools+=(jq)
     if [[ $target != check-release ]]; then
+      if [[ ${ORGWIDE_PUBLISHERS:-} != "${repos[*]}" ]]; then
+        printf '%s: expected ORGWIDE_PUBLISHERS in this order: %s\n' "$target" "${repos[*]}" >&2
+        exit 1
+      fi
       tools+=("$GH" "$MAKE" shasum sort "$TAR")
     fi
     if [[ $target == check-release || $target == release ]]; then
@@ -60,21 +64,16 @@ cd -P -- "${WORKSPACE:-$scripts/../../..}"
 root=$PWD
 version=${VERSION:-}
 if [[ $target == release || $target == publish || $target == push ]]; then
-  "${ORGWIDE:-orgwide}" -C "$root" verify
-  if [[ $target == publish && -z $version ]]; then
-    tags=$(git -C landstrip tag --merged HEAD --sort=-v:refname --list '[0-9]*.[0-9]*.[0-9]*')
-    version=${tags%%$'\n'*}
-  fi
   number='(0|[1-9][0-9]*)'
   version_pattern="^$number\.$number\.$number$"
   if [[ ! $version =~ $version_pattern ]]; then
-    printf 'usage: make %s VERSION=X.Y.Z\n' "$target" >&2
+    printf 'usage: orgwide %q %s X.Y.Z\n' "${ORGWIDE_CONFIG:-landstrip/orgwide.kdl}" "$target" >&2
     exit 1
   fi
   tag=refs/tags/$version
   # shellcheck source=publish.sh
   source "$scripts/publish.sh"
-  validate_peers
+  verify_peers initial
   if [[ $target != release ]]; then
     coordinate_release
     exit 0
@@ -82,7 +81,8 @@ if [[ $target == release || $target == publish || $target == push ]]; then
 fi
 for repo in "${repos[@]}"; do
   if [[ ! -e $repo && ! -L $repo ]]; then
-    printf '%s: missing %s; run orgwide -C %q init\n' "$target" "$repo" "$root" >&2
+    printf '%s: missing %s; run orgwide -C %q %q init\n' \
+      "$target" "$repo" "$root" "${ORGWIDE_CONFIG:-landstrip/orgwide.kdl}" >&2
     exit 1
   fi
   if [[ -L $repo || ! -d $repo/.git || -L $repo/.git ]]; then
