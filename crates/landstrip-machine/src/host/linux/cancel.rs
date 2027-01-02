@@ -24,6 +24,7 @@ use linux_raw_sys::ptrace::{
     PTRACE_SYSCALL_INFO_NONE, ptrace_syscall_info,
 };
 use nix::sys::socket::{ControlMessage, ControlMessageOwned, MsgFlags, recv, recvmsg, sendmsg};
+use socket2::SockRef;
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::io::{self, IoSlice, IoSliceMut};
@@ -111,19 +112,9 @@ pub(super) struct Supervisor {
 impl Client {
     pub(super) fn pair() -> Result<(UnixDatagram, PendingClient)> {
         let (server, request) = UnixDatagram::pair()?;
-        let enabled: libc::c_int = 1;
-        let rc = unsafe {
-            libc::setsockopt(
-                server.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_PASSCRED,
-                (&raw const enabled).cast(),
-                libc::socklen_t::try_from(std::mem::size_of_val(&enabled))?,
-            )
-        };
-        if rc < 0 {
-            return Err(io::Error::last_os_error()).context("enable cancellation credentials");
-        }
+        SockRef::from(&server)
+            .set_passcred(true)
+            .context("enable cancellation credentials")?;
         let (response, reply) = UnixDatagram::pair()?;
         Ok((
             server,
