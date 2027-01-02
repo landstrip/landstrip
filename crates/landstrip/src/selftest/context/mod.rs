@@ -213,6 +213,13 @@ impl<'a> RunSpec<'a> {
 }
 
 impl SandboxContext {
+    #[cfg(target_os = "linux")]
+    pub(super) fn run_host_probe(&self, probe: &Probe) -> Result<RunResult> {
+        let args = probe.argv().context("encode probe")?;
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        self.run_subcommand(&args, None, &[])
+    }
+
     pub fn run_subcommand(
         &self,
         subcmd: &[&str],

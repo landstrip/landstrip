@@ -42,7 +42,7 @@ impl Compat {
                 check,
                 dir: state.abs_path(WORK),
             });
-            let host = Self::observe(&Self::on_host(state, &probe)?);
+            let host = Self::observe(&state.ctx.run_host_probe(&probe)?);
             let sandbox = Self::observe(&Self::in_sandbox(state, &policy, &probe)?);
             if sandbox != host {
                 let difference = format!("{check}: {sandbox} in the sandbox, {host} on the host");
@@ -52,7 +52,7 @@ impl Compat {
         }
         tracing::debug!("compare syscall sweep");
         let sweep = Probe::from(SysProbe::Sweep);
-        let host = Self::sweep(&Self::on_host(state, &sweep)?)?;
+        let host = Self::sweep(&state.ctx.run_host_probe(&sweep)?)?;
         let sandbox = Self::sweep(&Self::in_sandbox(state, &policy, &sweep)?)?;
         for (name, host) in &host {
             let sandbox = sandbox.get(name).map_or("is not reported", String::as_str);
@@ -151,12 +151,6 @@ impl Compat {
         "lsm_list_modules",
     ];
     const SWEEP_LIMIT: Duration = Duration::from_mins(2);
-
-    fn on_host(state: &SandboxState, probe: &Probe) -> anyhow::Result<RunResult> {
-        let args = probe.argv().context("encode probe")?;
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        state.ctx.run_subcommand(&args, None, &[])
-    }
 
     fn in_sandbox(
         state: &SandboxState,

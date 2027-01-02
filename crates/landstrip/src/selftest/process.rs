@@ -90,9 +90,7 @@ impl Process {
             },
         ] {
             let probe = Probe::from(probe);
-            let argv = probe.argv().context("encode probe")?;
-            let argv: Vec<_> = argv.iter().map(String::as_str).collect();
-            let result = state.ctx.run_subcommand(&argv, None, &[])?;
+            let result = state.ctx.run_host_probe(&probe)?;
             ensure!(
                 ProbeOutcome::try_from(&result).context("outside sentinel")?
                     == ProbeOutcome::Allowed,
