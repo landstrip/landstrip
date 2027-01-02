@@ -54,6 +54,7 @@ impl Native {
             tool: OsStr::new("/usr/bin/true"),
             args: &[],
             limits: None,
+            environment: None,
             control: &Unsupervised,
             monitor,
             monitor_stream: &mut None,
@@ -176,10 +177,11 @@ impl Native {
         {
             return error;
         }
-        let error = Command::new(launch.tool)
-            .args(launch.args)
-            .current_dir(launch.cwd)
-            .exec();
+        let mut command = Command::new(launch.tool);
+        if let Some(environment) = &launch.environment {
+            command.env_clear().envs(environment);
+        }
+        let error = command.args(launch.args).current_dir(launch.cwd).exec();
         Error::launch(launch.tool, error).into()
     }
 }

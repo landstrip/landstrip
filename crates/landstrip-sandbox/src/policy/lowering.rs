@@ -688,6 +688,7 @@ impl PolicyResolver {
         network: &SandboxNetwork,
         unix_socket_paths: Vec<PathBuf>,
     ) -> Result<NetworkAccess> {
+        network.validate_domains()?;
         let unix_socket_access = if network.allow_all_unix_sockets {
             UnixSocketAccess::Unrestricted
         } else if unix_socket_paths.is_empty() {
@@ -720,6 +721,8 @@ impl PolicyResolver {
         };
         Ok(NetworkAccess::Restricted {
             connect_tcp_ports,
+            allowed_domains: network.allowed_domains.clone(),
+            denied_domains: network.denied_domains.clone(),
             bind,
             unix_socket_access,
         })

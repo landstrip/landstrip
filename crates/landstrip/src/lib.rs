@@ -8,6 +8,8 @@ mod cli;
 pub use cli::execute;
 pub(crate) mod host;
 pub(crate) mod jobs;
+#[cfg(any(linux_supported, target_os = "macos"))]
+mod proxy;
 #[cfg(feature = "selftest")]
 pub(crate) mod selftest;
 #[cfg(any(linux_supported, target_os = "macos", windows))]

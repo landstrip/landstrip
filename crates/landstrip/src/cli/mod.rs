@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 mod args;
+#[cfg(any(linux_supported, target_os = "macos"))]
+mod domain_proxy;
 #[cfg(linux_supported)]
 #[path = "../host/linux/env_fd.rs"]
 mod env_fd;
@@ -47,6 +49,13 @@ use tracing_subscriber::filter::LevelFilter;
 pub fn execute() {
     #[cfg(all(linux_supported, not(feature = "appimage")))]
     crate::run_broker();
+    #[cfg(any(linux_supported, target_os = "macos"))]
+    if std::env::args_os().skip(1).eq([domain_proxy::WORKER]) {
+        if let Err(error) = domain_proxy::worker() {
+            Invocation::fail(None, &error);
+        }
+        return;
+    }
     let mut invocation = match ParseOutcome::parse() {
         Ok(ParseOutcome::Invocation(invocation)) => invocation,
         Ok(ParseOutcome::Display(output)) => {
@@ -230,6 +239,18 @@ impl RunCommand {
         if !matches!(self.roots, args::RunRoots::Host) {
             return self.run_private(shields, control, settings.limits.resources());
         }
+        let filters_domains = settings.access.network.filters_domains();
+        if filters_domains
+            && (shields.is_empty() || !cfg!(any(linux_supported, target_os = "macos")))
+        {
+            return Err(Error::usage("domain rules require a Linux or Apple shield").into());
+        }
+        #[cfg(linux_supported)]
+        if filters_domains && self.monitor_stream.is_some() {
+            return Err(Error::usage("domain rules do not support monitor overrides").into());
+        }
+        #[cfg(target_os = "macos")]
+        let environment = None;
         #[cfg(linux_supported)]
         let environment = if let Some(fd) = self.env_fd.take() {
             let Some(environment) = env_fd::EnvironmentReader(control).read(fd)? else {
@@ -251,13 +272,21 @@ impl RunCommand {
             monitor_stream: &mut self.monitor_stream,
             #[cfg(unix)]
             inherited_fds: std::mem::take(&mut self.inherited_fds),
-            #[cfg(linux_supported)]
+            #[cfg(any(linux_supported, target_os = "macos"))]
             environment,
         };
         if shields.is_empty() {
             return Native::execute(launch);
         }
         let policy = self.policy.resolve(&self.cwd, settings.access)?;
+        #[cfg(any(linux_supported, target_os = "macos"))]
+        let (policy, launch, _proxy) = {
+            let mut policy = policy;
+            let mut launch = launch;
+            let proxy =
+                domain_proxy::Proxy::start(&mut policy.network_access, &mut launch.environment)?;
+            (policy, launch, proxy)
+        };
         let sandbox = Host::sandbox(shields)?;
         sandbox.validate(&policy)?;
         sandbox.execute(&policy, launch)

@@ -646,6 +646,32 @@ Filesystem and Unix socket rules apply independently.
 .TP
 .B Linux and macOS
 Set
+.B allowedDomains
+to an array of HTTP and CONNECT destinations.
+.B deniedDomains
+takes precedence.
+An exact name matches only that host;
+.B *.example.com
+matches the domain and its subdomains, and
+.B *
+matches all domain names.
+Allow IP addresses explicitly.
+Unlisted hosts are denied.
+The proxy checks the requested name before resolving it.
+It does not inspect traffic inside a CONNECT tunnel.
+.IP
+Use a shield and a client that honors the
+.B http_proxy
+and
+.B https_proxy
+environment variables.
+Landstrip starts an authenticated loopback proxy for this job.
+Do not combine domain rules with
+.BR allowNetwork ,
+.BR allowLocalBinding ,
+external proxy ports or a Linux permission monitor.
+.IP
+Set
 .B httpProxyPort
 or
 .B socksProxyPort

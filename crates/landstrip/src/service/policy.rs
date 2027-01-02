@@ -40,6 +40,13 @@ impl Policy {
             Request::Check { input, shields } => {
                 let settings = input.load()?;
                 if !shields.is_empty() {
+                    if settings.access.network.filters_domains()
+                        && !cfg!(any(linux_supported, target_os = "macos"))
+                    {
+                        return Err(
+                            Error::usage("domain rules require a Linux or Apple shield").into()
+                        );
+                    }
                     let policy = settings
                         .access
                         .resolve(&input.cwd, input.policy_root.as_deref())?;

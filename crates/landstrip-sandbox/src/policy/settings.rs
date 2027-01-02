@@ -405,6 +405,10 @@ pub struct SandboxFilesystem {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct SandboxNetwork {
+    #[serde(deserialize_with = "domains", skip_serializing_if = "Option::is_none")]
+    pub allowed_domains: Option<Vec<String>>,
+    #[serde(deserialize_with = "domains", skip_serializing_if = "Option::is_none")]
+    pub denied_domains: Option<Vec<String>>,
     pub allow_network: bool,
     pub allow_local_binding: bool,
     pub allow_all_unix_sockets: bool,
@@ -413,6 +417,71 @@ pub struct SandboxNetwork {
     pub supervisor_sockets: Option<Vec<PathSelector>>,
     pub http_proxy_port: Option<u16>,
     pub socks_proxy_port: Option<u16>,
+}
+
+fn domains<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<Vec<String>>, D::Error> {
+    let mut names = Vec::<String>::deserialize(input)?;
+    for name in &mut names {
+        name.make_ascii_lowercase();
+        if name == "*" {
+            continue;
+        }
+        if let Ok(ip) = name.parse::<std::net::IpAddr>() {
+            *name = ip.to_canonical().to_string();
+            continue;
+        }
+        let host = name.strip_prefix("*.").unwrap_or(name);
+        if !SandboxNetwork::is_domain_name(host) {
+            return Err(serde::de::Error::custom(format!(
+                "invalid domain pattern {name:?}"
+            )));
+        }
+    }
+    Ok(Some(names))
+}
+
+impl SandboxNetwork {
+    /// Accept ASCII DNS names, not IP literals or wildcard patterns.
+    #[must_use]
+    pub fn is_domain_name(host: &str) -> bool {
+        // Resolvers also accept abbreviated, octal and hexadecimal IPv4 literals.
+        let last = host.rsplit('.').next().unwrap_or_default();
+        host.len() <= 253
+            && !last.bytes().all(|b| b.is_ascii_digit())
+            && !last
+                .strip_prefix("0x")
+                .is_some_and(|s| s.bytes().all(|b| b.is_ascii_hexdigit()))
+            && host.split('.').all(|label| {
+                (1..=63).contains(&label.len())
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+    }
+
+    #[must_use]
+    pub fn filters_domains(&self) -> bool {
+        self.allowed_domains.is_some() || self.denied_domains.is_some()
+    }
+
+    pub(super) fn validate_domains(&self) -> Result<()> {
+        if self.filters_domains()
+            && (self.allow_network
+                || self.allow_local_binding
+                || self.http_proxy_port.is_some()
+                || self.socks_proxy_port.is_some())
+        {
+            return Err(Error::parse_failed(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "domain rules cannot be combined with unrestricted networking, local binding or external proxy ports",
+            )));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -571,6 +640,7 @@ impl Loader {
         }
         let access: AccessSettings = serde_json::from_value(self.merged)
             .map_err(|source| Error::parse_failed(source).with_context("policy"))?;
+        access.network.validate_domains()?;
         Ok(Settings {
             access,
             limits: self.limits,

@@ -310,6 +310,10 @@ pub enum NetworkAccess {
     },
     Restricted {
         connect_tcp_ports: Vec<u16>,
+        #[serde(rename = "allowedDomains", skip_serializing_if = "Option::is_none")]
+        allowed_domains: Option<Vec<String>>,
+        #[serde(rename = "deniedDomains", skip_serializing_if = "Option::is_none")]
+        denied_domains: Option<Vec<String>>,
         bind: IpBindAccess,
         unix_socket_access: UnixSocketAccess,
     },

@@ -147,12 +147,15 @@ Save this policy as `sandbox.json` in a project directory:
     "denyRead": ["~/.ssh"],
     "allowRead": ["~/.ssh/config"]
   },
-  "network": { "allowNetwork": false, "allowLocalBinding": false }
+  "network": { "allowedDomains": ["github.com"] },
+  "linux": { "limits": { "timeoutMs": 30000, "graceMs": 1000 } },
+  "apple": { "limits": { "timeoutMs": 30000, "graceMs": 1000 } }
 }
 ```
 
 The policy permits project writes except to `.env` and `*.pem` files, limits
-reads under `~/.ssh` to `config`, and blocks direct TCP and UDP traffic.
+reads under `~/.ssh` to `config`, and allows HTTP and HTTPS to `github.com`
+through a local proxy. The command must honor the proxy environment variables.
 
 In a POSIX shell, set `shield=container` on Linux or `shield=seatbelt` on macOS.
 Check the host and policy, then write a checksum inside the sandbox:

@@ -58,6 +58,8 @@ struct Network {
 #[derive(Deserialize, Serialize)]
 struct Ip {
     connect: Vec<u16>,
+    allowed_domains: Option<Vec<String>>,
+    denied_domains: Option<Vec<String>>,
     bind_localhost: bool,
 }
 
@@ -130,9 +132,13 @@ impl Network {
             NetworkAccess::Restricted {
                 connect_tcp_ports,
                 bind,
+                allowed_domains,
+                denied_domains,
                 ..
             } => Some(Ip {
                 connect: connect_tcp_ports.clone(),
+                allowed_domains: allowed_domains.clone(),
+                denied_domains: denied_domains.clone(),
                 bind_localhost: *bind == IpBindAccess::Localhost,
             }),
         };
@@ -149,6 +155,8 @@ impl Network {
             None => NetworkAccess::Unrestricted { unix_socket_access },
             Some(ip) => NetworkAccess::Restricted {
                 connect_tcp_ports: ip.connect,
+                allowed_domains: ip.allowed_domains,
+                denied_domains: ip.denied_domains,
                 bind: if ip.bind_localhost {
                     IpBindAccess::Localhost
                 } else {

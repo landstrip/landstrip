@@ -12,7 +12,7 @@ use crate::monitor::Monitor;
 use crate::monitor::MonitorLink;
 use crate::policy::AccessPolicy;
 use crate::resources::ResourceLimits;
-#[cfg(linux_supported)]
+#[cfg(any(linux_supported, target_os = "macos"))]
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 #[cfg(unix)]
@@ -66,7 +66,7 @@ pub struct LaunchRequest<'a> {
     #[cfg(unix)]
     pub inherited_fds: Vec<OwnedFd>,
     /// Replaces the environment of the launcher.
-    #[cfg(linux_supported)]
+    #[cfg(any(linux_supported, target_os = "macos"))]
     pub environment: Option<BTreeMap<String, String>>,
 }
 
