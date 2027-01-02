@@ -210,16 +210,14 @@ impl Network {
         std::fs::hard_link(&priv_sock, &sneaky_link)?;
 
         let rt_s = rt_dir.to_string_lossy();
-        for target_sock in [&priv_sock, &sneaky_link] {
-            let pol = [json!({
-                "filesystem": { "allowRead": ["/"] },
-                "network": { "allowUnixSockets": [priv_sock, app_dir] }
-            })];
-            let connect = Probe::from(NetProbe::UnixConnect {
-                path: target_sock.clone(),
-            });
-            let env_vars = [("XDG_RUNTIME_DIR", rt_s.as_ref())];
-            let mut spec = RunSpec::worker(state.root(), &pol, &connect, &state.ctx)?;
+        let env_vars = [("XDG_RUNTIME_DIR", rt_s.as_ref())];
+        let policy = [json!({
+            "filesystem": { "allowRead": ["/"] },
+            "network": { "allowUnixSockets": [priv_sock, app_dir] }
+        })];
+        for path in [priv_sock, sneaky_link] {
+            let connect = Probe::from(NetProbe::UnixConnect { path });
+            let mut spec = RunSpec::worker(state.root(), &policy, &connect, &state.ctx)?;
             spec.responder = ResponderMode::GrantAllow;
             spec.env_overrides = &env_vars;
             spec.timeout = Duration::from_secs(10);
