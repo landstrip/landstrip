@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::SyscallStop;
 use crate::host::linux::ErrnoExt;
-use crate::host::linux::cancel::SyscallStop;
 use linux_raw_sys::elf_uapi::{NT_ARM_SYSTEM_CALL, NT_PRSTATUS};
 use std::io;
 use syscalls::Errno;
@@ -26,7 +26,7 @@ core::arch::global_asm!(
 );
 
 impl SyscallStop {
-    pub(crate) fn read(tid: i32) -> io::Result<Self> {
+    pub(super) fn read(tid: i32) -> io::Result<Self> {
         let mut regs: libc::user_regs_struct = unsafe { std::mem::zeroed() };
         let mut vector = libc::iovec {
             iov_base: (&raw mut regs).cast(),
@@ -53,7 +53,7 @@ impl SyscallStop {
         })
     }
 
-    pub(crate) fn interrupt(mut self) -> io::Result<()> {
+    pub(super) fn interrupt(mut self) -> io::Result<()> {
         let tid = self.tid;
         let regs = &mut self.regs;
         let mut number = -1i32;

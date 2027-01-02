@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 mod broker;
-mod syscall;
 mod vm;
 
 use syscalls::Sysno;

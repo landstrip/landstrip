@@ -33,18 +33,22 @@ use std::sync::Mutex;
 use syscalls::{Errno, Sysno};
 use zerocopy::IntoBytes;
 
+#[cfg_attr(target_arch = "aarch64", path = "../arch/arm64/cancel.rs")]
+#[cfg_attr(target_arch = "x86_64", path = "../arch/x64/cancel.rs")]
+mod arch;
+
 const KVM_RUN: nix::sys::ioctl::ioctl_num_type = nix::request_code_none!(kvm_bindings::KVMIO, 0x80);
 const FUTEX_OPCODE_MASK: u64 = (FUTEX_PRIVATE_FLAG - 1) as u64;
 // PTRACE_O_TRACESYSGOOD adds bit 7 to the syscall-stop signal.
 const SYSCALL_STOP_SIGNAL: i32 = libc::SIGTRAP | 0x80;
 
-pub(super) struct SyscallStop {
-    pub(super) tid: i32,
-    pub(super) regs: libc::user_regs_struct,
-    pub(super) pc: u64,
-    pub(super) number: u64,
-    pub(super) arg1: u64,
-    pub(super) result: u64,
+struct SyscallStop {
+    tid: i32,
+    regs: libc::user_regs_struct,
+    pc: u64,
+    number: u64,
+    arg1: u64,
+    result: u64,
 }
 
 unsafe extern "C" {
