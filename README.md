@@ -68,18 +68,21 @@ To build from source, follow the [build guide](docs/build.md#build). Run
 ## Usage
 
 `run` tracks a command and its children and returns the command's exit status.
-By default, it runs without a shield. To restrict file and network access,
-[select a shield and load a policy](#file-and-network-access).
+By default, the command runs without a shield:
 
 ```sh
 npx landstrip run -- node --version
 ```
 
+To restrict file and network access,
+[select a shield and load a policy](#file-and-network-access).
+
 ### Background jobs
 
-`start` registers a job and returns its record without confirming startup.
-Save this as `build.json` to capture standard output and error in `build.log`.
-The log file must not already exist.
+`start` returns a job record before startup is confirmed.
+
+Save this launch file as `build.json` to capture standard output and error in
+`build.log`. The log file must not already exist.
 
 ```json
 {
@@ -113,8 +116,8 @@ error.][job-lifecycle]
 ### File and network access
 
 Load a policy with `--policy` (`-p`) and enforce it with `--shield` (`-s`).
-Use the same shield with `check` and `run`. With a shield, `check` verifies
-host and policy compatibility. Without one, it checks syntax only.
+Use the same shield with `check` and `run` to verify host and policy
+compatibility before launch. Without a shield, `check` validates syntax only.
 
 Policy files default to JSON. See [policy input] for YAML and standard input.
 
@@ -186,10 +189,9 @@ Use `run --monitor ENDPOINT` to send sandbox failures and denial reports to a
 [monitor] from the same release as `landstrip`. On Linux, a shielded run with
 a policy can also ask the monitor to approve an operation.
 
-`check`, `resolve`, `doctor`, `windows status`, and the job commands print one
-NUL-terminated JSON reply. They start `serve --stdio` by default. To connect
-these commands to a persistent service, pass `--endpoint` after the command.
-For example, on Windows:
+`check`, `resolve`, `doctor`, `windows status`, and the job commands each print
+one [NUL-terminated JSON reply]. By default, they start `serve --stdio`.
+To use a persistent service, pass `--endpoint` after the command. On Windows:
 
 ```powershell
 npx landstrip serve --listen pipe:landstrip
@@ -242,5 +244,6 @@ See [Artwork](ARTWORK.md) for image and diagram licenses and font credits.
 [platform support]: https://landstrip.github.io/landstrip.1.html#Resource_limits
 [launch settings]: https://landstrip.github.io/landstrip.1.html#LAUNCH
 [monitor]: https://landstrip.github.io/landstrip.1.html#Monitor_protocol
+[NUL-terminated JSON reply]: https://landstrip.github.io/landstrip.1.html#OUTPUT
 [service options]: https://landstrip.github.io/landstrip.1.html#Service_options
 [Varlink service]: https://landstrip.github.io/landstrip.1.html#Varlink_service
