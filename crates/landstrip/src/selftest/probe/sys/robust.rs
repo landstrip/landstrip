@@ -203,10 +203,7 @@ fn thread_death(shared: bool, pi: bool, consistent: bool) -> ProbeResult<()> {
 
 fn killed_owner() -> ProbeResult<Result<bool, i32>> {
     let mapping = initialize(true, false)?;
-    let mut descriptors = [-1; 2];
-    unsafe { libc::pipe2(descriptors.as_mut_ptr(), libc::O_CLOEXEC) }.os_result()?;
-    let reader = unsafe { OwnedFd::from_raw_fd(descriptors[0]) };
-    let writer = unsafe { OwnedFd::from_raw_fd(descriptors[1]) };
+    let (reader, writer) = pipe()?;
     let pid = unsafe { libc::fork() }.os_result()?;
     if pid == 0 {
         let locked = unsafe { libc::pthread_mutex_lock(mapping.ptr.cast()) };
