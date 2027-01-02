@@ -108,7 +108,8 @@ impl EnvironmentReader<'_> {
             if Instant::now() >= deadline {
                 return Err(Self::usage("did not reach EOF within 5 seconds").into());
             }
-            let len = buffer.len().min(MAX_BYTES - bytes.len() + 1);
+            let available = MAX_BYTES - bytes.len();
+            let len = buffer.len().min(available + 1);
             let chunk = &mut buffer[..len];
             let read = if socket {
                 recv(fd.as_raw_fd(), chunk, MsgFlags::MSG_DONTWAIT)
@@ -118,7 +119,7 @@ impl EnvironmentReader<'_> {
             match read {
                 Ok(0) => break,
                 Ok(n) => {
-                    if n > MAX_BYTES - bytes.len() {
+                    if n > available {
                         return Err(Self::usage("input exceeds 1 MiB").into());
                     }
                     bytes.extend_from_slice(&buffer[..n]);
