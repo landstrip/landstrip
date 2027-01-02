@@ -68,7 +68,8 @@ To build from source, follow the [build guide](docs/build.md#build). Run
 ## Usage
 
 `run` tracks a command and its children and returns the command's exit status.
-By default, it runs without a shield and enforces no file or network rules.
+By default, it runs without a shield. To restrict file and network access,
+[select a shield and load a policy](#file-and-network-access).
 
 ```sh
 npx landstrip run -- node --version
@@ -76,9 +77,9 @@ npx landstrip run -- node --version
 
 ### Background jobs
 
-`start` returns a job record without confirming that the command started.
-To capture standard output and error in `build.log`, save this as `build.json`.
-`build.log` must not already exist.
+`start` registers a job and returns its record without confirming startup.
+Save this as `build.json` to capture standard output and error in `build.log`.
+The log file must not already exist.
 
 ```json
 {
@@ -87,7 +88,7 @@ To capture standard output and error in `build.log`, save this as `build.json`.
 }
 ```
 
-Replace `JOB_ID` with the value of `parameters.job.id` from the `start` reply.
+Replace `JOB_ID` with `parameters.job.id` from the `start` reply.
 
 ```sh
 npx landstrip start --launch build.json -- npm run build
@@ -96,10 +97,11 @@ npx landstrip get JOB_ID
 npx landstrip wait --timeout-ms 5000 JOB_ID
 ```
 
-`--timeout-ms 5000` limits the wait to five seconds. The job still has a
-one-minute deadline.
-If the state is `exited`, read `parameters.job.exitCode` for the command's exit
-status. Use `stop JOB_ID` to request cancellation.
+`--timeout-ms 5000` limits the wait to five seconds. The job keeps its
+one-minute deadline. Use `stop JOB_ID` to request cancellation.
+
+If `parameters.job.state` is `exited`, read the command's exit status from
+`parameters.job.exitCode`.
 
 See the [Jobs reference] for states and wait errors. [Job ownership] explains
 what happens when the client exits.
@@ -111,8 +113,8 @@ error.][job-lifecycle]
 ### File and network access
 
 Load a policy with `--policy` (`-p`) and enforce it with `--shield` (`-s`).
-Pass the same shield to `check` to verify that the host and shield support the
-policy. Without a shield, `check` validates syntax only.
+Use the same shield with `check` and `run`. With a shield, `check` verifies
+host and policy compatibility. Without one, it checks syntax only.
 
 Policy files default to JSON. See [policy input] for YAML and standard input.
 
@@ -185,8 +187,9 @@ Use `run --monitor ENDPOINT` to send sandbox failures and denial reports to a
 a policy can also ask the monitor to approve an operation.
 
 `check`, `resolve`, `doctor`, `windows status`, and the job commands print one
-NUL-terminated JSON reply. They start `serve --stdio` by default. To use a
-persistent service, pass `--endpoint` after the command:
+NUL-terminated JSON reply. They start `serve --stdio` by default. To connect
+these commands to a persistent service, pass `--endpoint` after the command.
+For example, on Windows:
 
 ```powershell
 npx landstrip serve --listen pipe:landstrip
