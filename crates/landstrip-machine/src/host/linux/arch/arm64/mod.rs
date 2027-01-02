@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-mod vm;
-
 use syscalls::Sysno;
-pub(super) use vm::{Machine, Regs, VcpuState};
 
 pub(super) const GUEST_MINSIGSTKSZ: u64 = 5120;
 pub(super) const SEMID64_BYTES: usize = 88;

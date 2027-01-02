@@ -9,8 +9,6 @@
 //! Each architecture provides the same `Machine`, `VcpuState`, and `Regs`
 //! interface, so the syscall broker never names a guest register.
 
-pub(super) use super::arch::{Machine, Regs, VcpuState};
-
 use super::ErrnoExt;
 use super::fds::BrokerHandle;
 use super::memory::GuestMemory;
@@ -22,6 +20,12 @@ use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use syscalls::{Errno, Sysno};
+
+#[cfg_attr(target_arch = "aarch64", path = "../arch/arm64/vm.rs")]
+#[cfg_attr(target_arch = "x86_64", path = "../arch/x64/vm.rs")]
+mod arch;
+
+pub(super) use arch::{Machine, Regs, VcpuState};
 
 /// Mapped guest virtual address space (64 GiB, leaving a 4 KiB mapped page
 /// above `STACK_TOP` so wide SIMD or stack-top reads never cross unmapped end).
