@@ -6,8 +6,9 @@
 use std::io;
 use std::os::fd::RawFd;
 
-#[cfg(target_os = "macos")]
-const FIRST_INHERITED_FD: RawFd = 3;
+#[cfg_attr(target_os = "linux", path = "host/linux/descriptors.rs")]
+#[cfg_attr(target_os = "macos", path = "host/apple/descriptors.rs")]
+mod host;
 
 /// The descriptors a process keeps when it closes every other one.
 ///
@@ -25,14 +26,7 @@ pub struct Retained<'a> {
 }
 
 impl Retained<'_> {
-    /// Closes every descriptor the launcher left open, except standard
-    /// streams, so that the tool cannot reach them.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if an inherited descriptor is a standard stream or
-    /// also listed as close-on-exec, or if a descriptor cannot be changed.
-    pub fn close_others(&self) -> io::Result<()> {
+    fn prepare(&self) -> io::Result<()> {
         if self
             .inherited
             .iter()
@@ -49,10 +43,6 @@ impl Retained<'_> {
         for &fd in self.inherited {
             Self::set_cloexec(fd, false)?;
         }
-        #[cfg(target_os = "linux")]
-        self.close_unlisted()?;
-        #[cfg(target_os = "macos")]
-        self.close_unlisted();
         Ok(())
     }
 
@@ -73,90 +63,5 @@ impl Retained<'_> {
             return Err(io::Error::last_os_error());
         }
         Ok(())
-    }
-
-    #[cfg(target_os = "linux")]
-    fn close_unlisted(&self) -> io::Result<()> {
-        const FIRST: u32 = 3;
-
-        let mut retained: Vec<u32> = self
-            .until_exec
-            .iter()
-            .chain(self.inherited)
-            .filter_map(|fd| u32::try_from(*fd).ok())
-            .filter(|fd| *fd >= FIRST)
-            .collect();
-        retained.sort_unstable();
-        retained.dedup();
-
-        let mut first = Some(FIRST);
-        for fd in retained {
-            let Some(start) = first else {
-                break;
-            };
-            if start < fd {
-                Self::close_range(start, fd - 1)?;
-            }
-            first = fd.checked_add(1);
-        }
-
-        if let Some(start) = first {
-            Self::close_range(start, u32::MAX)?;
-        }
-        Ok(())
-    }
-
-    #[cfg(target_os = "linux")]
-    fn close_range(first: u32, last: u32) -> io::Result<()> {
-        // SAFETY: close_range(2) copies scalar arguments only and closes descriptors
-        // in this process.
-        let rc = unsafe { libc::syscall(libc::SYS_close_range, first, last, 0_u32) };
-        if rc < 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(())
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    fn close_unlisted(&self) {
-        const FALLBACK_FD_LIMIT: RawFd = 1_048_576;
-        let retained = |fd| self.until_exec.contains(&fd) || self.inherited.contains(&fd);
-
-        // Finish enumerating before closing anything, including the directory fd.
-        let fds = std::fs::read_dir("/dev/fd").and_then(|entries| {
-            let mut fds = Vec::new();
-            for entry in entries {
-                let name = entry?.file_name();
-                if let Some(fd) = name.to_str().and_then(|name| name.parse::<RawFd>().ok())
-                    && fd >= FIRST_INHERITED_FD
-                    && !retained(fd)
-                {
-                    fds.push(fd);
-                }
-            }
-            Ok(fds)
-        });
-        if let Ok(fds) = fds {
-            for fd in fds {
-                unsafe { libc::close(fd) };
-            }
-            return;
-        }
-
-        for fd in FIRST_INHERITED_FD..Self::open_fd_limit(FALLBACK_FD_LIMIT) {
-            if !retained(fd) {
-                unsafe { libc::close(fd) };
-            }
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    fn open_fd_limit(fallback: RawFd) -> RawFd {
-        let limit = unsafe { libc::sysconf(libc::_SC_OPEN_MAX) };
-        if limit < i64::from(FIRST_INHERITED_FD) {
-            return fallback;
-        }
-        RawFd::try_from(limit).map_or(fallback, |limit| limit.min(fallback))
     }
 }
