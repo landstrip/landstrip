@@ -22,7 +22,6 @@ use windows_sys::Win32::System::Threading::CreateEventW;
 
 const WRITE_TIMEOUT: Duration = Duration::from_millis(100);
 
-#[derive(Debug)]
 pub(super) struct MonitorPipe(OwnedHandle);
 
 impl MonitorPipe {

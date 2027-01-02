@@ -75,7 +75,7 @@ scenarios! {
 }
 
 /// Run sandbox tests.
-#[derive(Debug, FromArgs)]
+#[derive(FromArgs)]
 #[argh(
     subcommand,
     name = "selftest",
@@ -200,7 +200,7 @@ impl SelftestArgs {
 }
 
 /// Run an internal probe.
-#[derive(Debug, FromArgs)]
+#[derive(FromArgs)]
 pub(crate) struct WorkerArgs {
     #[argh(positional)]
     probe: Probe,

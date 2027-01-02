@@ -20,7 +20,6 @@ pub(crate) use store::{Store, WaitSlots};
 
 const CAPTURE_READY: u8 = 1;
 
-#[derive(Debug)]
 pub(crate) struct Options {
     pub(crate) id: Option<JobId>,
     pub(crate) supervision: Supervision,

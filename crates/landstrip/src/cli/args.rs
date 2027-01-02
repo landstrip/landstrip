@@ -36,19 +36,16 @@ use std::str::FromStr;
 
 const PROGRAM_NAME: &str = "landstrip";
 
-#[derive(Debug)]
 pub(super) struct Invocation {
     pub(super) debug: bool,
     pub(super) command: Command,
 }
 
-#[derive(Debug)]
 pub(super) enum ParseOutcome {
     Invocation(Invocation),
     Display(String),
 }
 
-#[derive(Debug)]
 pub(super) enum Command {
     Run(ShieldOrder, Box<RunCommand>, Options),
     Job(Option<Box<Endpoint>>, Request),
@@ -73,7 +70,6 @@ pub(super) enum Command {
 }
 
 #[cfg(linux_supported)]
-#[derive(Debug)]
 pub(super) enum RunRoots {
     Host,
     Private { runtime: PathBuf, app: PathBuf },
@@ -81,7 +77,6 @@ pub(super) enum RunRoots {
     Incomplete,
 }
 
-#[derive(Debug)]
 pub(super) struct RunCommand {
     pub(super) policy: PolicyInput,
     pub(super) limits: Option<ResourceLimits>,
@@ -100,14 +95,12 @@ pub(super) struct RunCommand {
     pub(super) tool_args: Vec<OsString>,
 }
 
-#[derive(Debug)]
 pub(super) struct PolicyRequest {
     policy: PolicyInput,
     cwd: PathBuf,
     tool: Option<OsString>,
 }
 
-#[derive(Debug)]
 pub(super) struct PolicyInput {
     pub(super) paths: Vec<PathBuf>,
     pub(super) format: Option<PolicyFormat>,
@@ -483,7 +476,6 @@ struct WindowsInstallArgs {
 }
 
 #[cfg(target_os = "windows")]
-#[derive(Clone, Copy, Debug)]
 struct ProxyPortRange {
     low: u16,
     high: u16,
