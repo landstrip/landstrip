@@ -249,13 +249,14 @@ The default is the program's working directory.
 Resolve a relative
 .I dir
 from the caller's working directory.
-.TP
-.BI "\-\-cwd " dir
-For
+.P
+The following two options apply only to
 .B check
 and
-.BR resolve ,
-set the program's working directory and the base for relative Unix socket
+.BR resolve :
+.TP
+.BI "\-\-cwd " dir
+Set the program's working directory and the base for relative Unix socket
 selectors in the policy.
 The default is the caller's working directory.
 On Unix,
@@ -267,11 +268,7 @@ The caller's directory remains the base for policy file names given to
 .BR \-p .
 .TP
 .BI "\-\-tool " program
-For
-.B check
-and
-.BR resolve ,
-include the policy attached to
+Include the policy attached to
 .IR program .
 .SS Run and job options
 .B start
@@ -898,8 +895,8 @@ can pass one connected Unix stream socket for byte-stream I/O only.
 .B \-\-monitor
 reports startup failures over a separate connection.
 .SH OUTPUT
-Each command below writes one Varlink reply to standard output:
-UTF-8 JSON followed by a NUL byte.
+Varlink messages are UTF-8 JSON followed by a NUL byte.
+Each command below writes one reply to standard output:
 .TP
 .BR check ", " stop
 Success returns an empty
@@ -960,8 +957,7 @@ On macOS the connection closes when the program starts.
 .P
 The
 .B io.github.landstrip.Monitor
-interface uses NUL-terminated UTF-8 JSON.
-Only the Ask methods expect replies.
+interface expects replies only to Ask methods.
 .TP
 .B Fail
 Sandbox error name and parameters.
@@ -1004,7 +1000,6 @@ Listeners serve concurrent clients, but each connection allows only one
 outstanding call.
 For example, use a second connection to stop a job while waiting for it.
 .P
-Requests and replies use NUL-terminated UTF-8 JSON.
 Requests are limited to 64 KiB including the NUL.
 Job and policy replies are limited to 16 MiB.
 Listeners close the connection unless the next complete request arrives
