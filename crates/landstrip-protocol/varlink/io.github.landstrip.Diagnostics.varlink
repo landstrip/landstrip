@@ -23,7 +23,7 @@ type Placement (
 # An unhealthy host returns ok=false and an error message.
 method Probe(shields: []string) -> (
   ok: bool,
-  platform: (linux, macos, windows),
+  platform: (linux, apple, windows),
   # Shield names in activation order. Empty when no shields are selected.
   shields: []string,
   placement: ?Placement,

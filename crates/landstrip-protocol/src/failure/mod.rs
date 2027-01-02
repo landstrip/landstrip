@@ -17,7 +17,7 @@ use std::io::{self, Write};
 #[serde(rename_all = "lowercase")]
 enum Origin {
     Linux,
-    Macos,
+    Apple,
     Windows,
     Other,
 }
@@ -41,7 +41,7 @@ impl From<&anyhow::Error> for Diagnostic {
         let origin = if cfg!(target_os = "linux") {
             Origin::Linux
         } else if cfg!(target_os = "macos") {
-            Origin::Macos
+            Origin::Apple
         } else if cfg!(target_os = "windows") {
             Origin::Windows
         } else {

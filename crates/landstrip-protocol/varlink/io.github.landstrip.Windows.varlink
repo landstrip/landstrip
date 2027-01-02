@@ -21,6 +21,6 @@ type RestrictedUser (
 # Exactly one result is present. An unhealthy installation includes error.
 method Status() -> (appContainer: ?AppContainer, restrictedUser: ?RestrictedUser)
 
-type SystemError (origin: (linux, macos, windows, other), code: int)
+type SystemError (origin: (linux, apple, windows, other), code: int)
 type Diagnostic (message: string, system: ?SystemError)
 error Failed(diagnostic: Diagnostic)

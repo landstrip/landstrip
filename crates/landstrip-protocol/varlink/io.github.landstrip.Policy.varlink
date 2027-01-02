@@ -22,7 +22,7 @@ type Input (
 method Check(input: Input, shields: []string) -> ()
 method Resolve(input: Input) -> (policy: object)
 
-type SystemError (origin: (linux, macos, windows, other), code: int)
+type SystemError (origin: (linux, apple, windows, other), code: int)
 type Diagnostic (message: string, system: ?SystemError)
 type Violation (
   unrestrictedRead,

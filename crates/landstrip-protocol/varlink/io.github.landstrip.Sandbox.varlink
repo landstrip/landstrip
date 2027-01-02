@@ -5,7 +5,7 @@
 interface io.github.landstrip.Sandbox
 
 type SystemError (
-  origin: (linux, macos, windows, other),
+  origin: (linux, apple, windows, other),
   code: int
 )
 

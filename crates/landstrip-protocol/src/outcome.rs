@@ -27,9 +27,14 @@ pub struct DoctorReport {
 }
 
 impl DoctorReport {
+    const PLATFORM: &'static str = if cfg!(target_os = "macos") {
+        "apple"
+    } else {
+        std::env::consts::OS
+    };
     pub(crate) fn validate(&self, shields: ShieldOrder) -> anyhow::Result<()> {
         anyhow::ensure!(
-            self.platform == std::env::consts::OS && self.shields == shields,
+            self.platform == Self::PLATFORM && self.shields == shields,
             "probe returned an unexpected platform or shield selection"
         );
         anyhow::ensure!(
@@ -60,7 +65,7 @@ impl DoctorReport {
         let ok = probe.is_ok();
         Self {
             ok,
-            platform: Cow::Borrowed(std::env::consts::OS),
+            platform: Cow::Borrowed(Self::PLATFORM),
             shields,
             #[cfg(linux_supported)]
             placement,

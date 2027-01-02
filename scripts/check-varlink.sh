@@ -10,7 +10,7 @@ export RUST_LOG=off
 
 host=$(scripts/host-platform.sh)
 case "$host" in
-  darwin-*) platform=macos ;;
+  darwin-*) platform=apple ;;
   linux-*) platform=linux ;;
   win32-*) platform=windows ;;
 esac
