@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// Copyright (c) 2027 Landstrip Contributors
+
+peer "landstrip" {
+    url "git@github.com:landstrip/landstrip.git"
+    branch "main"
+}
+
+peer "landstrip-node" {
+    url "git@github.com:landstrip/landstrip-node.git"
+    branch "main"
+}
+
+peer "opencode-landstrip" {
+    url "git@github.com:landstrip/opencode-landstrip.git"
+    branch "main"
+}
+
+peer "pi-landstrip" {
+    url "git@github.com:landstrip/pi-landstrip.git"
+    branch "main"
+}
+
+peer "landstrip.github.io" {
+    url "git@github.com:landstrip/landstrip.github.io.git"
+    branch "main"
+}
+
+release {
+    publish "landstrip"
+    publish "landstrip-node"
+    publish "pi-landstrip"
+    publish "opencode-landstrip"
+    publish "landstrip.github.io"
+}
