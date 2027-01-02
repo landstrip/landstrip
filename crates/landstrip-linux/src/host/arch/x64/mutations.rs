@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-mutations! {
+use super::{Follow, Mutation, MutationSpec, PathSpec, Route, Sysno};
+
+pub(super) static MUTATIONS: &[(Sysno, &MutationSpec)] = mutations! {
     rename(old_path, new_path) => Reparent, MACHINE | LANDLOCK [
         (None, old_path, Never), (None, new_path, Never),
     ];
@@ -20,4 +22,4 @@ mutations! {
     utime(filename, times) => Metadata, MACHINE [(None, filename, Always)];
     utimes(filename, times) => Metadata, MACHINE [(None, filename, Always)];
     futimesat(dirfd, pathname, times) => Metadata, MACHINE [(Some(dirfd), pathname, Always)];
-}
+};

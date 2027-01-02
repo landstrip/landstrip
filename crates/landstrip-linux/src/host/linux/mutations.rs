@@ -5,7 +5,6 @@
 
 use super::mediation::Mutation;
 use super::path_resolution::SymlinkMode;
-use arch::MUTATIONS;
 use bitflags::bitflags;
 use syscalls::{Sysno, SysnoMap, SysnoSet};
 
@@ -119,25 +118,22 @@ macro_rules! mutations {
     (@table $(
         $syscall:ident($($arg:ident),*) => $kind:ident, $route:ident $(| $other:ident)?
         [$(($dirfd:expr, $path:ident, $follow:expr)),* $(,)?];
-    )+) => {
-        pub(super) static MUTATIONS: &[(syscalls::Sysno, &super::MutationSpec)] = {
-            use super::Follow::{Always, Flag, Never, Unless};
-            use super::{Mutation, MutationSpec, PathSpec, Route, Sysno};
+    )+) => {{
+        use self::Follow::{Always, Flag, Never, Unless};
 
-            &[$(
-                (Sysno::$syscall, &const {
-                    #[allow(unused_variables)]
-                    let [$($arg,)* ..] = [0, 1, 2, 3, 4, 5];
-                    MutationSpec {
-                        syscall: Sysno::$syscall,
-                        mutation: Mutation::$kind,
-                        paths: &[$(PathSpec { dirfd: $dirfd, path: $path, follow: $follow }),*],
-                        route: Route::$route$(.union(Route::$other))?,
-                    }
-                }),
-            )+]
-        };
-    };
+        &[$(
+            (Sysno::$syscall, &const {
+                #[allow(unused_variables)]
+                let [$($arg,)* ..] = [0, 1, 2, 3, 4, 5];
+                MutationSpec {
+                    syscall: Sysno::$syscall,
+                    mutation: Mutation::$kind,
+                    paths: &[$(PathSpec { dirfd: $dirfd, path: $path, follow: $follow }),*],
+                    route: Route::$route$(.union(Route::$other))?,
+                }
+            }),
+        )+]
+    }};
     ($($extra:tt)*) => {
         mutations! {
             @table
@@ -194,9 +190,15 @@ macro_rules! mutations {
     };
 }
 
-#[cfg_attr(target_arch = "aarch64", path = "arch/arm64/mutations.rs")]
-#[cfg_attr(target_arch = "x86_64", path = "arch/x64/mutations.rs")]
-mod arch;
+#[cfg(target_arch = "aarch64")]
+static MUTATIONS: &[(Sysno, &MutationSpec)] = mutations! {};
+
+#[cfg(target_arch = "x86_64")]
+#[path = "../arch/x64/mutations.rs"]
+mod x64;
+
+#[cfg(target_arch = "x86_64")]
+use x64::MUTATIONS;
 
 static MUTATION_INDEX: SysnoMap<&MutationSpec> = {
     let mut seen = SysnoSet::empty();
