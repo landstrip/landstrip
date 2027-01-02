@@ -3,28 +3,20 @@
 
 use super::{CPath, GuardedPage, OsResult, Probe, ProbeError, ProbeResult, SysCheck, SysProbe};
 use nix::poll::{PollFd, PollFlags, poll};
-use nix::sys::inotify::{InitFlags, Inotify};
+use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify, InotifyEvent};
 use nix::sys::wait::{WaitStatus, waitpid};
 use nix::unistd::Pid;
-use std::ffi::CStr;
+use std::ffi::{CStr, OsStr};
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 
 struct Watcher(Inotify);
-
-#[derive(Debug)]
-struct Event {
-    watch: i32,
-    mask: u32,
-    cookie: u32,
-    name: Vec<u8>,
-}
 
 impl Watcher {
     fn new(flags: i32) -> ProbeResult<Self> {
@@ -44,7 +36,7 @@ impl Watcher {
         Ok(remove_watch(self.fd(), watch)?)
     }
 
-    fn events(&mut self) -> ProbeResult<Vec<Event>> {
+    fn events(&mut self) -> ProbeResult<Vec<InotifyEvent>> {
         let mut fds = [PollFd::new(self.0.as_fd(), PollFlags::POLLIN)];
         if poll(&mut fds, 2000_u16).map_err(io::Error::from)? != 1
             || fds[0].revents() != Some(PollFlags::POLLIN)
@@ -55,18 +47,10 @@ impl Watcher {
         if events.is_empty() {
             return Err(ProbeError::broken("empty inotify read"));
         }
-        Ok(events
-            .into_iter()
-            .map(|event| Event {
-                watch: event.wd.as_raw(),
-                mask: event.mask.bits(),
-                cookie: event.cookie,
-                name: event.name.map_or_else(Vec::new, OsStringExt::into_vec),
-            })
-            .collect())
+        Ok(events)
     }
 
-    fn expect(&mut self, expected: &[(i32, u32, &[u8])]) -> ProbeResult<()> {
+    fn expect(&mut self, expected: &[(i32, AddWatchFlags, &[u8])]) -> ProbeResult<()> {
         let mut events = self.events()?;
         // IN_IGNORED can arrive in a later read than IN_DELETE_SELF.
         while events.len() < expected.len() {
@@ -77,7 +61,9 @@ impl Watcher {
                 .iter()
                 .zip(expected)
                 .any(|(event, &(watch, mask, name))| {
-                    event.watch != watch || event.mask != mask || event.name != name
+                    event.wd.as_raw() != watch
+                        || event.mask != mask
+                        || event.name.as_deref().unwrap_or_default() != OsStr::from_bytes(name)
                 })
         {
             return Err(ProbeError::broken(&format!(
@@ -170,9 +156,9 @@ fn events(dir: &Path) -> ProbeResult<()> {
     )?;
     fs::write(dir.join("before"), b"data")?;
     watcher.expect(&[
-        (watch, libc::IN_CREATE, b"before"),
-        (watch, libc::IN_MODIFY, b"before"),
-        (watch, libc::IN_CLOSE_WRITE, b"before"),
+        (watch, AddWatchFlags::IN_CREATE, b"before"),
+        (watch, AddWatchFlags::IN_MODIFY, b"before"),
+        (watch, AddWatchFlags::IN_CLOSE_WRITE, b"before"),
     ])?;
     if watcher.add(dir, libc::IN_MOVED_FROM | libc::IN_MOVED_TO)? != watch {
         return Err(ProbeError::broken(
@@ -182,12 +168,12 @@ fn events(dir: &Path) -> ProbeResult<()> {
     fs::rename(dir.join("before"), dir.join("after"))?;
     let events = watcher.events()?;
     if events.len() != 2
-        || events[0].watch != watch
-        || events[0].mask != libc::IN_MOVED_FROM
-        || events[0].name != b"before"
-        || events[1].watch != watch
-        || events[1].mask != libc::IN_MOVED_TO
-        || events[1].name != b"after"
+        || events[0].wd.as_raw() != watch
+        || events[0].mask != AddWatchFlags::IN_MOVED_FROM
+        || events[0].name.as_deref() != Some(OsStr::new("before"))
+        || events[1].wd.as_raw() != watch
+        || events[1].mask != AddWatchFlags::IN_MOVED_TO
+        || events[1].name.as_deref() != Some(OsStr::new("after"))
         || events[0].cookie == 0
         || events[0].cookie != events[1].cookie
     {
@@ -210,7 +196,7 @@ fn watches(dir: &Path) -> ProbeResult<()> {
     fs::write(&entry, b"")?;
     watcher.empty()?;
     fs::remove_file(&entry)?;
-    watcher.expect(&[(watch, libc::IN_DELETE, b"entry")])?;
+    watcher.expect(&[(watch, AddWatchFlags::IN_DELETE, b"entry")])?;
     if watcher.add(dir, libc::IN_MASK_ADD | libc::IN_CREATE)? != watch {
         return Err(ProbeError::broken(
             "adding a watch mask allocated another watch",
@@ -219,26 +205,24 @@ fn watches(dir: &Path) -> ProbeResult<()> {
     fs::write(&entry, b"")?;
     fs::remove_file(&entry)?;
     watcher.expect(&[
-        (watch, libc::IN_CREATE, b"entry"),
-        (watch, libc::IN_DELETE, b"entry"),
+        (watch, AddWatchFlags::IN_CREATE, b"entry"),
+        (watch, AddWatchFlags::IN_DELETE, b"entry"),
     ])?;
     watcher.remove(watch)?;
-    watcher.expect(&[(watch, libc::IN_IGNORED, b"")])?;
+    watcher.expect(&[(watch, AddWatchFlags::IN_IGNORED, b"")])?;
     fs::write(&entry, b"")?;
     watcher.empty()?;
     let once = watcher.add(dir, libc::IN_CREATE | libc::IN_ONESHOT)?;
     fs::write(dir.join("once"), b"")?;
     fs::write(dir.join("twice"), b"")?;
     watcher.expect(&[
-        (once, libc::IN_CREATE, b"once"),
-        (once, libc::IN_IGNORED, b""),
+        (once, AddWatchFlags::IN_CREATE, b"once"),
+        (once, AddWatchFlags::IN_IGNORED, b""),
     ])?;
     watcher.empty()
 }
 
 fn paths(dir: &Path) -> ProbeResult<()> {
-    use std::os::unix::ffi::OsStrExt;
-
     let target = dir.join("target");
     let link = dir.join("link");
     fs::create_dir(&target)?;
@@ -260,17 +244,17 @@ fn paths(dir: &Path) -> ProbeResult<()> {
             "IN_DONT_FOLLOW watched the symlink target",
         ));
     }
-    fs::write(target.join(std::ffi::OsStr::from_bytes(b"raw-\xff")), b"")?;
-    watcher.expect(&[(followed, libc::IN_CREATE, b"raw-\xff")])?;
+    fs::write(target.join(OsStr::from_bytes(b"raw-\xff")), b"")?;
+    watcher.expect(&[(followed, AddWatchFlags::IN_CREATE, b"raw-\xff")])?;
     fs::remove_file(&link)?;
     watcher.expect(&[
-        (symlink_watch, libc::IN_DELETE_SELF, b""),
-        (symlink_watch, libc::IN_IGNORED, b""),
+        (symlink_watch, AddWatchFlags::IN_DELETE_SELF, b""),
+        (symlink_watch, AddWatchFlags::IN_IGNORED, b""),
     ])?;
     std::env::set_current_dir(dir)?;
     let relative = watcher.add(Path::new("."), libc::IN_CREATE)?;
     fs::write("relative", b"")?;
-    watcher.expect(&[(relative, libc::IN_CREATE, b"relative")])?;
+    watcher.expect(&[(relative, AddWatchFlags::IN_CREATE, b"relative")])?;
     std::env::set_current_dir(
         dir.parent()
             .ok_or_else(|| ProbeError::broken("watch root has no parent"))?,
@@ -301,7 +285,7 @@ fn io(dir: &Path) -> ProbeResult<()> {
         nix::unistd::read(watcher.0.as_fd(), &mut [0_u8; 1]).map_err(io::Error::from),
         libc::EINVAL,
     )?;
-    watcher.expect(&[(watch, libc::IN_CREATE, b"readable")])?;
+    watcher.expect(&[(watch, AddWatchFlags::IN_CREATE, b"readable")])?;
     watcher.empty()
 }
 
@@ -457,18 +441,19 @@ fn fork(dir: &Path) -> ProbeResult<()> {
     }
     let events = watcher.events()?;
     if events.len() != 2
-        || events[0].watch != original
-        || events[0].mask != libc::IN_IGNORED
-        || events[1].watch == original
-        || events[1].mask != libc::IN_CREATE
-        || events[1].name != b"forked"
+        || events[0].wd.as_raw() != original
+        || events[0].mask != AddWatchFlags::IN_IGNORED
+        || events[1].wd.as_raw() == original
+        || events[1].mask != AddWatchFlags::IN_CREATE
+        || events[1].name.as_deref() != Some(OsStr::new("forked"))
     {
         return Err(ProbeError::broken(
             "inotify watch state was not shared across fork",
         ));
     }
-    watcher.remove(events[1].watch)?;
-    watcher.expect(&[(events[1].watch, libc::IN_IGNORED, b"")])
+    let watch = events[1].wd.as_raw();
+    watcher.remove(watch)?;
+    watcher.expect(&[(watch, AddWatchFlags::IN_IGNORED, b"")])
 }
 
 fn exec(dir: &Path) -> ProbeResult<Vec<u8>> {
@@ -505,9 +490,9 @@ pub(super) fn after_exec(keep: i32, closed: i32, watch: i32, dir: &Path) -> Prob
     // No Rust owner in this process has taken it yet.
     let mut watcher = Watcher(unsafe { Inotify::from_raw_fd(keep) });
     fs::write(dir.join("after-exec"), b"")?;
-    watcher.expect(&[(watch, libc::IN_CREATE, b"after-exec")])?;
+    watcher.expect(&[(watch, AddWatchFlags::IN_CREATE, b"after-exec")])?;
     watcher.remove(watch)?;
-    watcher.expect(&[(watch, libc::IN_IGNORED, b"")])?;
+    watcher.expect(&[(watch, AddWatchFlags::IN_IGNORED, b"")])?;
     fs::remove_dir_all(dir)?;
     Ok(b"inotify descriptor and watch survive exec".to_vec())
 }
