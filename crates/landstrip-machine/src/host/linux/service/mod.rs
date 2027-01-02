@@ -30,6 +30,9 @@ macro_rules! dispatch_methods {
         match $syscall { $($arms)* }
     }};
 }
+#[cfg_attr(target_arch = "aarch64", path = "../../arch/arm64/service.rs")]
+#[cfg_attr(target_arch = "x86_64", path = "../../arch/x64/service.rs")]
+mod arch;
 mod args;
 #[cfg(target_arch = "x86_64")]
 #[path = "../../arch/x64/broker.rs"]
@@ -59,7 +62,6 @@ use self::monitor::{PendingDenials, QueryState, Request, Target};
 use self::signal::{AltStack, GuestSignals, PendingSignal, SIGNAL_QUEUE, SavedFrame};
 use self::timer::Timers;
 use super::ErrnoExt;
-use super::arch;
 use super::cancel::{Client, Request as CancelRequest};
 use super::dbus::DbusProxies;
 use super::fds::{BrokerFd, BrokerHandle, GuestFd};

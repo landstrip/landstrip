@@ -3,9 +3,9 @@
 
 use super::super::ErrnoExt;
 use super::super::abi::Sigevent;
-use super::super::arch::SEMID64_BYTES;
 use super::super::fds::BrokerFd;
 use super::super::memory::HostCString;
+use super::arch::SEMID64_BYTES;
 use super::{GuestFd, GuestMemory, GuestReg, Regs, SyscallArgs, TIMESPEC_BYTES, WORD_SIZE};
 use nix::sys::stat::fstat;
 use std::mem::size_of;

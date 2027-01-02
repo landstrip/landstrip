@@ -2,13 +2,13 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::super::ErrnoExt;
-use super::super::arch;
 use super::super::fds::{BrokerFd, GuestFd};
 use super::super::memory::{GuestMemory, HostCString};
 use super::super::policy::{
     self, Access, DirBase, Mutation, Policy, Resolution, ResolveFlags, Resolved,
 };
 use super::super::vm::{PAGE_BYTES, Regs};
+use super::arch;
 use super::{Arg, Denials, GuestReg, Process, Request, SyscallArgs, TIMESPEC_BYTES, Target};
 use landstrip_linux::mutations::{MutationSpec, PathSpec};
 use landstrip_linux::path_resolution::SymlinkMode;
