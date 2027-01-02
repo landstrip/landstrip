@@ -16,6 +16,7 @@ use landstrip_sandbox::descriptors::Retained;
 use landstrip_sandbox::error::Error;
 use landstrip_sandbox::monitor::{Event, MAX_RECORD_BYTES, MonitorLink};
 use landstrip_sandbox::policy::settings::EXECUTABLE_POLICY_XATTR;
+use landstrip_sandbox::resources::ResourceLimits;
 use nix::fcntl::{AT_FDCWD, AtFlags, OFlag, OpenHow, ResolveFlag, openat2};
 use nix::poll::{PollFd, PollFlags};
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
@@ -52,6 +53,8 @@ pub struct PrivateLaunch<'a> {
     pub tool: &'a OsStr,
     /// The arguments passed to the guest executable.
     pub args: &'a [OsString],
+    /// Resource limits for the entire container, including namespace init.
+    pub limits: Option<ResourceLimits>,
     /// The monitor connection for policy events.
     pub monitor: MonitorLink<'a>,
     /// The job control interface for the launch.
@@ -100,9 +103,11 @@ impl PrivateLaunch<'_> {
             ForkResult::Parent(init) => {
                 drop(inherited);
                 drop(startup);
-                // Private launches take no resource limits, so they skip
-                // cgroup placement for startup latency.
-                Instance::admit(LaunchMode::PrivateContainer(self.tool), init, |init| {
+                let mode = LaunchMode::PrivateContainer {
+                    program: self.tool,
+                    limits: self.limits.as_ref(),
+                };
+                Instance::admit(mode, init, |init| {
                     self.supervise(init.open(), parent, &mut signals)
                 })
             }

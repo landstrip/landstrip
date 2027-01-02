@@ -168,7 +168,8 @@ Print the merged policy with paths resolved.
 .TP
 .B doctor
 Check host support for the selected shields or, by default, unshielded runs.
-Linux reports always include the resource tier and available cgroup controllers.
+On Linux, the probe checks cgroup v2 placement and reports the available
+controllers when placement succeeds.
 .TP
 .B serve
 Handle Varlink requests in the foreground (see
@@ -790,7 +791,7 @@ Windows terminates the job directly.
 .SS Resource limits
 For host-root jobs, the host enforces each supported limit with or
 without shields.
-Unavailable limits do not prevent launch.
+On Linux, unavailable limits prevent launch.
 .TP
 .B resources.memory
 Specify bytes, or a string ending in
@@ -814,18 +815,9 @@ A value of 1.5 allows the equivalent of one and a half CPUs.
 Maximum number of concurrent processes.
 Linux also counts threads.
 .P
-For example, pass a memory limit inline:
-.P
-.in +4n
-.EX
-$ \fBlandstrip run \-l 'json:{"resources":{"memory":"2G"}}' \-\- uname\fR
-.EE
-.in
-.P
-On Linux,
-.B landstrip
-checks cgroup controller availability at launch and tries the following
-resource tiers in order:
+Every Linux job requires its own cgroup v2, even without limits or a shield.
+Landstrip tries the following placements in order and verifies requested
+limits before the command starts:
 .TP
 .B systemd
 Create a transient
@@ -850,12 +842,9 @@ can move into a
 .I launcher
 child to enable controllers.
 It removes the cgroup after the run.
-.TP
-.B pid
-Use the PID namespace alone when cgroup allocation fails.
 .P
-In every Linux tier, the kernel terminates all processes in the PID
-namespace when its init process exits.
+The kernel terminates all processes in the PID namespace when its init
+process exits.
 .SS Private application tree
 On Linux, pass absolute host paths to disjoint directory trees with
 .B \-\-runtime
@@ -1200,8 +1189,8 @@ and set
 to its zero-based index in the request.
 The service accepts up to four descriptors per request and disconnects
 clients that exceed the limit.
-The process must be the namespace init or one of its descendants and,
-for instances with a cgroup, belong to that cgroup.
+The process must belong to the instance's cgroup and be the namespace init
+or one of its descendants.
 .TP
 .BI "Kill " id
 Send

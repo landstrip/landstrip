@@ -22,9 +22,8 @@ type Record (
   initPid: int,
   # Microseconds since the Unix epoch.
   startedUsec: int,
-  tier: (systemd, cgroup, pid),
-  # The cgroup v2 path for the systemd and cgroup tiers.
-  cgroup: ?string
+  tier: (systemd, cgroup),
+  cgroup: string
 )
 
 # Counters of the instance's cgroup. A counter is absent when its controller
@@ -40,13 +39,13 @@ type Usage (
 # Running instances, oldest first.
 method List() -> (records: []Record)
 
-# One instance, with its resource use when it runs in a cgroup.
-method Info(id: string) -> (record: Record, usage: ?Usage)
+# One instance and its cgroup resource use.
+method Info(id: string) -> (record: Record, usage: Usage)
 
 # The instance a process runs in. pidfd is the index of a pidfd that the call
 # carries with SCM_RIGHTS. The process belongs to an instance when that
-# instance's namespace init is the process or one of its ancestors, and, in
-# the systemd and cgroup tiers, the process is in the instance's cgroup.
+# instance's namespace init is the process or one of its ancestors and the
+# process belongs to the instance's cgroup.
 method Identify(pidfd: int) -> (record: Record)
 
 # Send SIGKILL to the instance's namespace init, which ends the sandbox.

@@ -12,7 +12,6 @@ pub use self::registry::{LookupError, Registry};
 use super::namespace::{ForkResult, Launch, NamespaceChild, NamespaceParent};
 pub use super::placement::cgroup::Usage;
 use super::placement::{Placement, PlacementRecord};
-use super::process::PidExt;
 use super::supervision::HostSupervisor;
 use anyhow::{Context, Result, ensure};
 use landstrip_sandbox::control::Control;
@@ -36,7 +35,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub struct InstanceName(String);
 
 impl InstanceName {
-    fn generate() -> Result<Self> {
+    pub(crate) fn generate() -> Result<Self> {
         let mut bytes = [0_u8; 8];
         getrandom::fill(&mut bytes).context("generate sandbox name")?;
         Ok(Self(format!(
@@ -73,7 +72,10 @@ pub enum LaunchMode<'a> {
     /// A host-root sandbox launched from a request.
     Host(HostRequest<'a>),
     /// A private-root container sandbox.
-    PrivateContainer(&'a OsStr),
+    PrivateContainer {
+        program: &'a OsStr,
+        limits: Option<&'a ResourceLimits>,
+    },
 }
 
 /// Payload executed inside a freshly forked namespace init.
@@ -235,12 +237,8 @@ impl InstanceRecord {
 /// A published record, withdrawn when dropped.
 struct Publication(#[expect(dead_code, reason = "held to keep the record published")] OwnedFd);
 
-/// A sandbox its launcher has placed and published. Dropping it withdraws
-/// the record, then removes a cgroup Landstrip created.
-pub struct Instance {
-    _publication: Publication,
-    _placement: Placement,
-}
+/// Admission and publication of a running sandbox.
+pub struct Instance;
 
 impl Instance {
     /// Publishes the sandbox, runs `supervise`, and cleans up on failure.
@@ -253,32 +251,28 @@ impl Instance {
         init: NamespaceParent,
         supervise: impl FnOnce(NamespaceParent) -> Result<T>,
     ) -> Result<T> {
-        let pid = init.pid();
-        let cleanup = |_: &anyhow::Error| {
-            if let Err(error) = pid.kill_and_reap() {
-                tracing::error!(init_pid = pid.as_raw(), %error, "clean up namespace init");
-            }
+        let limits = match &mode {
+            LaunchMode::Host(request) => request.limits,
+            LaunchMode::PrivateContainer { limits, .. } => *limits,
         };
-        let _instance = Self::establish(mode, pid)
-            .map_err(anyhow::Error::from)
-            .inspect_err(cleanup)?;
-        supervise(init).inspect_err(cleanup)
+        Placement::admit(init.pid(), limits, |id, placement| {
+            let _publication = Self::publish(mode, id, init.pid(), placement.record())?;
+            supervise(init)
+        })
     }
 
-    fn establish(mode: LaunchMode<'_>, init: Pid) -> landstrip_sandbox::error::Result<Self> {
-        let id = InstanceName::generate().map_err(Error::supervise)?;
-        let (program, shields, layout, placement) = match mode {
-            LaunchMode::Host(request) => (
-                request.program,
-                request.shields,
-                Layout::Host,
-                Placement::new(&id, init, request.limits),
-            ),
-            LaunchMode::PrivateContainer(program) => (
+    fn publish(
+        mode: LaunchMode<'_>,
+        id: InstanceName,
+        init: Pid,
+        placement: PlacementRecord,
+    ) -> landstrip_sandbox::error::Result<Publication> {
+        let (program, shields, layout) = match mode {
+            LaunchMode::Host(request) => (request.program, request.shields, Layout::Host),
+            LaunchMode::PrivateContainer { program, .. } => (
                 program,
                 ShieldOrder::from_layers(&[Shield::Container])?,
                 Layout::Private,
-                Placement::pid(),
             ),
         };
         let started_usec = SystemTime::now()
@@ -294,7 +288,7 @@ impl Instance {
             launcher_pid: getpid().as_raw(),
             init_pid: init.as_raw(),
             started_usec,
-            placement: placement.record(),
+            placement,
         };
         tracing::debug!(
             instance_id = record.id.as_str(),
@@ -302,10 +296,6 @@ impl Instance {
             shields = ?shields.layers(),
             "publish sandbox instance"
         );
-        let publication = record.publish().map_err(Error::supervise)?;
-        Ok(Self {
-            _publication: publication,
-            _placement: placement,
-        })
+        record.publish().map_err(Error::supervise)
     }
 }

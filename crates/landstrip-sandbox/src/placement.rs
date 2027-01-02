@@ -25,6 +25,18 @@ pub type Controllers = enumflags2::BitFlags<Controller>;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ControllerNames(pub Controllers);
 
+impl std::fmt::Display for ControllerNames {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (index, controller) in self.0.iter().enumerate() {
+            if index != 0 {
+                f.write_str(", ")?;
+            }
+            f.write_str(controller.into())?;
+        }
+        Ok(())
+    }
+}
+
 impl Serialize for ControllerNames {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_seq(self.0.iter().map(<&'static str>::from))
@@ -50,8 +62,6 @@ pub enum Tier {
     Systemd,
     /// A cgroup that Landstrip creates under one delegated to it.
     Cgroup,
-    /// The PID namespace alone, without accounting or limits.
-    Pid,
 }
 
 /// The tier a launch would use, and the controllers it offers, as `doctor`
@@ -61,15 +71,4 @@ pub enum Tier {
 pub struct PlacementReport {
     pub tier: Tier,
     pub controllers: ControllerNames,
-}
-
-impl PlacementReport {
-    /// A host without a usable cgroup.
-    #[must_use]
-    pub fn pid() -> Self {
-        Self {
-            tier: Tier::Pid,
-            controllers: ControllerNames::default(),
-        }
-    }
 }

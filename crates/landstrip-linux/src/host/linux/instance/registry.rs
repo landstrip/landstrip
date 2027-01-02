@@ -151,10 +151,10 @@ impl Running {
         &self.record
     }
 
-    /// Resource use, for a sandbox placed in a cgroup.
+    /// Resource use of the sandbox cgroup.
     #[must_use]
-    pub fn usage(&self) -> Option<Usage> {
-        self.record.placement.cgroup().map(Cgroup::usage)
+    pub fn usage(&self) -> Usage {
+        self.record.placement.cgroup().usage()
     }
 
     /// Kill namespace init, which takes the whole sandbox with it.
@@ -271,10 +271,10 @@ impl Registry {
         Err(LookupError::NoSuchInstance(id.to_owned()))
     }
 
-    /// The instance a process runs in. Its ancestors lead up to namespace
-    /// init, whose parent is the launcher; a sandboxed process can neither
-    /// change its parent nor leave the PID namespace.
     /// Finds the running instance containing the process pinned by `pidfd`.
+    /// The process's ancestors lead up to namespace init, whose parent is the
+    /// launcher; a sandboxed process can neither change its parent nor leave
+    /// the PID namespace.
     ///
     /// # Errors
     ///
@@ -336,18 +336,17 @@ impl Registry {
         if !pinned.all(Process::is_alive) {
             return Err(Self::vanished(target));
         }
-        if let Some(cgroup) = running.record.placement.cgroup() {
-            let actual = Cgroup::of_process(target.pid)?;
-            if !cgroup.encloses(&actual) {
-                return Err(anyhow!(
-                    "process {} of instance {} is in cgroup {}, outside {}",
-                    target.pid,
-                    running.record.id.as_str(),
-                    actual.name().display(),
-                    cgroup.name().display()
-                )
-                .into());
-            }
+        let cgroup = running.record.placement.cgroup();
+        let actual = Cgroup::of_process(target.pid)?;
+        if !cgroup.encloses(&actual) {
+            return Err(anyhow!(
+                "process {} of instance {} is in cgroup {}, outside {}",
+                target.pid,
+                running.record.id.as_str(),
+                actual.name().display(),
+                cgroup.name().display()
+            )
+            .into());
         }
         Ok(())
     }

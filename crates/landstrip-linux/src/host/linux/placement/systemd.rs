@@ -3,7 +3,7 @@
 
 //! Transient scopes through the systemd service manager on the message bus.
 
-use super::cgroup::Cgroup;
+use super::cgroup::{Cgroup, cpu_period_us};
 use crate::instance::InstanceName;
 use anyhow::{Context, Result, bail, ensure};
 use debus::address::{Address, parse_address_list};
@@ -83,7 +83,7 @@ impl ServiceManager {
         self.root.controllers()
     }
 
-    /// Start a transient scope holding `init` and check its cgroup limits.
+    /// Start a transient scope and confirm that it holds `init`.
     pub fn start_scope(
         mut self,
         name: &InstanceName,
@@ -104,11 +104,6 @@ impl ServiceManager {
             "systemd placed the sandbox in {}, not {unit}",
             cgroup.name().display()
         );
-        if let Some(limits) = limits
-            && let Err(error) = cgroup.verify(limits)
-        {
-            tracing::warn!(%error, "cannot verify systemd resource limits");
-        }
         Ok(cgroup)
     }
 
@@ -187,6 +182,7 @@ fn scope_args(unit: &str, init: Pid, limits: Option<&ResourceLimits>) -> Result<
             limits
                 .cpu
                 .map(|c| ("CPUQuotaPerSecUSec", c.quota_per_second_us())),
+            limits.cpu.map(|c| ("CPUQuotaPeriodUSec", cpu_period_us(c))),
             limits.pids.map(|p| ("TasksMax", p.count())),
         ];
         properties.extend(

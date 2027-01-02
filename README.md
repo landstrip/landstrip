@@ -54,9 +54,12 @@ code. The policy format and interfaces may change between 0.x releases.
 
 ## Installation
 
-The npm launcher requires Node.js 18 or later on x64 or arm64. On Linux, the
-AppImage requires glibc 2.36 or later and uses FUSE by default. See the
-[launcher guide] to run without FUSE.
+The npm launcher requires Node.js 18 or later on x64 or arm64.
+
+On Linux, the AppImage requires glibc 2.36 or later and uses FUSE by default.
+See the [launcher guide] to run without FUSE. Each job needs a cgroup v2
+scope from systemd or a writable delegated cgroup. After installation, run
+`npx landstrip doctor` to check placement.
 
 ```sh
 npm install --save-dev @landstrip/landstrip
@@ -180,7 +183,7 @@ and up to 64 processes:
 npx landstrip run -l limits.json -- node --version
 ```
 
-Unavailable limits do not prevent launch. See the manual for
+On Linux, unavailable limits prevent launch. See the manual for
 [platform support] and other [launch settings].
 
 ## Monitoring and diagnostics

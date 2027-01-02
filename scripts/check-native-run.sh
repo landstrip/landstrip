@@ -101,6 +101,7 @@ for memory in 0 '"128M"'; do
   run 1 "$launch" check -p - --policy-format json
   reply | jq -e '.error == "io.github.landstrip.Policy.ParseFailed"' >/dev/null ||
     fail 'expected policy parse failure'
+  if [[ $platform == linux && $memory != 0 ]]; then continue; fi
   expected=0
   if [[ $memory == 0 ]]; then expected=2; fi
   run "$expected" '' run -l "json:$launch" -- "$child_binary" --version
@@ -118,11 +119,14 @@ check_limit() {
       printf "%s" "$limit"
     ' -- "$controller"
     check_stdout "$limit"
+    [[ ! -s $stderr ]] || fail 'unexpected stderr'
   else
-    run_with_policy "$shield" "$launch" '{}' /bin/echo native
-    check_stdout $'native\n'
+    set -- -l "json:$launch" -- /bin/echo native
+    if [[ -n $shield ]]; then set -- -s "$shield" "$@"; fi
+    run optional '' run "$@"
+    (( status != 0 )) || fail "accepted an unavailable $controller controller"
+    check_stdout ''
   fi
-  [[ ! -s $stderr ]] || fail 'unexpected stderr'
 }
 
 commit_memory() {
@@ -142,8 +146,8 @@ case "$platform" in
   linux)
     jq -e '
       .parameters.placement |
-      (.tier == "systemd" or .tier == "cgroup" or .tier == "pid") and
-      (.controllers | type == "array") and (.tier != "pid" or .controllers == [])
+      (.tier == "systemd" or .tier == "cgroup") and
+      (.controllers | type == "array")
     ' <"$work/doctor" >/dev/null || fail 'unexpected native placement'
     check_limit pids '{"resources":{"pids":2}}' 2 ''
     for shield in '' container; do

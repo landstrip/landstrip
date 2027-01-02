@@ -1,138 +1,175 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-//! The cgroup a sandbox runs in, for accounting and resource limits. The PID
-//! namespace confines and tears down the sandbox in every tier; a cgroup only
-//! adds what the namespace cannot provide.
+//! Per-job cgroup v2 admission. Namespace init stays behind the launch gate
+//! until the kernel reports the requested limits.
 
 pub mod cgroup;
 mod systemd;
 
 use super::instance::InstanceName;
-use anyhow::{Context, Result};
+use super::process::PidExt;
+use anyhow::{Context, Result, ensure};
 use cgroup::{Cgroup, CgroupLimits};
+use landstrip_sandbox::error::Error;
 use landstrip_sandbox::placement::{ControllerNames, Controllers, PlacementReport, Tier};
 use landstrip_sandbox::resources::ResourceLimits;
-use nix::unistd::Pid;
+use nix::errno::Errno;
+use nix::sys::wait::WaitStatus;
+use nix::unistd::{ForkResult, Pid, fork, read};
 use serde::{Deserialize, Serialize};
+use std::io;
 use std::time::Duration;
 use systemd::ServiceManager;
 
 /// How long removing a delegated cgroup waits for stray processes to die.
 const DISPOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// The sandbox's [resource tier][Tier] and its cgroup, if any.
+/// The sandbox's resource tier and cgroup.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "tier", rename_all = "lowercase", deny_unknown_fields)]
 pub enum PlacementRecord {
     Systemd { cgroup: Cgroup },
     Cgroup { cgroup: Cgroup },
-    Pid {},
 }
 
 impl PlacementRecord {
-    /// Returns the cgroup used by this placement, if any.
+    /// Returns the cgroup used by this placement.
     #[must_use]
-    pub const fn cgroup(&self) -> Option<&Cgroup> {
+    pub const fn cgroup(&self) -> &Cgroup {
         match self {
-            Self::Systemd { cgroup } | Self::Cgroup { cgroup } => Some(cgroup),
-            Self::Pid {} => None,
+            Self::Systemd { cgroup } | Self::Cgroup { cgroup } => cgroup,
         }
     }
 }
 
 /// Where one sandbox runs. Dropping it removes a cgroup Landstrip created.
 #[derive(Debug)]
-pub struct Placement(PlacementRecord);
+pub struct Placement {
+    record: PlacementRecord,
+    controllers: Controllers,
+}
 
 impl Placement {
-    /// Find the best tier without creating anything.
-    pub fn probe() -> PlacementReport {
-        match ServiceManager::connect().and_then(|manager| manager.controllers()) {
-            Ok(controllers) => {
-                return PlacementReport {
-                    tier: Tier::Systemd,
-                    controllers: ControllerNames(controllers),
-                };
+    /// Exercise admission with a temporary child that cannot run a payload.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if no usable cgroup v2 placement can be established.
+    pub fn probe() -> Result<PlacementReport> {
+        let (reader, writer) = io::pipe().context("create cgroup probe pipe")?;
+        // SAFETY: the child only closes a descriptor, reads the pipe and _exits.
+        match unsafe { fork() }.context("fork cgroup probe")? {
+            ForkResult::Child => {
+                drop(writer);
+                loop {
+                    match read(&reader, &mut [0]) {
+                        Err(Errno::EINTR) => {}
+                        Ok(0) => unsafe { libc::_exit(0) },
+                        _ => unsafe { libc::_exit(1) },
+                    }
+                }
             }
-            Err(error) => tracing::debug!(error = %format_args!("{error:#}"), "no systemd scope"),
+            ForkResult::Parent { child } => {
+                drop(reader);
+                Self::admit(child, None, |_, placement| {
+                    drop(writer);
+                    let status = child.wait_for_init().context("reap cgroup probe")?;
+                    ensure!(
+                        status == WaitStatus::Exited(child, 0),
+                        "cgroup probe failed: {status:?}"
+                    );
+                    Ok(PlacementReport {
+                        tier: match placement.record {
+                            PlacementRecord::Systemd { .. } => Tier::Systemd,
+                            PlacementRecord::Cgroup { .. } => Tier::Cgroup,
+                        },
+                        controllers: ControllerNames(placement.controllers),
+                    })
+                })
+            }
         }
-        let delegated = Cgroup::current().ok().and_then(|current| {
-            current
-                .delegation_candidates()
-                .filter_map(|cgroup| cgroup.offers(None).ok())
-                .max_by_key(|controllers| controllers.len())
-        });
-        match delegated {
-            Some(controllers) => PlacementReport {
-                tier: Tier::Cgroup,
-                controllers: ControllerNames(controllers),
-            },
-            None => PlacementReport::pid(),
-        }
-    }
-
-    /// Creates a placement using the PID namespace tier.
-    #[must_use]
-    pub const fn pid() -> Self {
-        Self(PlacementRecord::Pid {})
     }
 
     /// Returns the serializable placement record.
     #[must_use]
     pub fn record(&self) -> PlacementRecord {
-        self.0.clone()
+        self.record.clone()
     }
 
-    /// Place init before it forks. Apply each limit the host supports.
-    pub fn new(name: &InstanceName, init: Pid, limits: Option<&ResourceLimits>) -> Self {
-        let wanted = limits.map_or_else(Controllers::default, ResourceLimits::controllers);
-        let scope = ServiceManager::connect().and_then(|manager| {
-            let available = manager.controllers()?;
-            let supported = limits.map(|limits| limits.supported_by(available));
-            manager.start_scope(name, init, supported.as_ref())
-        });
-        match scope {
-            Ok(cgroup) => return Self(PlacementRecord::Systemd { cgroup }),
-            Err(error) => tracing::debug!(%error, "no systemd scope"),
-        }
-        match Self::leaf(name, init, limits, wanted) {
-            Ok(cgroup) => Self(PlacementRecord::Cgroup { cgroup }),
-            Err(error) => {
-                if limits.is_some() {
-                    tracing::warn!(%error, "no cgroup for resource limits");
-                }
-                Self::pid()
-            }
-        }
-    }
-
-    fn leaf(
-        name: &InstanceName,
+    /// Reap init before dropping the cgroup, even on a partial admission.
+    pub(crate) fn admit<T>(
         init: Pid,
         limits: Option<&ResourceLimits>,
-        wanted: Controllers,
-    ) -> Result<Cgroup> {
-        let parent = Cgroup::current()?.delegation_point(wanted, init)?;
-        let leaf = parent.child(name.as_str())?;
-        // Init leaves first, so that the launcher may be the parent's only
-        // process when it enables controllers there.
-        if let Err(error) = leaf.admit(init) {
-            if let Err(cleanup) = leaf.dispose(DISPOSE_TIMEOUT) {
-                tracing::debug!(%cleanup, "clean up cgroup");
+        run: impl FnOnce(InstanceName, &Self) -> Result<T>,
+    ) -> Result<T> {
+        let cleanup = |error: anyhow::Error| match init.kill_and_reap() {
+            Ok(()) => error,
+            Err(cause) => error.context(format!("clean up init {init}: {cause}")),
+        };
+        let setup_error = |error: anyhow::Error| {
+            cleanup(Error::sandbox_setup(error.into_boxed_dyn_error()).into())
+        };
+        let name = InstanceName::generate().map_err(setup_error)?;
+        let placement = Self::reserve(&name, init, limits).map_err(setup_error)?;
+        placement.configure(init, limits).map_err(setup_error)?;
+        run(name, &placement).map_err(cleanup)
+    }
+
+    fn reserve(name: &InstanceName, init: Pid, limits: Option<&ResourceLimits>) -> Result<Self> {
+        let wanted = limits.map_or_else(Controllers::default, ResourceLimits::controllers);
+        let manager = ServiceManager::connect().and_then(|manager| {
+            let controllers = manager.controllers()?;
+            ensure!(
+                controllers.contains(wanted),
+                "systemd lacks required controllers: {}",
+                ControllerNames(wanted & !controllers)
+            );
+            Ok((manager, controllers))
+        });
+        let reason = match manager {
+            Ok((manager, controllers)) => {
+                // Once submitted, an asynchronous scope job can still move init
+                // even if the reply times out. Never retry in another cgroup.
+                let cgroup = manager.start_scope(name, init, limits)?;
+                return Ok(Self {
+                    record: PlacementRecord::Systemd { cgroup },
+                    controllers,
+                });
             }
-            return Err(error);
+            Err(error) => error,
+        };
+        tracing::debug!(error = %format_args!("{reason:#}"), "checking delegated cgroup v2 placement");
+        let (parent, controllers) = Cgroup::current()
+            .and_then(|current| current.delegation_point(wanted, init))
+            .with_context(|| format!("no usable cgroup v2 placement (systemd: {reason:#})"))?;
+        let cgroup = parent.child(name.as_str())?;
+        Ok(Self {
+            record: PlacementRecord::Cgroup { cgroup },
+            controllers,
+        })
+    }
+
+    fn configure(&self, init: Pid, limits: Option<&ResourceLimits>) -> Result<()> {
+        if let PlacementRecord::Cgroup { cgroup } = &self.record {
+            // Move init first so the launcher can vacate the parent before
+            // enabling domain controllers.
+            cgroup.admit(init)?;
+            if let Some(limits) = limits {
+                let parent = cgroup.parent().context("sandbox cgroup has no parent")?;
+                cgroup.apply(&parent, limits)?;
+            }
         }
         if let Some(limits) = limits {
-            leaf.apply(&parent, limits);
+            self.record.cgroup().verify(limits)?;
         }
-        Ok(leaf)
+        self.record.cgroup().verify_init(init)
     }
 }
 
 impl Drop for Placement {
     fn drop(&mut self) {
-        if let PlacementRecord::Cgroup { cgroup: leaf } = &self.0
+        if let PlacementRecord::Cgroup { cgroup: leaf } = &self.record
             && let Err(error) = leaf
                 .dispose(DISPOSE_TIMEOUT)
                 .context("remove sandbox cgroup")

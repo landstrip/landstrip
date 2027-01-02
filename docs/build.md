@@ -131,6 +131,8 @@ replaces an existing upload.
 
 ## Linux runtime requirements
 
+All jobs require cgroup v2 and either a systemd manager that can create a
+scope or a writable delegated cgroup. This also applies without a shield.
 See [Linux shields] for prerequisites and layering order. Run
 `landstrip doctor -s machine` to check KVM access or `landstrip doctor` for the
 [resource tier and cgroup controllers][resource limits]. See [Private

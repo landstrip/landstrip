@@ -15,7 +15,7 @@ type Capabilities (
 
 # The resource tier a Linux launch would use and its controllers.
 type Placement (
-  tier: (systemd, cgroup, pid),
+  tier: (systemd, cgroup),
   controllers: [](cpu, memory, pids)
 )
 

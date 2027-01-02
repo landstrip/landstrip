@@ -57,8 +57,7 @@ struct ListReply {
 #[derive(Serialize)]
 struct InfoReply<'a> {
     record: &'a InstanceRecord,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    usage: Option<Usage>,
+    usage: Usage,
 }
 
 #[derive(Serialize)]

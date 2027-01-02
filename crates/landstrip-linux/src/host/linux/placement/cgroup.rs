@@ -4,7 +4,7 @@
 //! cgroup v2 directories under the unified hierarchy.
 
 use anyhow::{Context, Result, bail, ensure};
-use landstrip_sandbox::placement::{Controller, Controllers};
+use landstrip_sandbox::placement::{Controller, ControllerNames, Controllers};
 use landstrip_sandbox::resources::{CpuLimit, ResourceLimits};
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -21,33 +21,13 @@ use std::time::{Duration, Instant};
 
 const MOUNT: &str = "/sys/fs/cgroup";
 
-/// The cgroup controllers behind a set of resource limits.
 /// Resource limits mapped onto cgroup controllers.
-pub trait CgroupLimits: Sized {
-    /// Drops every limit whose controller is not in `available`.
-    #[must_use]
-    fn supported_by(self, available: Controllers) -> Self;
-
+pub trait CgroupLimits {
     /// Returns the controllers required by the configured limits.
     fn controllers(&self) -> Controllers;
 }
 
 impl CgroupLimits for ResourceLimits {
-    fn supported_by(mut self, available: Controllers) -> Self {
-        for controller in self.controllers() & !available {
-            tracing::warn!(
-                controller = controller.name(),
-                "unavailable cgroup controller"
-            );
-            match controller {
-                Controller::Cpu => self.cpu = None,
-                Controller::Memory => self.memory = None,
-                Controller::Pids => self.pids = None,
-            }
-        }
-        self
-    }
-
     fn controllers(&self) -> Controllers {
         [
             self.cpu.map(|_| Controller::Cpu),
@@ -98,18 +78,33 @@ impl ControllerFiles for Controller {
         .flatten()
     }
 
-    /// The `cpu.max` line: the default 100 ms period, or one second when a
-    /// shorter period would put the quota below the kernel's 1 ms minimum.
     fn cpu_max(limit: CpuLimit) -> String {
-        const MIN_QUOTA_US: u64 = 1_000;
-        let per_second = limit.quota_per_second_us();
-        let period = if per_second / 10 >= MIN_QUOTA_US {
-            100_000
-        } else {
-            1_000_000
-        };
-        format!("{} {period}", per_second * period / 1_000_000)
+        let period = cpu_period_us(limit);
+        let quota = limit.quota_per_second_us() / (1_000_000 / period);
+        format!("{quota} {period}")
     }
+}
+
+/// Use the default 100 ms period only if the quota is exact and at least 1 ms.
+pub(super) fn cpu_period_us(limit: CpuLimit) -> u64 {
+    let quota = limit.quota_per_second_us();
+    if quota >= 10_000 && quota.is_multiple_of(10) {
+        100_000
+    } else {
+        1_000_000
+    }
+}
+
+fn matches_cpu_max(actual: &str, limit: CpuLimit) -> bool {
+    let Some((quota, period)) = actual.split_once(' ') else {
+        return false;
+    };
+    let (Ok(quota), Ok(period)) = (quota.parse::<u64>(), period.parse::<u64>()) else {
+        return false;
+    };
+    period != 0
+        && u128::from(quota) * 1_000_000
+            == u128::from(limit.quota_per_second_us()) * u128::from(period)
 }
 
 /// The processes a cgroup holds directly, as they bear on giving its
@@ -201,7 +196,11 @@ impl Cgroup {
             .find_map(|line| line.strip_prefix("0::"))
             .with_context(|| format!("{} names no cgroup v2 membership", file.display()))?;
         ensure!(
-            name.starts_with('/') && !name.ends_with(" (deleted)"),
+            name.starts_with('/')
+                && !name.ends_with(" (deleted)")
+                && !Path::new(name)
+                    .components()
+                    .any(|part| part == Component::ParentDir),
             "process cgroup {name} is not reachable"
         );
         Ok(Self { name: name.into() })
@@ -214,14 +213,12 @@ impl Cgroup {
     }
 
     /// Whether `other` is this cgroup or one below it.
-    /// Returns whether `other` is this cgroup or one below it.
     #[must_use]
     pub fn encloses(&self, other: &Self) -> bool {
         other.name.starts_with(&self.name)
     }
 
     /// What the subtree has used, as far as its controllers account for it.
-    /// Returns the resource usage accounted by this subtree.
     #[must_use]
     pub fn usage(&self) -> Usage {
         Usage {
@@ -300,7 +297,6 @@ impl Cgroup {
     /// that takes explicit delegation; ownership alone also covers cgroups
     /// the service manager keeps for itself. Elsewhere, ownership of the
     /// files that create children and move processes is the delegation.
-    /// Returns whether this process may manage the cgroup's subtree.
     #[must_use]
     pub fn is_delegated(&self) -> bool {
         let dir = self.dir();
@@ -328,21 +324,32 @@ impl Cgroup {
         iter::once(self).chain(parent).filter(Self::is_delegated)
     }
 
-    /// Prefers the delegated cgroup offering the most requested controllers.
+    /// Selects a delegated subtree offering every requested controller.
     ///
     /// # Errors
     ///
-    /// Returns an error when neither this cgroup nor its parent is delegated.
-    pub fn delegation_point(self, wanted: Controllers, sandbox: Pid) -> Result<Self> {
-        let name = self.name.clone();
-        self.delegation_candidates()
-            .filter_map(|candidate| {
-                let offered = candidate.offers(Some(sandbox)).ok()?;
-                Some((candidate, (wanted & !offered).len()))
-            })
-            .min_by_key(|(_, missing)| *missing)
-            .map(|(candidate, _)| candidate)
-            .with_context(|| format!("no delegation at {} or its parent", name.display()))
+    /// Returns an error if neither candidate can enforce all limits.
+    pub fn delegation_point(
+        self,
+        wanted: Controllers,
+        sandbox: Pid,
+    ) -> Result<(Self, Controllers)> {
+        let mut reason = format!(
+            "no cgroup v2 delegation at {} or its parent",
+            self.name.display()
+        );
+        for candidate in self.delegation_candidates() {
+            let offered = candidate.offers(Some(sandbox))?;
+            if offered.contains(wanted) {
+                return Ok((candidate, offered));
+            }
+            reason = format!(
+                "cgroup {} lacks required controllers: {}",
+                candidate.name.display(),
+                ControllerNames(wanted & !offered)
+            );
+        }
+        bail!(reason)
     }
 
     /// Enables controllers for this cgroup's children, which must not include
@@ -360,13 +367,9 @@ impl Cgroup {
         let available = self.controllers()?;
         ensure!(
             available.contains(missing),
-            "cgroup {} does not delegate the {} controller",
+            "cgroup {} lacks required controllers: {}",
             self.name.display(),
-            (missing & !available)
-                .iter()
-                .map(ControllerFiles::name)
-                .collect::<Vec<_>>()
-                .join(", ")
+            ControllerNames(missing & !available)
         );
         self.vacate()?;
         let mut request = String::new();
@@ -389,7 +392,22 @@ impl Cgroup {
     fn vacate(&self) -> Result<()> {
         match self.occupancy(None)? {
             Occupancy::Exempt | Occupancy::Empty => Ok(()),
-            Occupancy::Launcher(me) => self.child("launcher")?.admit(me),
+            Occupancy::Launcher(me) => {
+                let launcher = Self {
+                    name: self.name.join("launcher"),
+                };
+                match fs::create_dir(launcher.dir()) {
+                    Ok(()) => launcher.admit(me).inspect_err(|_| {
+                        if let Err(error) = fs::remove_dir(launcher.dir()) {
+                            tracing::warn!(%error, "remove launcher cgroup");
+                        }
+                    }),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                        launcher.admit(me)
+                    }
+                    Err(error) => Err(error).context("create launcher cgroup"),
+                }
+            }
             Occupancy::Shared => bail!(
                 "cgroup {} has other processes, so it cannot enable controllers",
                 self.name.display()
@@ -429,7 +447,17 @@ impl Cgroup {
             .collect()
     }
 
-    /// Creates a child cgroup, or returns it if it already exists.
+    /// Before the launch gate opens, only init may occupy the job cgroup.
+    pub(super) fn verify_init(&self, init: Pid) -> Result<()> {
+        ensure!(
+            self.members()? == [init],
+            "expected only init {init} in cgroup {}",
+            self.name.display()
+        );
+        Ok(())
+    }
+
+    /// Creates a new child cgroup without taking ownership of an existing one.
     ///
     /// # Errors
     ///
@@ -438,36 +466,40 @@ impl Cgroup {
         let child = Self {
             name: self.name.join(name),
         };
-        match fs::create_dir(child.dir()) {
-            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
-                Err(error).with_context(|| format!("create cgroup {}", child.name.display()))
-            }
-            _ => Ok(child),
-        }
+        fs::create_dir(child.dir())
+            .with_context(|| format!("create cgroup {}", child.name.display()))?;
+        Ok(child)
     }
 
-    /// Moves a process, but not threads it has already started elsewhere.
+    /// Moves a process and confirms its cgroup v2 membership.
     ///
     /// # Errors
     ///
-    /// Returns an error when writing `cgroup.procs` fails.
+    /// Returns an error when the move or membership check fails.
     pub fn admit(&self, pid: Pid) -> Result<()> {
         self.write("cgroup.procs", &pid.to_string())
-            .with_context(|| format!("move {pid} into cgroup {}", self.name.display()))
+            .with_context(|| format!("move {pid} into cgroup {}", self.name.display()))?;
+        ensure!(
+            Self::of_process(pid)? == *self,
+            "process {pid} did not enter cgroup {}",
+            self.name.display()
+        );
+        Ok(())
     }
 
-    /// Applies each configured limit after enabling its controller on
-    /// `parent`.
-    pub fn apply(&self, parent: &Self, limits: &ResourceLimits) {
+    /// Enables and applies all configured limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a controller cannot be enabled or a write fails.
+    pub fn apply(&self, parent: &Self, limits: &ResourceLimits) -> Result<()> {
+        parent.enable(limits.controllers())?;
         for (controller, value) in Controller::settings(limits) {
             let file = controller.file();
-            if let Err(error) = parent
-                .enable(controller.into())
-                .and_then(|()| self.write(file, &value).map_err(Into::into))
-            {
-                tracing::warn!(%error, file, %value, "cannot set cgroup limit");
-            }
+            self.write(file, &value)
+                .with_context(|| format!("set {} to {value}", self.file(file).display()))?;
         }
+        Ok(())
     }
 
     /// Confirms the kernel enforces each limit here, as a cgroup a service
@@ -478,19 +510,17 @@ impl Cgroup {
     /// Returns an error when a limit file cannot be read or a configured limit
     /// is not enforced.
     pub fn verify(&self, limits: &ResourceLimits) -> Result<()> {
-        // A service manager picks its own CPU period, so only check that a
-        // quota exists there.
         for (controller, value) in Controller::settings(limits) {
             let file = controller.file();
             let actual = self.read(file)?;
             let actual = actual.trim_end();
             let enforced = match controller {
-                Controller::Cpu => !actual.starts_with("max"),
+                Controller::Cpu => limits.cpu.is_some_and(|cpu| matches_cpu_max(actual, cpu)),
                 Controller::Memory | Controller::Pids => actual == value,
             };
             ensure!(
                 enforced,
-                "cgroup {} has {file} {actual}",
+                "cgroup {} has {file} {actual}, expected {value}",
                 self.name.display()
             );
         }

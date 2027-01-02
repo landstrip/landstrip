@@ -19,7 +19,8 @@ pub struct DoctorReport {
     platform: Cow<'static, str>,
     shields: ShieldOrder,
     #[cfg(linux_supported)]
-    placement: PlacementReport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    placement: Option<PlacementReport>,
     supported: FeatureCapabilities,
     available: FeatureCapabilities,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -41,6 +42,11 @@ impl DoctorReport {
             self.ok == self.error.is_none() && self.error.as_deref() != Some(""),
             "inconsistent probe health"
         );
+        #[cfg(linux_supported)]
+        anyhow::ensure!(
+            !self.ok || self.placement.is_some(),
+            "missing cgroup placement"
+        );
         Ok(())
     }
 
@@ -48,7 +54,7 @@ impl DoctorReport {
     #[must_use]
     pub fn new(
         shields: ShieldOrder,
-        #[cfg(linux_supported)] placement: PlacementReport,
+        #[cfg(linux_supported)] placement: anyhow::Result<PlacementReport>,
         probe: anyhow::Result<()>,
     ) -> Self {
         let shielded = !shields.is_empty();
@@ -61,6 +67,11 @@ impl DoctorReport {
             network_mediation: shielded,
             unix_socket_filtering: shielded && cfg!(unix),
             process_isolation: cfg!(linux_supported),
+        };
+        #[cfg(linux_supported)]
+        let (placement, probe) = match placement {
+            Ok(report) => (Some(report), probe),
+            Err(error) => (None, probe.and(Err(error))),
         };
         let ok = probe.is_ok();
         Self {
