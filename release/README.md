@@ -90,6 +90,7 @@ finishes. No separate packaging step is needed.
 ## Push and publish
 
 `orgwide landstrip/orgwide.kdl push X.Y.Z` checks the signed inputs and
+requires each peer's only push URL to match its verified `origin`. It
 dry-runs all five updates before sending anything. Each branch and tag move
 together. Git cannot update all five repositories atomically. After an
 interruption, retry with the same version. A conflicting tag stops the push.

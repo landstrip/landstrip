@@ -12,6 +12,11 @@ check_branch() {
     die "$1: branch changed after verification"
 }
 
+check_push_destination() {
+  git -C "$root/$1" remote get-url --push --all origin | cmp -s - "$work/$1.origin" ||
+    die "$1: expected a single push URL matching the verified origin"
+}
+
 verify_peers() {
   local repo remote branch
   "${ORGWIDE:-orgwide}" -C "$root" "${ORGWIDE_CONFIG:-landstrip/orgwide.kdl}" verify
@@ -20,10 +25,15 @@ verify_peers() {
       branch=$(git -C "$root/$repo" symbolic-ref HEAD)
       [[ $branch == refs/heads/?* ]] || die "$repo: expected a local branch"
       printf '%s\n' "$branch" >"$work/$repo.branch"
+      if [[ $target == push ]]; then
+        git -C "$root/$repo" remote get-url origin >"$work/$repo.origin"
+      fi
     else
       check_branch "$repo"
     fi
-    if [[ $target == release && $1 == initial ]]; then
+    if [[ $target == push ]]; then
+      check_push_destination "$repo"
+    elif [[ $target == release && $1 == initial ]]; then
       [[ -z $(git -C "$repo" tag --list "$version") ]] || die "$repo: $tag exists"
       remote=$(git -C "$repo" ls-remote --refs origin "$tag")
       [[ -z $remote ]] || die "$repo: origin already has $tag"
@@ -169,6 +179,7 @@ push_pair() {
   oid=$(<"$work/$repo.oid")
   object=$(<"$work/$repo.tag")
   check_branch "$repo"
+  check_push_destination "$repo"
   git -C "$root/$repo" -c remote.origin.mirror=false push --atomic --no-force \
     --no-follow-tags --recurse-submodules=no "$@" origin "$oid:$branch" "$object:$tag"
 }
