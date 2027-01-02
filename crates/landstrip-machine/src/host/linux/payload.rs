@@ -36,8 +36,11 @@ use std::sync::Arc;
 use syscalls::Errno;
 use zerocopy::IntoBytes;
 
-/// The ELF machine identifier and architecture name.
-pub use crate::arch::elf::MACHINE;
+#[cfg_attr(target_arch = "aarch64", path = "../../arch/arm64/elf.rs")]
+#[cfg_attr(target_arch = "x86_64", path = "../../arch/x64/elf.rs")]
+mod elf;
+
+pub use elf::MACHINE;
 pub(super) const RANDOM_SIZE: usize = 16;
 /// Maximum number of bytes inspected in a shebang line.
 pub const SHEBANG_LIMIT: usize = 256;

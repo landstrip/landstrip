@@ -18,7 +18,6 @@
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 
-mod arch;
 mod host;
 
 pub use host::linux::{MachineShield, fds, memory, network, payload, policy, service, vm};
